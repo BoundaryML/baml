@@ -111,6 +111,30 @@ impl Cargo {
         command
     }
 
+    /// Returns the sysroot `target-libdir` directory for `triple` from the
+    /// pinned `rustc` toolchain.
+    pub(super) fn target_libdir(&self, triple: &str) -> Option<PathBuf> {
+        let mut command = match &self.rust {
+            Rust::Rustup(rustup) => {
+                let mut command = self.with_rustup(rustup);
+                command.arg("rustc");
+                command
+            }
+            Rust::Rustc(rustc) => Command::new(rustc),
+        };
+        let output = command
+            .stdin(Stdio::null())
+            .args(["--print", "target-libdir", "--target", triple])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let path = String::from_utf8(output.stdout).ok()?;
+        let trimmed = path.trim();
+        (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+    }
+
     /// Gives each library the features that all crates of the workspace ask for,
     /// not only those that the command builds.
     ///

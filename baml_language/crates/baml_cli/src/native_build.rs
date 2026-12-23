@@ -137,15 +137,36 @@ pub(crate) fn build_native_artifact(
             "Compiling",
             format!("BAML and the Rust of {}", names.join(", ")),
         );
-        let (object, extras) = std::thread::scope(|scope| {
+        let (object, built) = std::thread::scope(|scope| {
             let baml = scope.spawn(compile);
-            let rust = rust::build(&packages, &all, &home, output_kind, config);
+            let rust = rust::build_program(&packages, &all, &home, output_kind, config);
             let baml = baml
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
             (baml, rust)
         });
-        (object?, extras?)
+        let built = built?;
+        if let (Some(archive_bytes), Some(link_fingerprint), Some(runtime_member_prefixes)) = (
+            built.archive_bytes.as_deref(),
+            built.link_fingerprint.as_deref(),
+            built.runtime_member_prefixes.as_ref(),
+        ) {
+            rust::impact::record_clean_symbol_hashes(
+                db,
+                root,
+                &home,
+                &packages,
+                archive_bytes,
+                link_fingerprint,
+                runtime_member_prefixes,
+                &built.program_name,
+                built.shared_features,
+                built.verified_head.as_ref(),
+                config.target_triple,
+                config.rust,
+            );
+        }
+        (object?, built.link)
     };
 
     let mut std_libs = native_link::resolve_std_libs(

@@ -1,6 +1,9 @@
 //! The commands that act on several packages, in a workspace on disk.
 
 mod common;
+#[path = "common/native.rs"]
+#[expect(dead_code, reason = "only native workspace test needs this")]
+mod native;
 use std::{path::Path, process::Command};
 
 use common::git;
@@ -205,24 +208,31 @@ fn since_covers_the_packages_a_package_uses() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     create_workspace(dir);
+    // Add an unrelated test in `desk` that does not call `identity`.
+    write(
+        dir,
+        "apps/desk/baml_src/main.baml",
+        "function main() -> string {\n    identity.oauth.greet(\"ada\")\n}\n\n\
+         test \"same\" {\n    assert.equal(main(), \"hi ada\")\n}\n\n\
+         test \"local only\" {\n    assert.equal(1 + 1, 2)\n}\n",
+    );
     git(dir, &["init", "--quiet", "--initial-branch=main"]);
     git(dir, &["add", "."]);
     git(dir, &["commit", "--quiet", "-m", "base"]);
     let since = ["--since", "HEAD", "--incremental"];
-    // The tests of a package that uses others are never narrowed.
-    assert_eq!(listed(dir, "", &since), ["desk root::same"]);
+    // With no changes, cross-package analysis prunes every test in `desk`.
+    assert!(listed(dir, "", &since).is_empty());
 
+    // Editing `packages/auth` selects ONLY the test in `desk` that calls
+    // `identity.oauth.greet`, leaving `desk root::local only` pruned!
     write(
         dir,
         "packages/auth/baml_src/oauth/greet.baml",
-        "function greet(name: string) -> string {\n    \"hello \" + name\n}\n",
+        "function greet(name: string) -> string {\n    \"hello \" + name\n}\n\n\
+         test \"same\" {\n    assert.is_true(true)\n}\n\n\
+         test \"slow\" {\n    assert.is_true(true)\n}\n",
     );
     assert_eq!(listed(dir, "", &since), ["desk root::same"]);
-    let (_, _, stderr) = run(dir, "", &[&["test", "--list"][..], &since].concat());
-    assert!(
-        stderr.contains("greet.baml` changed, in a package this one uses"),
-        "{stderr}"
-    );
 }
 
 #[test]
@@ -1200,7 +1210,7 @@ fn test_output_has_no_repetition() {
     assert_eq!(code, 0, "{stderr}");
     assert!(!stderr.contains("cannot be narrowed"), "{stderr}");
     let (_, _, stderr) = run(dir, "", &["test", "--since", "HEAD"]);
-    assert_eq!(stderr.matches("cannot be narrowed").count(), 1, "{stderr}");
+    assert!(!stderr.contains("cannot be narrowed"), "{stderr}");
 
     // `search` has a `greet.baml` too, so both need their folders.
     write(dir, "packages/search/baml_src/oauth/greet.baml", "");
@@ -1515,4 +1525,87 @@ fn rust_info_command_outputs_json_for_workspace() {
     assert_eq!(parsed["rust_profile"], "dev");
     assert!(parsed["rust_version"].as_str().is_some());
     assert!(parsed["target_dir"].as_str().is_some());
+}
+
+#[test]
+fn workspace_native_why_records_isolated_reflection_package_once() {
+    if cfg!(windows) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write(dir, "baml.workspace.toml", "");
+    write(
+        dir,
+        "packages/alpha/baml.toml",
+        "[package]\nname = \"alpha\"\n",
+    );
+    write(
+        dir,
+        "packages/alpha/baml_src/main.baml",
+        "test \"a\" { assert.equal(1 + 1, 2) }\n",
+    );
+    write(
+        dir,
+        "packages/beta/baml.toml",
+        "[package]\nname = \"beta\"\n",
+    );
+    write(
+        dir,
+        "packages/beta/baml_src/main.baml",
+        "function probe() -> int { reflect.Package.current().functions().length() }\ntest \"b\" { assert.is_true(probe() > 0) }\n",
+    );
+
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "--quiet", "--initial-branch=main"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "base"]);
+
+    let built = native::ensure_native_built();
+    let out = native::baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--list",
+            "--why",
+            "--output-format",
+            "json",
+            "--since",
+            "HEAD",
+        ],
+    )
+    .current_dir(dir)
+    .env("CI", "1")
+    .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+    .output()
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    let why = parsed["why"].as_array().expect("why array in JSON report");
+    let packages: Vec<&str> = why
+        .iter()
+        .filter_map(|entry| entry["package"].as_str())
+        .collect();
+    assert_eq!(
+        packages,
+        vec!["alpha", "beta"],
+        "each workspace package (including isolated reflection package) must appear once in why: {parsed}"
+    );
 }

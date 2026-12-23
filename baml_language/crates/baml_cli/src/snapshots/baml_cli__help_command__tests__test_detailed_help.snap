@@ -53,6 +53,12 @@ Selection options:
 
           Each canonical ID is valid as an `--include` or `--exclude` selector.
 
+      --why
+          Explain why incremental selection picked each test and rank blockers.
+
+          Useful with `--list` to see which unannotated `rust function`s, effects, or shared mutable
+          globals prevent further test pruning.
+
   -i, --include <INCLUDE>
           Include tests matching a canonical-ID selector. A direct include bypasses incremental
           pruning; a profile include filters its candidates. Repeatable
@@ -212,7 +218,8 @@ INCREMENTAL TESTING:
   `--since` (default `HEAD`) can affect, most likely affected first, and stops
   soon after a failure. `--all` runs every test. In CI, pass the revision the
   change is based on, such as a pull request's base: `--since "$BASE_SHA"`.
-  A package that uses code of other packages always runs all its tests.
+  Use `--list --why` to inspect why each test was selected and what blocks
+  further pruning.
 
   Selection is conservative. A project can vouch for facts the analysis
   cannot prove in baml.toml, whatever profile is active:

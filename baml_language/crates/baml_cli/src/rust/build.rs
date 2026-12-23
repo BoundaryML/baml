@@ -33,6 +33,40 @@ use crate::{
     native_link::{self, ExtraLinkInputs, NativeOutputKind},
 };
 
+/// Result of compiling a program's Rust crates into a staticlib.
+pub(crate) struct BuiltRust {
+    pub(crate) link: ExtraLinkInputs,
+    /// SHA-256 fingerprint of separately linked native inputs computed while
+    /// holding the per-program build lock alongside `archive_bytes`, so neither
+    /// discovery nor baseline publication reads external library files after
+    /// releasing the lock.
+    pub(crate) link_fingerprint: Option<String>,
+    pub(crate) program_name: String,
+    /// Whether Cargo built this archive with workspace-wide feature sharing
+    /// (`resolver.feature-unification="workspace"`), so every program in the
+    /// workspace compiles each crate with identical resolved features.
+    pub(crate) shared_features: bool,
+    /// Verified git `HEAD` commit, Rust profile, Cargo configuration
+    /// fingerprint, and canonical package dirs whose Rust inputs and watched
+    /// files matched `HEAD` BOTH before Cargo started and after Cargo finished.
+    pub(crate) verified_head: Option<super::impact::VerifiedHeadBuild>,
+    /// Immutable snapshot of the primary staticlib archive bytes read while
+    /// holding the per-program build lock, so neither Tier 2 discovery nor
+    /// `HEAD` snapshot recording ever re-opens a mutable archive path that
+    /// another build could replace concurrently.
+    pub(crate) archive_bytes: Option<Vec<u8>>,
+    /// Verified `<crate>-<hash>` prefixes of pinned sysroot and BAML SDK
+    /// `.rlib`s for this build (`None` when toolchain provenance could not be
+    /// verified or collided with a non-SDK crate stem).
+    pub(crate) runtime_member_prefixes: Option<BTreeSet<String>>,
+    /// Per-package Rust input guards verified before AND after a Tier 2
+    /// discovery Cargo build (so discovery refuses to narrow packages edited
+    /// during Cargo and the runner can re-check freshness before baking the
+    /// narrowed selection into the test driver).
+    pub(crate) discovery_guards:
+        std::collections::BTreeMap<PathBuf, super::impact::DiscoveryInputGuard>,
+}
+
 /// Compiles `packages` for a program whose root package has its home at `home`.
 /// `all` also has the packages that only their Rust uses.
 pub(crate) fn build(
@@ -42,13 +76,72 @@ pub(crate) fn build(
     output_kind: NativeOutputKind,
     config: &NativeBuildConfig<'_>,
 ) -> Result<ExtraLinkInputs> {
+    Ok(build_program(packages, all, project, output_kind, config)?.link)
+}
+
+/// Like [`build`], also returning the compiled `program_<id>` archive name.
+pub(crate) fn build_program(
+    packages: &[RustPackage],
+    all: &[RustPackage],
+    project: &Home,
+    output_kind: NativeOutputKind,
+    config: &NativeBuildConfig<'_>,
+) -> Result<BuiltRust> {
+    build_program_inner(packages, all, project, output_kind, config, false, None)
+}
+
+/// Like [`build_program`], using a distinct discovery program identity so Tier 2
+/// incremental discovery never overwrites an ordinary build's archive path.
+/// Takes an already-acquired workspace build lock so discovery can serialize
+/// `sync_all` + `complete` + Cargo against any concurrent ordinary build.
+pub(super) fn build_program_for_discovery(
+    packages: &[RustPackage],
+    all: &[RustPackage],
+    project: &Home,
+    config: &NativeBuildConfig<'_>,
+    build_lock: Option<std::fs::File>,
+    build_locked: bool,
+) -> Result<BuiltRust> {
+    build_program_inner(
+        packages,
+        all,
+        project,
+        NativeOutputKind::Executable,
+        config,
+        true,
+        Some((build_lock, build_locked)),
+    )
+}
+
+fn build_program_inner(
+    packages: &[RustPackage],
+    all: &[RustPackage],
+    project: &Home,
+    output_kind: NativeOutputKind,
+    config: &NativeBuildConfig<'_>,
+    is_discovery: bool,
+    existing_build_lock: Option<(Option<std::fs::File>, bool)>,
+) -> Result<BuiltRust> {
     let started = Instant::now();
     let cargo = Cargo::find(config.rust)?;
-    let manifest = complete(project)?;
     let home = &*project.dir;
     let triple = config.target_triple;
+    // Hold the exclusive workspace build lock (`.baml/rust/target/.baml-build.lock`)
+    // across `complete`, program preparation, Cargo execution, archive capture,
+    // linked-library fingerprinting, and pre/post input verification so no
+    // concurrent Cargo build (or discovery `sync_all`) can overwrite
+    // `.baml/rust/generated/`, `program.dir`, or `.baml/rust/target/` artifacts
+    // before this build certifies them. Preparation-only commands (`baml check`,
+    // `sync`, `complete`) only acquire `.baml/rust/lock`, so they remain
+    // unblocked during Cargo (and any concurrent edit to `.baml/rust/generated/`
+    // is detected via `generated_digest` + write stamps).
+    let (build_lock, build_locked) = match existing_build_lock {
+        Some(existing) => existing,
+        None => lock_workspace_build(home)?,
+    };
+    let manifest = complete(project)?;
     // Two builds of one program write the same crate and lockfiles. Cargo locks
-    // only what it compiles.
+    // only what it compiles. Strict lock order: `build_lock` -> `.baml/rust/lock`.
     let files = lock(home)?;
     let versions = project_lockfile(&cargo, home, &manifest, config.rust.locked)?;
     // The Cargo workspace that has the libraries of every package.
@@ -70,6 +163,8 @@ pub(crate) fn build(
         &members,
         triple,
         config.rust.strict,
+        output_kind,
+        is_discovery,
     )?;
     lock_program(&cargo, home, &versions, &program.dir, config.rust.locked)?;
     drop(files);
@@ -78,8 +173,8 @@ pub(crate) fn build(
     if is_cross {
         cargo.add_target(triple)?;
     }
-    let profile = super::resolve_profile(project, config.rust.rust_profile)?;
-    let profile = profile.as_str();
+    let profile_enum = super::resolve_profile(project, config.rust.rust_profile)?;
+    let profile = profile_enum.as_str();
     // A package that is not for wasm can ask for features that do not compile
     // there, such as the network of `tokio`. Those must not get into a program
     // without that package.
@@ -87,6 +182,10 @@ pub(crate) fn build(
         triple != native_link::WASM_TARGET_TRIPLE && Cargo::can_share_features(&program.dir);
     let command = |share_features: bool| {
         let mut command = cargo.command(&program.dir);
+        command.env(
+            RUST_BUILD_LOCK_HOMES_ENV,
+            extended_build_lock_homes_env(home),
+        );
         command.args(["rustc", "--lib", "--message-format=json-render-diagnostics"]);
         shared_args(&mut command, home, profile, triple, &program.profiles);
         if share_features {
@@ -110,10 +209,42 @@ pub(crate) fn build(
             |command| output::run_with_progress(command, config.reporter),
         )
     };
-    let mut output = run(can_share)?;
+    let mut shared_features = can_share;
+    // Verify that `.baml/rust/generated/` still matches the exact crates
+    // generated by this invocation's `sync_all` (closing any window between
+    // `sync_all` releasing `.baml/rust/lock` and `build_program_inner`
+    // acquiring it).
+    let generated_matches = || {
+        all.iter().all(|pkg| {
+            pkg.generated_digest.is_some()
+                && super::impact::hash_package_generated_crates(pkg) == pkg.generated_digest
+        })
+    };
+    // Snapshot pre-build content-addressed Tier 1 fingerprints and write stamps
+    // BEFORE Cargo runs so post-build verification (both ordinary HEAD
+    // recording and Tier 2 discovery) can reject any concurrent source or
+    // watched-file edit made while Cargo was compiling.
+    let pre_snapshot = if build_locked
+        && shared_features
+        && output_kind == NativeOutputKind::Executable
+        && generated_matches()
+    {
+        super::impact::snapshot_pre_build_state(
+            home,
+            all,
+            &program.dir,
+            triple,
+            profile_enum,
+            config.rust,
+        )
+    } else {
+        None
+    };
+    let mut output = run(shared_features)?;
     // Some `build.rs` scripts run a nightly Cargo, which then also believes that
     // it is another one.
-    if can_share && !output.status.success() && output::build_script_failed(&output.stderr) {
+    if shared_features && !output.status.success() && output::build_script_failed(&output.stderr) {
+        shared_features = false;
         output = run(false)?;
     }
     if !output.status.success() {
@@ -130,6 +261,107 @@ pub(crate) fn build(
         );
     }
     let compiled = Compiled::read(&output, &program.name)?;
+    // Capture an immutable in-memory copy of the compiled archive while still
+    // holding `build_lock` (and BEFORE post-build cleanliness verification)
+    // so a concurrent build replacing the archive path afterwards cannot
+    // tamper with either Tier 2 discovery or HEAD snapshot recording.
+    let target_dir = RustDirs::of(home).target();
+    let (candidate_archive_bytes, candidate_link_fingerprint, candidate_runtime_prefixes) =
+        if build_locked
+            && pre_snapshot.is_some()
+            && shared_features
+            && output_kind == NativeOutputKind::Executable
+            && generated_matches()
+        {
+            let bytes = compiled
+                .link
+                .archives
+                .first()
+                .and_then(|p| std::fs::read(p).ok());
+            let freshness = pre_snapshot
+                .as_ref()
+                .map(|pre| (target_dir.as_path(), pre.started_at()));
+            let link_fp = bytes.as_ref().and_then(|_| {
+                super::symbol_hash::compute_link_fingerprint(
+                    &compiled.link,
+                    &compiled.linked_libs,
+                    freshness,
+                )
+                .ok()
+            });
+            let runtime_prefixes = bytes.as_ref().and_then(|_| {
+                let target_libdir = cargo.target_libdir(triple)?;
+                super::symbol_hash::collect_verified_runtime_prefixes(
+                    &target_libdir,
+                    &compiled.sdk_rlib_stems,
+                    &compiled.non_sdk_rlib_stems,
+                )
+            });
+            (bytes, link_fp, runtime_prefixes)
+        } else {
+            (None, None, None)
+        };
+    // Best-effort recording of content-addressed Tier 1 provenance for
+    // workspace-unified executable builds (or read-only pre/post build
+    // verification for Tier 2 discovery builds so discovery never promotes an
+    // archive captured across a concurrent Rust edit).
+    let (verified_head, discovery_guards) = if let Some(pre) = pre_snapshot.as_ref()
+        && shared_features
+        && output_kind == NativeOutputKind::Executable
+        && generated_matches()
+    {
+        if is_discovery {
+            let link_check = candidate_link_fingerprint.as_ref().map(|fp| {
+                (
+                    compiled.link.clone(),
+                    compiled.linked_libs.clone(),
+                    fp.clone(),
+                )
+            });
+            let guards = super::impact::verify_discovery_build_inputs(
+                home,
+                packages,
+                all,
+                &program.dir,
+                triple,
+                profile_enum,
+                config.rust,
+                pre,
+                link_check.as_ref(),
+                &compiled.dep_info_files,
+                &compiled.build_script_dep_info_files,
+                &compiled.build_script_outputs,
+            );
+            (None, guards)
+        } else {
+            let head = super::impact::record_verified_tier1_inputs(
+                home,
+                all,
+                &program.dir,
+                triple,
+                profile_enum,
+                config.rust,
+                pre,
+                &compiled.dep_info_files,
+                &compiled.build_script_dep_info_files,
+                &compiled.build_script_outputs,
+            );
+            (head, std::collections::BTreeMap::new())
+        }
+    } else {
+        (None, std::collections::BTreeMap::new())
+    };
+    drop(build_lock);
+    let (archive_bytes, link_fingerprint, runtime_member_prefixes) =
+        if (!discovery_guards.is_empty()) || verified_head.is_some() {
+            (
+                candidate_archive_bytes,
+                candidate_link_fingerprint,
+                candidate_runtime_prefixes,
+            )
+        } else {
+            (None, None, None)
+        };
     if compiled.new_crates > 0 {
         config.reporter.spin(
             "Compiled",
@@ -141,7 +373,197 @@ pub(crate) fn build(
             ),
         );
     }
-    Ok(compiled.link)
+    Ok(BuiltRust {
+        link: compiled.link,
+        link_fingerprint,
+        program_name: program.logical_name,
+        shared_features,
+        verified_head,
+        archive_bytes,
+        runtime_member_prefixes,
+        discovery_guards,
+    })
+}
+
+/// Env marker exported to child Cargo processes while `build_program_inner`
+/// holds `.baml/rust/target/.baml-build.lock`, storing every ancestor home in
+/// a lossless JSON encoding so both direct (`A -> A`) and cross-home
+/// (`A -> B -> A`) recursive Cargo builds fail fast even when paths contain
+/// platform path-list separators (like `:` on Unix).
+const RUST_BUILD_LOCK_HOMES_ENV: &str = "BAML_RUST_LOCK_HOME";
+
+/// Maximum time a nested Cargo build targeting a *different* home waits for
+/// that home's workspace build lock before failing fast to break potential
+/// cross-process `A -> B` / `B -> A` deadlock cycles.
+const NESTED_BUILD_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const NESTED_BUILD_LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn encode_build_lock_homes(homes: &[PathBuf]) -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let encoded: Vec<&[u8]> = homes.iter().map(|p| p.as_os_str().as_bytes()).collect();
+        let json =
+            serde_json::to_string(&encoded).expect("byte-vec JSON serialization cannot fail");
+        std::ffi::OsString::from(json)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        let encoded: Vec<Vec<u16>> = homes
+            .iter()
+            .map(|p| p.as_os_str().encode_wide().collect())
+            .collect();
+        let json = serde_json::to_string(&encoded).expect("u16-vec JSON serialization cannot fail");
+        std::ffi::OsString::from(json)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let encoded: Vec<String> = homes
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let json =
+            serde_json::to_string(&encoded).expect("string-vec JSON serialization cannot fail");
+        std::ffi::OsString::from(json)
+    }
+}
+
+fn parse_build_lock_homes(raw: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let Some(text) = raw.to_str() else {
+        return Vec::new();
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        if let Ok(entries) = serde_json::from_str::<Vec<Vec<u8>>>(text) {
+            return entries
+                .into_iter()
+                .filter(|b| !b.is_empty())
+                .map(|b| super::real_path(Path::new(std::ffi::OsStr::from_bytes(&b))))
+                .collect();
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt as _;
+        if let Ok(entries) = serde_json::from_str::<Vec<Vec<u16>>>(text) {
+            return entries
+                .into_iter()
+                .filter(|w| !w.is_empty())
+                .map(|w| super::real_path(Path::new(&std::ffi::OsString::from_wide(&w))))
+                .collect();
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        if let Ok(entries) = serde_json::from_str::<Vec<String>>(text) {
+            return entries
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .map(|s| super::real_path(Path::new(&s)))
+                .collect();
+        }
+    }
+    // Backwards-compatible fallback for plain single-path / path-list values.
+    std::env::split_paths(raw)
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| super::real_path(&p))
+        .collect()
+}
+
+fn ancestor_build_lock_homes() -> Vec<PathBuf> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "detects recursive baml Cargo builds from an ancestor Cargo build script"
+    )]
+    let Some(raw) = std::env::var_os(RUST_BUILD_LOCK_HOMES_ENV) else {
+        return Vec::new();
+    };
+    parse_build_lock_homes(&raw)
+}
+
+fn join_build_lock_homes(mut homes: Vec<PathBuf>, home: &Path) -> std::ffi::OsString {
+    let current = super::real_path(home);
+    if !homes.contains(&current) {
+        homes.push(current);
+    }
+    encode_build_lock_homes(&homes)
+}
+
+fn extended_build_lock_homes_env(home: &Path) -> std::ffi::OsString {
+    join_build_lock_homes(ancestor_build_lock_homes(), home)
+}
+
+/// Acquire the exclusive workspace build lock (`.baml/rust/target/.baml-build.lock`),
+/// returning `(Some(file), true)` when locked, `(None, false)` on lock-less
+/// filesystems (`ErrorKind::Unsupported`), or an error if a recursive Cargo
+/// build (`A -> A`, `A -> B -> A`, or a cross-process `A -> B` / `B -> A`
+/// deadlock) cannot acquire the lock within bounds.
+pub(super) fn lock_workspace_build(home: &Path) -> Result<(Option<std::fs::File>, bool)> {
+    let target_dir = RustDirs::of(home).target();
+    std::fs::create_dir_all(&target_dir)
+        .with_context(|| format!("cannot create the folder {}", target_dir.display()))?;
+    let path = target_dir.join(".baml-build.lock");
+    let file = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    let current = super::real_path(home);
+    let ancestors = ancestor_build_lock_homes();
+    if ancestors.contains(&current) {
+        match file.try_lock() {
+            Ok(()) => return Ok((Some(file), true)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                bail!(
+                    "nested `baml` Cargo build cannot acquire workspace build lock `{}` while an \
+                     ancestor Cargo build already holds it",
+                    path.display()
+                );
+            }
+            Err(std::fs::TryLockError::Error(error))
+                if error.kind() == std::io::ErrorKind::Unsupported =>
+            {
+                return Ok((None, false));
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(error).with_context(|| format!("cannot lock {}", path.display()));
+            }
+        }
+    }
+    if !ancestors.is_empty() {
+        let deadline = Instant::now() + NESTED_BUILD_LOCK_TIMEOUT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok((Some(file), true)),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        bail!(
+                            "nested `baml` Cargo build timed out waiting for workspace build lock \
+                             `{}` (possible cross-workspace build cycle)",
+                            path.display()
+                        );
+                    }
+                    std::thread::sleep(NESTED_BUILD_LOCK_POLL);
+                }
+                Err(std::fs::TryLockError::Error(error))
+                    if error.kind() == std::io::ErrorKind::Unsupported =>
+                {
+                    return Ok((None, false));
+                }
+                Err(std::fs::TryLockError::Error(error)) => {
+                    return Err(error).with_context(|| format!("cannot lock {}", path.display()));
+                }
+            }
+        }
+    }
+    match file.lock() {
+        Ok(()) => Ok((Some(file), true)),
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok((None, false)),
+        Err(error) => Err(error).with_context(|| format!("cannot lock {}", path.display())),
+    }
 }
 
 /// Runs `cargo check` on the Rust that the users of `packages` wrote.
@@ -213,13 +635,17 @@ struct Program {
     dir: PathBuf,
     /// Its `[profile]`.
     profiles: toml::Table,
-    /// Has the id too, because Cargo puts the libraries of all programs in one
-    /// folder and other programs may be built at the same time.
+    /// Physical Cargo crate/archive name (includes discovery isolation suffix
+    /// so discovery builds never overwrite an ordinary build's archive path).
     name: String,
+    /// Logical package-set identity shared between ordinary builds and Tier 2
+    /// discovery builds for symbol-hash comparison.
+    logical_name: String,
 }
 
 impl Program {
     /// Writes the crate for this combination of packages.
+    #[allow(clippy::too_many_arguments)]
     fn write(
         packages: &[RustPackage],
         home: &Path,
@@ -228,6 +654,8 @@ impl Program {
         members: &Members,
         triple: &str,
         strict: bool,
+        output_kind: NativeOutputKind,
+        is_discovery: bool,
     ) -> Result<Self> {
         check_names(packages)?;
         // The same packages in another order are the same program.
@@ -239,13 +667,25 @@ impl Program {
             id.update([0]);
         }
         id.update([u8::from(strict)]);
-        // Two platforms can be built at the same time, each with its own lockfile.
+        // Two platforms, output kinds (e.g. Linux PIC shared libraries vs
+        // executables), or Tier 2 discovery builds can run concurrently in the
+        // same target directory; keep their staticlib archive identities distinct.
         id.update(triple);
+        id.update([0]);
+        id.update(match output_kind {
+            NativeOutputKind::Executable => "exe",
+            NativeOutputKind::SharedLibrary => "cdylib",
+        });
+        let logical_id = hex::encode(&id.clone().finalize()[..8]);
+        if is_discovery {
+            id.update(b"\0discovery");
+        }
         let id = hex::encode(&id.finalize()[..8]);
         let program = Self {
             profiles,
             dir: RustDirs::of(home).program(&id),
             name: format!("program_{id}"),
+            logical_name: format!("program_{logical_id}"),
         };
 
         let features = if strict { vec![STRICT_FEATURE] } else { vec![] };
@@ -691,5 +1131,44 @@ mod tests {
             cargo_target_env_prefix("aarch64-unknown-linux-gnu"),
             "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU"
         );
+    }
+
+    #[test]
+    fn build_lock_homes_preserves_every_ancestor_for_cross_home_cycles() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let real_a = super::super::real_path(dir_a.path());
+        let real_b = super::super::real_path(dir_b.path());
+
+        let env_after_a = join_build_lock_homes(Vec::new(), dir_a.path());
+        let parsed_after_a = parse_build_lock_homes(&env_after_a);
+        assert_eq!(parsed_after_a, vec![real_a.clone()]);
+
+        let env_after_b = join_build_lock_homes(parsed_after_a, dir_b.path());
+        let parsed_after_b = parse_build_lock_homes(&env_after_b);
+        assert_eq!(parsed_after_b, vec![real_a.clone(), real_b.clone()]);
+        assert!(parsed_after_b.contains(&real_a));
+        assert!(parsed_after_b.contains(&real_b));
+
+        // Re-adding an ancestor does not duplicate entries.
+        let env_after_a_again = join_build_lock_homes(parsed_after_b, dir_a.path());
+        assert_eq!(
+            parse_build_lock_homes(&env_after_a_again),
+            vec![real_a.clone(), real_b]
+        );
+
+        // Paths containing platform path-list separators (`:` on Unix) remain
+        // lossless and preserve every ancestor home.
+        #[cfg(unix)]
+        {
+            let colon_dir = dir_a.path().join("with:colon");
+            std::fs::create_dir_all(&colon_dir).unwrap();
+            let real_colon = super::super::real_path(&colon_dir);
+            let env_with_colon = join_build_lock_homes(vec![real_a.clone()], &colon_dir);
+            assert_eq!(
+                parse_build_lock_homes(&env_with_colon),
+                vec![real_a, real_colon]
+            );
+        }
     }
 }

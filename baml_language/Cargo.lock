@@ -481,6 +481,7 @@ dependencies = [
  "libsui",
  "mimalloc",
  "num-bigint",
+ "object 0.40.0",
  "prost",
  "pulldown-cmark",
  "rayon",

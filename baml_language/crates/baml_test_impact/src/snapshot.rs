@@ -74,6 +74,14 @@ pub struct RootSnapshot {
     /// them for selection.
     #[serde(default)]
     pub effects: Vec<String>,
+    /// User-defined `rust function` / `rust class` methods without an explicit
+    /// `//baml:effects` annotation reached by this root, sorted. Unannotated
+    /// Rust functions default to all IO effects (`Clock`, `Env`, `FsRead`, ...).
+    #[serde(default)]
+    pub unannotated_rust: Vec<String>,
+    /// Whether this test root is a `testset` container rather than a leaf `test`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_testset: bool,
 }
 
 /// What [`RootSnapshot::effects`] holds for code whose effects are unknown.

@@ -65,6 +65,12 @@ pub struct SelectedTests {
     /// empty and no analysis ran. A registration whose site is not here is one
     /// the analysis did not see, and the registry keeps it.
     pub known: Option<Vec<String>>,
+    /// Selected root keys that are `testset` containers (rather than leaf `test`s).
+    pub testsets: BTreeSet<String>,
+    /// Every head test/testset root in `(file, index)` registration order:
+    /// `(root_key, is_testset)`. Used by CLI `--why` filtering to assign exact
+    /// runtime canonical IDs with separate leaf and testset duplicate counters.
+    pub ordered_roots: Vec<(String, bool)>,
 }
 
 /// Why a test was selected.
@@ -78,17 +84,24 @@ pub enum Reason {
     /// code it reaches: it reads input from outside the source (environment
     /// variables, the clock, randomness, standard input, processes or the
     /// network), or it reads files and a source file changed (the project's
-    /// own sources are files it can read). `effects` names them.
-    HasEffects { effects: Vec<String> },
+    /// own sources are files it can read). `effects` names them, and
+    /// `unannotated_rust` names any unannotated user `rust function`s the test
+    /// reaches (which default to all IO effects).
+    HasEffects {
+        effects: Vec<String>,
+        unannotated_rust: Vec<String>,
+    },
     /// The test shares mutable state with a changed root: `via` names one
     /// changed root of its component, `state` the global (or
     /// [`EXTERNAL_STATE`](crate::analyze::EXTERNAL_STATE)) the test was
-    /// reached through, and `effects` the test's effects that touch external
-    /// state when `state` is external state.
+    /// reached through, `effects` the test's effects that touch external
+    /// state when `state` is external state, and `unannotated_rust` any
+    /// unannotated user `rust function`s reached when `state` is external state.
     SharedState {
         via: String,
         state: String,
         effects: Vec<String>,
+        unannotated_rust: Vec<String>,
     },
 }
 
@@ -97,11 +110,40 @@ impl std::fmt::Display for Reason {
         match self {
             Reason::Added => write!(f, "new test"),
             Reason::Changed => write!(f, "code it reaches changed"),
-            Reason::HasEffects { effects } => write!(
+            Reason::HasEffects {
+                unannotated_rust, ..
+            } if !unannotated_rust.is_empty() => write!(
+                f,
+                "calls unannotated rust {} ({}), which default to all IO effects",
+                if unannotated_rust.len() == 1 {
+                    "function"
+                } else {
+                    "functions"
+                },
+                unannotated_rust.join(", ")
+            ),
+            Reason::HasEffects { effects, .. } => write!(
                 f,
                 "has effects whose results can change between runs ({})",
                 effects.join(", ")
             ),
+            Reason::SharedState {
+                via,
+                state,
+                unannotated_rust,
+                ..
+            } if state == crate::analyze::EXTERNAL_STATE && !unannotated_rust.is_empty() => {
+                write!(
+                    f,
+                    "shares outside state with changed `{via}` via unannotated rust {} ({})",
+                    if unannotated_rust.len() == 1 {
+                        "function"
+                    } else {
+                        "functions"
+                    },
+                    unannotated_rust.join(", ")
+                )
+            }
             Reason::SharedState { via, state, .. } if state == crate::analyze::EXTERNAL_STATE => {
                 write!(f, "shares outside state with changed `{via}`")
             }
@@ -396,10 +438,12 @@ pub fn select(
         } else if assumptions.reads_environment(root) {
             Some(Reason::HasEffects {
                 effects: assumptions.effects_where(root, |io| io.reads_environment),
+                unannotated_rust: root.unannotated_rust.clone(),
             })
         } else if source_readers.contains(root.key.as_str()) {
             Some(Reason::HasEffects {
                 effects: assumptions.effects_where(root, external),
+                unannotated_rust: root.unannotated_rust.clone(),
             })
         } else {
             via.get(root.key.as_str())
@@ -411,15 +455,45 @@ pub fn select(
                     } else {
                         Vec::new()
                     },
+                    unannotated_rust: if state == crate::analyze::EXTERNAL_STATE {
+                        root.unannotated_rust.clone()
+                    } else {
+                        Vec::new()
+                    },
                 })
         };
         if let Some(reason) = reason {
             selected.sites.push(site.clone());
+            if root.is_testset {
+                selected.testsets.insert(root.key.clone());
+            }
             selected.reasons.insert(root.key.clone(), reason);
         }
     }
     selected.sites.sort();
     selected.sites.dedup();
+    let mut ordered: Vec<(&str, usize, &str, bool)> = head
+        .roots
+        .iter()
+        .filter_map(|root| {
+            let RootKind::Test { site } = &root.kind else {
+                return None;
+            };
+            let (_, idx) = site.rsplit_once('#')?;
+            let idx = idx.parse::<usize>().ok()?;
+            // Order by original root-relative source path (matching
+            // `baml_compiler2_hir::package_test_files`), NOT by the encoded
+            // site key where punctuation escaping can reorder files like
+            // `a-b.baml` vs `a0.baml`.
+            let (rel_path, _) = root.key.split_once("::test:")?;
+            Some((rel_path, idx, root.key.as_str(), root.is_testset))
+        })
+        .collect();
+    ordered.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+    selected.ordered_roots = ordered
+        .into_iter()
+        .map(|(_, _, key, is_testset)| (key.to_owned(), is_testset))
+        .collect();
     known.sort();
     known.dedup();
     selected.known = Some(known);
@@ -498,6 +572,8 @@ mod tests {
             reads_mutable: reads.iter().map(|s| (*s).to_string()).collect(),
             writes_mutable: reads.iter().map(|s| (*s).to_string()).collect(),
             effects: Vec::new(),
+            unannotated_rust: Vec::new(),
+            is_testset: false,
         }
     }
 
@@ -655,13 +731,15 @@ mod tests {
             Reason::SharedState {
                 via: "w".into(),
                 state: "G".into(),
-                effects: vec![]
+                effects: vec![],
+                unannotated_rust: vec![],
             }
         );
         assert_eq!(
             reason("x"),
             Reason::HasEffects {
-                effects: vec!["Clock".into()]
+                effects: vec!["Clock".into()],
+                unannotated_rust: vec![],
             }
         );
         assert_eq!(
@@ -670,6 +748,7 @@ mod tests {
                 via: "x".into(),
                 state: crate::analyze::EXTERNAL_STATE.into(),
                 effects: vec!["FsRead".into()],
+                unannotated_rust: vec![],
             }
         );
     }
