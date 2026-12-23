@@ -2871,6 +2871,8 @@ int main(int argc, char **argv) {
             "recordings",
             "query",
             "SELECT span_name, status FROM spans WHERE span_type = 'function'",
+            "--output-format",
+            "json",
         ],
     )
     .output()
@@ -2880,9 +2882,16 @@ int main(int argc, char **argv) {
         "{}",
         String::from_utf8_lossy(&query.stderr)
     );
-    let stdout = String::from_utf8_lossy(&query.stdout);
+    let recording: serde_json::Value = serde_json::from_slice(&query.stdout).unwrap();
+    assert_eq!(
+        recording["rows"],
+        serde_json::json!([["user.answer", "return"], ["user.answer", "return"]]),
+    );
+    let recordings = recording["outcome"]["recordings"].as_array().unwrap();
+    assert_eq!(recordings.len(), 2);
     assert!(
-        stdout.contains("user.answer") && stdout.contains("return"),
-        "{stdout}"
+        recordings
+            .iter()
+            .all(|recording| recording["seal_state"] == "sealed")
     );
 }

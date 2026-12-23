@@ -1964,7 +1964,7 @@ fn alloc_sse_stream<'s>(
             trace: None,
         },
     };
-    inner.trace = resp.body.trace.clone();
+    inner.trace.clone_from(&resp.body.trace);
     let state = crate::http::_SseState {
         inner: Arc::new(Mutex::new(inner)),
     };

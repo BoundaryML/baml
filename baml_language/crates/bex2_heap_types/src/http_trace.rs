@@ -7,6 +7,7 @@ pub struct HttpRequest<'a> {
     pub body: Option<&'a [u8]>,
 }
 
+#[derive(Clone, Copy)]
 pub enum HttpEvent<'a> {
     Connection {
         status: i64,
