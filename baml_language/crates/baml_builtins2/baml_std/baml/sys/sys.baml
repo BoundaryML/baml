@@ -128,6 +128,8 @@ class Subprocess {
     /// Wait for the child's exit status. The timeout applies to this call,
     /// without killing the child. A later call can wait again; completed
     /// processes return their status immediately, including repeated waits.
+    /// With `group = true`, also terminates every process in the child's process
+    /// group. Requires a subprocess started with `detached = true`.
     function wait(self, timeout: root.time.Duration? = null) -> ProcessExit
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
@@ -135,8 +137,8 @@ class Subprocess {
     }
 
     /// Request termination. Safe to call repeatedly or after the child exits.
-    function kill(self) -> void throws root.errors.Io {
-        self._state.kill()
+    function kill(self, group: bool = false) -> void throws root.errors.Io {
+        self._state.kill(group)
     }
 
     /// Release the process handle without terminating or waiting for the child.
@@ -163,7 +165,7 @@ rust "std_process" class _SubprocessState {
 
     //baml:effects Process
     //rust:async
-    rust function kill(self) -> void throws root.errors.Io
+    rust function kill(self, group: bool) -> void throws root.errors.Io
 
     //baml:effects Process
     //rust:async

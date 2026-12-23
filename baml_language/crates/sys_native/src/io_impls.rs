@@ -1538,8 +1538,14 @@ impl ChildProcessResource for LiveProcessHandle {
         })
     }
 
-    fn kill(self: Arc<Self>) -> OpOutput<()> {
+    fn kill(self: Arc<Self>, group: bool) -> OpOutput<()> {
         OpOutput::async_op(async move {
+            if group {
+                return Err(VmBamlError::Io {
+                    message: "Group kill is not supported on this backend yet".into(),
+                }
+                .into());
+            }
             if self.exit_rx.borrow().is_some() {
                 return Ok(());
             }

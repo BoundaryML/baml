@@ -103,7 +103,7 @@ impl crate::bindings::sys::_SubprocessState::Rust for crate::sys::_SubprocessSta
         match self.never {}
     }
 
-    async fn kill(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+    async fn kill(&self, _group: bool) -> Result<(), OwnedThrow<Io::Owned>> {
         match self.never {}
     }
 

@@ -567,6 +567,7 @@ pub mod sys {
             > + ::core::marker::Send;
             fn kill(
                 &self,
+                group: bool,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<
                     (),
