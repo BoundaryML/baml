@@ -22,8 +22,8 @@ use bex2_abi::{
     EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam, HOOK_STEP_DONE,
     HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_LIBRARY, PACK_MODE_SINGLE,
     PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, ProgramInitFn, TrampolineFn, UnwindTable,
-    WellKnownClass, array_storage_data_ptr, instance_slots_ptr, value_as_raw_ptr, value_layout,
-    value_to_parts,
+    WellKnownClass, array_storage_data_ptr, instance_slots_ptr, telemetry::TraceOutcome,
+    value_as_raw_ptr, value_layout, value_to_parts,
 };
 use bex2_heap::StackMaps;
 use bex2_heap_types::{
@@ -47,6 +47,9 @@ use crate::{
 struct CliSession {
     scheduler: Option<Arc<Scheduler>>,
     worker: Box<OSWorker>,
+    outcome: TraceOutcome,
+    #[cfg(not(target_arch = "wasm32"))]
+    telemetry: crate::telemetry_session::NativeTelemetrySession,
 }
 
 impl Drop for CliSession {
@@ -59,6 +62,17 @@ impl Drop for CliSession {
                 sched.detach();
                 drop(sched);
             });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let outcome = if std::thread::panicking() {
+                TraceOutcome::Panic
+            } else {
+                self.outcome
+            };
+            if let Some(warning) = self.telemetry.close(Some(outcome)) {
+                crate::telemetry_session::write_warning(&warning);
+            }
         }
     }
 }
@@ -272,14 +286,92 @@ pub unsafe fn run_packed_cli(
     let maps = unsafe { StackMaps::decode(stack_maps) };
     let worker = OSWorker::new_standalone(global_count, maps, unwind_table);
     worker.runtime().set_argv(args.to_vec());
+    #[cfg(not(target_arch = "wasm32"))]
+    let telemetry = {
+        use crate::telemetry_session::{
+            NativeTelemetryOptions, NativeTelemetrySession, TelemetryStartError,
+        };
+
+        let root = std::env::var_os("BAML_NATIVE_TELEMETRY_ROOT").map(std::path::PathBuf::from);
+        let dispatch = unsafe { &*pack_dispatch };
+        let artifact = (dispatch.telemetry_len != 0).then(|| unsafe {
+            std::slice::from_raw_parts(
+                dispatch.telemetry_ptr.get(),
+                usize_from_u64(dispatch.telemetry_len),
+            )
+        });
+        let app_version = (dispatch.app_version_len != 0).then(|| unsafe {
+            raw_str(
+                dispatch.app_version_ptr.get(),
+                usize_from_u64(dispatch.app_version_len),
+            )
+        });
+        match NativeTelemetrySession::start(
+            worker.runtime(),
+            NativeTelemetryOptions {
+                recording_root: root.as_deref(),
+                artifact,
+                app_version,
+                context_json: None,
+            },
+        ) {
+            Ok((telemetry, warning)) => {
+                if let Some(warning) = warning {
+                    let _ = writeln!(stderr, "Warning: telemetry recording failed: {warning}");
+                }
+                telemetry
+            }
+            Err(error) => {
+                let _ = writeln!(stderr, "error: {error}");
+                return if matches!(error, TelemetryStartError::Context(_)) {
+                    2
+                } else {
+                    1
+                };
+            }
+        }
+    };
     let scheduler = Scheduler::new(Arc::clone(worker.runtime()));
     let mut session = CliSession {
         scheduler: Some(scheduler),
         worker,
+        outcome: TraceOutcome::Error,
+        #[cfg(not(target_arch = "wasm32"))]
+        telemetry,
     };
     let worker = &mut session.worker;
     let scheduler = session.scheduler.as_ref().expect("scheduler installed");
+    let exit = unsafe {
+        run_cli_session(
+            args,
+            table,
+            pack_dispatch,
+            init_fn,
+            worker,
+            scheduler,
+            stdout,
+            stderr,
+        )
+    };
+    session.outcome = if exit == 0 {
+        TraceOutcome::Return
+    } else {
+        TraceOutcome::Error
+    };
+    exit
+}
 
+#[allow(clippy::too_many_arguments)]
+unsafe fn run_cli_session(
+    args: &[String],
+    table: &ExportTable,
+    pack_dispatch: *const PackDispatch,
+    init_fn: Option<ProgramInitFn>,
+    worker: &mut Box<OSWorker>,
+    scheduler: &Arc<Scheduler>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
     // 1. Run global package `$init` routine inside a real `BexTask` through the
     // per-`Runtime` once-guard (so `$init` can freely `spawn`, `await`, `sleep`,
     // suspend on async I/O, and migrate across `OSWorker`s, and initialized globals
@@ -336,11 +428,20 @@ pub unsafe fn run_packed_cli(
         .mode
     {
         PACK_MODE_LIBRARY => {
-            let _ = writeln!(
-                stderr,
-                "error: `{prog_name}` was built as a library (no CLI entrypoint)"
-            );
-            return 2;
+            let Some(name) = args.get(1) else {
+                let _ = writeln!(
+                    stderr,
+                    "error: `{prog_name}` requires an exported function name"
+                );
+                return 2;
+            };
+            let Some(func) = funcs.iter().find(|func| unsafe {
+                raw_str(func.name_ptr.get(), usize_from_u64(func.name_len)) == name
+            }) else {
+                let _ = writeln!(stderr, "error: unknown exported function `{name}`");
+                return 2;
+            };
+            (func, Some(name.as_str()), args.get(2..).unwrap_or(&[]))
         }
         PACK_MODE_SINGLE => {
             let Some(target) = targets.first() else {
@@ -2006,6 +2107,57 @@ struct MainCliPayload {
 // SAFETY: Program metadata tables emitted by Cranelift are immutable `'static` globals.
 unsafe impl Send for MainCliPayload {}
 
+/// C ABI entrypoint for one exported function in a shared library.
+/// Uses the calling thread and leaves the host's signal handlers in place.
+/// Generated code registers process-lifetime symbol metadata. The host must
+/// keep the library loaded until process exit.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_run_library(
+    argc: c_int,
+    argv: *const *const c_char,
+    export_table: *const ExportTable,
+    pack_dispatch: *const PackDispatch,
+    stack_maps: *const usize,
+    unwind_table: *const UnwindTable,
+    init_fn: Option<ProgramInitFn>,
+    global_count: usize,
+) -> c_int {
+    std::panic::catch_unwind(|| unsafe {
+        run_packed_cli(
+            &read_c_args(argc, argv),
+            export_table,
+            pack_dispatch,
+            stack_maps,
+            unwind_table,
+            init_fn,
+            global_count,
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+        )
+    })
+    .unwrap_or(1)
+}
+
+unsafe fn read_c_args(argc: c_int, argv: *const *const c_char) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Ok(count) = usize::try_from(argc)
+        && !argv.is_null()
+    {
+        for i in 0..count {
+            let ptr = unsafe { *argv.add(i) };
+            let value = if ptr.is_null() {
+                String::new()
+            } else {
+                unsafe { CStr::from_ptr(ptr) }
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            args.push(value);
+        }
+    }
+    args
+}
+
 /// C-ABI entrypoint invoked by linked packed executables (`main` -> `baml_rt_main`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_main(
@@ -2026,22 +2178,7 @@ pub unsafe extern "C" fn baml_rt_main(
 
     #[cfg(unix)]
     crash_signal_handler::install_signal_handlers_once();
-    let mut args = Vec::new();
-    if argc > 0 && !argv.is_null() {
-        #[allow(clippy::cast_sign_loss)]
-        let count = argc as usize;
-        for i in 0..count {
-            let ptr = unsafe { *argv.add(i) };
-            if ptr.is_null() {
-                args.push(String::new());
-            } else {
-                let s = unsafe { CStr::from_ptr(ptr) }
-                    .to_string_lossy()
-                    .into_owned();
-                args.push(s);
-            }
-        }
-    }
+    let args = unsafe { read_c_args(argc, argv) };
 
     // Invert OS Thread 0: reserve Thread 0 for `OsThread::main()`'s mailbox
     // (0% idle CPU, zero macOS WindowServer/AppKit touch until user code asks for it)

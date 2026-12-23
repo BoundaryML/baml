@@ -213,6 +213,13 @@ impl Leaves<'_> {
         );
         SnapshotValue::Bigint(id)
     }
+    /// Capture a signed integer stored in a native two's-complement limb array.
+    pub fn bigint_from_signed_le(&mut self, bytes: &[u8]) -> SnapshotValue {
+        if !self.limits.holds_leaf(bytes.len()) {
+            return SnapshotValue::Truncated(Limit::Bytes);
+        }
+        self.bigint(&Arc::new(BigInt::from_signed_bytes_le(bytes)))
+    }
     /// A type description. A head that names a definition must name one
     /// [`Self::define`] added.
     pub fn ty(&mut self, ty: OwnedType) -> TypeId {

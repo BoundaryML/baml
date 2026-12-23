@@ -62,3 +62,5 @@ pub unsafe fn dirty_card_atomic(card_table_bias: *mut u8, addr: usize) {
         atom.store(CARD_DIRTY, ::core::sync::atomic::Ordering::Relaxed);
     }
 }
+
+pub mod http_trace;

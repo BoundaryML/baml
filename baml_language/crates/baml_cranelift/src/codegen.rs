@@ -210,8 +210,17 @@ pub(crate) fn compile_program(
     pack: Option<&PackMode>,
     target: &TargetTriple,
     options: CompileOptions,
+    telemetry_payload: Option<&[u8]>,
 ) -> Result<NativeObject, CompileError> {
-    compile_program_with_isa_overrides(program, roots, pack, target, options, &[])
+    compile_program_with_isa_overrides(
+        program,
+        roots,
+        pack,
+        target,
+        options,
+        &[],
+        telemetry_payload,
+    )
 }
 
 /// Internal compilation entry point allowing explicit ISA flag overrides in tests.
@@ -222,6 +231,7 @@ pub(crate) fn compile_program_with_isa_overrides(
     target: &TargetTriple,
     options: CompileOptions,
     isa_overrides: &[(&str, &str)],
+    telemetry_payload: Option<&[u8]>,
 ) -> Result<NativeObject, CompileError> {
     let isa = build_isa(target, options, true, isa_overrides)?;
     let c_conv = isa.default_call_conv();
@@ -251,7 +261,13 @@ pub(crate) fn compile_program_with_isa_overrides(
         program,
         &reach,
         c_conv,
-        pack.is_some(),
+        if pack.is_some() {
+            Some(("main", "baml_rt_main"))
+        } else if telemetry_payload.is_some() {
+            Some(("baml_library_run", "baml_rt_run_library"))
+        } else {
+            None
+        },
         can_compile,
     )?;
 
@@ -585,6 +601,7 @@ pub(crate) fn compile_program_with_isa_overrides(
         program,
         roots,
         pack,
+        telemetry_payload,
         &reach,
         &symbols,
         &fn_code_sizes,

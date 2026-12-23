@@ -1055,6 +1055,11 @@ pub(crate) unsafe fn hash_value_depth_fast(
             )))
         }
         ObjectLayout::RustInstance => {
+            if let Some(span) = unsafe { crate::telemetry::builtins::span_id(val) } {
+                return Ok(fold_hash_u32(splitmix64(
+                    span.id ^ (span.runtime as u64).rotate_left(17),
+                )));
+            }
             let raw = value_as_raw_ptr(val);
             let ri = unsafe {
                 ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
@@ -4278,6 +4283,9 @@ unsafe fn value_eq_core(
             })
         }
         ObjectLayout::RustInstance => {
+            if let Some(span) = unsafe { crate::telemetry::builtins::span_id(lhs) } {
+                return Ok(unsafe { crate::telemetry::builtins::span_id(rhs) } == Some(span));
+            }
             let la = unsafe {
                 ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
                     value_as_raw_ptr(lhs).cast(),
@@ -10070,6 +10078,13 @@ pub(crate) unsafe fn hash_structural_depth_fast(
             finish_scope(w, active, Ok(true))
         }
         Some(ObjectLayout::RustInstance) => {
+            if let Some(span) = unsafe { crate::telemetry::builtins::span_id(val) } {
+                let mut payload = [0u8; 16];
+                payload[..8].copy_from_slice(&(span.runtime as u64).to_le_bytes());
+                payload[8..].copy_from_slice(&span.id.to_le_bytes());
+                push_framed_hash_bytes(buf, 12, &payload);
+                return finish_scope(w, active, Ok(true));
+            }
             let raw = value_as_raw_ptr(val);
             let ri = unsafe {
                 ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))

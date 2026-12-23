@@ -61,6 +61,8 @@ pub enum NativeOutputKind {
 /// What the Rust code of a program adds to the link.
 #[derive(Debug, Clone, Default)]
 pub struct ExtraLinkInputs {
+    /// The linked runtime uses the platform's network and certificate APIs.
+    pub cloud_telemetry: bool,
     /// Additional static archives (e.g. `libprogram_<id>.a`).
     pub archives: Vec<PathBuf>,
     /// Native library search directories (`-L <dir>` / `/LIBPATH:<dir>`), from
@@ -726,6 +728,24 @@ pub(crate) fn resolve_runtime_lib(explicit: Option<&Path>, target_triple: &str) 
         ))
     })?;
     resolve_runtime_lib_in(&env, None, None, target_triple)
+}
+
+/// Pick the matching alternate runtime that carries the BCS publisher.
+pub(crate) fn cloud_runtime_lib(runtime: &Path, target: &str) -> Result<PathBuf> {
+    let filename = if is_windows_msvc(target) {
+        "bex2_runtime_cloud.lib"
+    } else {
+        "libbex2_runtime_cloud.a"
+    };
+    let path = runtime.with_file_name(filename);
+    if path.is_file() {
+        Ok(path)
+    } else {
+        anyhow::bail!(
+            "could not locate {} for native BCS recording. Use a toolchain with the cloud runtime, or pass a runtime built with `cargo build -p bex2_runtime --features cloud-telemetry`.",
+            path.display(),
+        )
+    }
 }
 
 /// The root of the installed toolchain this executable runs from
@@ -1580,7 +1600,7 @@ pub fn link_native_artifact(
         runtime_lib,
         std_libs,
         extras,
-        obj.needs_io_runtime,
+        obj.needs_io_runtime || extras.cloud_telemetry,
         symbols,
         &staged_out,
     )?;
@@ -3191,6 +3211,7 @@ mod tests {
         ]);
         let lld = Path::new("/opt/bin/baml-lld");
         let extras = ExtraLinkInputs {
+            cloud_telemetry: false,
             archives: vec![PathBuf::from("/tmp/libbaml_native_umbrella.a")],
             lib_dirs: vec![PathBuf::from("/tmp/custom_libs")],
             framework_dirs: Vec::new(),
@@ -3258,6 +3279,7 @@ mod tests {
         let (_tmp, sysroot) = make_sysroot(&["libc.so", "libm.so", "libgcc_s.so.1"]);
         let lld = Path::new("/opt/bin/rust-lld");
         let extras = ExtraLinkInputs {
+            cloud_telemetry: false,
             archives: vec![PathBuf::from("/tmp/libbaml_native_umbrella.a")],
             lib_dirs: Vec::new(),
             framework_dirs: Vec::new(),
@@ -3391,6 +3413,7 @@ mod tests {
         ]);
         let lld = Path::new("/opt/bin/rust-lld");
         let extras = ExtraLinkInputs {
+            cloud_telemetry: false,
             archives: Vec::new(),
             lib_dirs: Vec::new(),
             framework_dirs: Vec::new(),

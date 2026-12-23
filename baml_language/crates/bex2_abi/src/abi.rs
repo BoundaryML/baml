@@ -677,6 +677,10 @@ pub struct PackDispatch {
     pub program_name_len: u64,
     pub targets_ptr: AbiPtr<PackTarget>,
     pub target_count: u64,
+    pub telemetry_ptr: AbiPtr<u8>,
+    pub telemetry_len: u64,
+    pub app_version_ptr: AbiPtr<u8>,
+    pub app_version_len: u64,
 }
 
 // SAFETY: pack dispatch tables live in read-only static memory.
@@ -835,7 +839,7 @@ const _: () = assert!(PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET == 8);
 const _: () = assert!(PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET == 16);
 const _: () = assert!(PACK_DISPATCH_TARGETS_PTR_OFFSET == 24);
 const _: () = assert!(PACK_DISPATCH_TARGET_COUNT_OFFSET == 32);
-const _: () = assert!(PACK_DISPATCH_SIZE == 40);
+const _: () = assert!(PACK_DISPATCH_SIZE == 72);
 
 pub const UNWIND_ENTRY_CALL_RET_PC_OFFSET: usize = offset_of!(UnwindEntry, call_ret_pc);
 pub const UNWIND_ENTRY_HANDLER_PC_OFFSET: usize = offset_of!(UnwindEntry, handler_pc);

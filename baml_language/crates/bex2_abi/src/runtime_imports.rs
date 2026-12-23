@@ -356,6 +356,16 @@ macro_rules! with_runtime_imports {
             OsThreadHash / os_thread_hash : Anchored "baml_rt_os_thread_baml_hash" (Ptr, Value, Ptr) -> () [Out], GC, Always;
 
             RtMain / rt_main : Anchored "baml_rt_main" (I32, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Usize) -> (I32) [Int], ENTRY, PackMain;
+            TelemetryEnter / telemetry_enter : Leaf "baml_rt_telemetry_enter" (Ptr, Ptr, Ptr, I8) -> (I64) [Int], NONE, Always;
+            TelemetryTail / telemetry_tail : Leaf "baml_rt_telemetry_tail" (Ptr, I64) -> () [Void], NONE, Always;
+            TelemetryExit / telemetry_exit : Leaf "baml_rt_telemetry_exit" (Ptr, I64, I8, Value) -> () [Void], NONE, Always;
+            TelemetryUnwind / telemetry_unwind : Leaf "baml_rt_telemetry_unwind" (Ptr, I8, I8) -> () [Void], NONE, Always;
+            TraceBuiltinCall / trace_builtin_call : Anchored "baml_rt_trace_builtin_call" (Ptr, I8, Ptr, Usize, Ptr) -> () [Out], GC_THROW, Always;
+            TraceSelect / trace_select : Anchored "baml_rt_trace_select" (Ptr, Value) -> () [Void], GC_THROW, Always;
+            TraceClear / trace_clear : Leaf "baml_rt_trace_clear" (Ptr) -> () [Void], NONE, Always;
+            TelemetryWantsInputs / telemetry_wants_inputs : Leaf "baml_rt_telemetry_wants_inputs" (Ptr, I64) -> (I8) [Bool], NONE, Always;
+            TelemetryInputs / telemetry_inputs : Leaf "baml_rt_telemetry_inputs" (Ptr, I64, Ptr, Usize, Usize) -> () [Void], NONE, Always;
+            TelemetryLog / telemetry_log : Leaf "baml_rt_telemetry_log" (Ptr, Ptr, I8, Value) -> () [Void], NONE, Always;
         }
     };
 }

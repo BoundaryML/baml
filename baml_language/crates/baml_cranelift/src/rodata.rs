@@ -12,14 +12,14 @@ pub(crate) use baml_native_plan::static_meta::{
     prepare_static_metadata_with_surfaces,
 };
 use baml_native_plan::{
-    debug_info::DebugTableBuilder,
+    debug_info::{DebugTableBuilder, span_to_line},
     reach::{CompiledFuncKey, format_baml_fn_qualified_name, func_display_name_includes_pkg},
 };
 use bex2_abi::{
     COMPILED_FN_SYMBOL_CODE_SIZE_OFFSET, COMPILED_FN_SYMBOL_NAME_LEN_OFFSET,
     COMPILED_FN_SYMBOL_NAME_PTR_OFFSET, COMPILED_FN_SYMBOL_SIZE,
     COMPILED_FN_SYMBOL_START_PC_OFFSET, EXPORT_TABLE_VERSION, ExportTable, ExportTypePatch,
-    ExportedFunc, ExportedGlobal, ExportedParam, ExportedType, NativeFnDebug,
+    ExportedFunc, ExportedGlobal, ExportedParam, ExportedType, NativeFnDebug, NativeTraceSource,
     OBJECT_HEADER_LAYOUT_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
     PackDispatch, PackTarget, PcRangeDebug, StaticRuntimeTables, UnwindTable,
 };
@@ -157,7 +157,7 @@ impl StructWriter {
     }
 }
 
-/// Interning helper for raw read-only UTF-8 byte slices in `.rodata`.
+/// Interning helper for raw read-only byte slices in `.rodata`.
 struct RawBytesPool {
     cache: FxHashMap<Vec<u8>, DataId>,
     next_id: usize,
@@ -195,10 +195,21 @@ impl RawBytesPool {
         len_offset: usize,
         text: &str,
     ) -> EmitResult<()> {
-        if let Some(did) = self.intern(module, text.as_bytes())? {
+        self.write_slice(module, writer, ptr_offset, len_offset, text.as_bytes())
+    }
+
+    fn write_slice<M: Module>(
+        &mut self,
+        module: &mut M,
+        writer: &mut StructWriter,
+        ptr_offset: usize,
+        len_offset: usize,
+        bytes: &[u8],
+    ) -> EmitResult<()> {
+        if let Some(did) = self.intern(module, bytes)? {
             writer.write_data_ptr(ptr_offset, did);
         }
-        writer.write_usize(len_offset, text.len());
+        writer.write_usize(len_offset, bytes.len());
         Ok(())
     }
 }
@@ -230,6 +241,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
     pack: Option<&PackMode>,
+    telemetry_payload: Option<&[u8]>,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     fn_code_sizes: &FxHashMap<CraneliftFuncId, u32>,
@@ -254,6 +266,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
         &mut raw_bytes,
         program,
         pack,
+        telemetry_payload,
         &exported_funcs,
         symbols,
     )?;
@@ -266,10 +279,10 @@ pub(crate) fn emit_all_rodata<M: Module>(
 
 /// Link-time ABI guard symbol defined by `bex2_runtime/src/native_abi.rs` (`NB-76`).
 ///
-/// Emits a read-only pointer anchor referencing `baml_abi_v7_91d3f05e` so linking
+/// Emits a read-only pointer anchor referencing `baml_abi_v8_ee761b45` so linking
 /// a `program.o` produced by `baml_cranelift` against an ABI-mismatched
 /// `libbex2_runtime.a` fails at link time.
-const NATIVE_ABI_GUARD_SYMBOL: &str = "baml_abi_v7_91d3f05e";
+const NATIVE_ABI_GUARD_SYMBOL: &str = "baml_abi_v8_ee761b45";
 
 fn emit_abi_guard_ref<M: Module>(module: &mut M) -> EmitResult<()> {
     let guard_sym = module.declare_data(NATIVE_ABI_GUARD_SYMBOL, Linkage::Import, false, false)?;
@@ -444,6 +457,13 @@ fn emit_fn_debug_info<M: Module>(
         let default_chain =
             builder.intern_site_chain(program, spec, &mir_fn.inline_scopes, None, mir_fn.span);
         let mut ranges: Vec<PcRangeDebug> = Vec::new();
+        let trace_source = |span: baml_bcu::BcuSpan| NativeTraceSource {
+            file_id: span.file.raw(),
+            start: span.start,
+            end: span.end,
+            line: span_to_line(program, span),
+        };
+        let mut trace_sites = Vec::new();
         if let Some(info) = fn_debug_maps.get(&cl_id) {
             let loc_chains: Vec<u32> = info
                 .source_locs
@@ -462,6 +482,22 @@ fn emit_fn_debug_info<M: Module>(
                 let Some(&chain_idx) = loc_chains.get(loc_idx as usize) else {
                     continue;
                 };
+                let loc = info.source_locs[loc_idx as usize];
+                let mut source = loc.span;
+                let mut inline = loc.inline;
+                while let Some(scope) =
+                    inline.and_then(|id| mir_fn.inline_scopes.get(id.as_usize()))
+                {
+                    source = scope.call_span;
+                    inline = scope.parent;
+                }
+                if let Some(source) = source.map(trace_source)
+                    && trace_sites
+                        .last()
+                        .is_none_or(|&(_, previous)| previous != source)
+                {
+                    trace_sites.push((start_off, source));
+                }
                 if let Some(last) = ranges.last_mut()
                     && last.chain_idx == chain_idx
                     && last.end_off == start_off
@@ -479,6 +515,20 @@ fn emit_fn_debug_info<M: Module>(
         funcs.push(NativeFnDebug {
             default_chain,
             ranges,
+            parameters: mir_fn
+                .signature
+                .as_ref()
+                .filter(|signature| signature.param_names.len() == spec.arity())
+                .map(|signature| signature.param_names.clone()),
+            type_parameters: mir_fn.signature.as_ref().map_or_else(Vec::new, |sig| {
+                sig.type_param_names
+                    .iter()
+                    .take(spec.required_incoming_type_args)
+                    .cloned()
+                    .collect()
+            }),
+            trace_source: mir_fn.span.map(trace_source),
+            trace_sites,
         });
     }
     let payload = borsh::to_vec(&builder.into_native(funcs))
@@ -750,6 +800,7 @@ fn emit_pack_dispatch<M: Module>(
     raw_bytes: &mut RawBytesPool,
     program: &LinkedMirProgram,
     pack: Option<&PackMode>,
+    telemetry_payload: Option<&[u8]>,
     exported_funcs: &[FuncId],
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
@@ -798,6 +849,28 @@ fn emit_pack_dispatch<M: Module>(
         at!(D, program_name_len),
         program_name,
     )?;
+    if let Some(version) = program
+        .package(program.root_package)
+        .claimed_version
+        .as_deref()
+    {
+        raw_bytes.write_str_slice(
+            module,
+            &mut w,
+            at!(D, app_version_ptr),
+            at!(D, app_version_len),
+            version,
+        )?;
+    }
+    if let Some(policy) = telemetry_payload {
+        raw_bytes.write_slice(
+            module,
+            &mut w,
+            at!(D, telemetry_ptr),
+            at!(D, telemetry_len),
+            policy,
+        )?;
+    }
     if !targets.is_empty() {
         let t_did = module.declare_data("__baml_pack_targets", Linkage::Local, false, false)?;
         let mut tw = StructWriter::array::<T>(targets.len());

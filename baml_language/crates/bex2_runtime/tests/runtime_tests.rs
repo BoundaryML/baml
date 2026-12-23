@@ -47,7 +47,7 @@ use bex2_runtime::{
     cli_entry::run_packed_cli,
     json::{parse_json_value, stringify_json_value},
     native_abi::{
-        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v7_91d3f05e,
+        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v8_ee761b45,
         baml_native_rt_alloc_instance_by_class, baml_native_rt_alloc_rust_class_by_class,
         baml_native_rt_array_new_typed, baml_native_rt_array_push, baml_native_rt_async_drop,
         baml_native_rt_async_poll, baml_native_rt_async_root_get, baml_native_rt_async_root_push,
@@ -1782,6 +1782,10 @@ static SINGLE_DISPATCH: PackDispatch = PackDispatch {
     program_name_len: 7,
     targets_ptr: AbiPtr::new(SINGLE_TARGETS.as_ptr()),
     target_count: 1,
+    telemetry_ptr: AbiPtr::new(ptr::null()),
+    telemetry_len: 0,
+    app_version_ptr: AbiPtr::new(ptr::null()),
+    app_version_len: 0,
 };
 
 static SUBCMD_TARGETS: [PackTarget; 2] = [
@@ -1804,6 +1808,10 @@ static SUBCMD_DISPATCH: PackDispatch = PackDispatch {
     program_name_len: 5,
     targets_ptr: AbiPtr::new(SUBCMD_TARGETS.as_ptr()),
     target_count: 2,
+    telemetry_ptr: AbiPtr::new(ptr::null()),
+    telemetry_len: 0,
+    app_version_ptr: AbiPtr::new(ptr::null()),
+    app_version_len: 0,
 };
 
 fn run_cli_with_table(
@@ -2992,7 +3000,7 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
         !abi_exported.is_empty() && abi_exported == abi_imported,
         "NB-76 baml_abi_* link symbol mismatch: exported={abi_exported:?}, imported={abi_imported:?}"
     );
-    assert_eq!(baml_abi_v7_91d3f05e, 0);
+    assert_eq!(baml_abi_v8_ee761b45, 0);
 }
 
 #[test]
@@ -4460,6 +4468,10 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
         program_name_len: prog.len() as u64,
         targets_ptr: AbiPtr::new(targets.as_ptr()),
         target_count: targets.len() as u64,
+        telemetry_ptr: AbiPtr::new(ptr::null()),
+        telemetry_len: 0,
+        app_version_ptr: AbiPtr::new(ptr::null()),
+        app_version_len: 0,
     };
     let mut out_buf = Vec::new();
     let mut err_buf = Vec::new();

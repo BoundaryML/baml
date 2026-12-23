@@ -1454,6 +1454,7 @@ dependencies = [
  "bex2_heap",
  "bex2_heap_types",
  "bex2_scheduler",
+ "bex2_telemetry",
  "borsh",
  "libc",
  "num-bigint",
@@ -1471,6 +1472,29 @@ dependencies = [
  "bex2_heap_types",
  "libc",
  "loom",
+]
+
+[[package]]
+name = "bex2_telemetry"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_env",
+ "baml_type",
+ "baml_version",
+ "bcs_api",
+ "bex2_abi",
+ "bex2_heap",
+ "bex2_heap_types",
+ "btel_bcs",
+ "btel_clock",
+ "btel_file",
+ "btel_processor",
+ "btel_recorder",
+ "btel_records",
+ "btel_settings",
+ "btel_snapshot",
+ "btel_types",
+ "serde_json",
 ]
 
 [[package]]
@@ -2263,6 +2287,7 @@ dependencies = [
  "btel-core",
  "btel_settings",
  "rustc-hash 2.1.2",
+ "serde_json",
  "uuid",
 ]
 

@@ -1434,6 +1434,14 @@ impl<'a> ReachState<'a> {
         if self.builtins.contains_key(&fid) {
             return;
         }
+        if program.package(*pkg_idx).kind == PackageKind::Language(LangPackage::Trace) {
+            // AOT trace primitives allocate their opaque handles and detached
+            // settings by name. The runtime needs these types even when all of
+            // their uses are hidden behind a builtin signature.
+            for (ty, _, _) in lang_type_defs(program, LangPackage::Trace) {
+                self.types.push(ty);
+            }
+        }
         let dispatch = classify_builtin(program, fid, self.options);
         let callee = match dispatch {
             Bep092Dispatch::NotBep092 => {

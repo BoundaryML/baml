@@ -973,22 +973,21 @@ function echo_bigint(n: bigint) -> bigint throws never {
 }
 
 #[test]
-fn pack_native_excludes_tests_and_panics_on_unimplemented_builtin() {
+fn pack_native_excludes_tests_and_reports_no_span_when_disabled() {
     let built = ensure_native_built();
     let project = tempfile::tempdir().unwrap();
     common::write_project(
         project.path(),
         r#"
-function main(call_unimplemented: bool = false) -> int {
-    if (call_unimplemented) {
-        let _ = trace.current_span_id();
+function main(check_span: bool = false) -> int {
+    if (check_span) {
+        assert.is_true(trace.current_span_id() == null);
     }
     42
 }
 
-test "unreachable test using unimplemented builtin" {
-    let s = trace.current_span_id();
-    assert.is_true(s == null);
+test "a packed executable never runs tests" {
+    assert.is_true(false);
 }
 "#,
     );
@@ -1007,7 +1006,7 @@ test "unreachable test using unimplemented builtin" {
         ],
     )
     .output()
-    .expect("run baml pack --native with test block and guarded unimplemented builtin call");
+    .expect("build a native entry point in a package containing tests");
     assert!(
         pack_out.status.success(),
         "baml pack --native failed:\nstdout: {}\nstderr: {}",
@@ -1015,7 +1014,6 @@ test "unreachable test using unimplemented builtin" {
         String::from_utf8_lossy(&pack_out.stderr),
     );
 
-    // 1. Default invocation succeeds (test block excluded; guarded unimplemented branch not taken).
     let ok_out = run_native_binary(&out_bin, &[]);
     assert!(
         ok_out.status.success(),
@@ -1025,17 +1023,9 @@ test "unreachable test using unimplemented builtin" {
     );
     assert_eq!(String::from_utf8_lossy(&ok_out.stdout).trim(), "42");
 
-    // 2. Taking the unimplemented builtin branch panics loudly at runtime.
-    let panic_out = run_native_binary(&out_bin, &["--call_unimplemented"]);
-    assert!(
-        !panic_out.status.success(),
-        "expected runtime panic when invoking unimplemented native builtin"
-    );
-    let stderr = String::from_utf8_lossy(&panic_out.stderr);
-    assert!(
-        stderr.contains("UNIMPLEMENTED_NATIVE_STDLIB"),
-        "expected UNIMPLEMENTED_NATIVE_STDLIB panic message, got stderr:\n{stderr}"
-    );
+    let span_out = run_native_binary(&out_bin, &["--check_span"]);
+    assert!(span_out.status.success(), "{span_out:?}");
+    assert_eq!(String::from_utf8_lossy(&span_out.stdout).trim(), "42");
 }
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -2486,5 +2476,422 @@ fn test_native_tier2_per_test_scc_cache_and_mixed_purity() {
     assert!(
         pure_math["duration_ms"].is_null(),
         "pure_math in mixed package should replay from Tier-2 cache: {pure_math}"
+    );
+}
+
+#[test]
+fn native_recording_projects_calls_and_can_be_disabled_at_launch() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+function count(n: int) -> int {
+    if (n == 0) { 0 } else { 1 + count(n - 1) }
+}
+
+function tail(n: int) -> int {
+    if (n == 0) { 3 } else { tail(n - 1) }
+}
+function observed<T>(value: T) -> T {
+    log.info("native recording fixture");
+    assert.equal(reflect.Type.of<T>().to_string(), "int");
+    value
+}
+function main() -> int {
+    let count_result = count(3);
+    let tail_result = tail(2048);
+    let span = trace.start_span("native-owned", metadata = { "fixture": "native" });
+    let result = span.run(() -> {
+        assert.equal(trace.current_context().metadata["fixture"], "native");
+        observed<int>(count_result + tail_result, $trace = trace.span(inputs = true, output = true))
+    });
+    span.finish(result);
+    assert.equal(trace.current_context().metadata.get("fixture"), null);
+    result
+}
+"#,
+    );
+    let output = project.path().join(if cfg!(windows) {
+        "observe.exe"
+    } else {
+        "observe"
+    });
+    let path = project.path().to_str().unwrap();
+    let compiled = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "build",
+            "--native",
+            "--project-dir",
+            path,
+            "main",
+            "-o",
+            output.to_str().unwrap(),
+        ],
+    )
+    .env("BOUNDARY_API_KEY", "local")
+    .output()
+    .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+
+    let run = |level| {
+        Command::new(&output)
+            .current_dir(project.path())
+            .env("BAML_NATIVE_TELEMETRY_ROOT", path)
+            .env("BOUNDARY_API_KEY", "local")
+            .env("BAML_TELEMETRY", level)
+            .output()
+            .unwrap()
+    };
+    let recordings = project.path().join(".baml/btel/recordings");
+    let disabled = run("off");
+    assert!(disabled.status.success());
+    assert!(!recordings.exists());
+
+    let enabled = run("medium");
+    assert!(
+        enabled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&enabled.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&enabled.stdout).trim(), "6");
+    let query = |sql| {
+        let output = baml_cli_cmd(
+            &built.baml_cli,
+            &[
+                "--project-dir",
+                path,
+                "local",
+                "recordings",
+                "query",
+                sql,
+                "--output-format",
+                "json",
+            ],
+        )
+        .output()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        result["rows"].clone()
+    };
+    assert_eq!(
+        query(
+            "SELECT invocation_count FROM profiler WHERE function_name LIKE '%.count' AND node_type = 'function'"
+        ),
+        serde_json::json!([[4]])
+    );
+    assert_eq!(
+        query(
+            "SELECT invocation_count FROM profiler WHERE function_name LIKE '%.tail' AND node_type = 'function'"
+        ),
+        serde_json::json!([[2049]])
+    );
+    assert_eq!(
+        query(
+            "SELECT context_metadata['fixture'], CASE WHEN baml_value_state(input_args) != 'no_value' THEN 1 ELSE 0 END, output_value FROM spans WHERE span_name LIKE '%.observed'"
+        ),
+        serde_json::json!([["native", 1, 6]])
+    );
+    assert_eq!(
+        query("SELECT baml_code(type_args['T']) FROM spans WHERE span_name LIKE '%.observed'"),
+        serde_json::json!([["{\n    reflect.Type.of<int>()\n}"]])
+    );
+}
+
+// The stackful scheduler has no x86-64 Windows stack switch.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[test]
+fn native_trace_controls_match_the_baml_trace_suite() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        include_str!("../../baml_tests/baml_src/trace/trace.baml"),
+    );
+    fs::write(
+        project.path().join("baml_src").join("manual.baml"),
+        include_str!("../../baml_tests/baml_src/trace/manual.baml"),
+    )
+    .unwrap();
+    let result = baml_cli_cmd(&built.baml_cli, &["test", "--native", "--all"])
+        .current_dir(project.path())
+        .env("BOUNDARY_API_KEY", "local")
+        .env("BAML_TELEMETRY", "medium")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+// The stackful scheduler has no x86-64 Windows stack switch.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[test]
+fn native_recording_captures_late_hook_inputs_and_links_failed_futures() {
+    use btel_recorder::proto::{OriginState, OriginVia, RaiseKind, RecordingFile};
+    use prost::Message as _;
+
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+function capture(value: int, settings: trace.Settings) -> trace.Options throws never {
+    trace.span(inputs = true).context(metadata = { "hook": "active" })
+}
+
+/// baml:$trace=capture
+function hooked(value: int = 40) -> int {
+    let read = () -> { value };
+    read()
+}
+
+enum Label { Leaf }
+class Node {
+    label: Label,
+    next: Node?,
+}
+
+function make_node() -> Node {
+    Node { label: Label.Leaf, next: null }
+}
+
+function fail() -> int throws string { throw "child failed"; }
+function cross_futures() -> int {
+    let source = spawn { fail() };
+    let relay = spawn { await source };
+    (await relay) catch (err) { _ => 2 }
+}
+
+function main() -> int {
+    make_node($trace = trace.span(output = true));
+    assert.equal(hooked(), 40);
+    hooked(value = 40) + cross_futures()
+}
+"#,
+    );
+    let path = project.path().to_str().unwrap();
+    let output = baml_cli_cmd(
+        &built.baml_cli,
+        &["run", "--native", "main", "--project-dir", path],
+    )
+    .env("BOUNDARY_API_KEY", "local")
+    .env("BAML_TELEMETRY", "low")
+    .output()
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+
+    let query = |sql| {
+        let output = baml_cli_cmd(
+            &built.baml_cli,
+            &[
+                "--project-dir",
+                path,
+                "local",
+                "recordings",
+                "query",
+                sql,
+                "--output-format",
+                "json",
+            ],
+        )
+        .output()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        json["rows"].clone()
+    };
+    assert_eq!(
+        query(
+            "SELECT input_args, context_metadata['hook'] FROM spans WHERE span_name = 'user.hooked' ORDER BY start_time"
+        ),
+        serde_json::json!([[{"value": {"$omitted": true}}, "active"], [{"value": 40}, "active"]])
+    );
+    let rows = query("SELECT output_value FROM spans WHERE span_name = 'user.make_node'");
+    let node = &rows[0][0];
+    assert_eq!(node["$class"], "user.Node");
+    let fields = node["$definition"]["fields"].as_array().unwrap();
+    assert_eq!(
+        fields[0]["schema"]["definition"]["variants"][0]["name"],
+        "Leaf"
+    );
+    assert_eq!(fields[1]["schema"]["inner"]["def_id"], node["$def_id"]);
+
+    let files = fs::read_dir(project.path().join(".baml/btel/recordings")).unwrap();
+    let raises: Vec<_> = files
+        .flat_map(|recording| fs::read_dir(recording.unwrap().path()).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "btel"))
+        .filter_map(|path| {
+            RecordingFile::decode(fs::read(path).unwrap().as_slice())
+                .unwrap()
+                .errors
+        })
+        .flat_map(|errors| errors.raises)
+        .collect();
+    let thrown = raises
+        .iter()
+        .find(|raise| raise.kind == RaiseKind::Throw as i32)
+        .unwrap();
+    let awaits: Vec<_> = raises
+        .iter()
+        .filter(|raise| raise.kind == RaiseKind::Await as i32)
+        .collect();
+    assert_eq!(awaits.len(), 2, "{raises:?}");
+    for awaited in &awaits {
+        assert_eq!(
+            awaited.origin_state,
+            OriginState::Proven as i32,
+            "{awaited:?}"
+        );
+        assert_eq!(awaited.origin_via, OriginVia::Await as i32);
+        assert_eq!(awaited.origin_raise_id, Some(thrown.raise_id));
+    }
+    assert!(
+        awaits
+            .iter()
+            .any(|awaited| awaited.previous_raise_id == Some(thrown.raise_id))
+    );
+    assert!(awaits.iter().any(|awaited| {
+        awaits
+            .iter()
+            .any(|other| awaited.previous_raise_id == Some(other.raise_id))
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_library_calls_seal_native_recordings() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(project.path(), "function answer() -> int { 42 }\n");
+    let dir = project.path();
+    let path = dir.to_str().unwrap();
+    let library = dir.join(format!("libanswer.{}", std::env::consts::DLL_EXTENSION));
+    let output = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "build",
+            "--native",
+            "--shared",
+            "--project-dir",
+            path,
+            "-o",
+            library.to_str().unwrap(),
+        ],
+    )
+    .env("BOUNDARY_API_KEY", "local")
+    .output()
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let host = dir.join("call-library");
+    let source = dir.join("host.c");
+    fs::write(
+        &source,
+        r#"
+#include <dlfcn.h>
+#include <stdio.h>
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    if (library == NULL) {
+        fprintf(stderr, "%s\n", dlerror());
+        return 3;
+    }
+    int (*run)(int, const char *const *) = dlsym(library, "baml_library_run");
+    if (run == NULL) {
+        fprintf(stderr, "%s\n", dlerror());
+        return 4;
+    }
+    const char *args[] = { "host", "answer" };
+    return run(2, args) || run(2, args);
+}
+"#,
+    )
+    .unwrap();
+    let compiler = Command::new("cc")
+        .arg(&source)
+        .arg("-o")
+        .arg(&host)
+        .arg("-ldl")
+        .output()
+        .unwrap();
+    assert!(
+        compiler.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiler.stderr)
+    );
+    let call = Command::new(&host)
+        .arg(&library)
+        .env("BOUNDARY_API_KEY", "local")
+        .env("BAML_TELEMETRY", "high")
+        .env("BAML_NATIVE_TELEMETRY_ROOT", path)
+        .output()
+        .unwrap();
+    assert!(
+        call.status.success(),
+        "{}",
+        String::from_utf8_lossy(&call.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&call.stdout).trim(), "42\n42");
+    let query = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "--project-dir",
+            path,
+            "local",
+            "recordings",
+            "query",
+            "SELECT span_name, status FROM spans WHERE span_type = 'function'",
+            "--output-format",
+            "json",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(
+        query.status.success(),
+        "{}",
+        String::from_utf8_lossy(&query.stderr)
+    );
+    let recording: serde_json::Value = serde_json::from_slice(&query.stdout).unwrap();
+    assert_eq!(
+        recording["rows"],
+        serde_json::json!([["user.answer", "return"], ["user.answer", "return"]]),
+    );
+    let recordings = recording["outcome"]["recordings"].as_array().unwrap();
+    assert_eq!(recordings.len(), 2);
+    assert!(
+        recordings
+            .iter()
+            .all(|recording| recording["seal_state"] == "sealed")
     );
 }

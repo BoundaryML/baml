@@ -166,6 +166,31 @@ fn declared_fn_name(func: &RawFunctionObject) -> Option<String> {
     }
 }
 
+pub(crate) fn telemetry_callable_name(value: Value) -> Option<String> {
+    let layout = unsafe { value_layout(value) }?;
+    let raw = NonNull::new(value_as_raw_ptr(value))?;
+    let function = unsafe {
+        match layout {
+            ObjectLayout::RawFunction => ThinPtr::<RawFunctionObject>::from_addr(raw.cast()),
+            ObjectLayout::Closure => *ThinPtr::<ClosureObject>::from_addr(raw.cast())
+                .as_ref()
+                .function(),
+            ObjectLayout::BoundMethod => *ThinPtr::<BoundMethodObject>::from_addr(raw.cast())
+                .as_ref()
+                .function(),
+            ObjectLayout::RealizedFunction => {
+                *ThinPtr::<RealizedFunctionObject>::from_addr(raw.cast())
+                    .as_ref()
+                    .function()
+            }
+            _ => return None,
+        }
+    };
+    let function = unsafe { function.as_ref() };
+    let name = declared_fn_name(&function);
+    Some(name.unwrap_or_else(|| "<lambda>".to_owned()))
+}
+
 enum CallableExtractError {
     NotCallable,
     UnspecializedGeneric(String),

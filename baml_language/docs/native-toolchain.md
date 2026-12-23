@@ -9,7 +9,8 @@ Each `baml-language-<version>-<target>` archive, installed at `$BAML_HOME/toolch
 | Path | Used for |
 |---|---|
 | `bin/baml-cli`, `bin/baml-pack-host` | the compiler, and the VM host for non-native `baml pack` |
-| `lib/<target>/libbex2_runtime.a` (`bex2_runtime.lib` on Windows) | runtime linked into every native program |
+| `lib/<target>/libbex2_runtime.a` (`bex2_runtime.lib` on Windows) | native runtime with local BTEL recording |
+| `lib/<target>/libbex2_runtime_cloud.a` (`bex2_runtime_cloud.lib` on Windows) | alternate native runtime for executables configured to publish BTEL to Boundary Studio |
 | `lib/<target>/libstd_<capability>.a` | one per native stdlib crate (`std_fs`, `std_http`, …), linked when a program uses it |
 | `lib/<target>/native-libs.json` | the list of archives above |
 | `lib/<target>/sysroot/` (Linux musl targets) | for zero-setup cross-linking from other hosts: musl CRT objects, `libc.a`, LLVM `compiler-rt` `crtbegin`/`crtend`, and LLVM `libunwind.a` (MIT + Apache-2.0 with LLVM-exception) |
@@ -18,6 +19,12 @@ Each `baml-language-<version>-<target>` archive, installed at `$BAML_HOME/toolch
 `baml-cli` finds these beside itself, so an installed toolchain needs no environment variables. The crates that baml generates in `.baml/rust/` depend on the SDK by its absolute path. Git ignores that folder and `Cargo.lock` records no paths, so nothing machine-specific is committed.
 
 The archives come from `scripts/baml-native-toolchain` (`build-libs`, `stage-sdk`, `check`), run by `.github/workflows/build2-toolchain.reusable.yaml`. Linux musl archives bundle Rust's self-contained musl CRT/`libc.a` sysroot so other hosts can cross-link static Linux binaries with no extra C toolchain.
+
+## Recording telemetry from native executables
+
+`BAML_TELEMETRY=medium baml run --native main` records function timings to the project's `.baml/btel/recordings` when using local recording. Inspect the result with `baml local recordings query "SELECT function_name, invocation_count FROM profiler WHERE node_type = 'function'"`. Packed executables default to `$BAML_HOME/btel/recordings` for local recording. Set `BAML_TELEMETRY=off` to disable recording.
+
+Native executable builds select the cloud archive when routing specifies a Boundary project or ingestion key, or when the build embeds telemetry credentials. An explicit native runtime archive takes precedence. For a development build of the cloud archive, use `cargo build -p bex2_runtime --features cloud-telemetry` and point `BAML_RUNTIME_LIB` at the resulting archive.
 
 ## Prerequisites
 

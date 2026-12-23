@@ -9,7 +9,7 @@ use std::{
     num::NonZeroU64,
     ptr::{self, NonNull},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
 };
@@ -75,6 +75,7 @@ pub struct GcStats {
 
 /// Optional callback invoked **after** resuming the world from Stop-The-World GC.
 pub type OnGcCompleteHook = fn(start_ticks: u64, end_ticks: u64, stats: GcStats);
+type GcObserver = Box<dyn Fn(u64, u64, GcStats) + Send + Sync>;
 
 /// Lock-free, zero-allocation post-STW notification invoked when GC revives
 /// one or more `baml.Cleanup` instances into [`Heap::finalizer_queue`].
@@ -198,6 +199,7 @@ pub struct SafepointCoordinator {
     all_stopped_cv: Condvar,
     /// Broadcast when the STW coordinator finishes GC and resumes the world.
     stw_done_cv: Condvar,
+    gc_observer: OnceLock<GcObserver>,
 }
 
 impl SafepointCoordinator {
@@ -223,6 +225,7 @@ impl SafepointCoordinator {
             }),
             all_stopped_cv: Condvar::new(),
             stw_done_cv: Condvar::new(),
+            gc_observer: OnceLock::new(),
         }
     }
 
@@ -278,6 +281,14 @@ impl SafepointCoordinator {
                 .store(SAFEPOINT_RUNNING, Ordering::Release);
         }
         guard.stack_maps.merge(extra);
+    }
+
+    /// Installs a per-heap observer, called after the world resumes.
+    pub fn install_gc_observer(
+        &self,
+        observer: impl Fn(u64, u64, GcStats) + Send + Sync + 'static,
+    ) {
+        let _ = self.gc_observer.set(Box::new(observer));
     }
 
     /// Installs an optional post-GC completion hook invoked after the world resumes.
@@ -1410,6 +1421,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
         if let Some(on_complete) = hook {
             on_complete(start_ticks, end_ticks, stats);
+        }
+        if let Some(observe) = sp.gc_observer.get() {
+            self.in_native(|| observe(start_ticks, end_ticks, stats));
         }
 
         CollectReport {

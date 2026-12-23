@@ -38,6 +38,8 @@ pub(crate) struct NativeBuildConfig<'a> {
     pub runtime_lib: Option<&'a Path>,
     pub std_lib_dir: Option<&'a Path>,
     pub rust: RustOptions,
+    pub telemetry: Option<btel_settings::artifact::ArtifactTelemetry>,
+    pub build_origin: btel_types::BuildOrigin,
     pub reporter: &'a Reporter,
 }
 
@@ -92,6 +94,21 @@ pub(crate) fn check_native_readonly(linked: &LinkedMirProgram) -> Result<()> {
     Ok(())
 }
 
+fn wants_cloud_runtime(policy: &btel_settings::artifact::ArtifactTelemetry) -> bool {
+    use btel_settings::artifact::IngestionSelection;
+
+    // Source commands resolve the caller's routing at launch. A configured
+    // artifact includes the cloud publisher even if the builder is logged out.
+    match policy.select_ingestion_with(baml_env::os_var) {
+        Ok(IngestionSelection::Embedded(_)) => true,
+        Ok(IngestionSelection::Caller {
+            api_key: Some(key), ..
+        }) => key != "local",
+        Ok(IngestionSelection::Caller { project, .. }) => project.is_some(),
+        Err(_) => policy.project.is_some(),
+    }
+}
+
 /// Compiles `linked` to an executable or a shared library at `output_path`, and
 /// returns its size in bytes.
 #[allow(clippy::too_many_arguments)]
@@ -112,15 +129,67 @@ pub(crate) fn build_native_artifact(
         emit_disassembly: false,
     };
     let target = TargetTriple(config.target_triple.to_string());
+    let cloud_telemetry = config.telemetry.as_ref().is_some_and(wants_cloud_runtime);
+    let destination = config
+        .telemetry
+        .as_ref()
+        .filter(|policy| {
+            cloud_telemetry
+                && (config.build_origin == btel_types::BuildOrigin::Pack
+                    || policy.resolve_level().is_some())
+        })
+        .and_then(crate::build_record::native_destination);
+    let registration = destination.as_ref().and_then(|_| {
+        crate::build_record::describe_native(
+            db,
+            root,
+            linked,
+            config.build_origin,
+            config.target_triple,
+            config.opt_level,
+        )
+    });
+    let payload = config
+        .telemetry
+        .as_ref()
+        .map(|policy| -> Result<Vec<u8>> {
+            Ok(btel_types::NativeLaunchTelemetry {
+                policy_json: serde_json::to_string(policy)?,
+                program_id: registration
+                    .as_ref()
+                    .and_then(|reg| reg.program.as_ref())
+                    .map(|program| program.program_id),
+                build: registration.as_ref().map(|reg| reg.build.clone()),
+            }
+            .encode()?)
+        })
+        .transpose()?;
     let compile = || {
-        baml_cranelift::compile(linked, roots, pack_mode, &target, &options)
-            .map_err(|error| anyhow!("compilation failed: {error}"))
+        baml_cranelift::compile_with_telemetry(
+            linked,
+            roots,
+            pack_mode,
+            &target,
+            &options,
+            payload.as_deref(),
+        )
+        .map_err(|error| anyhow!("compilation failed: {error}"))
     };
 
     let runtime_lib = native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
+    let runtime_lib = if config.runtime_lib.is_none()
+        && baml_env::os_var("BAML_RUNTIME_LIB")
+            .filter(|value| !value.is_empty())
+            .is_none()
+        && cloud_telemetry
+    {
+        native_link::cloud_runtime_lib(&runtime_lib, config.target_triple)?
+    } else {
+        runtime_lib
+    };
     let home = rust::home_of(db, root);
     let ReachableRust { packages, all } = reachable_rust(db, root, &home, linked, roots)?;
-    let (object, extras) = if packages.is_empty() {
+    let (object, mut extras) = if packages.is_empty() {
         config
             .reporter
             .spin("Compiling", format!("BAML ({})", config.target_triple));
@@ -144,6 +213,10 @@ pub(crate) fn build_native_artifact(
         });
         (object?, extras?)
     };
+    extras.cloud_telemetry = cloud_telemetry
+        || runtime_lib
+            .file_stem()
+            .is_some_and(|name| name == "libbex2_runtime_cloud" || name == "bex2_runtime_cloud");
 
     let mut std_libs = native_link::resolve_std_libs(
         object.needed_rust_crates.iter().map(String::as_str),
@@ -175,6 +248,13 @@ pub(crate) fn build_native_artifact(
         config.profile == NativeBuildProfile::Release,
         native_link::LinkSymbols::Strip,
     )?;
+    if let Some((destination, registration)) = destination.zip(registration)
+        && let Err(error) = destination.register_build(registration)
+    {
+        crate::reporter::print_warning(format_args!(
+            "this build was not registered with Boundary: {error}"
+        ));
+    }
     Ok(std::fs::metadata(output_path).map_or(0, |metadata| metadata.len()))
 }
 

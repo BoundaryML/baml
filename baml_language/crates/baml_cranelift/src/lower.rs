@@ -224,6 +224,7 @@ pub(crate) fn lower_mir_function(
         profile,
         builder: &mut builder,
         closure_var: None,
+        telemetry_frame: None,
         type_arg_vars: Vec::with_capacity(spec.type_arity),
         local_vars: Vec::with_capacity(body.locals.len()),
         blocks: Vec::with_capacity(body.blocks.len()),
@@ -1157,6 +1158,7 @@ struct FuncLowerer<'a, 'b> {
     builder: &'b mut FunctionBuilder<'a>,
 
     closure_var: Option<Variable>,
+    telemetry_frame: Option<ir::Value>,
     type_arg_vars: Vec<Variable>,
     local_vars: Vec<LocalVar>,
     blocks: Vec<ir::Block>,
@@ -1738,6 +1740,15 @@ impl<'a> FuncLowerer<'a, '_> {
         }
         debug_assert_eq!(params.len(), 0);
 
+        if matches!(self.spec.key, CompiledFuncKey::RustValue(_)) {
+            self.call_trace_builtin(
+                bex2_abi::telemetry::TraceBuiltin::RejectAttachment,
+                &[],
+                None,
+            );
+        }
+        self.emit_telemetry_enter()?;
+
         // Wrap any captured parameter in a fresh `CellObject` (matching VM preamble semantics).
         let body = self.body;
         for (idx, local) in body
@@ -2018,6 +2029,17 @@ impl<'a> FuncLowerer<'a, '_> {
     /// routes to `unwind_block` (loading `thrown_value` & `thrown_context` into
     /// its landing locals and clearing the exception flag) or returns early.
     fn emit_exception_check(&mut self, unwind_block: Option<ValidUnwindTarget>) {
+        self.emit_exception_check_with_raise(
+            unwind_block,
+            bex2_abi::telemetry::TraceRaise::Runtime,
+        );
+    }
+
+    fn emit_exception_check_with_raise(
+        &mut self,
+        unwind_block: Option<ValidUnwindTarget>,
+        raise: bex2_abi::telemetry::TraceRaise,
+    ) {
         let mem = MemFlagsData::trusted();
         let exc_off = off(OS_WORKER_HAS_EXCEPTION_OFFSET);
         let m = self.mutator();
@@ -2030,7 +2052,7 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().brif(is_exc, exc_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(exc_bb);
-        self.emit_unwind_transfer(unwind_block);
+        self.emit_unwind_transfer_with_raise(unwind_block, raise);
 
         self.builder.switch_to_block(cont_bb);
     }
@@ -2069,6 +2091,169 @@ impl<'a> FuncLowerer<'a, '_> {
     /// Releases any `+1` `task.shielded_depth` held by this frame and restores
     /// the caller's `worker.ext.handling_ctx`, before returning or unwinding out
     /// of the function.
+    fn own_address(&mut self) -> ir::Value {
+        let id = self.symbols.internal_func_id(self.spec.id);
+        let function = self.func_ref(id);
+        self.builder.ins().func_addr(types::I64, function)
+    }
+
+    fn telemetry_kind(&self, spec: &CompiledFuncSpec) -> Option<u8> {
+        use baml_bcu::mir::{BuiltinTraceHook, FunctionMeta};
+        use bex2_abi::telemetry::{
+            TRACE_AUTO, TRACE_DECLARATION_HOOK, TRACE_DYNAMIC_HOOK, TRACE_EMPTY, TRACE_HIDDEN,
+            TRACE_MODEL, TRACE_MODEL_INVOKE, TRACE_PASSTHROUGH, TRACE_RICH, TRACE_SCOPE,
+            TRACE_SPAN, TRACE_TIMING,
+        };
+
+        let function = spec.key.resolve(self.program);
+        let trace_scope = function.trace_passthrough
+            && self
+                .program
+                .package(self.program.func(spec.key.root()).0)
+                .kind
+                == baml_mir_linker::PackageKind::Language(baml_base::LangPackage::Trace);
+        if trace_scope {
+            return Some(TRACE_SCOPE);
+        }
+        if function.trace_passthrough {
+            return Some(TRACE_PASSTHROUGH);
+        }
+        if spec.is_stdlib && function.body_meta.is_none() {
+            return None;
+        }
+        let mut dynamic = false;
+        let mut declaration = None;
+        for statement in spec
+            .mir_body(self.program)
+            .blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+        {
+            match statement.kind {
+                StatementKind::Intrinsic {
+                    op: IntrinsicOp::BuiltinTraceHook(mode),
+                    ..
+                } => declaration = Some(mode),
+                StatementKind::Intrinsic {
+                    op: IntrinsicOp::ApplyTraceHook,
+                    ..
+                } => dynamic = true,
+                _ => {}
+            }
+        }
+        let mode = match declaration {
+            Some(BuiltinTraceHook::Hidden) => TRACE_HIDDEN,
+            Some(BuiltinTraceHook::Timing) => TRACE_TIMING,
+            Some(BuiltinTraceHook::Span) => TRACE_SPAN,
+            Some(BuiltinTraceHook::Rich) => TRACE_RICH,
+            Some(BuiltinTraceHook::EmptySpan) => TRACE_EMPTY,
+            None if matches!(function.body_meta, Some(FunctionMeta::Llm)) => TRACE_MODEL,
+            None if matches!(function.body_meta, Some(FunctionMeta::ModelInvoke)) => {
+                TRACE_MODEL_INVOKE
+            }
+            None if function.has_trace_hook => TRACE_DECLARATION_HOOK,
+            None => TRACE_AUTO,
+        };
+        Some(if dynamic {
+            mode | TRACE_DYNAMIC_HOOK
+        } else {
+            mode
+        })
+    }
+
+    fn emit_telemetry_enter(&mut self) -> Result<(), UnsupportedMir> {
+        let Some(mode) = self.telemetry_kind(self.spec) else {
+            return Ok(());
+        };
+        let defer_inputs = mode & bex2_abi::telemetry::TRACE_DYNAMIC_HOOK != 0;
+        let address = self.own_address();
+        let caller = self.builder.ins().get_return_address(types::I64);
+        let mode = self.builder.ins().iconst(types::I8, i64::from(mode));
+        let token = self.call_rt(
+            |r| &r.telemetry_enter,
+            &[
+                RtArg::Mutator,
+                RtArg::Raw(address),
+                RtArg::Raw(caller),
+                RtArg::Raw(mode),
+            ],
+        );
+        self.telemetry_frame = Some(token);
+        if !defer_inputs {
+            self.emit_telemetry_inputs(token, false)?;
+        }
+        Ok(())
+    }
+
+    fn emit_telemetry_inputs(
+        &mut self,
+        token: ir::Value,
+        cells_initialized: bool,
+    ) -> Result<(), UnsupportedMir> {
+        let type_count = self
+            .spec
+            .required_incoming_type_args
+            .min(self.type_arg_vars.len());
+        if self.spec.arity() != 0 || type_count != 0 {
+            let wants_inputs = self.call_rt(
+                |r| &r.telemetry_wants_inputs,
+                &[RtArg::Mutator, RtArg::Raw(token)],
+            );
+            let capture = self.builder.create_block();
+            let next = self.builder.create_block();
+            self.builder.set_cold_block(capture);
+            self.builder
+                .ins()
+                .brif(wants_inputs, capture, &[], next, &[]);
+            self.builder.switch_to_block(capture);
+            let mut args = Vec::with_capacity(self.spec.arity() + type_count);
+            for index in 1..=self.spec.arity() {
+                args.push(
+                    if cells_initialized && self.body.local(Local(index)).is_captured {
+                        self.load_cell_value(CellId::Local(Local(index)))?
+                    } else {
+                        self.read_local_boxed(Local(index))
+                    },
+                );
+            }
+            let arity = self.builder.ins().iconst(types::I64, imm(args.len()));
+            for index in 0..type_count {
+                args.push(self.use_gc_var(self.type_arg_vars[index]));
+            }
+            let type_arity = self.builder.ins().iconst(types::I64, imm(type_count));
+            self.call_rt(
+                |r| &r.telemetry_inputs,
+                &[
+                    RtArg::Mutator,
+                    RtArg::Raw(token),
+                    RtArg::ValSlice(&args),
+                    RtArg::Raw(arity),
+                    RtArg::Raw(type_arity),
+                ],
+            );
+            self.builder.ins().jump(next, &[]);
+            self.builder.switch_to_block(next);
+        }
+        Ok(())
+    }
+
+    fn emit_telemetry_exit(&mut self, failed: bool, value: Option<GcVal>) {
+        let Some(frame) = self.telemetry_frame else {
+            return;
+        };
+        let failed = self.builder.ins().iconst(types::I8, i64::from(failed));
+        let value = value.unwrap_or_else(|| self.null_val());
+        self.call_rt(
+            |r| &r.telemetry_exit,
+            &[
+                RtArg::Mutator,
+                RtArg::Raw(frame),
+                RtArg::Raw(failed),
+                RtArg::Val(value),
+            ],
+        );
+    }
+
     fn emit_frame_exit(&mut self) {
         self.emit_sync_shielded_state(false);
         self.emit_sync_handling_ctx(None);
@@ -2091,6 +2276,26 @@ impl<'a> FuncLowerer<'a, '_> {
 
     /// Transfers control on a known active exception to `unwind_block` or returns.
     fn emit_unwind_transfer(&mut self, unwind_block: Option<ValidUnwindTarget>) {
+        self.emit_unwind_transfer_with_raise(
+            unwind_block,
+            bex2_abi::telemetry::TraceRaise::Runtime,
+        );
+    }
+
+    fn emit_unwind_transfer_with_raise(
+        &mut self,
+        unwind_block: Option<ValidUnwindTarget>,
+        raise: bex2_abi::telemetry::TraceRaise,
+    ) {
+        let caught = self
+            .builder
+            .ins()
+            .iconst(types::I8, i64::from(unwind_block.is_some()));
+        let raise = self.builder.ins().iconst(types::I8, i64::from(raise as u8));
+        self.call_rt(
+            |r| &r.telemetry_unwind,
+            &[RtArg::Mutator, RtArg::Raw(caught), RtArg::Raw(raise)],
+        );
         if let Some(handler) = unwind_block {
             let (err_val, ctx_val) = self.no_safepoint(|ns| {
                 let m = ns.mutator();
@@ -2114,6 +2319,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 ns.ins().jump(target_bb, &[]);
             });
         } else {
+            self.emit_telemetry_exit(true, None);
             self.emit_frame_exit();
             let words = match self.spec.ret_abi.scalar() {
                 None => vec![self.builder.ins().iconst(types::I64, 0); 2],
@@ -2187,11 +2393,28 @@ impl<'a> FuncLowerer<'a, '_> {
                 );
             }
             StatementKind::Intrinsic {
-                op: IntrinsicOp::Log(_),
+                op: IntrinsicOp::Log(level),
                 args,
             } => {
                 if let Some(first) = args.first() {
                     let val = self.lower_operand(first, unwind)?;
+                    let level = match level {
+                        baml_bcu::mir::LogLevel::Debug => 0,
+                        baml_bcu::mir::LogLevel::Info => 1,
+                        baml_bcu::mir::LogLevel::Warn => 2,
+                        baml_bcu::mir::LogLevel::Error => 3,
+                    };
+                    let address = self.own_address();
+                    let level = self.builder.ins().iconst(types::I8, level);
+                    self.call_rt(
+                        |r| &r.telemetry_log,
+                        &[
+                            RtArg::Mutator,
+                            RtArg::Raw(address),
+                            RtArg::Raw(level),
+                            RtArg::Val(val),
+                        ],
+                    );
                     self.call_rt_checked(
                         |r| &r.eprintln,
                         &[RtArg::Mutator, RtArg::Val(val)],
@@ -2221,11 +2444,24 @@ impl<'a> FuncLowerer<'a, '_> {
                 let tval = self.lower_operand(first, unwind)?;
                 self.def_gc_var(self.type_arg_vars[slot_idx], tval);
             }
-            // Trace hooks are no-ops in AOT native mode.
+            StatementKind::Intrinsic {
+                op: IntrinsicOp::ApplyTraceHook,
+                args,
+            } => {
+                let args = self.lower_operands(args, unwind)?;
+                self.call_trace_builtin(
+                    bex2_abi::telemetry::TraceBuiltin::ApplyHook,
+                    &args,
+                    unwind,
+                );
+                if let Some(token) = self.telemetry_frame {
+                    self.emit_telemetry_inputs(token, true)?;
+                }
+            }
             StatementKind::Drop(_)
             | StatementKind::Nop
             | StatementKind::Intrinsic {
-                op: IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_),
+                op: IntrinsicOp::BuiltinTraceHook(_),
                 ..
             } => {}
         }
@@ -2817,11 +3053,29 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Rvalue::Take(Place::Local(l)) => return Ok(self.read_local_val(*l)),
             Rvalue::Take(place) => self.read_place(place, unwind)?,
-            // Native backend does not yet run tracing hooks. Returning `null` matches the
-            // exact VM disabled-tracing contract (`baml_compiler2_mir/src/lower.rs`:
-            // `settings = trace_hook_settings(...); if settings == null { goto body }`);
-            // throwing here would crash every traced function (`NB-35`).
-            Rvalue::TraceHookSettings { .. } => self.null_val(),
+            Rvalue::TraceHookSettings { with_settings } => {
+                use bex2_abi::telemetry::TraceBuiltin;
+                let op = if *with_settings {
+                    TraceBuiltin::HookSettings
+                } else {
+                    TraceBuiltin::HookEnabled
+                };
+                let settings = self.call_trace_builtin(op, &[], unwind);
+                if let Some(token) = self.telemetry_frame {
+                    let disabled = self.no_safepoint(|ns| {
+                        let (header, _) = ns.unpack_val(settings);
+                        ns.has_tag(header, TruncatedTypeTag::NULL)
+                    });
+                    let capture = self.builder.create_block();
+                    let resume = self.builder.create_block();
+                    self.builder.ins().brif(disabled, capture, &[], resume, &[]);
+                    self.builder.switch_to_block(capture);
+                    self.emit_telemetry_inputs(token, true)?;
+                    self.builder.ins().jump(resume, &[]);
+                    self.builder.switch_to_block(resume);
+                }
+                settings
+            }
             Rvalue::IsOmitted(place) => {
                 let v = self.read_place(place, unwind)?;
                 let is_om = self.no_safepoint(|ns| {
@@ -4952,6 +5206,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.lower_switch_terminator(cur_bb, discriminant, arms, *otherwise, block_unwind)?;
             }
             Terminator::Return => {
+                if self.telemetry_frame.is_some() {
+                    let value = self.read_local_boxed(Local(0));
+                    self.emit_telemetry_exit(false, Some(value));
+                }
                 self.emit_frame_exit();
                 match self.spec.ret_abi {
                     CallValAbi::Boxed => {
@@ -5000,7 +5258,10 @@ impl<'a> FuncLowerer<'a, '_> {
             Terminator::Throw { value } => {
                 let val = self.lower_operand(value, block_unwind)?;
                 self.call_rt(|r| &r.throw, &[RtArg::Mutator, RtArg::Val(val)]);
-                self.emit_unwind_transfer(block_unwind);
+                self.emit_unwind_transfer_with_raise(
+                    block_unwind,
+                    bex2_abi::telemetry::TraceRaise::Throw,
+                );
             }
             Terminator::Rethrow { value, context } => {
                 let val = self.lower_operand(value, block_unwind)?;
@@ -5009,7 +5270,10 @@ impl<'a> FuncLowerer<'a, '_> {
                     |r| &r.rethrow,
                     &[RtArg::Mutator, RtArg::Val(val), RtArg::Val(ctx)],
                 );
-                self.emit_unwind_transfer(block_unwind);
+                self.emit_unwind_transfer_with_raise(
+                    block_unwind,
+                    bex2_abi::telemetry::TraceRaise::Rethrow,
+                );
             }
             Terminator::Call {
                 has_trace,
@@ -5022,7 +5286,19 @@ impl<'a> FuncLowerer<'a, '_> {
             } => {
                 let eff_unwind = self.validate_unwind(*unwind)?.or(block_unwind);
                 let (type_arg_ops, value_arg_ops) = split_call_args(args, *has_trace, *ntypeargs);
-                let tail_ctx = eff_unwind.is_none().then_some((destination, *target));
+                self.select_trace(args, *has_trace, eff_unwind)?;
+                if *has_trace
+                    && matches!(callee, Operand::Constant(Constant::Function(fid) | Constant::GenericFunction { func: fid, .. })
+                    if matches!(self.program.func(*fid).1.body.kind, MirFunctionKind::Builtin { .. }))
+                {
+                    self.call_trace_builtin(
+                        bex2_abi::telemetry::TraceBuiltin::RejectAttachment,
+                        &[],
+                        eff_unwind,
+                    );
+                }
+                let tail_ctx =
+                    (!has_trace && eff_unwind.is_none()).then_some((destination, *target));
 
                 let maybe_res = match callee {
                     Operand::Constant(
@@ -5064,6 +5340,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                 };
                 if let Some(res) = maybe_res {
+                    self.clear_trace(*has_trace);
                     self.write_place_val(destination, res, eff_unwind)?;
                     self.builder.ins().jump(self.blocks[target.0], &[]);
                 }
@@ -5080,6 +5357,7 @@ impl<'a> FuncLowerer<'a, '_> {
             } => {
                 let eff_unwind = self.validate_unwind(*unwind)?.or(block_unwind);
                 let (_, value_arg_ops) = split_call_args(args, *has_trace, 0);
+                self.select_trace(args, *has_trace, eff_unwind)?;
                 let callee_val = self.lower_operand(callee, eff_unwind)?;
                 let res = if layout.0.iter().any(Option::is_some) {
                     self.lower_indirect_call_with_layout(
@@ -5091,6 +5369,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 } else {
                     self.lower_indirect_call(callee_val, &[], value_arg_ops, eff_unwind)?
                 };
+                self.clear_trace(*has_trace);
                 self.write_place(destination, res, eff_unwind)?;
                 self.builder.ins().jump(self.blocks[target.0], &[]);
             }
@@ -5128,6 +5407,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     )
                 })?;
 
+                self.select_trace(args, *has_trace, eff_unwind)?;
                 let res = if layout.0.iter().any(Option::is_some) {
                     self.lower_virtual_call_with_layout(
                         *self_arg,
@@ -5236,6 +5516,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         )
                     }
                 };
+                self.clear_trace(*has_trace);
                 self.write_place(destination, res, eff_unwind)?;
                 self.builder.ins().jump(self.blocks[target.0], &[]);
             }
@@ -5286,10 +5567,13 @@ impl<'a> FuncLowerer<'a, '_> {
                 // Cold slow path: call naked `baml_rt_await_slow(fh, fp, shielded_flag)`.
                 self.builder.switch_to_block(slow_bb);
                 let shielded = self.shielded_flag();
-                let slow_val = self.call_rt_checked(
+                let slow_val = self.call_rt(
                     |r| &r.await_slow,
                     &[RtArg::Val(fut_val), RtArg::Raw(shielded)],
+                );
+                self.emit_exception_check_with_raise(
                     eff_unwind,
+                    bex2_abi::telemetry::TraceRaise::Await,
                 );
                 self.builder
                     .ins()
@@ -5743,10 +6027,26 @@ impl<'a> FuncLowerer<'a, '_> {
         let cl_id = self.symbols.internal_func_id(cfid);
         let is_tail = tail_ctx
             .is_some_and(|(dest, target)| self.is_eligible_tail_call(callee, dest, target, unwind));
-        let call = self.call_baml(cl_id, &rt_args, is_tail);
         if is_tail {
-            return Ok(None);
+            if let Some(frame) = self.telemetry_frame {
+                if self.telemetry_kind(callee).is_some() {
+                    self.call_rt(|r| &r.telemetry_tail, &[RtArg::Mutator, RtArg::Raw(frame)]);
+                    self.call_baml(cl_id, &rt_args, true);
+                    return Ok(None);
+                }
+                let off = self.builder.ins().icmp_imm_s(IntCC::Equal, frame, 0);
+                let tail = self.builder.create_block();
+                let observed = self.builder.create_block();
+                self.builder.ins().brif(off, tail, &[], observed, &[]);
+                self.builder.switch_to_block(tail);
+                self.call_baml(cl_id, &rt_args, true);
+                self.builder.switch_to_block(observed);
+            } else {
+                self.call_baml(cl_id, &rt_args, true);
+                return Ok(None);
+            }
         }
+        let call = self.call_baml(cl_id, &rt_args, false);
         let results = self.builder.inst_results(call).to_vec();
         let mut res = self.abi_val(callee.ret_abi, &results);
         if let DirectArgs::Boxed(_) = args {
@@ -5785,6 +6085,49 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Lowers a direct call to the builtin `fid` with already-evaluated `eval_args`.
+    fn select_trace(
+        &mut self,
+        args: &[Operand],
+        has_trace: bool,
+        unwind: Option<ValidUnwindTarget>,
+    ) -> Result<(), UnsupportedMir> {
+        if has_trace && let Some(attachment) = args.last() {
+            let attachment = self.lower_operand(attachment, unwind)?;
+            self.call_rt_checked(
+                |r| &r.trace_select,
+                &[RtArg::Mutator, RtArg::Val(attachment)],
+                unwind,
+            );
+        }
+        Ok(())
+    }
+
+    fn clear_trace(&mut self, has_trace: bool) {
+        if has_trace {
+            self.call_rt(|r| &r.trace_clear, &[RtArg::Mutator]);
+        }
+    }
+
+    fn call_trace_builtin(
+        &mut self,
+        op: bex2_abi::telemetry::TraceBuiltin,
+        args: &[GcVal],
+        unwind: Option<ValidUnwindTarget>,
+    ) -> GcVal {
+        let op = self.builder.ins().iconst(types::I8, i64::from(op as u8));
+        let arity = self.builder.ins().iconst(types::I64, imm(args.len()));
+        self.call_rt_checked(
+            |r| &r.trace_builtin_call,
+            &[
+                RtArg::Mutator,
+                RtArg::Raw(op),
+                RtArg::ValSlice(args),
+                RtArg::Raw(arity),
+            ],
+            unwind,
+        )
+    }
+
     fn lower_builtin_call(
         &mut self,
         fid: FuncId,
@@ -5793,7 +6136,32 @@ impl<'a> FuncLowerer<'a, '_> {
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
         let reach = self.reach;
-        let key = || &self.program.func(fid).1.key;
+        let (pkg, function) = self.program.func(fid);
+        let key = || &function.key;
+        if self.program.package(*pkg).kind
+            == baml_mir_linker::PackageKind::Language(baml_base::LangPackage::Trace)
+        {
+            let identity = match key() {
+                baml_bcu::FuncKey::Free(name) => Some(("", name.name().as_str())),
+                baml_bcu::FuncKey::Method { class, name } => {
+                    Some((self.program.type_def(*class).1.name.as_str(), name.as_str()))
+                }
+                _ => None,
+            };
+            if let Some(mut op) = identity
+                .and_then(|(class, name)| bex2_abi::telemetry::TraceBuiltin::lookup(class, name))
+            {
+                use bex2_abi::telemetry::TraceBuiltin;
+                if !self.spec.key.resolve(self.program).trace_passthrough {
+                    op = match op {
+                        TraceBuiltin::Passthrough => TraceBuiltin::InvalidPassthrough,
+                        TraceBuiltin::Create => TraceBuiltin::InvalidCreate,
+                        op => op,
+                    };
+                }
+                return Ok(self.call_trace_builtin(op, eval_args, unwind));
+            }
+        }
         match &reach.builtins[&fid] {
             BuiltinCallee::NativeIntrinsic => {
                 self.lower_reflect_call_any(type_arg_vals, eval_args, unwind)

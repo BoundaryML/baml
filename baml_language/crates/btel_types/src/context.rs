@@ -97,6 +97,67 @@ impl Context {
     }
 }
 
+/// Validates the caller's launch metadata before observations are admitted.
+pub fn parse_launch_context(value: &serde_json::Value) -> Result<Context, String> {
+    use serde_json::Value;
+
+    let object = value
+        .as_object()
+        .ok_or_else(|| "context must be a JSON object".to_owned())?;
+    let mut patch = ContextPatch::default();
+    for (key, value) in object {
+        match (key.as_str(), value) {
+            ("distinct_id", Value::Null) => {}
+            ("distinct_id", Value::String(id)) => patch.distinct_id = Some(id.clone()),
+            ("distinct_id", _) => return Err("context distinct_id must be a string or null".into()),
+            ("metadata", Value::Object(metadata)) => {
+                for (key, value) in metadata {
+                    let scalar = match value {
+                        Value::String(value) => ContextValue::String(value.clone()),
+                        Value::Bool(value) => ContextValue::Bool(*value),
+                        Value::Number(value) if value.is_i64() => {
+                            ContextValue::Int(value.as_i64().expect("checked integer"))
+                        }
+                        Value::Number(value) if value.is_f64() => {
+                            ContextValue::Float(value.as_f64().expect("checked float"))
+                        }
+                        _ => {
+                            return Err(format!(
+                                "context metadata[{key:?}] must be a string, int64, float64, or bool"
+                            ));
+                        }
+                    };
+                    patch.metadata.insert(key.clone(), Some(scalar));
+                }
+            }
+            ("metadata", _) => return Err("context metadata must be an object".into()),
+            _ => {
+                return Err(format!(
+                    "unknown context field {key:?}; expected distinct_id or metadata"
+                ));
+            }
+        }
+    }
+    Ok(Context::default().with_patch(&patch))
+}
+
+pub fn launch_context_json(context: &Context) -> serde_json::Value {
+    let metadata: serde_json::Map<String, serde_json::Value> = context
+        .metadata()
+        .iter()
+        .map(|(key, value)| {
+            let value = match value {
+                ContextValue::String(value) => serde_json::Value::from(value.clone()),
+                ContextValue::Bool(value) => serde_json::Value::from(*value),
+                ContextValue::Int(value) => serde_json::Value::from(*value),
+                ContextValue::Float(value) => serde_json::Value::from(*value),
+            };
+            (key.clone(), value)
+        })
+        .collect();
+    serde_json::json!({ "distinct_id": context.distinct_id(), "metadata": metadata })
+}
+
 const _: () = assert!(std::mem::size_of::<Context>() == std::mem::size_of::<usize>());
 
 #[cfg(test)]
