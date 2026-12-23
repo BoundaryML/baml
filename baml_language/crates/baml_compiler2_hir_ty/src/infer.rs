@@ -4945,16 +4945,7 @@ impl<'db> InferenceContext<'db> {
             // written type.
             let outcome = self.infer_let_destructure(body, pattern, initializer, true);
             let binding = initializer.and_then(|init| self.narrowable_binding(body, init));
-            // The pattern took the initializer as a binding site widens it;
-            // the tested local still holds only what it held.
-            let facts = match binding {
-                Some(tested) => {
-                    let held = self.binding_flow_ty(tested);
-                    let held = self.scrutinee_demand(&held);
-                    self.pattern_facts(binding, &held, &outcome)
-                }
-                None => CondFacts::default(),
-            };
+            let facts = self.pattern_facts(binding, &outcome);
             self.finish_let_else(body, else_branch, &facts.when_false);
             self.apply_facts(&facts.when_true);
             return;

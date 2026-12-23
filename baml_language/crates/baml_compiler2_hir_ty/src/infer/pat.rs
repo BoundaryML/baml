@@ -120,7 +120,16 @@ impl<'db> InferenceContext<'db> {
                 });
             }
         }
-        let mut scrut_binding = self.narrowable_binding(body, scrutinee);
+        // The scrutinee's local, with what of it reaches the next arm. This is
+        // `residual` below, but for literals that are still fresh: the
+        // matrix form drops that, and a `let` in an arm widens by it.
+        let mut scrut_local = self.narrowable_binding(body, scrutinee).map(|binding| {
+            let held = match written_scrutinee {
+                Some(_) => scrut_resolved.clone(),
+                None => self.held_ty(binding),
+            };
+            (binding, held)
+        });
         let branch_expectation = expected.adjust_for_branches(&mut self.table);
 
         let entry_diverges = self.diverges();
@@ -147,9 +156,9 @@ impl<'db> InferenceContext<'db> {
                 self.lower_pattern_reaching(body, arm.pattern, &scrut_resolved, &residual);
             any_pattern_error |= outcome.matched_ty.has_error();
             // Only what no earlier arm took reaches this one.
-            if let Some(binding) = scrut_binding {
-                let narrowed = self.narrow_meet(&residual, &outcome.matched_ty);
-                self.flow.insert(binding, narrowed);
+            if let Some((binding, held)) = &scrut_local {
+                let narrowed = self.narrow_meet(held, &outcome.matched_ty);
+                self.flow.insert(*binding, narrowed);
             }
             self.set_diverges(super::Diverges::Maybe);
             if let Some(guard) = arm.guard {
@@ -169,14 +178,15 @@ impl<'db> InferenceContext<'db> {
                 for binding in &assigned {
                     entry_flow.remove(binding);
                 }
-                if scrut_binding.is_some_and(|binding| assigned.contains(&binding)) {
-                    scrut_binding = None;
-                }
+                scrut_local = scrut_local.filter(|(binding, _)| !assigned.contains(binding));
             }
             arm_flows.extend(self.end_branch(entry_flow.clone()));
             if arm.guard.is_none() {
                 if outcome.consumes_matched {
                     residual = self.narrow_minus(&residual, &outcome.matched_ty);
+                    if let Some((_, held)) = &mut scrut_local {
+                        *held = self.narrow_minus(held, &outcome.matched_ty);
+                    }
                 }
                 matrix_arms.push(outcome.dpat);
                 matrix_arm_bodies.push(arm.body);
@@ -205,8 +215,8 @@ impl<'db> InferenceContext<'db> {
         };
         if falls_through {
             let mut fall_through = entry_flow;
-            if let Some(binding) = scrut_binding {
-                fall_through.insert(binding, residual.clone());
+            if let Some((binding, held)) = scrut_local {
+                fall_through.insert(binding, held);
             }
             arm_flows.push(fall_through);
         }
@@ -311,23 +321,24 @@ impl<'db> InferenceContext<'db> {
         self.matrix_scrut(&resolved)
     }
 
-    /// What a pattern test of a scrutinee of type `scrut` proves about it,
-    /// when it is a narrowable `binding`. Its failure rules out the matched
+    /// What a pattern test of a scrutinee proves about it, when it is a
+    /// narrowable `binding`: the test splits what the binding holds, not the
+    /// widened or normalized form the pattern lowers against. Its failure rules out the matched
     /// type only for a pattern refutable by type alone (B-1069): a field- or
     /// length-constrained pattern failing says nothing type-shaped about the
     /// scrutinee.
     pub(super) fn pattern_facts(
         &mut self,
         binding: Option<baml_compiler2_hir::semantic_index::BindingId>,
-        scrut: &Ty,
         outcome: &PatternOutcome,
     ) -> CondFacts {
         let Some(binding) = binding else {
             return CondFacts::default();
         };
+        let held = self.held_ty(binding);
         self.type_test_facts(
             binding,
-            scrut,
+            &held,
             &outcome.matched_ty,
             outcome.consumes_matched,
         )
@@ -358,7 +369,7 @@ impl<'db> InferenceContext<'db> {
         } else {
             self.lower_pattern(body, pattern, &scrut)
         };
-        self.pattern_facts(binding, &scrut, &outcome)
+        self.pattern_facts(binding, &outcome)
     }
 
     /// `expr is pattern`: the pattern lowers against the operand (no

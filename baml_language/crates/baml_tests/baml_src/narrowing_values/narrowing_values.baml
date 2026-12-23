@@ -855,3 +855,57 @@ test "let_else_keeps_earlier_facts" {
     assert.equal(na_let_else_rest(NaColor.Green), 2);
     assert.equal(na_let_else_rest(NaColor.Blue), 3)
 }
+
+// -- a pattern test does not pin an assigned value -----------------------------
+
+// `b` holds a fresh `true` after the assignment, so a `let` of it is a `bool`.
+// A test that `b` passes says nothing to change that.
+function na_fresh_after_is(b: bool) -> bool {
+    b = true;
+    if (b is bool) {
+        let later = b;
+        later = false;
+        return later;
+    }
+    true
+}
+
+function na_fresh_after_let_else(b: bool) -> bool {
+    b = true;
+    let copy = b else {
+        return true;
+    };
+    let later = b;
+    later = false;
+    later
+}
+
+function na_fresh_in_match_arm(c: NaColor) -> NaColor {
+    c = NaColor.Red;
+    match (c) {
+        _ => {
+            let later = c;
+            later = NaColor.Blue;
+            later
+        },
+    }
+}
+
+function na_fresh_after_match(b: bool, n: int) -> bool {
+    b = true;
+    match (b) {
+        let same: bool if (n == 1) => {},
+        _ => {},
+    }
+    let later = b;
+    later = false;
+    later
+}
+
+test "a_pattern_test_keeps_an_assigned_value_fresh" {
+    assert.equal(na_fresh_after_is(true), false);
+    assert.equal(na_fresh_after_let_else(true), false);
+    assert.equal(na_fresh_in_match_arm(NaColor.Green), NaColor.Blue);
+    assert.equal(na_fresh_after_match(true, 1), false);
+    assert.equal(na_fresh_after_match(true, 2), false)
+}

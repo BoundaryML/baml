@@ -4868,6 +4868,7 @@ rwe g0 mounted_package_shapes/mounted_package_shapes.baml::test:"recursive alias
 --- g0 narrowing_values/narrowing_values.baml::test:"a_guard_only_affects_later_arms"
 --- g0 narrowing_values/narrowing_values.baml::test:"a_match_that_covers_by_shape_does_not_fall_through"
 --- g0 narrowing_values/narrowing_values.baml::test:"a_narrowed_bool_binding_widens"
+--- g0 narrowing_values/narrowing_values.baml::test:"a_pattern_test_keeps_an_assigned_value_fresh"
 --- g0 narrowing_values/narrowing_values.baml::test:"a_written_variant_widens_in_a_binding"
 --- g0 narrowing_values/narrowing_values.baml::test:"an_enum_of_one_variant_is_that_variant"
 --- g0 narrowing_values/narrowing_values.baml::test:"bool_and_enum_values_narrow"

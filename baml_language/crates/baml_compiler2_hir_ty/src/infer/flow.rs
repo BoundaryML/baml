@@ -303,8 +303,13 @@ impl InferenceContext<'_> {
     /// The narrowable binding `expr` reads, with the type it holds here.
     fn narrowable_value(&mut self, body: &ExprBody, expr: ExprId) -> Option<(BindingId, Ty)> {
         let binding = self.narrowable_binding(body, expr)?;
+        Some((binding, self.held_ty(binding)))
+    }
+
+    /// The type a binding holds here, solved as far as it is known.
+    pub(super) fn held_ty(&mut self, binding: BindingId) -> Ty {
         let ty = self.binding_flow_ty(binding);
-        Some((binding, self.table.resolve_completely(&ty)))
+        self.table.resolve_completely(&ty)
     }
 
     /// The facts of an `==` that tests a narrowable `x` for a single value
