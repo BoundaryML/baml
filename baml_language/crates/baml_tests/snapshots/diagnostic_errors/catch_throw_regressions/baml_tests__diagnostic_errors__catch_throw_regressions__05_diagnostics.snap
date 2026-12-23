@@ -20,6 +20,22 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                  ╰── expected `string`, found `Status`
     ╰────
 
+  [type] E0167
+
+  ⚠ this condition is always truthy: a value of type `true` can never be falsy
+    ╭─[regressions.baml:81:9]
+ 81 │     if (ok) {
+    ·         ──
+    ╰────
+
+  [type] E0146
+
+  ⚠ unreachable code: 1 statement(s) after diverging statement
+    ╭─[regressions.baml:84:5]
+ 84 │     "ok"
+    ·     ────
+    ╰────
+
   [type] E0062
 
   × non-exhaustive catch_all on type string | BuildError; missing: string

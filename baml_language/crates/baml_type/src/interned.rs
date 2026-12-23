@@ -42,7 +42,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use crate::{DefaultCompilerHead, Freshness, FunctionParamMode, Name};
+use crate::{DefaultCompilerHead, Freshness, FunctionParamMode, Literal, Name};
 
 // -- Flags --------------------------------------------------------------------
 
@@ -357,6 +357,7 @@ pub fn for_each_child(kind: &InferTy, mut visit: impl FnMut(&Ty)) {
         | InferTy::Literal(..)
         | InferTy::Enum(..)
         | InferTy::EnumVariant(..)
+        | InferTy::FreshEnumVariant(..)
         | InferTy::Type
         | InferTy::Resource
         | InferTy::PromptAst
@@ -422,6 +423,7 @@ impl InferTy {
             | InferTy::Literal(..)
             | InferTy::Enum(..)
             | InferTy::EnumVariant(..)
+            | InferTy::FreshEnumVariant(..)
             | InferTy::Type
             | InferTy::Resource
             | InferTy::PromptAst
@@ -492,7 +494,9 @@ impl InferTy {
 
 fn compute_flags(kind: &InferTy) -> TypeFlags {
     let own = match kind {
-        InferTy::Literal(_, Freshness::Fresh) => TypeFlags::HAS_FRESH_LITERAL,
+        InferTy::Literal(_, Freshness::Fresh) | InferTy::FreshEnumVariant(..) => {
+            TypeFlags::HAS_FRESH_LITERAL
+        }
         InferTy::TypeVar(..) => TypeFlags::HAS_TYPEVAR,
         InferTy::AssociatedTypeProjection { .. } => TypeFlags::HAS_PROJECTION,
         InferTy::Error => TypeFlags::HAS_ERROR,
@@ -626,7 +630,7 @@ impl Ty {
                     .collect(),
             ),
             InferTy::Enum(name) => crate::Ty::Enum(name.clone()),
-            InferTy::EnumVariant(name, variant) => {
+            InferTy::EnumVariant(name, variant) | InferTy::FreshEnumVariant(name, variant) => {
                 crate::Ty::EnumVariant(name.clone(), variant.clone())
             }
             InferTy::List(inner) => crate::Ty::List(Box::new(inner.to_plain_closed())),
@@ -1012,6 +1016,53 @@ impl Ty {
 
     pub fn bool() -> Ty {
         Ty::intern(InferTy::Bool)
+    }
+
+    /// The type a literal type is one value of: a literal's primitive, a
+    /// variant's enum. `None` for any other type.
+    pub fn literal_base(&self) -> Option<Ty> {
+        Some(Ty::intern(match self.kind() {
+            InferTy::Literal(literal, _) => match literal {
+                Literal::Int(_) => InferTy::Int,
+                Literal::Bigint(_) => InferTy::Bigint,
+                Literal::Float(_) => InferTy::Float,
+                Literal::String(_) => InferTy::String,
+                Literal::Bool(_) => InferTy::Bool,
+            },
+            InferTy::EnumVariant(name, _) | InferTy::FreshEnumVariant(name, _) => {
+                InferTy::Enum(name.clone())
+            }
+            _ => return None,
+        }))
+    }
+
+    /// A literal type as its base; any other type as it is.
+    pub fn widen_literal(&self) -> Ty {
+        self.literal_base().unwrap_or_else(|| self.clone())
+    }
+
+    /// Whether this is a literal type that widens at a binding.
+    pub fn is_fresh_literal(&self) -> bool {
+        matches!(
+            self.kind(),
+            InferTy::Literal(_, Freshness::Fresh) | InferTy::FreshEnumVariant(..)
+        )
+    }
+
+    /// A literal type at `freshness`; any other type as it is.
+    pub fn with_freshness(&self, freshness: Freshness) -> Ty {
+        match (self.kind(), freshness) {
+            (InferTy::Literal(literal, _), _) => {
+                Ty::intern(InferTy::Literal(literal.clone(), freshness))
+            }
+            (InferTy::EnumVariant(name, variant), Freshness::Fresh) => {
+                Ty::intern(InferTy::FreshEnumVariant(name.clone(), variant.clone()))
+            }
+            (InferTy::FreshEnumVariant(name, variant), Freshness::Regular) => {
+                Ty::intern(InferTy::EnumVariant(name.clone(), variant.clone()))
+            }
+            _ => self.clone(),
+        }
     }
 
     pub fn null() -> Ty {

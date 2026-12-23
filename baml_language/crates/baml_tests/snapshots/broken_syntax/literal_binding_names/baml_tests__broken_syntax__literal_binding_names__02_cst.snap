@@ -1,0 +1,126 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== literal_binding_names.baml ===
+SourceFile@126..401
+  items: FunctionDef@126..231
+    kw: Function "function" @126..134
+    name: Name@135..146
+      token: Word "if_let_true" @135..146
+    params: ParamList@146..155
+      l: LParen "(" @146..147
+      params: Param@147..154
+        name: Name@147..148
+          token: Word "b" @147..148
+        ascription: TypeAscription@148..154
+          colon: Colon ":" @148..149
+          ty: PathType@150..154
+            head: Name@150..154
+              token: Word "bool" @150..154
+      r: RParen ")" @154..155
+    ret: ReturnType@156..165
+      arrow: Arrow "->" @156..158
+      ty: PathType@159..165
+        head: Name@159..165
+          token: Word "string" @159..165
+    body: Block@166..231
+      l: LBrace "{" @166..167
+      stmts: ExprStmt@172..218
+        expr: IfLetExpr@172..218
+          kw: If "if" @172..174
+          introducer: Let "let" @175..178
+          pattern: BindingPattern@179..183
+            name: Name@179..183
+              token: True "true" @179..183
+          eq: Equals "=" @184..185
+          scrutinee: PathExpr@186..187
+            head: Name@186..187
+              token: Word "b" @186..187
+          then_branch: Block@188..218
+            l: LBrace "{" @188..189
+            stmts: ExprStmt@198..212
+              expr: ReturnExpr@198..211
+                kw: Return "return" @198..204
+                value: StringLit@205..211
+                  token: String "\"then\"" @205..211
+              semi: Semicolon ";" @211..212
+            r: RBrace "}" @217..218
+      tail: StringLit@223..229
+        token: String "\"else\"" @223..229
+      r: RBrace "}" @230..231
+  items: FunctionDef@233..343
+    kw: Function "function" @233..241
+    name: Name@242..255
+      token: Word "let_null_else" @242..255
+    params: ParamList@255..264
+      l: LParen "(" @255..256
+      params: Param@256..263
+        name: Name@256..257
+          token: Word "n" @256..257
+        ascription: TypeAscription@257..263
+          colon: Colon ":" @257..258
+          ty: OptionalType@259..263
+            inner: PathType@259..262
+              head: Name@259..262
+                token: Word "int" @259..262
+            q: Question "?" @262..263
+      r: RParen ")" @263..264
+    ret: ReturnType@265..274
+      arrow: Arrow "->" @265..267
+      ty: PathType@268..274
+        head: Name@268..274
+          token: Word "string" @268..274
+    body: Block@275..343
+      l: LBrace "{" @275..276
+      stmts: LetStmt@281..330
+        introducer: Let "let" @281..284
+        pattern: BindingPattern@285..289
+          name: Name@285..289
+            token: Null "null" @285..289
+        eq: Equals "=" @290..291
+        init: PathExpr@292..293
+          head: Name@292..293
+            token: Word "n" @292..293
+        kw: Else "else" @294..298
+        block: Block@299..329
+          l: LBrace "{" @299..300
+          stmts: ExprStmt@309..323
+            expr: ReturnExpr@309..322
+              kw: Return "return" @309..315
+              value: StringLit@316..322
+                token: String "\"else\"" @316..322
+            semi: Semicolon ";" @322..323
+          r: RBrace "}" @328..329
+        semi: Semicolon ";" @329..330
+      tail: StringLit@335..341
+        token: String "\"then\"" @335..341
+      r: RBrace "}" @342..343
+  items: FunctionDef@345..401
+    kw: Function "function" @345..353
+    name: Name@354..363
+      token: Word "let_false" @354..363
+    params: ParamList@363..365
+      l: LParen "(" @363..364
+      r: RParen ")" @364..365
+    ret: ReturnType@366..372
+      arrow: Arrow "->" @366..368
+      ty: PathType@369..372
+        head: Name@369..372
+          token: Word "int" @369..372
+    body: Block@373..401
+      l: LBrace "{" @373..374
+      stmts: LetStmt@379..393
+        introducer: Let "let" @379..382
+        pattern: BindingPattern@383..388
+          name: Name@383..388
+            token: False "false" @383..388
+        eq: Equals "=" @389..390
+        init: LiteralExpr@391..392
+          token: Integer "1" @391..392
+        semi: Semicolon ";" @392..393
+      tail: LiteralExpr@398..399
+        token: Integer "0" @398..399
+      r: RBrace "}" @400..401
+error @179..183: a value cannot be a binding's name
+error @285..289: a value cannot be a binding's name
+error @383..388: a value cannot be a binding's name

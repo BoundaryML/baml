@@ -120,21 +120,21 @@ impl<'db> InferenceContext<'db> {
                 });
             }
         }
-        let mut scrut_binding = self.narrowable_binding(body, scrutinee);
+        // The scrutinee's local, with what of it reaches the next arm. This is
+        // `residual` below, but for literals that are still fresh: the
+        // matrix form drops that, and a `let` in an arm widens by it.
+        let mut scrut_local = self.narrowable_binding(body, scrutinee).map(|binding| {
+            let held = match written_scrutinee {
+                Some(_) => scrut_resolved.clone(),
+                None => self.held_ty(binding),
+            };
+            (binding, held)
+        });
         let branch_expectation = expected.adjust_for_branches(&mut self.table);
 
-        // Arm execution can change outer locals. Do not restore an entry
-        // fact after an arm (or its deferred cleanup) invalidates it.
-        for &arm in arms {
-            let arm = &body.match_arms[arm];
-            for root in arm.guard.into_iter().chain(std::iter::once(arm.body)) {
-                for binding in self.assigned_bindings(body, root) {
-                    self.flow.remove(&binding);
-                }
-            }
-        }
-
         let entry_diverges = self.diverges();
+        let mut entry_flow = self.flow.clone();
+        let mut arm_flows = Vec::new();
         let mut arm_tys = Vec::new();
         let mut matrix_arms: Vec<DPat> = Vec::new();
         let mut matrix_arm_bodies: Vec<ExprId> = Vec::new();
@@ -155,17 +155,10 @@ impl<'db> InferenceContext<'db> {
             let outcome =
                 self.lower_pattern_reaching(body, arm.pattern, &scrut_resolved, &residual);
             any_pattern_error |= outcome.matched_ty.has_error();
-            // A pattern irrefutable against the full scrutinee is really
-            // matching the residual; typed arms take their own refinement.
-            let narrow_ty = if outcome.covers_type {
-                residual.clone()
-            } else {
-                outcome.matched_ty.clone()
-            };
-
-            let saved_flow = self.flow.clone();
-            if let Some(binding) = scrut_binding {
-                self.flow.insert(binding, narrow_ty);
+            // Only what no earlier arm took reaches this one.
+            if let Some((binding, held)) = &scrut_local {
+                let narrowed = self.narrow_meet(held, &outcome.matched_ty);
+                self.flow.insert(*binding, narrowed);
             }
             self.set_diverges(super::Diverges::Maybe);
             if let Some(guard) = arm.guard {
@@ -174,24 +167,62 @@ impl<'db> InferenceContext<'db> {
             }
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
             all_diverge = all_diverge.and(self.diverges());
-            self.flow = saved_flow;
             arm_tys.push(arm_ty);
-            // A later arm runs after this guard. Where the guard writes the
-            // variable, what an arm matches is no longer what it holds.
-            if let (Some(binding), Some(guard)) = (scrut_binding, arm.guard)
-                && self.assigned_bindings(body, guard).contains(&binding)
-            {
-                scrut_binding = None;
+            // A later arm runs after this guard, whether or not it passed:
+            // the facts about what it writes do not reach that arm. Where it
+            // writes the scrutinee, what an arm matches is no longer what
+            // the scrutinee holds. This comes before `end_branch`, which
+            // hands `entry_flow` to the next arm.
+            if let Some(guard) = arm.guard {
+                let assigned = self.assigned_bindings(body, guard);
+                for binding in &assigned {
+                    entry_flow.remove(binding);
+                }
+                scrut_local = scrut_local.filter(|(binding, _)| !assigned.contains(binding));
             }
+            arm_flows.extend(self.end_branch(entry_flow.clone()));
             if arm.guard.is_none() {
                 if outcome.consumes_matched {
-                    residual = self.subtract_narrow(&residual, &outcome.matched_ty);
+                    residual = self.narrow_minus(&residual, &outcome.matched_ty);
+                    if let Some((_, held)) = &mut scrut_local {
+                        *held = self.narrow_minus(held, &outcome.matched_ty);
+                    }
                 }
                 matrix_arms.push(outcome.dpat);
                 matrix_arm_bodies.push(arm.body);
             }
         }
         self.set_diverges(entry_diverges.or(all_diverge));
+        // Like an `if`, the code after the match has the facts every arm
+        // that completes agrees on - and, where a value may reach no arm,
+        // those of the fall-through. The matrix decides that, since arms can
+        // cover by shape what none of them takes by type; a scrutinee it
+        // cannot judge falls back to the types.
+        let usefulness = match baml_type::interned::ClosedTy::try_from(&scrut_resolved) {
+            Ok(scrut_closed) if !scrut_resolved.has_error() => {
+                let ctx = HirPatCtx { infer: self };
+                Some(compute_match_usefulness(
+                    &ctx,
+                    &matrix_arms,
+                    scrut_closed.to_plain(),
+                ))
+            }
+            _ => None,
+        };
+        let falls_through = match &usefulness {
+            Some(report) => !report.missing.is_empty(),
+            None => !matches!(residual.kind(), InferTy::Never),
+        };
+        if falls_through {
+            let mut fall_through = entry_flow;
+            if let Some((binding, held)) = scrut_local {
+                fall_through.insert(binding, held);
+            }
+            arm_flows.push(fall_through);
+        }
+        if let Some(flow) = self.merge_reaching(arm_flows) {
+            self.flow = flow;
+        }
         let parts = arms
             .iter()
             .zip(&arm_tys)
@@ -208,7 +239,7 @@ impl<'db> InferenceContext<'db> {
         if scrut_resolved.has_error() {
             return Ty::error();
         }
-        let Ok(scrut_closed) = baml_type::interned::ClosedTy::try_from(&scrut_resolved) else {
+        let Some(report) = usefulness else {
             if refused_open {
                 return Ty::error();
             }
@@ -241,9 +272,6 @@ impl<'db> InferenceContext<'db> {
             }
             return self.join(&arm_tys);
         };
-        let col_ty = scrut_closed.to_plain();
-        let ctx = HirPatCtx { infer: self };
-        let report = compute_match_usefulness(&ctx, &matrix_arms, col_ty);
         // An errored arm pattern makes the reachability verdicts noise
         // (TIR's pattern_had_error suppression).
         for arm in &report.unreachable_arms {
@@ -293,6 +321,57 @@ impl<'db> InferenceContext<'db> {
         self.matrix_scrut(&resolved)
     }
 
+    /// What a pattern test of a scrutinee proves about it, when it is a
+    /// narrowable `binding`: the test splits what the binding holds, not the
+    /// widened or normalized form the pattern lowers against. Its failure rules out the matched
+    /// type only for a pattern refutable by type alone (B-1069): a field- or
+    /// length-constrained pattern failing says nothing type-shaped about the
+    /// scrutinee.
+    pub(super) fn pattern_facts(
+        &mut self,
+        binding: Option<baml_compiler2_hir::semantic_index::BindingId>,
+        outcome: &PatternOutcome,
+    ) -> CondFacts {
+        let Some(binding) = binding else {
+            return CondFacts::default();
+        };
+        let held = self.held_ty(binding);
+        self.type_test_facts(
+            binding,
+            &held,
+            &outcome.matched_ty,
+            outcome.consumes_matched,
+        )
+    }
+
+    /// A pattern test of `scrutinee` (`is`, `if let`, `while let`): types
+    /// both and returns what the match proves. A pattern provably disjoint
+    /// from the scrutinee is the dead-pattern error a match arm gets, unless
+    /// `silent`.
+    pub(super) fn infer_pattern_test(
+        &mut self,
+        body: &ExprBody,
+        scrutinee: ExprId,
+        pattern: PatId,
+        silent: bool,
+    ) -> CondFacts {
+        let scrut_ty = self.infer_expr(body, scrutinee, &Expectation::None);
+        let binding = self.narrowable_binding(body, scrutinee);
+        let scrut = match binding {
+            Some(binding) => self.binding_flow_ty(binding),
+            None => scrut_ty,
+        };
+        let scrut = self.scrutinee_demand(&scrut);
+        let outcome = if silent {
+            self.with_suppressed(Suppress::SilentTest, |this| {
+                this.lower_pattern(body, pattern, &scrut)
+            })
+        } else {
+            self.lower_pattern(body, pattern, &scrut)
+        };
+        self.pattern_facts(binding, &outcome)
+    }
+
     /// `expr is pattern`: the pattern lowers against the operand (no
     /// subtype gate - a never-matching test is legal and just false); the
     /// result is always bool. A narrowable operand also yields the facts
@@ -305,37 +384,13 @@ impl<'db> InferenceContext<'db> {
         pattern: PatId,
         position: TestPosition,
     ) -> (Ty, CondFacts) {
-        let scrut_ty = self.infer_expr(body, scrutinee, &Expectation::None);
-        let binding = self.narrowable_binding(body, scrutinee);
-        let scrut = match binding {
-            Some(binding) => self.binding_flow_ty(binding),
-            None => scrut_ty,
-        };
-        let scrut = self.scrutinee_demand(&scrut);
         // `is` is a runtime TYPE TEST: a pattern provably disjoint from
         // the scrutinee is a legal test that answers `false` (the corpus
-        // pins `42 is string`), not the dead-pattern error a match arm
-        // gets - probe silently. A branch condition on a narrowable local
+        // pins `42 is string`). A branch condition on a narrowable local
         // is the exception: there the test is dead code, and it reports.
-        let silent = binding.is_none() || position == TestPosition::Value;
-        let outcome = if silent {
-            self.with_suppressed(Suppress::SilentTest, |this| {
-                this.lower_pattern(body, pattern, &scrut)
-            })
-        } else {
-            self.lower_pattern(body, pattern, &scrut)
-        };
-        let mut facts = CondFacts::default();
-        if let Some(binding) = binding {
-            // Subtraction only when the pattern is refutable by type
-            // alone (B-1069): a field- or length-constrained pattern
-            // failing tells us nothing type-shaped about the scrutinee.
-            if outcome.consumes_matched {
-                let complement = self.subtract_narrow(&scrut, &outcome.matched_ty);
-                facts.when_false.insert(binding, complement);
-            }
-            facts.when_true.insert(binding, outcome.matched_ty);
-        }
+        let silent =
+            position == TestPosition::Value || self.narrowable_binding(body, scrutinee).is_none();
+        let facts = self.infer_pattern_test(body, scrutinee, pattern, silent);
         (Ty::bool(), facts)
     }
 
@@ -349,7 +404,7 @@ impl<'db> InferenceContext<'db> {
         pattern: PatId,
         initializer: Option<ExprId>,
         has_else: bool,
-    ) {
+    ) -> PatternOutcome {
         let init_ty = match initializer {
             Some(init) => {
                 // The pattern's informative type INFORMS the initializer
@@ -396,6 +451,7 @@ impl<'db> InferenceContext<'db> {
                 context: crate::diagnostics::IrrefutableContextKind::Let,
             });
         }
+        outcome
     }
 
     /// The informative type a pattern DEMANDS of its scrutinee, when one
@@ -492,17 +548,24 @@ impl<'db> InferenceContext<'db> {
         let key = self.metadata_key(expr)?;
         match self.index.path_resolution(key) {
             Some(baml_compiler2_hir::semantic_index::PathResolution::Local(binding)) => {
-                // Captured bindings are never narrowed (the lambda could
-                // observe a different value) - TIR's rule, kept.
-                let captured = self
-                    .index
-                    .scope_bindings
-                    .get(binding.scope.index() as usize)
-                    .is_some_and(|bindings| bindings.captured_bindings.contains(&binding));
-                (!captured).then_some(binding)
+                self.narrowable(binding)
             }
             _ => None,
         }
+    }
+
+    /// `binding`, unless a lambda captures it: a captured binding is never
+    /// narrowed, since the lambda could write it.
+    pub(super) fn narrowable(
+        &self,
+        binding: baml_compiler2_hir::semantic_index::BindingId,
+    ) -> Option<baml_compiler2_hir::semantic_index::BindingId> {
+        let captured = self
+            .index
+            .scope_bindings
+            .get(binding.scope.index() as usize)
+            .is_some_and(|bindings| bindings.captured_bindings.contains(&binding));
+        (!captured).then_some(binding)
     }
 
     // -- The per-shape lowering walk ------------------------------------------
@@ -519,7 +582,7 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// [`Self::lower_pattern`] for a pattern that only part of the scrutinee
-    /// can reach: `reaching` is the scrutinee minus the members that earlier
+    /// can reach: `reaching` is the scrutinee minus the values that earlier
     /// `match` arms consumed. A pattern that writes no type of its own (`_`,
     /// a bare `let name`, a chain of bare bindings) takes whatever reaches
     /// it, so `reaching` is its type. Every other pattern is typed by what
@@ -531,15 +594,6 @@ impl<'db> InferenceContext<'db> {
         scrut: &Ty,
         reaching: &Ty,
     ) -> PatternOutcome {
-        debug_assert!(
-            reaching == scrut || {
-                let members = scrut_members(scrut);
-                scrut_members(reaching).into_iter().all(|member| {
-                    matches!(member.kind(), InferTy::Never) || members.contains(&member)
-                })
-            },
-            "`reaching` must be made of members of the scrutinee",
-        );
         let outcome = self.lower_pattern_inner(body, pat, scrut, reaching);
         // Every pattern node records its type (TIR's pattern_types
         // single-write-point discipline); ascriptions record the WRITTEN
@@ -941,35 +995,17 @@ impl<'db> InferenceContext<'db> {
         // (`Ctor::Interface`, rustc's non-enum struct treatment): field
         // sub-patterns decompose, so refutable field arms COMPOSE to
         // coverage (`{ active: true }` + `{ active: false }`).
-        let dpat = {
-            let iface_dpat = DPat::interface(dpat_ty(&head), fields, dpat_ty(scrut));
-            match scrut.kind() {
-                InferTy::Union(members) => {
-                    let claimed: Vec<&Ty> = members
-                        .iter()
-                        .filter(|member| {
-                            matches!(member.kind(), InferTy::Interface(member_qtn, _, _) if *member_qtn == qtn)
-                        })
-                        .collect();
-                    match claimed.as_slice() {
-                        [member] => DPat::union_member(dpat_ty(member), iface_dpat, dpat_ty(scrut)),
-                        _ => iface_dpat,
-                    }
-                }
-                _ => iface_dpat,
-            }
-        };
+        let dpat = claim_union_member(
+            scrut,
+            DPat::interface(dpat_ty(&head), fields, dpat_ty(scrut)),
+            |member| matches!(member.kind(), InferTy::Interface(member_qtn, _, _) if *member_qtn == qtn),
+        );
         PatternOutcome {
             dpat,
-            // A head the scrutinee provably inhabits narrows nothing; the
-            // pattern still records the interface it names, which its test
-            // and field views dispatch through whatever the scrutinee is (a
-            // class whose field links rename, a type parameter).
-            matched_ty: if head_covers {
-                scrut.clone()
-            } else {
-                head.clone()
-            },
+            // The pattern still records the interface it names, which its
+            // test and field views dispatch through whatever the scrutinee is
+            // (a class whose field links rename, a type parameter).
+            matched_ty: self.narrow_meet(scrut, &head),
             recorded_ty: Some(head),
             covers_type: head_covers && field_covers,
             consumes_matched: field_covers,
@@ -1054,7 +1090,7 @@ impl<'db> InferenceContext<'db> {
     /// scrutinee of type `scrut`: the one judgement the dead-arm report and
     /// a union claim's candidate test read. An erroneous or still-open pair
     /// is undecidable here, so never provably disjoint.
-    fn provably_disjoint(&self, scrut: &Ty, pat_ty: &Ty) -> bool {
+    pub(super) fn provably_disjoint(&self, scrut: &Ty, pat_ty: &Ty) -> bool {
         if pat_ty.has_error() || scrut.has_error() {
             return false;
         }
@@ -1175,88 +1211,43 @@ impl<'db> InferenceContext<'db> {
             };
         }
         let covers = self.provable_subtype(scrut, pat_ty);
-        if let InferTy::Union(members) = scrut.kind()
-            && !covers
-        {
-            let members: Vec<Ty> = members.to_vec();
-            let claimed: Vec<&Ty> = members
-                .iter()
-                .filter(|member| {
-                    self.provable_subtype(member, pat_ty) || self.provable_subtype(pat_ty, member)
-                })
-                .collect();
-            if !claimed.is_empty() {
+        let dpat = match scrut.kind() {
+            // A union column: the pattern claims the members it provably
+            // overlaps, each as its own branch.
+            InferTy::Union(members) if !covers => {
                 let scrut_plain = dpat_ty(scrut);
-                let alts: Vec<DPat> = claimed
+                let mut claims: Vec<DPat> = members
                     .iter()
-                    .map(|member| {
+                    .filter_map(|member| {
                         let inner = if self.provable_subtype(member, pat_ty) {
                             DPat::wildcard(dpat_ty(member))
-                        } else {
+                        } else if self.provable_subtype(pat_ty, member) {
                             self.dpat_for_type(pat_ty, member)
+                        } else {
+                            return None;
                         };
-                        DPat::union_member(dpat_ty(member), inner, scrut_plain.clone())
+                        Some(DPat::union_member(
+                            dpat_ty(member),
+                            inner,
+                            scrut_plain.clone(),
+                        ))
                     })
                     .collect();
-                let dpat = if alts.len() == 1 {
-                    alts.into_iter().next().expect("checked len")
-                } else {
-                    DPat::or(alts, scrut_plain)
-                };
-                // A member the pattern does not claim may still hold a value
-                // that passes the test (an interface beside the tested one,
-                // implemented by one class): the claimed members are then
-                // not every value that matched, and the pattern's type is.
-                let claims_every_match = members.iter().all(|member| {
-                    claimed.contains(&member) || self.provably_disjoint(member, pat_ty)
-                });
-                let matched_ty = if claims_every_match {
-                    let matched =
-                        self.union_of(&claimed.iter().map(|&ty| ty.clone()).collect::<Vec<_>>());
-                    self.narrow_to(&matched, pat_ty)
-                } else {
-                    pat_ty.clone()
-                };
-                return PatternOutcome {
-                    dpat,
-                    matched_ty,
-                    recorded_ty: None,
-                    covers_type: false,
-                    consumes_matched: true,
-                };
+                match claims.len() {
+                    // Nothing provably claimed: possible-but-not-covering.
+                    0 => DPat::type_test(dpat_ty(pat_ty), scrut_plain),
+                    1 => claims.remove(0),
+                    _ => DPat::or(claims, scrut_plain),
+                }
             }
-            // Nothing provably claimed: possible-but-not-covering.
-            return PatternOutcome {
-                dpat: DPat::type_test(dpat_ty(pat_ty), dpat_ty(scrut)),
-                matched_ty: pat_ty.clone(),
-                recorded_ty: None,
-                covers_type: false,
-                consumes_matched: true,
-            };
-        }
+            _ => self.dpat_for_type(pat_ty, scrut),
+        };
         PatternOutcome {
-            dpat: self.dpat_for_type(pat_ty, scrut),
-            matched_ty: if covers {
-                scrut.clone()
-            } else {
-                self.narrow_to(scrut, pat_ty)
-            },
+            dpat,
+            matched_ty: self.narrow_meet(scrut, pat_ty),
             recorded_ty: None,
             covers_type: covers,
             consumes_matched: true,
-        }
-    }
-
-    /// The refined scrutinee type after a successful type test - the meet,
-    /// approximated: a scrutinee already inside the pattern stays; a
-    /// pattern inside the scrutinee narrows to the pattern; otherwise the
-    /// pattern type stands (rigid pairs keep the written type - TIR's
-    /// `intersect_pattern_flow_types` policy).
-    fn narrow_to(&self, scrut: &Ty, pat_ty: &Ty) -> Ty {
-        if self.provable_subtype(scrut, pat_ty) {
-            scrut.clone()
-        } else {
-            pat_ty.clone()
         }
     }
 
@@ -1481,55 +1472,35 @@ impl<'db> InferenceContext<'db> {
             .collect();
         let head_covers = self.provable_subtype(scrut, &head);
 
-        // Union scrutinee: claim the same-class member.
-        let dpat = {
-            let class_dpat = DPat::class_inst(
-                qtn.clone(),
-                args.iter().map(dpat_ty).collect(),
-                fields,
-                dpat_ty(&head),
-            );
-            match scrut.kind() {
-                InferTy::Union(members) => {
-                    // Same class AND agreeing instantiation: against
-                    // `Box<int> | Box<string>`, `Box<int> { .. }` claims
-                    // exactly the `Box<int>` member, so
-                    // per-instantiation arms compose to full coverage -
-                    // the member attribution bare type patterns already
-                    // get. Without written/adopted args the name alone
-                    // decides (a multi-instantiation scrutinee then
-                    // stays unclaimed, as before).
-                    let claimed: Vec<&Ty> = members
-                        .iter()
-                        .filter(|member| match member.kind() {
-                            InferTy::Class(member_qtn, member_args) => {
-                                *member_qtn == qtn
-                                    && (args.is_empty()
-                                        || (member_args.len() == args.len()
-                                            && member_args.iter().zip(args.iter()).all(
-                                                |(member_arg, arg)| {
-                                                    crate::impls::eq_admitted(
-                                                        member_arg,
-                                                        arg,
-                                                        &self.facts,
-                                                    )
-                                                },
-                                            )))
-                            }
-                            _ => false,
-                        })
-                        .collect();
-                    match claimed.as_slice() {
-                        [member] => DPat::union_member(dpat_ty(member), class_dpat, dpat_ty(scrut)),
-                        _ => class_dpat,
-                    }
-                }
-                _ => class_dpat,
+        // Same class AND agreeing instantiation: against `Box<int> |
+        // Box<string>`, `Box<int> { .. }` claims exactly the `Box<int>`
+        // member, so per-instantiation arms compose to full coverage - the
+        // member attribution bare type patterns already get. Without written
+        // or adopted args the name alone decides (a multi-instantiation
+        // scrutinee then stays unclaimed).
+        let class_dpat = DPat::class_inst(
+            qtn.clone(),
+            args.iter().map(dpat_ty).collect(),
+            fields,
+            dpat_ty(&head),
+        );
+        let dpat = claim_union_member(scrut, class_dpat, |member| match member.kind() {
+            InferTy::Class(member_qtn, member_args) => {
+                *member_qtn == qtn
+                    && (args.is_empty()
+                        || (member_args.len() == args.len()
+                            && member_args
+                                .iter()
+                                .zip(args.iter())
+                                .all(|(member_arg, arg)| {
+                                    crate::impls::eq_admitted(member_arg, arg, &self.facts)
+                                })))
             }
-        };
+            _ => false,
+        });
         PatternOutcome {
             dpat,
-            matched_ty: if head_covers { scrut.clone() } else { head },
+            matched_ty: self.narrow_meet(scrut, &head),
             recorded_ty: None,
             covers_type: head_covers && field_covers,
             // The head is fully consumed only when every field sub-pattern
@@ -1694,7 +1665,7 @@ impl<'db> InferenceContext<'db> {
                 // the scrutinee (a non-list, or a disjoint list) is the
                 // same dead-pattern mismatch a type pattern gets.
                 self.check_pattern_type_overlap(pat, scrut, ascribed);
-                self.narrow_to(scrut, ascribed)
+                self.narrow_meet(scrut, ascribed)
             }
             _ => scrut.clone(),
         };
@@ -2201,6 +2172,20 @@ fn rest_pattern_shape_ok(body: &ExprBody, pat: PatId) -> bool {
     }
 }
 
+/// `dpat` as the branch of the one member of a union `scrut` that `claims`
+/// picks; with no such member, or several, `dpat` over the whole column.
+fn claim_union_member(scrut: &Ty, dpat: DPat, claims: impl Fn(&Ty) -> bool) -> DPat {
+    if let InferTy::Union(members) = scrut.kind()
+        && let [member] = members
+            .iter()
+            .filter(|member| claims(member))
+            .collect::<Vec<_>>()[..]
+    {
+        return DPat::union_member(dpat_ty(member), dpat, dpat_ty(scrut));
+    }
+    dpat
+}
+
 /// A scrutinee's members: union members, or the type itself.
 fn scrut_members(scrut: &Ty) -> Vec<&Ty> {
     match scrut.kind() {
@@ -2266,6 +2251,7 @@ fn list_holding(ty: &Ty) -> Option<ListHolding> {
         | InferTy::Class(..)
         | InferTy::Enum(_)
         | InferTy::EnumVariant(..)
+        | InferTy::FreshEnumVariant(..)
         | InferTy::Tuple(..)
         | InferTy::Map { .. }
         | InferTy::Function { .. }

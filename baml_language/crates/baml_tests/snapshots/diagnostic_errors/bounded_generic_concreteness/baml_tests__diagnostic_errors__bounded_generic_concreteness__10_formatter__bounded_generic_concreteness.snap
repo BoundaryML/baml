@@ -211,6 +211,18 @@ function base_type_arguments_accepted() -> void {
     pair<"a" | string>("a", "b");
     pair<string | never>("a", "b");
     pair<MaybeA>("a", "b");
+    // The variant of a one-variant enum is the enum.
+    pair<Sole.One>(Sole.One, Sole.One);
+}
+
+enum Sole {
+    One,
+}
+
+implement Combinable for Sole {
+    function combine(self, other: Sole) -> string throws never {
+        "sole"
+    }
 }
 
 type MaybeA = "a" | string;

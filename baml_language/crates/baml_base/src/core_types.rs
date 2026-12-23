@@ -510,6 +510,21 @@ pub enum Literal {
     Bool(bool),
 }
 
+impl Literal {
+    /// Whether the value is truthy: every literal is but the zero of each
+    /// number base, `false` and `""`. A float literal keeps its source text,
+    /// so `-0.0` and `0e5` are read as numbers.
+    pub fn is_truthy(&self) -> bool {
+        match self {
+            Literal::Bool(value) => *value,
+            Literal::Int(value) => *value != 0,
+            Literal::Bigint(value) => *value != num_bigint::BigInt::ZERO,
+            Literal::Float(text) => !text.parse::<f64>().is_ok_and(|value| value == 0.0),
+            Literal::String(value) => !value.is_empty(),
+        }
+    }
+}
+
 impl fmt::Display for Literal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
