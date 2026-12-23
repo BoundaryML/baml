@@ -793,22 +793,41 @@ pub(crate) fn compute_cache_key(
     Some(hex::encode(h.finalize()))
 }
 
-/// Extract the unquoted base name (portion before the first `#`) when a test
-/// declaration's `RootSnapshot::display` (`"<file>: test <name_expr>"`) has a
-/// plain string literal name without interpolation; returns `None` for dynamic
-/// name expressions.
-fn literal_test_base_name(display: &str) -> Option<&str> {
+/// Extract the decoded base name (portion before the first `#`) when a test
+/// declaration's `RootSnapshot::display` (`"<file>: test <name_expr>"`) is a
+/// single complete plain double-quoted string literal (`"..."`) or raw string
+/// literal (`r"..."`); returns `None` for dynamic name expressions,
+/// concatenations (such as `"" + label() + ""`), interpolated backtick strings,
+/// or malformed literals.
+fn literal_test_base_name(display: &str) -> Option<String> {
     let expr = display
         .split_once(": test ")
         .map_or(display, |(_, rest)| rest)
         .trim();
-    if expr.len() >= 2 && expr.starts_with('"') && expr.ends_with('"') {
-        let inner = &expr[1..expr.len() - 1];
-        if !inner.contains("${") {
-            return Some(inner.split('#').next().unwrap_or(inner));
+    let decoded = if let Some(inner) = expr.strip_prefix("r\"").and_then(|s| s.strip_suffix('"')) {
+        if inner.contains('"') {
+            return None;
         }
-    }
-    None
+        inner.to_owned()
+    } else {
+        let inner = expr.strip_prefix('"').and_then(|s| s.strip_suffix('"'))?;
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                // An unescaped quote inside the outer delimiters means `expr`
+                // is a compound expression (e.g. `"" + label() + ""`), not a
+                // single string literal.
+                '"' => return None,
+                '\\' => {
+                    // A trailing lone backslash escapes the closing quote.
+                    chars.next()?;
+                }
+                _ => {}
+            }
+        }
+        baml_db::escape::unescape_string_literal(inner)
+    };
+    Some(decoded.split('#').next().unwrap_or(&decoded).to_owned())
 }
 
 fn is_site_selected(site: &str, selected_impact: Option<(&[String], Option<&[String]>)>) -> bool {
@@ -950,12 +969,14 @@ pub(crate) fn plan_site_cache(
     // collision context so editing a helper that computes a dynamic name
     // invalidates every cached site.
     let mut has_dynamic_name = false;
-    let mut by_base_name: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
+    let mut base_names: Vec<Option<String>> = Vec::with_capacity(test_roots.len());
+    let mut by_base_name: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
     for &(root, site) in &test_roots {
-        match literal_test_base_name(&root.display) {
-            Some(base_name) => {
+        let base_name = literal_test_base_name(&root.display);
+        match &base_name {
+            Some(name) => {
                 by_base_name
-                    .entry(base_name)
+                    .entry(name.clone())
                     .or_default()
                     .push((site, root.display.as_str()));
             }
@@ -969,6 +990,7 @@ pub(crate) fn plan_site_cache(
                 has_dynamic_name = true;
             }
         }
+        base_names.push(base_name);
     }
 
     let mut all_known_sites: Vec<String> = test_roots
@@ -983,7 +1005,7 @@ pub(crate) fn plan_site_cache(
     let mut cached_hits = BTreeMap::new();
     let mut uncached_sites = Vec::new();
 
-    for &(root, site) in &test_roots {
+    for (idx, &(root, site)) in test_roots.iter().enumerate() {
         if !is_site_selected(site, inputs.retain_sites) {
             continue;
         }
@@ -1004,17 +1026,17 @@ pub(crate) fn plan_site_cache(
         if has_dynamic_name {
             h.update([1u8]);
             h.update((test_roots.len() as u64).to_le_bytes());
-            for &(other, other_site) in &test_roots {
+            for (other_idx, &(other, other_site)) in test_roots.iter().enumerate() {
                 hash_str(&mut h, other_site);
                 hash_str(&mut h, &other.display);
-                if literal_test_base_name(&other.display).is_none() {
+                if base_names[other_idx].is_none() {
                     h.update([1u8]);
                     h.update(other.fingerprint.0.to_le_bytes());
                 } else {
                     h.update([0u8]);
                 }
             }
-        } else if let Some(base_name) = literal_test_base_name(&root.display)
+        } else if let Some(base_name) = base_names[idx].as_deref()
             && let Some(siblings) = by_base_name.get(base_name)
         {
             h.update([0u8]);
@@ -2087,6 +2109,87 @@ test label() {
         assert_eq!(
             prefix_map.site_for_leaf("root::suite::other"),
             Some("a.baml#0")
+        );
+    }
+
+    #[test]
+    fn literal_test_base_name_decodes_escapes_and_rejects_concatenations() {
+        assert_eq!(
+            literal_test_base_name(r#"a.baml: test "dup""#).as_deref(),
+            Some("dup")
+        );
+        assert_eq!(
+            literal_test_base_name(r#"a.baml: test "\u0064up""#).as_deref(),
+            Some("dup")
+        );
+        assert_eq!(
+            literal_test_base_name(r#"a.baml: test "dup\u00232""#).as_deref(),
+            Some("dup")
+        );
+        assert_eq!(
+            literal_test_base_name(r#"a.baml: test r"dup#2""#).as_deref(),
+            Some("dup")
+        );
+        assert_eq!(
+            literal_test_base_name(r#"a.baml: test "a\"b""#).as_deref(),
+            Some("a\"b")
+        );
+        assert_eq!(
+            literal_test_base_name(r#"a.baml: test "" + label() + """#),
+            None
+        );
+        assert_eq!(literal_test_base_name(r#"a.baml: test "a" + "b""#), None);
+        assert_eq!(literal_test_base_name(r#"a.baml: test `dup`"#), None);
+    }
+
+    #[test]
+    fn site_cache_groups_escaped_literal_and_rejects_impure_concatenated_name() {
+        let cache = tempfile::tempdir().expect("cache");
+        // Escaped `"\u0064up"` and `"dup"` decode to the same runtime name, so
+        // renaming `"\u0064up"` -> `"other"` must invalidate `"dup"`'s key.
+        let p1 = plan_for_files(
+            cache.path(),
+            &[
+                ("a.baml", "test \"\\u0064up\" { assert.equal(1, 1); }\n"),
+                ("b.baml", "test \"dup\" { assert.equal(1, 1); }\n"),
+            ],
+            "off",
+        )
+        .expect("plan 1");
+        let b_site = p1.active_sites[1].clone();
+        let k1 = p1.pure_site_keys[&b_site].clone();
+
+        let p2 = plan_for_files(
+            cache.path(),
+            &[
+                ("a.baml", "test \"other\" { assert.equal(1, 1); }\n"),
+                ("b.baml", "test \"dup\" { assert.equal(1, 1); }\n"),
+            ],
+            "off",
+        )
+        .expect("plan 2");
+        assert_ne!(
+            k1, p2.pure_site_keys[&b_site],
+            "renaming escaped literal sibling must invalidate unescaped sibling's key"
+        );
+
+        // `"" + label() + ""` with an impure `label()` must be treated as an
+        // impure dynamic test name and disable Tier-2 per-site caching.
+        let impure_concat = r#"
+function label() -> string { baml.env.get("NAME") ?? "dup" }
+test "" + label() + "" { assert.equal(1, 1); }
+"#;
+        assert!(
+            plan_for_files(
+                cache.path(),
+                &[
+                    ("a.baml", impure_concat),
+                    ("b.baml", "test \"dup\" { assert.equal(1, 1); }\n"),
+                ],
+                "off",
+            )
+            .is_none(),
+            "impure concatenated string test name must disable Tier-2 caching"
         );
     }
 }
