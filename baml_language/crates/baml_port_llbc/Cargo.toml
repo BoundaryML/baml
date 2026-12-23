@@ -12,25 +12,26 @@ description = "Ports Rust to readable BAML from Charon's LLBC."
 workspace = true
 
 [dependencies]
-anyhow.workspace = true
 baml_codegen.workspace = true
 baml_parser.workspace = true
+
+anyhow.workspace = true
 cargo_metadata.workspace = true
 charon.workspace = true
 clap.workspace = true
-derive_generic_visitor = "2.0"
+derive_generic_visitor.workspace = true
 fixedbitset.workspace = true
-jobserver = "0.1"
+jobserver.workspace = true
 mimalloc.workspace = true
-petgraph = "0.8"
+petgraph.workspace = true
 prettyplease.workspace = true
-proc-macro2 = { workspace = true, features = ["span-locations"] }
+proc-macro2 = { workspace = true, features = [ "span-locations" ] }
 quote.workspace = true
 rayon.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-syn = { workspace = true, features = ["visit", "visit-mut"] }
+syn = { workspace = true, features = [ "visit", "visit-mut" ] }
 target-lexicon.workspace = true
 tempfile.workspace = true
 toml_edit.workspace = true
