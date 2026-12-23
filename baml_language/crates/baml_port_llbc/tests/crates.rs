@@ -136,7 +136,10 @@ fn written() {
 /// gets what the handles hold back in them, a `&mut` gives new ones, and
 /// the function drops what it owns when the statements leave it. Those that
 /// move a part of a handle out run to the end of the function, where they
-/// drop the rest of it: after all that the function made later.
+/// drop the rest of it: after all that the function made later. What the
+/// function may have given away before them it drops when they leave only
+/// if it still has it, and a block that ends the function does at its end
+/// what the function does at its own.
 #[test]
 fn lent() {
     let fns = [
@@ -153,6 +156,10 @@ fn lent() {
         "lent::parted",
         "lent::ended",
         "lent::ended_after",
+        "lent::given_or_kept",
+        "lent::given_or_left",
+        "lent::job",
+        "lent::ended_in",
     ];
     let mut in_baml = vec!["lent::main", "lent::failed", "lent::rewrites"];
     in_baml.extend(fns);
@@ -172,6 +179,8 @@ fn lent() {
         "\nlent::Plan<Key> := holds keyring::Ring\n",
         "\nlent::ended (plan) := let ring = plan . ring ;",
         "\nlent::ended_after (id, plan) := let witness = Key :: new (id + 3) ;",
+        "\nlent::job (options) := let turned = checked (& (* options) , & | n | n * 3) ? ;",
+        "\nlent::ended_in (plan) := let ring = plan . ring ;",
     ];
     for said in said {
         assert!(boundary.contains(said), "no {said:?} in:\n{boundary}");

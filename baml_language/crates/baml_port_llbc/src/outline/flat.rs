@@ -46,7 +46,8 @@ pub(super) struct Flat {
 
 /// The drops that run on a way out of the function, in turn: from a
 /// statement to the `return`, with nothing between them but drops, storage
-/// markers and drop flags.
+/// markers and drop flags. A drop can be a switch that only drops (see
+/// [`super::only_drops`]).
 type Way = Option<Rc<Dropped>>;
 
 struct Dropped {
@@ -139,7 +140,15 @@ impl Flat {
                     for branch in branches {
                         self.find_ways(branch, after.clone(), loops);
                     }
-                    None
+                    // One that only drops is a drop of what the function may
+                    // still own.
+                    let then = after.clone().filter(|_| super::only_drops(s));
+                    then.map(|then| {
+                        Some(Rc::new(Dropped {
+                            drop: s.clone(),
+                            then,
+                        }))
+                    })
                 }
                 _ => None,
             };

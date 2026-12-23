@@ -649,17 +649,6 @@ impl<'c, 'a> Outliner<'c, 'a> {
     ) -> Result<Vec<Outline>, Option<String>> {
         let mut blocks = Blocks::default();
         blocks.visit_stmt(s);
-        let mut by_block: BTreeMap<usize, Vec<SpanData>> = BTreeMap::new();
-        let spans = blocks
-            .0
-            .iter()
-            .map(|b| b.iter().map(|s| syn_span(s.span())));
-        let spans: Vec<Vec<(Loc, Loc)>> = spans.map(Iterator::collect).collect();
-        for site in sites {
-            let holds = |b: &Vec<(Loc, Loc)>| b.iter().any(|s| contains(*s, site));
-            let at = spans.iter().position(holds).ok_or(None)?;
-            by_block.entry(at).or_default().push(*site);
-        }
         let tail = tail
             && matches!(
                 s,
@@ -668,9 +657,28 @@ impl<'c, 'a> Outliner<'c, 'a> {
                     _
                 )
             );
+        let mut by_block: BTreeMap<usize, Vec<SpanData>> = BTreeMap::new();
+        let spans = blocks.0.iter().map(|(b, around)| {
+            let stmts = b.iter().map(|s| syn_span(s.span()));
+            (stmts.collect::<Vec<(Loc, Loc)>>(), *around)
+        });
+        let spans: Vec<(Vec<(Loc, Loc)>, (Loc, Loc))> = spans.collect();
+        for site in sites {
+            // What a block that ends the function does at its end, the
+            // function does at its own.
+            let holds = |(stmts, around): &(Vec<(Loc, Loc)>, (Loc, Loc))| {
+                let at = (site.beg.line as usize, site.beg.col as usize);
+                stmts.iter().any(|s| contains(*s, site))
+                    || tail
+                        && contains(*around, site)
+                        && stmts.last().is_some_and(|last| last.1 <= at)
+            };
+            let at = spans.iter().position(holds).ok_or(None)?;
+            by_block.entry(at).or_default().push(*site);
+        }
         let mut out = vec![];
         for (at, sites) in by_block {
-            out.extend(self.cover(own, &blocks.0[at], tail, &sites, &mut 0)?);
+            out.extend(self.cover(own, &blocks.0[at].0, tail, &sites, &mut 0)?);
         }
         Ok(out)
     }
@@ -925,6 +933,18 @@ impl<'c, 'a> Outliner<'c, 'a> {
             });
         };
         let is_last = after.iter().all(ends);
+        // The flags the statements set, which say what the function still
+        // owns after them.
+        let mut flagged: BTreeSet<LocalId> = BTreeSet::new();
+        for s in &held {
+            each_stmt(s, &mut |s| {
+                if let llbc::StatementKind::Assign(flag, _) = &s.kind
+                    && sets_drop_flag(&s.kind)
+                {
+                    flagged.extend(flag.local_id());
+                }
+            });
+        }
         let mut taken: Vec<llbc::Statement> = held.into_iter().cloned().collect();
         for s in &mut taken {
             unmarked(s, &|id| epi.ids.contains(&id));
@@ -1047,7 +1067,10 @@ impl<'c, 'a> Outliner<'c, 'a> {
         let returned = epi.starts.iter().map(|start| flat.way_from(*start));
         // What ends the body has its ends in it, each a `return`.
         let ends_body = body.body.statements.last().map(|s| s.id) == last_held;
-        let ended = (is_tail && !ends_body).then(|| last_held.and_then(|l| flat.way_after(l)));
+        // What follows a call that does not return is where it unwinds to.
+        let goes_on = !taken.last().is_some_and(|s| never_returns(s));
+        let ended =
+            (is_tail && !ends_body && goes_on).then(|| last_held.and_then(|l| flat.way_after(l)));
         let mut leaving: Option<Vec<&llbc::Statement>> = None;
         // The ways share most of their drops.
         let mut dropping: HashMap<Ty, bool> = HashMap::new();
@@ -1069,36 +1092,41 @@ impl<'c, 'a> Outliner<'c, 'a> {
             // function drops what it still owns, as Rust must.
             let mut kept: Vec<&llbc::Statement> = vec![];
             for s in way {
-                let llbc::StatementKind::Drop { place, .. } = &s.kind else {
-                    continue;
-                };
-                let Some(l) = place.local_id() else {
-                    continue;
-                };
-                let drops = dropping
-                    .entry(place.ty.clone())
-                    .or_insert_with(|| self.cx.drops(&place.ty));
-                if !*drops {
-                    continue;
+                let mut places = vec![];
+                dropped_by(s, &mut places);
+                let (mut of_theirs, mut of_others) = (false, false);
+                for place in places {
+                    let Some(l) = place.local_id() else {
+                        continue;
+                    };
+                    let drops = dropping
+                        .entry(place.ty.clone())
+                        .or_insert_with(|| self.cx.drops(&place.ty));
+                    if *drops {
+                        of_theirs |= theirs(l);
+                        of_others |= !theirs(l);
+                    }
                 }
-                if !theirs(l) {
-                    kept.push(s);
-                } else if !kept.is_empty() {
-                    return Err("it would drop a value before one made after it".into());
+                match (of_theirs, of_others) {
+                    (false, false) => {}
+                    (false, true) if reads_flag_of(s, &flagged) => {
+                        return Err("it changes what the function still owns".into());
+                    }
+                    (false, true) => kept.push(s),
+                    (true, false) if kept.is_empty() => {}
+                    (true, false) => {
+                        return Err("it would drop a value before one made after it".into());
+                    }
+                    (true, true) => {
+                        return Err("what follows a `return` of it is more than drops".into());
+                    }
                 }
             }
             let way = kept;
-            let same = |a: &&llbc::Statement, b: &&llbc::Statement| match (&a.kind, &b.kind) {
-                (
-                    llbc::StatementKind::Drop { place: a, .. },
-                    llbc::StatementKind::Drop { place: b, .. },
-                ) => a == b,
-                _ => false,
-            };
             match &leaving {
                 Some(known)
                     if known.len() != way.len()
-                        || !known.iter().zip(&way).all(|(a, b)| same(a, b)) =>
+                        || !known.iter().zip(&way).all(|(a, b)| drops_the_same(a, b)) =>
                 {
                     return Err("its `return`s drop different values".into());
                 }
@@ -2013,7 +2041,10 @@ fn breaks_that_leave(
     out: &mut BTreeSet<llbc::StatementId>,
 ) {
     let quiet = |s: &llbc::Statement| {
-        matches!(s.kind, llbc::StatementKind::Drop { .. }) || marker(s) || sets_drop_flag(&s.kind)
+        matches!(s.kind, llbc::StatementKind::Drop { .. })
+            || marker(s)
+            || sets_drop_flag(&s.kind)
+            || only_drops(s)
     };
     for (i, s) in b.statements.iter().enumerate() {
         let after = || match b.statements[i + 1..].split_last() {
@@ -2061,6 +2092,24 @@ fn sets_result(b: &llbc::Block, span: InFile) -> bool {
     found
 }
 
+/// Whether `s` is a call of a function that never returns.
+fn never_returns(s: &llbc::Statement) -> bool {
+    match &s.kind {
+        llbc::StatementKind::Call { dest, .. } => matches!(dest.ty.kind(), TyKind::Never),
+        llbc::StatementKind::Panic { .. } => true,
+        _ => false,
+    }
+}
+
+/// Whether `s`, a switch that [`only_drops`], reads one of `flags`.
+fn reads_flag_of(s: &llbc::Statement, flags: &BTreeSet<LocalId>) -> bool {
+    let mut reads = false;
+    if !flags.is_empty() && matches!(s.kind, llbc::StatementKind::Switch { .. }) {
+        s.dyn_visit_in_body(|l: &LocalId| reads |= flags.contains(l));
+    }
+    reads
+}
+
 /// Whether the local a statement assigns has a name in the source.
 fn is_named(body: &llbc::ExprBody, s: &llbc::StatementKind) -> bool {
     matches!(s, llbc::StatementKind::Assign(p, _)
@@ -2074,6 +2123,67 @@ fn sets_drop_flag(s: &llbc::StatementKind) -> bool {
         if matches!(flag.kind, PlaceKind::Local(l) if l.index() != 0)
             && matches!(flag.ty.kind(), TyKind::Scalar(ScalarTy::Bool))
             && matches!(**value, Rvalue::Use(Operand::Const(_), _)))
+}
+
+/// Whether `s` is a switch that does nothing but drop: what a function does
+/// with a value it may have given away, when it has a flag that says whether
+/// it still owns it, or the value says what is left of it.
+fn only_drops(s: &llbc::Statement) -> bool {
+    let llbc::StatementKind::Switch { branches, .. } = &s.kind else {
+        return false;
+    };
+    let quiet = |s: &llbc::Statement| {
+        matches!(s.kind, llbc::StatementKind::Drop { .. })
+            || marker(s)
+            || sets_drop_flag(&s.kind)
+            || only_drops(s)
+    };
+    branches.iter().all(|b| b.statements.iter().all(quiet))
+}
+
+/// The places that `s` drops, which is a drop or a switch that
+/// [`only_drops`].
+fn dropped_by<'s>(s: &'s llbc::Statement, out: &mut Vec<&'s Place>) {
+    match &s.kind {
+        llbc::StatementKind::Drop { place, .. } => out.push(place),
+        llbc::StatementKind::Switch { branches, .. } => {
+            let stmts = branches.iter().flat_map(|b| &b.statements);
+            stmts.for_each(|s| dropped_by(s, out));
+        }
+        _ => {}
+    }
+}
+
+/// Whether `a` and `b`, each a drop or a switch that [`only_drops`], drop
+/// the same places when the same holds.
+fn drops_the_same(a: &llbc::Statement, b: &llbc::Statement) -> bool {
+    use llbc::StatementKind as K;
+    match (&a.kind, &b.kind) {
+        (K::Drop { place: a, .. }, K::Drop { place: b, .. }) => a == b,
+        (
+            K::Switch {
+                data: on_a,
+                branches: a,
+            },
+            K::Switch {
+                data: on_b,
+                branches: b,
+            },
+        ) => {
+            fn drops(b: &llbc::Block) -> impl Iterator<Item = &llbc::Statement> {
+                let is_drop =
+                    |s: &&llbc::Statement| matches!(s.kind, K::Drop { .. } | K::Switch { .. });
+                b.statements.iter().filter(is_drop)
+            }
+            on_a == on_b
+                && a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    drops(a).count() == drops(b).count()
+                        && drops(a).zip(drops(b)).all(|(a, b)| drops_the_same(a, b))
+                })
+        }
+        _ => false,
+    }
 }
 
 /// Where the epilogue of `b` starts: the statements after a `return` in
@@ -2092,16 +2202,20 @@ fn epilogue(b: &llbc::Block, span: InFile, leaving: &BTreeSet<llbc::StatementId>
         return b.statements.len();
     }
     let in_epilogue = |s: &llbc::Statement| {
-        !inside(&s.span.data(), span)
-            && match &s.kind {
-                llbc::StatementKind::Return
-                | llbc::StatementKind::Break(_)
-                | llbc::StatementKind::Drop { .. }
-                | llbc::StatementKind::StorageLive(_)
-                | llbc::StatementKind::StorageDead(_)
-                | llbc::StatementKind::Nop => true,
-                kind => sets_drop_flag(kind),
-            }
+        let mut all = true;
+        each_stmt(s, &mut |s| {
+            all &= matches!(s.kind, llbc::StatementKind::Switch { .. })
+                || !inside(&s.span.data(), span);
+        });
+        all && match &s.kind {
+            llbc::StatementKind::Return
+            | llbc::StatementKind::Break(_)
+            | llbc::StatementKind::Drop { .. }
+            | llbc::StatementKind::StorageLive(_)
+            | llbc::StatementKind::StorageDead(_)
+            | llbc::StatementKind::Nop => true,
+            kind => sets_drop_flag(kind) || only_drops(s),
+        }
     };
     b.statements
         .iter()
@@ -2227,14 +2341,14 @@ fn contains((lo, hi): (Loc, Loc), d: &SpanData) -> bool {
 }
 
 /// The outermost blocks of a statement, outside closures, `async` blocks and
-/// nested items, which run apart from it. The body of a match arm that is not
-/// a block counts as a block of that one expression.
+/// nested items, which run apart from it, each with where it is. The body of
+/// a match arm that is not a block counts as a block of that one expression.
 #[derive(Default)]
-struct Blocks(Vec<Vec<syn::Stmt>>);
+struct Blocks(Vec<(Vec<syn::Stmt>, (Loc, Loc))>);
 
 impl<'s> Visit<'s> for Blocks {
     fn visit_block(&mut self, b: &'s syn::Block) {
-        self.0.push(b.stmts.clone());
+        self.0.push((b.stmts.clone(), syn_span(b.span())));
     }
     fn visit_arm(&mut self, a: &'s syn::Arm) {
         if let Some((_, guard)) = &a.guard {
@@ -2242,7 +2356,10 @@ impl<'s> Visit<'s> for Blocks {
         }
         match &*a.body {
             syn::Expr::Block(b) if b.label.is_none() => self.visit_block(&b.block),
-            e => self.0.push(vec![syn::Stmt::Expr(e.clone(), None)]),
+            e => {
+                let only = vec![syn::Stmt::Expr(e.clone(), None)];
+                self.0.push((only, syn_span(e.span())));
+            }
         }
     }
     fn visit_expr_closure(&mut self, _: &'s syn::ExprClosure) {}

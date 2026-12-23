@@ -224,6 +224,94 @@ fn ended_after(id: u32) -> u32 {
     turned
 }
 
+/// The function may have given a key away before the statements: when they
+/// leave it, it drops the key only if it still has it, after what it made
+/// later.
+fn given_or_kept(id: u32, give: bool) -> Result<u32, String> {
+    let witness = Key::new(id + 100);
+    let options = options("given", id);
+    if give {
+        drop(witness);
+    }
+    let turned = checked(&options, &|n| n * 3)?;
+    println!("given turned {turned}");
+    Ok(turned + options.limit)
+}
+
+/// The same, where the statements return.
+fn given_or_left(id: u32, give: bool) -> u32 {
+    let witness = Key::new(id + 100);
+    let options = options("or left", id);
+    if give {
+        println!("gives {}", witness.id());
+        drop(witness);
+    }
+    if stamp(&options, &|n| n) > 20 {
+        return 1;
+    }
+    options.key.id() + options.key.turns()
+}
+
+enum Job {
+    Turn {
+        options: Options,
+        witness: Option<Key>,
+        limit: u32,
+    },
+}
+
+/// The fields of what it was given are its own: one it has put elsewhere
+/// before the statements is not dropped when they leave.
+fn job(job: Job) -> Result<u32, String> {
+    match job {
+        Job::Turn {
+            mut options,
+            witness,
+            limit,
+        } => {
+            options.limit = limit;
+            let kept = match witness {
+                Some(key) if key.id() > 5 => {
+                    options.spare = Some(key);
+                    1
+                }
+                _ => 0,
+            };
+            let turned = checked(&options, &|n| n * 3)?;
+            println!("job turned {turned}");
+            Ok(turned + kept)
+        }
+    }
+}
+
+/// A block that ends the function drops what is left of a plan where it
+/// ends, with its last statements. After a call that never returns, the
+/// function drops nothing.
+fn ended_in(id: u32, pick: Option<u32>) -> u32 {
+    match pick {
+        Some(by) => {
+            let plan = plan(id, &|n| n + by);
+            println!("ended in {id}");
+            let ring = plan.ring;
+            let turned = keyring::turn(&plan.key, &|n| n + ring.len() as u32);
+            if turned > 90 {
+                println!("ended at {turned}");
+                std::process::exit(0);
+            }
+            turned + plan.spare.id()
+        }
+        None => 0,
+    }
+}
+
+fn turn(id: u32, witness: Option<u32>) -> Job {
+    Job::Turn {
+        options: options("job", id),
+        witness: witness.map(Key::new),
+        limit: 10,
+    }
+}
+
 fn main() {
     println!("{}", whole(3));
     println!("{}", named_before(5));
@@ -242,4 +330,16 @@ fn main() {
     println!("{}", parted(13));
     println!("{}", ended(40));
     println!("{}", ended_after(50));
+    println!("{:?} {:?}", given_or_kept(2, false), given_or_kept(2, true));
+    println!("{:?} {:?}", given_or_kept(8, false), given_or_kept(8, true));
+    println!("{} {}", given_or_left(6, false), given_or_left(60, true));
+    println!("{} {}", given_or_left(6, true), given_or_left(60, false));
+    for id in [2, 8] {
+        for witness in [None, Some(3), Some(9)] {
+            println!("{:?}", job(turn(id, witness)));
+        }
+    }
+    println!("{} {}", ended_in(70, Some(2)), ended_in(71, None));
+    let last = Key::new(80);
+    println!("{} {}", ended_in(95, Some(1)), last.id());
 }
