@@ -1861,7 +1861,6 @@ fn analyze(
         |ctx| ctx.rust,
     );
     let mut rust_impact = RustImpact::default();
-    let mut tier2_guards_by_root: HashMap<SourceRoot, DiscoveryInputGuard> = HashMap::new();
     let mut base_updates: Vec<(baml_db::SourceRoot, BTreeMap<PathBuf, String>)> = Vec::new();
     let mut any_baml_changed = false;
     let mut any_rust_files_changed = false;

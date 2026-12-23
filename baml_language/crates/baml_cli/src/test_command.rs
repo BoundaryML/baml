@@ -4778,7 +4778,7 @@ fn resolved_sources(resolved: &ResolvedProject) -> Vec<(String, String)> {
 
 /// Emit single-package selection output and return the narrowed `SelectedTests`.
 fn apply_single_impact_selection(
-    impact: crate::since::Impact,
+    mut impact: crate::since::Impact,
     fail_fast: &mut FailFast,
     fail_fast_explicit: bool,
     reporter: &Reporter,
@@ -4786,6 +4786,7 @@ fn apply_single_impact_selection(
     since_explicit: bool,
     why_out: Option<&mut Vec<WhyPackage>>,
 ) -> Option<baml_test_impact::SelectedTests> {
+    impact.verify_tier2_freshness();
     let in_package = package.map_or_else(String::new, |name| format!(" of `{name}`"));
     match impact.selection {
         baml_test_impact::Selection::All { reasons } => {
@@ -5036,7 +5037,7 @@ fn compute_workspace_impacts(
             plan.errors.insert(item.resolved_idx, err);
             continue;
         }
-        let Some(impact) = ws_result.per_package.remove(&item.root) else {
+        let Some(mut impact) = ws_result.per_package.remove(&item.root) else {
             plan.precomputed.insert(
                 item.resolved_idx,
                 PrecomputedImpact {
@@ -5047,6 +5048,7 @@ fn compute_workspace_impacts(
             );
             continue;
         };
+        impact.verify_tier2_freshness();
 
         let mut fail_fast = item.invocation.fail_fast;
         let mut why = Vec::new();
