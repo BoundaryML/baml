@@ -60,15 +60,16 @@ const STEPS: Step[] = [
   {
     body: (
       <>
-        Run this from the repository where you want BAML. This installs a BAML
-        skill for Claude Code, Codex, and other coding agents, matched to your
-        toolchain&rsquo;s version. With it, your agent reads code with{' '}
-        <Cmd>baml describe</Cmd>, runs functions with <Cmd>baml run</Cmd>, and
-        runs tests with <Cmd>baml test</Cmd>.
+        Run this from the repository where you want BAML. This adds a short
+        block to <Cmd>AGENTS.md</Cmd> (and <Cmd>CLAUDE.md</Cmd>, if you have
+        one) that points Claude Code, Codex, and other coding agents to the
+        guide for your toolchain&rsquo;s version. With it, your agent reads code
+        with <Cmd>baml describe</Cmd>, runs functions with <Cmd>baml run</Cmd>,
+        and runs tests with <Cmd>baml test</Cmd>.
       </>
     ),
     commands: [{ cmd: 'baml skill add' }],
-    title: 'Give your agent the BAML skill',
+    title: 'Tell your agent about BAML',
   },
   {
     body: (
@@ -337,9 +338,7 @@ export default function QuickstartPage() {
               The <Cmd>baml</Cmd> command is a version manager, so it rarely
               needs updating. Update it with your package manager (
               <Cmd>brew upgrade baml</Cmd>) or with <Cmd>baml self update</Cmd>.
-              If you change your project&rsquo;s toolchain version, run{' '}
-              <Cmd>baml skill add</Cmd> again when the CLI asks. If something
-              doesn&rsquo;t work, tell us on Discord.
+              If something doesn&rsquo;t work, tell us on Discord.
             </p>
           </div>
         </div>

@@ -81,6 +81,7 @@ fn run_baml_tests(project: &str, telemetry: &str) -> Vec<String> {
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_baml-cli"))
         .args(["test", "--all", "--project-dir", project])
         .env("BAML_CLI_ALLOW_DIRECT", "1")
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BAML_TELEMETRY", telemetry)
         .env("BAML_HOME", &home)
         .env("BAML_DEBUG_EXECUTED_OPCODES", &executed_opcodes)

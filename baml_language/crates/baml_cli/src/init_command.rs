@@ -18,6 +18,7 @@ use baml_db::{
 use clap::Args;
 
 use crate::{
+    access::{AccessRule, Pass},
     output::{Command, CommandContext, Outcome},
     reporter::Reporter,
 };
@@ -56,9 +57,10 @@ pub struct InitArgs {
 }
 
 impl Command for InitArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = ();
 
-    fn run(&self, _cx: &CommandContext) -> Result<Outcome<()>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<()>> {
         let root = future_path(&self.path)?;
         let name = package_name(self.name.as_deref(), &root)?;
         refuse_existing_project(&root)?;
@@ -137,6 +139,7 @@ impl Command for InitArgs {
             "Initialized",
             format!("{} ({})", root.display(), layout.name),
         );
+        prepare_for_agents(cx, &layout);
         Ok(Outcome::ok(()))
     }
 }
@@ -176,9 +179,10 @@ pub struct NewArgs {
 }
 
 impl Command for NewArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = ();
 
-    fn run(&self, _cx: &CommandContext) -> Result<Outcome<()>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<()>> {
         let mut target = future_path(&self.path)?;
         let name = package_name(self.name.as_deref(), &target)?;
         let parent = target.parent().unwrap_or(&target).to_path_buf();
@@ -236,6 +240,7 @@ impl Command for NewArgs {
             "Created",
             format!("{} ({})", layout.package.display(), layout.name),
         );
+        prepare_for_agents(cx, &layout);
         Ok(Outcome::ok(()))
     }
 }
@@ -422,6 +427,14 @@ fn warn_of_unread_files(layout: &Layout) {
     }
 }
 
+/// Adds the BAML skill to the project, and tells an agent to read it.
+fn prepare_for_agents(cx: &CommandContext, layout: &Layout) {
+    crate::skill_command::add_to_new_package(&layout.package);
+    if let Some(show) = crate::access::show_command_for(&cx.caller, &layout.package) {
+        crate::reporter::print_note(format_args!("Next: run `{show}` before writing BAML"));
+    }
+}
+
 /// What to create.
 struct Layout {
     /// The top of a workspace to start.
@@ -503,6 +516,28 @@ mod tests {
         assert_eq!(formatted.unwrap(), STARTER_MAIN_BAML);
     }
 
+    #[test]
+    fn a_new_project_tells_agents_about_baml() {
+        let folder = Folder::new(&[]);
+        folder.init("", true).unwrap();
+        assert!(folder.read("AGENTS.md").contains("`baml skill show`"));
+        assert!(!folder.path("CLAUDE.md").exists());
+        assert!(!folder.path(".agents").exists() && !folder.path(".claude").exists());
+
+        // A second package uses what is at the top.
+        folder.add("packages/auth", false).unwrap();
+        assert!(!folder.path("packages/auth/AGENTS.md").exists());
+    }
+
+    #[test]
+    fn a_project_in_a_repo_that_has_the_block_gets_no_copy() {
+        let ours = format!("# Ours\n\n{}", crate::skill_command::agents_block());
+        let folder = Folder::new(&[(".git/HEAD", ""), ("AGENTS.md", &ours)]);
+        folder.init("services/shop", false).unwrap();
+        assert!(!folder.path("services/shop/AGENTS.md").exists());
+        assert_eq!(folder.read("AGENTS.md"), ours);
+    }
+
     struct Folder(tempfile::TempDir);
 
     impl Folder {
@@ -528,8 +563,14 @@ mod tests {
             fs::read_to_string(self.path(path)).unwrap()
         }
 
-        /// Every file, sorted.
+        /// Every file, sorted, except those for coding agents.
         fn files(&self) -> Vec<String> {
+            let mut files = self.all_files();
+            files.retain(|file| !file.contains("/skills/baml/") && !file.ends_with("AGENTS.md"));
+            files
+        }
+
+        fn all_files(&self) -> Vec<String> {
             fn walk(dir: &Path, root: &Path, files: &mut Vec<String>) {
                 for entry in fs::read_dir(dir).unwrap() {
                     let path = entry.unwrap().path();
@@ -557,7 +598,7 @@ mod tests {
                 name: name.map(str::to_string),
                 workspace,
             }
-            .run(&CommandContext::for_test(None))
+            .run(&CommandContext::for_test(None), Pass::for_test())
             .map(|_| ())
         }
 
@@ -567,7 +608,7 @@ mod tests {
                 name: None,
                 app,
             }
-            .run(&CommandContext::for_test(None))
+            .run(&CommandContext::for_test(None), Pass::for_test())
             .map(|_| ())
         }
 

@@ -15,7 +15,7 @@ const PROMPT = `Set up BAML in this repo.
 1. If the baml CLI isn't installed, install it:
    curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s
    (or \`brew install baml\`; on Windows: irm https://pkg.boundaryml.com/install.ps1 | iex)
-2. Run \`baml skill add\`, then use the BAML skill and \`baml describe\` to learn the language.
+2. Run \`baml skill add\`, then \`baml skill show\` and \`baml describe\` to learn the language.
 3. Be ambitious. BAML is a full programming language, not a prompt format: move whole workflows into it, the model calls and the logic around them, not just single prompts. Start with the part of this codebase that would gain the most.
 4. Call it from our code: \`baml generate add <language>\`, then \`baml generate\`.
 5. Keep it working: run \`baml check\` and \`baml fmt\` after every change, write tests and run them with \`baml test\`, and try functions with \`baml run\`.

@@ -11,10 +11,14 @@ use std::{
     path::PathBuf,
 };
 
+use baml_env::caller::Caller;
 use clap::ValueEnum;
 use serde::Serialize;
 
-use crate::ExitCode;
+use crate::{
+    ExitCode,
+    access::{AccessRule, Pass},
+};
 
 /// What goes to stdout. Nothing switches it implicitly: not the preset, not
 /// agent detection, not a tty check.
@@ -47,6 +51,8 @@ pub(crate) struct CommandContext {
     /// The global `--project-dir`.
     pub project_dir: Option<PathBuf>,
     pub format: OutputFormat,
+    /// Who is running the CLI, worked out once at startup.
+    pub caller: Caller,
 }
 
 #[cfg(test)]
@@ -55,6 +61,7 @@ impl CommandContext {
         Self {
             project_dir: project_dir.map(std::path::Path::to_path_buf),
             format: OutputFormat::Text,
+            caller: Caller::Person,
         }
     }
 }
@@ -88,6 +95,10 @@ pub(crate) trait Report: Serialize {
     fn jsonl(&self) -> Vec<serde_json::Value> {
         unreachable!("jsonl requested from a report without JSONL")
     }
+
+    /// Runs once the report has reached stdout, so it can act on having been
+    /// delivered. Not run if writing it failed.
+    fn after_written(&self) {}
 }
 
 /// Nothing to report, in any format.
@@ -124,13 +135,17 @@ impl<T> Outcome<T> {
 
 /// A command that produces one result.
 pub(crate) trait Command {
+    /// Who may run it. No default: every command has to choose.
+    const ACCESS: AccessRule;
     type Output: Report;
-    fn run(&self, cx: &CommandContext) -> anyhow::Result<Outcome<Self::Output>>;
+    fn run(&self, cx: &CommandContext, pass: Pass<Self>) -> anyhow::Result<Outcome<Self::Output>>;
 }
 
 /// A command that owns stdout. Only `lsp` and `run`.
 pub(crate) trait RawCommand {
-    fn run(&self, cx: &CommandContext) -> anyhow::Result<ExitCode>;
+    /// Who may run it. No default: every command has to choose.
+    const ACCESS: AccessRule;
+    fn run(&self, cx: &CommandContext, pass: Pass<Self>) -> anyhow::Result<ExitCode>;
 }
 
 pub(crate) fn run_command<C: Command>(
@@ -140,8 +155,10 @@ pub(crate) fn run_command<C: Command>(
     if cx.format == OutputFormat::Jsonl && !C::Output::JSONL {
         return Ok(jsonl_unsupported());
     }
-    let outcome = command.run(cx)?;
+    let pass = Pass::for_command(cx)?;
+    let outcome = command.run(cx, pass)?;
     write(cx.format, &outcome.value)?;
+    outcome.value.after_written();
     Ok(outcome.status)
 }
 
@@ -149,7 +166,8 @@ pub(crate) fn run_raw<C: RawCommand>(command: &C, cx: &CommandContext) -> anyhow
     if cx.format == OutputFormat::Jsonl {
         return Ok(jsonl_unsupported());
     }
-    command.run(cx)
+    let pass = Pass::for_raw_command(cx)?;
+    command.run(cx, pass)
 }
 
 /// Render one value to stdout in the selected format.

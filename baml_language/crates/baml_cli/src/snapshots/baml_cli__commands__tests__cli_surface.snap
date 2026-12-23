@@ -240,8 +240,9 @@ baml ide install
   -d, --output <PATH>
 baml skill
 baml skill add
-baml agent (hidden)
-baml agent install
+baml skill show
+  <topic>
+baml skill status
 baml telemetry
 baml telemetry status
 baml telemetry enable

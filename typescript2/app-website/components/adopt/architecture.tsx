@@ -2096,9 +2096,9 @@ export function ArchitecturePage({ embedded }: { embedded?: boolean }) {
           library.
         </p>
         <p className="mt-4 max-w-[40rem] text-[17px] leading-relaxed text-ink-2">
-          If you use a coding agent, run <code>baml agent install</code> in your
-          project and restart the agent. Use <code>baml describe</code> to look
-          up functions and types as you work.
+          If you use a coding agent, run <code>baml skill add</code> in your
+          project. Use <code>baml describe</code> to look up functions and types
+          as you work.
         </p>
         <FounderNote showTeamLink />
       </Section>

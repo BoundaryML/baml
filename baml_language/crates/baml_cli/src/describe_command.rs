@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::{
     ExitCode,
+    access::{AccessRule, Pass},
     output::{Command, CommandContext, Outcome, OutputFormat, Report, Style},
     project_session::ProjectSession,
     util::{line_number_at_offset, relative_path},
@@ -682,9 +683,10 @@ fn resolve_unqualified_builtin_member<'db>(
 }
 
 impl Command for DescribeArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = DescribeReport;
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<DescribeReport>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<DescribeReport>> {
         // Introspection never requires a `baml.toml`: with no project, we
         // fall back to a stdlib-only "default state" so `baml describe
         // baml.String` works anywhere. An empty user-file set is therefore

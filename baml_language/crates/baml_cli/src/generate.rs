@@ -25,6 +25,7 @@ use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::{
     ExitCode,
+    access::{AccessRule, Pass},
     commands::release_version,
     output::{Command, CommandContext, Outcome},
     project_load::{PackageArg, Scope, Selected},
@@ -190,9 +191,10 @@ struct LanguageBridgeBuild<'a> {
 }
 
 impl Command for BridgeArgs {
+    const ACCESS: AccessRule = AccessRule::SuggestsSkill;
     type Output = ();
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<()>> {
         match &self.command {
             BridgeCommand::Build(args) => args.run(cx),
             BridgeCommand::Add(args) => args.run(cx),

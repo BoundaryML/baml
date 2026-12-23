@@ -106,7 +106,7 @@ pulldown-cmark = { workspace = true }
 tar = { workspace = true }
 wiremock = { workspace = true }
 
-[target.'cfg(unix)'.dev-dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

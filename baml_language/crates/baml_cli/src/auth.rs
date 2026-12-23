@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::{
     ExitCode,
+    access::{AccessRule, Pass},
     cloud::CloudScope,
     output::{Command, CommandContext, Outcome, Report, Style, layout::Fields, run_command},
 };
@@ -87,6 +88,7 @@ pub(crate) struct LogoutArgs {}
 pub(crate) struct TokenArgs {}
 
 impl Command for LoginArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = ();
 
     /// Runs `baml cloud auth login`.
@@ -100,7 +102,7 @@ impl Command for LoginArgs {
     /// Errors:
     /// - When authorization can't be started, the user denies the login,
     ///   the code expires, or [`LOGIN_TIMEOUT`] elapses.
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<()>> {
         let reporter = crate::reporter::Reporter::new();
         let project_dir = cx.project_dir.as_deref();
         // Check protected storage before asking the user to approve a login.
@@ -188,9 +190,10 @@ struct Status<'a> {
 }
 
 impl Command for Status<'_> {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = AuthenticationStatus;
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<AuthenticationStatus>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<AuthenticationStatus>> {
         use bcs_api::diagnostics::{
             Context as DiagnosticContext, CredentialSource, Operation, Outcome as Failure,
         };
@@ -314,9 +317,10 @@ impl Report for AuthenticationStatus {
 }
 
 impl Command for LogoutArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = ();
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<()>> {
         use bcs_api::Client;
         let reporter = crate::reporter::Reporter::new();
         let endpoint = crate::cloud_config::login_endpoint(cx.project_dir.as_deref())?;
@@ -358,9 +362,10 @@ impl Report for Token {
 }
 
 impl Command for TokenArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = Token;
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<Token>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<Token>> {
         let session = boundary_session(cx.project_dir.as_deref())?;
         Ok(Outcome::ok(Token(session.access_token.expose().to_owned())))
     }

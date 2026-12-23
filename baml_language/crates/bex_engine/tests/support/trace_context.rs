@@ -92,15 +92,11 @@ pub(super) fn assert_environment_metadata(values: &BTreeMap<&str, &DecodedValue>
     );
     assert_eq!(
         values.get("baml.ctx.agent_harness").copied(),
-        baml_env::agent::detect()
+        baml_env::caller::Caller::detect()
             .ok()
-            .flatten()
-            .filter(|agent| {
-                !agent.trim().is_empty()
-                    && agent.len() <= 128
-                    && !agent.chars().any(char::is_control)
-            })
-            .map(|agent| DecodedValue::String(agent.into()))
+            .as_ref()
+            .and_then(|caller| caller.agent())
+            .map(|agent| DecodedValue::String(agent.identity.label().into()))
             .as_ref()
     );
 }

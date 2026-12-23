@@ -6,6 +6,7 @@ use clap::Args;
 
 use crate::{
     ExitCode,
+    access::{AccessRule, Pass},
     output::{CommandContext, RawCommand},
 };
 
@@ -30,7 +31,9 @@ pub struct LanguageServerArgs {
 
 /// The language server speaks its protocol on stdin and stdout.
 impl RawCommand for LanguageServerArgs {
-    fn run(&self, _cx: &CommandContext) -> Result<ExitCode> {
+    const ACCESS: AccessRule = AccessRule::Open;
+
+    fn run(&self, _cx: &CommandContext, _pass: Pass<Self>) -> Result<ExitCode> {
         run_server(self.workspace.clone())?;
         Ok(ExitCode::Success)
     }

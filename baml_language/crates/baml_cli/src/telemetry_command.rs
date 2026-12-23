@@ -15,6 +15,7 @@ use serde::Serialize;
 
 use crate::{
     ExitCode,
+    access::{AccessRule, Pass},
     output::{Command, CommandContext, Outcome, Report, Style, layout::Fields},
     telemetry,
 };
@@ -102,9 +103,10 @@ impl Report for TelemetryStatus {
 }
 
 impl Command for TelemetryArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = TelemetryStatus;
 
-    fn run(&self, _cx: &CommandContext) -> Result<Outcome<TelemetryStatus>> {
+    fn run(&self, _cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<TelemetryStatus>> {
         let t = telemetry::Telemetry::load();
         let reporter = crate::reporter::Reporter::new();
         // Snapshot the pre-change state so `disable` can distinguish

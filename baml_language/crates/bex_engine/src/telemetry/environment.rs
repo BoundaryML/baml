@@ -1,9 +1,10 @@
-//! Selected system fields and explicit `AI_AGENT` harness-name metadata for BCS.
-//! No environment enumeration or named-marker contents are captured. `AI_AGENT`
-//! is caller-provided metadata, subject to size/control bounds, not redaction.
+//! Selected system fields and the coding agent's name, as metadata for BCS.
+//! No environment enumeration, marker contents or agent IDs are captured. An
+//! agent BAML doesn't know is recorded under the name it gives itself.
 
 use std::{ffi::OsString, sync::OnceLock};
 
+use baml_env::caller::Caller;
 use btel_types::context::{Context, ContextPatch, ContextValue};
 
 struct System {
@@ -46,27 +47,19 @@ fn collect(system: &System, mut read: impl FnMut(&str) -> Option<OsString>) -> C
         (!value.trim().is_empty() && value.len() <= 128 && !value.chars().any(char::is_control))
             .then(|| ContextValue::String(value.to_owned()))
     };
-    // Match wrapper telemetry: trim and ignore case, treating empty and
-    // explicit false words as false. Only the boolean reaches the recording.
-    let is_ci = read("CI")
-        .and_then(|value| value.into_string().ok())
-        .is_some_and(|value| {
-            !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "" | "0" | "false" | "no" | "off"
-            )
-        });
     // Invalid dev-only overrides must never fail SDK startup. CLI output policy
     // still surfaces the detector's strict validation error to its own caller.
-    let agent = baml_env::agent::detect_with(&mut read).ok().flatten();
+    let caller =
+        Caller::detect_with(&mut read).unwrap_or_else(|_| Caller::ignoring_agents(&mut read));
+    let agent = caller.agent().map(|agent| agent.identity.label());
     ContextPatch {
         metadata: [
             ("os", text(system.os)),
             ("os_version", system.version.as_deref().and_then(text)),
             ("os_distro", system.distro.as_deref().and_then(text)),
             ("architecture", text(std::env::consts::ARCH)),
-            ("is_ci", Some(ContextValue::Bool(is_ci))),
-            ("agent_harness", agent.as_deref().and_then(text)),
+            ("is_ci", Some(ContextValue::Bool(caller.is_ci()))),
+            ("agent_harness", agent.and_then(text)),
         ]
         .into_iter()
         .map(|(key, value)| (format!("baml.ctx.{key}"), value))
@@ -87,6 +80,13 @@ mod tests {
         }
     }
 
+    fn is_agent_variable(name: &str) -> bool {
+        baml_env::caller::KnownAgent::ALL.iter().any(|agent| {
+            let spec = agent.spec();
+            spec.detected_by.contains(&name) || spec.work_id == Some(name)
+        })
+    }
+
     #[test]
     /// The complete allowlist preserves scalar types and never copies named-marker
     /// values or reads unrelated environment variables.
@@ -94,7 +94,8 @@ mod tests {
         let context = Context::default().with_patch(&collect(&platform(), |name| match name {
             "CI" => Some("true".into()),
             "CODEX_SANDBOX" => Some("private-session-marker".into()),
-            baml_env::agent::DISABLE_AGENT_DETECTION_ENV | "CLAUDECODE" | "AI_AGENT" => None,
+            baml_env::caller::DISABLE_AGENT_DETECTION_ENV => None,
+            _ if is_agent_variable(name) => None,
             _ => panic!("unexpected environment lookup: {name}"),
         }));
         let metadata = context.metadata();
@@ -169,7 +170,7 @@ mod tests {
         system.version = Some(String::new());
         system.distro = Some("x".repeat(129));
         let patch = collect(&system, |name| match name {
-            baml_env::agent::DISABLE_AGENT_DETECTION_ENV => Some("invalid".into()),
+            baml_env::caller::DISABLE_AGENT_DETECTION_ENV => Some("invalid".into()),
             "CLAUDECODE" => Some("1".into()),
             _ => None,
         });
@@ -188,9 +189,8 @@ mod tests {
     fn shared_detector_override_and_generic_marker_reach_metadata() {
         for (disabled, expected) in [("true", None), ("false", Some("custom-harness"))] {
             let patch = collect(&platform(), |name| match name {
-                baml_env::agent::DISABLE_AGENT_DETECTION_ENV => Some(disabled.into()),
+                baml_env::caller::DISABLE_AGENT_DETECTION_ENV => Some(disabled.into()),
                 "AI_AGENT" => Some(" custom-harness ".into()),
-                "CODEX_SANDBOX" => Some("private-marker-value".into()),
                 _ => None,
             });
             assert_eq!(
@@ -201,14 +201,17 @@ mod tests {
     }
 
     #[test]
-    /// Explicit harness names remain bounded metadata; malformed names are
-    /// omitted without disrupting collection of the other environment fields.
-    fn malformed_explicit_harness_names_are_omitted() {
+    /// A value that isn't plainly a name is not recorded, only that there was
+    /// an agent.
+    fn malformed_explicit_harness_names_are_not_recorded() {
         for value in ["x".repeat(129), "bad\nname".to_owned()] {
             let patch = collect(&platform(), |name| {
                 (name == "AI_AGENT").then(|| value.clone().into())
             });
-            assert_eq!(patch.metadata["baml.ctx.agent_harness"], None);
+            assert_eq!(
+                patch.metadata["baml.ctx.agent_harness"],
+                Some(ContextValue::String("unknown".into()))
+            );
             assert_eq!(
                 patch.metadata["baml.ctx.os"],
                 Some(ContextValue::String("linux".into()))

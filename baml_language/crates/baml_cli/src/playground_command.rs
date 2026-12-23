@@ -8,6 +8,7 @@ use baml_db::{
 use clap::Args;
 
 use crate::{
+    access::{AccessRule, Pass},
     output::{Command, CommandContext, Outcome},
     project_load::{
         Scope, find_project_root_from, not_in_a_project, resolve_search_start,
@@ -52,10 +53,11 @@ pub struct PlaygroundArgs {
 
 /// Serves until interrupted, so there is no result: the banner is status.
 impl Command for PlaygroundArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = ();
 
     #[expect(clippy::print_stderr, reason = "the banner is status output")]
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<()>> {
         let playground_dir = resolve_playground_assets()?;
 
         let roots = workspace_roots(cx.project_dir.as_deref(), self.file.as_deref())?;

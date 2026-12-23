@@ -39,7 +39,6 @@ testset "integration" {
 "##,
     )
     .unwrap();
-    common::install_matching_skill(dir);
 }
 
 fn run(dir: &Path, args: &[&str]) -> std::process::Output {

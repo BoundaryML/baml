@@ -495,7 +495,7 @@ paru -S baml-bin  # or: yay -S baml-bin
 irm https://pkg.boundaryml.com/install.ps1 | iex
 ```
 
-Then initialize a project, install the version-matched agent skill, and run its entry point:
+Then initialize a project, add the BAML skill for coding agents, and run its entry point:
 
 ```sh
 baml skill add

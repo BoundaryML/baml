@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use crate::{
     ExitCode,
+    access::{AccessRule, Pass},
     output::{Command, CommandContext, Outcome, Report, Style},
     project_load::{PackagesArgs, Scope, not_in_a_project},
     reporter::Reporter,
@@ -135,9 +136,10 @@ impl Report for FormatReport {
 }
 
 impl Command for FormatArgs {
+    const ACCESS: AccessRule = AccessRule::NeedsSkill;
     type Output = FormatReport;
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<FormatReport>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<FormatReport>> {
         let mode = if self.check {
             Mode::Check
         } else if self.dry_run {
@@ -385,7 +387,10 @@ mod tests {
             check: false,
         };
         let outcome = args
-            .run(&CommandContext::for_test(Some(tmp.path())))
+            .run(
+                &CommandContext::for_test(Some(tmp.path())),
+                Pass::for_test(),
+            )
             .unwrap();
 
         assert_eq!(outcome.status, crate::ExitCode::Success);

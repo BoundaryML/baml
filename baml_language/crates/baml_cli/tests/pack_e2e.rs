@@ -67,8 +67,7 @@ fn pack(built: &BuiltPaths, dir: &Path, pack_args: &[&str]) -> PathBuf {
         .arg(&out_bin);
     // Isolate BAML_HOME under target/tmp; see `common::shared_baml_home`.
     cmd.env("BAML_HOME", common::shared_baml_home());
-    // Ignore inherited agent env (CLAUDECODE/AI_AGENT/…): it would make the
-    // agent-skill check apply.
+    // An agent running these tests has no reason to read the BAML skill.
     cmd.env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1");
     for arg in pack_args {
         cmd.arg(arg);

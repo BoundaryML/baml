@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::{
     ExitCode,
+    access::{AccessRule, Pass},
     cloud::CloudScope,
     output::{
         Command, CommandContext, Outcome, OutputFormat, Report, Style,
@@ -216,9 +217,10 @@ impl QueryReport {
 }
 
 impl Command for Query<'_> {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = QueryReport;
 
-    fn run(&self, cx: &CommandContext) -> anyhow::Result<Outcome<QueryReport>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> anyhow::Result<Outcome<QueryReport>> {
         let sql = if self.args.sql == "-" {
             let mut text = String::new();
             io::stdin().read_to_string(&mut text)?;
@@ -543,9 +545,14 @@ const BAML_VALUE_FUNCTIONS: &[(&str, &str)] = &[
 ];
 
 impl Command for SchemaArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = SchemaReport;
 
-    fn run(&self, _cx: &CommandContext) -> anyhow::Result<Outcome<SchemaReport>> {
+    fn run(
+        &self,
+        _cx: &CommandContext,
+        _pass: Pass<Self>,
+    ) -> anyhow::Result<Outcome<SchemaReport>> {
         let relations: Vec<&catalog::Relation> = catalog::RELATIONS
             .iter()
             .filter(|relation| {

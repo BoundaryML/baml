@@ -10,6 +10,7 @@
     clippy::exit
 )]
 
+pub(crate) mod access;
 pub(crate) mod auth;
 pub(crate) mod build_record;
 pub(crate) mod check_command;
@@ -46,8 +47,8 @@ pub(crate) mod runtime_telemetry;
 pub(crate) mod rust;
 pub(crate) mod shutdown;
 pub(crate) mod since;
-pub(crate) mod skill_check;
 pub(crate) mod skill_command;
+pub(crate) mod skill_guide;
 pub(crate) mod telemetry;
 pub(crate) mod telemetry_command;
 pub(crate) mod test_cache;

@@ -89,7 +89,7 @@ Go, Rust, C++, Java, C# and TypeScript load a native library. Python and Swift l
 
 ## Standard variables we read
 
-`DO_NOT_TRACK` (the CLI analytics opt-out), `CLICOLOR`, `CLICOLOR_FORCE`, `CI`, `HOME`, `USERPROFILE`, `PATH`, `SHELL`, `DISPLAY`, `WAYLAND_DISPLAY`, `SSH_CONNECTION`, `SSH_TTY`, the coding-agent markers (`CLAUDECODE`, `AGENT`, `AI_AGENT`, `ANTIGRAVITY_AGENT`, `CODEX_SANDBOX`, `CURSOR_TRACE_ID`, `OPENCODE_CLIENT`, `PI_CODING_AGENT`, `REPL_ID`), `AWS_*`, `GOOGLE_*`, `GCLOUD_*`, `CLOUDSDK_*`.
+`DO_NOT_TRACK` (the CLI analytics opt-out), `CLICOLOR`, `CLICOLOR_FORCE`, `CI`, `HOME`, `USERPROFILE`, `PATH`, `SHELL`, `DISPLAY`, `WAYLAND_DISPLAY`, `SSH_CONNECTION`, `SSH_TTY`, the coding-agent variables in `baml_env::caller` (markers such as `CLAUDECODE`, `CODEX_CI`, `OPENCODE`, `ANTIGRAVITY_AGENT`, `AI_AGENT` and `AGENT`, and IDs such as `CODEX_SESSION_ID` and `CLAUDE_CODE_SESSION_ID`, which are only hashed), `AWS_*`, `GOOGLE_*`, `GCLOUD_*`, `CLOUDSDK_*`.
 
 `NO_COLOR` is honored through the `console` crate, not read by BAML code.
 
