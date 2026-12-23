@@ -157,9 +157,32 @@ impl PackageSymbolHashes {
 pub(crate) fn compute_link_fingerprint(
     link: &ExtraLinkInputs,
     linked_libs: &[String],
+    external_freshness: Option<(&Path, std::time::SystemTime)>,
 ) -> Result<String> {
+    let canon_target_dir = external_freshness
+        .map(|(dir, _)| dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+    let check_external_fresh = |path: &Path| -> Result<()> {
+        if let Some((_, started_at)) = external_freshness
+            && let Some(target_dir) = canon_target_dir.as_deref()
+        {
+            let canon = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            if !canon.starts_with(target_dir) {
+                let meta = std::fs::metadata(&canon).with_context(|| {
+                    format!("cannot stat external native library {}", canon.display())
+                })?;
+                if !super::impact::meta_unmodified_since(&meta, started_at) {
+                    bail!(
+                        "external native library {} was modified during Cargo build",
+                        canon.display()
+                    );
+                }
+            }
+        }
+        Ok(())
+    };
     let mut hasher = Sha256::new();
     for extra_archive in link.archives.iter().skip(1) {
+        check_external_fresh(extra_archive)?;
         hasher.update(b"extra-archive:");
         hasher.update(extra_archive.to_string_lossy().as_bytes());
         hasher.update(b"\0");
@@ -210,6 +233,7 @@ pub(crate) fn compute_link_fingerprint(
         } else {
             let candidate = Path::new(flag);
             if candidate.is_file() {
+                check_external_fresh(candidate)?;
                 let bytes = std::fs::read(candidate).with_context(|| {
                     format!("cannot read native library {}", candidate.display())
                 })?;
@@ -249,6 +273,7 @@ pub(crate) fn compute_link_fingerprint(
             for filename in &candidates {
                 let path = dir.join(filename);
                 if path.is_file() {
+                    check_external_fresh(&path)?;
                     let bytes = std::fs::read(&path).with_context(|| {
                         format!("cannot read linked native library {}", path.display())
                     })?;
@@ -280,6 +305,7 @@ pub(crate) fn compute_link_fingerprint(
             let mut hashed_any = false;
             for bin_path in &candidates {
                 if bin_path.is_file() {
+                    check_external_fresh(bin_path)?;
                     let bytes = std::fs::read(bin_path).with_context(|| {
                         format!("cannot read framework binary {}", bin_path.display())
                     })?;
@@ -2520,18 +2546,35 @@ pub extern "C" fn read_a() -> i64 {{ A.load(Ordering::SeqCst) }}
                 "MyFw".to_string(),
             ],
         };
-        let fp1 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()]).unwrap();
+        let fp1 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()], None).unwrap();
         std::fs::write(&lib_file, b"v2-bytes").unwrap();
-        let fp2 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()]).unwrap();
+        let fp2 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()], None).unwrap();
         assert_ne!(fp1, fp2);
         // Editing only the `.so` while `.a` stays unchanged must still change the fingerprint.
         std::fs::write(&so_file, b"so-v2").unwrap();
-        let fp3 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()]).unwrap();
+        let fp3 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()], None).unwrap();
         assert_ne!(fp2, fp3);
         // Editing only the `.framework` binary must also change the fingerprint.
         std::fs::write(&fw_bin, b"fw-v2").unwrap();
-        let fp4 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()]).unwrap();
+        let fp4 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()], None).unwrap();
         assert_ne!(fp3, fp4);
+
+        // An external library modified after `started_at` outside `target_dir`
+        // must be rejected so concurrent external writes never poison Tier 2.
+        let fake_target = tmp.path().join("target");
+        std::fs::create_dir_all(&fake_target).unwrap();
+        let cutoff = std::time::SystemTime::now();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&lib_file, b"v3-bytes").unwrap();
+        assert!(
+            compute_link_fingerprint(
+                &link,
+                &["dylib=ext_native".to_string()],
+                Some((&fake_target, cutoff)),
+            )
+            .is_err(),
+            "external linked library modified after cutoff must reject link fingerprint"
+        );
     }
 
     #[test]

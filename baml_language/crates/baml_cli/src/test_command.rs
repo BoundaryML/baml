@@ -1055,8 +1055,9 @@ impl TestArgs {
         };
 
         // Narrow the registry to the tests the change can affect.
-        let selected_impact = match resolve_impact_selection(
+        let (selected_impact, _tier2_guards) = match resolve_impact_selection(
             impact,
+            &invocation,
             &mut run_ctx.fail_fast,
             invocation.fail_fast_explicit,
             reporter,
@@ -1401,8 +1402,9 @@ impl TestArgs {
         //    the native test driver so both are baked directly into the driver call.
         let priorities = join_priorities(ranking, reporter);
         let mut fail_fast = invocation.fail_fast;
-        let Ok(selected_impact) = resolve_impact_selection(
+        let Ok((mut selected_impact, tier2_guards)) = resolve_impact_selection(
             impact,
+            &invocation,
             &mut fail_fast,
             invocation.fail_fast_explicit,
             reporter,
@@ -1428,7 +1430,13 @@ impl TestArgs {
 
         // 1b. Check compiler-stamped BEP-91 pure-test cache BEFORE synthesizing
         //     the driver or lowering MIR / running Cranelift.
-        let cache_slot = if !invocation.list
+        if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
+            selected_impact = None;
+            if !invocation.fail_fast_explicit {
+                fail_fast = FailFast::Off;
+            }
+        }
+        let mut cache_slot = if !invocation.list
             && invocation.recipe.is_none()
             && !invocation.no_cache
             && !crate::test_cache::env_disables_cache()
@@ -1492,22 +1500,13 @@ impl TestArgs {
             None
         };
 
-        // 2. Synthesize pure-delimiter-framed native test driver (never uses
-        //    `baml.string.replace`, so pure-BAML tests never pull in `std_regex`).
+        // 2-4. Synthesize, compile, and build the test runner, re-verifying
+        //      Tier 2 discovery input guards BOTH before driver synthesis and
+        //      immediately after compilation finishes so any Rust source or
+        //      manifest edit made before or during the build falls back to
+        //      running every test rather than executing a stale pruned driver.
         let framing = NativeTestFraming::fresh();
         let driver_fn_name = synthetic_test_driver_fn_name(&session.resolved.package.files);
-        let driver_source = render_native_test_driver(
-            &driver_fn_name,
-            &framing,
-            &invocation,
-            selected_impact
-                .as_ref()
-                .map(|s| (s.sites.as_slice(), s.known.as_deref())),
-            &priorities,
-            max_concurrency,
-            test_timeout_ms,
-            fail_fast,
-        );
         let occupied: Vec<PathBuf> = session
             .resolved
             .package
@@ -1516,121 +1515,109 @@ impl TestArgs {
             .map(|(p, _)| p.clone())
             .collect();
         let driver_path = synthetic_test_driver_path(session.root(), &occupied);
-        session
-            .db
-            .add_test_driver(session.package, &driver_path, &driver_source)?;
-
-        // 3. Re-check with synthetic driver and lower to linked MIR.
-        reporter.spin("Checking", "BAML sources");
-        let mut linked = {
-            let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
-            let world = match baml_db::CheckedWorld::check(&diagnostics, session.package) {
-                Ok(world) => world,
-                Err(refused) => {
-                    let rendered = crate::check_command::render_project_diagnostics(
-                        &session.db,
-                        refused.errors(),
-                    );
-                    eprintln!("{rendered}");
-                    return Ok(ExitCode::Failure);
+        let (mut child, _temp_guard, exe_display) = loop {
+            if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
+                selected_impact = None;
+                cache_slot = None;
+                if !invocation.fail_fast_explicit {
+                    fail_fast = FailFast::Off;
                 }
+            }
+            let driver_source = render_native_test_driver(
+                &driver_fn_name,
+                &framing,
+                &invocation,
+                selected_impact
+                    .as_ref()
+                    .map(|s| (s.sites.as_slice(), s.known.as_deref())),
+                &priorities,
+                max_concurrency,
+                test_timeout_ms,
+                fail_fast,
+            );
+            session
+                .db
+                .add_test_driver(session.package, &driver_path, &driver_source)?;
+
+            // 3. Re-check with synthetic driver and lower to linked MIR.
+            reporter.spin("Checking", "BAML sources");
+            let mut linked = {
+                let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
+                let world = match baml_db::CheckedWorld::check(&diagnostics, session.package) {
+                    Ok(world) => world,
+                    Err(refused) => {
+                        let rendered = crate::check_command::render_project_diagnostics(
+                            &session.db,
+                            refused.errors(),
+                        );
+                        eprintln!("{rendered}");
+                        return Ok(ExitCode::Failure);
+                    }
+                };
+                world
+                    .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+                    .map_err(|e| anyhow!("compilation failed: {e}"))?
             };
-            world
-                .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
-                .map_err(|e| anyhow!("compilation failed: {e}"))?
-        };
 
-        let callables = crate::pack_command::collect_native_callables(&linked);
-        let driver_target = crate::pack_command::find_native_callable(&callables, &driver_fn_name)?
-            .ok_or_else(|| anyhow!("synthetic native test driver `{driver_fn_name}` not found"))?;
+            let callables = crate::pack_command::collect_native_callables(&linked);
+            let driver_target =
+                crate::pack_command::find_native_callable(&callables, &driver_fn_name)?
+                    .ok_or_else(|| {
+                        anyhow!("synthetic native test driver `{driver_fn_name}` not found")
+                    })?;
 
-        // 4. Build native test runner executable into a tempdir (Dev profile).
-        let roots = baml_cranelift::CompileRoots {
-            funcs: vec![driver_target.func_id],
-            types: Vec::new(),
-            globals: Vec::new(),
-        };
-        crate::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
-        let pack_mode = baml_cranelift::PackMode::Single {
-            func: driver_target.func_id,
-            display_name: driver_target.display_name.clone(),
-        };
-        // 4-5. Build and run child test runner (native binary or recipe runtime).
-        let (mut child, _temp_guard, exe_display) = match invocation.recipe {
-            Some(crate::recipe::Recipe::NodeWasm) => {
-                let runner = crate::wasm_build::compile_temp_wasm_runner(
-                    "baml-test-node-wasm-",
-                    "baml_test_node_wasm",
-                    &session.db,
-                    session.package,
-                    &linked,
-                    &roots,
-                    &pack_mode,
-                    &invocation.native_flags,
-                    &crate::wasm_build::TempWasmRunOptions {
-                        opt_level: Some(opt_level),
-                        ..Default::default()
-                    },
-                    reporter,
-                )?;
-                reporter.spin(
-                    if invocation.list {
-                        "Discovering"
-                    } else {
-                        "Running"
-                    },
-                    "tests (node-wasm)",
-                );
-                let display = runner.entry_mjs.display().to_string();
-                let child = std::process::Command::new("node")
-                    .arg(&runner.entry_mjs)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::inherit())
-                    .spawn()
-                    .with_context(|| {
-                        format!("failed to execute node-wasm test runner {display}")
-                    })?;
-                (child, Box::new(runner) as Box<dyn std::any::Any>, display)
+            // 4. Build native test runner executable into a tempdir (Dev profile).
+            let roots = baml_cranelift::CompileRoots {
+                funcs: vec![driver_target.func_id],
+                types: Vec::new(),
+                globals: Vec::new(),
+            };
+            crate::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
+            let pack_mode = baml_cranelift::PackMode::Single {
+                func: driver_target.func_id,
+                display_name: driver_target.display_name.clone(),
+            };
+            // 4-5. Build and run child test runner (native binary or recipe runtime).
+            enum BuiltRunner {
+                NodeWasm(crate::wasm_build::TempWasmRun),
+                CloudflareWorkers(crate::recipe::TempWorkersRun),
+                Native(crate::pack_command::TempNativeExe),
             }
-            Some(crate::recipe::Recipe::CloudflareWorkers) => {
-                let runner = crate::recipe::compile_temp_cloudflare_workers_runner(
-                    "baml-test-cf-worker-",
-                    &session.db,
-                    session.package,
-                    &linked,
-                    &roots,
-                    &driver_target.display_name,
-                    &serde_json::json!({}),
-                    None,
-                    false,
-                    Some(opt_level),
-                    &invocation.native_flags,
-                    reporter,
-                )?;
-                reporter.spin(
-                    if invocation.list {
-                        "Discovering"
-                    } else {
-                        "Running"
-                    },
-                    "tests (cloudflare-workers)",
-                );
-                let display = runner.runner_mjs.display().to_string();
-                let child = std::process::Command::new("node")
-                    .args(["--experimental-vm-modules", "--no-warnings"])
-                    .arg(&runner.runner_mjs)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::inherit())
-                    .spawn()
-                    .with_context(|| {
-                        format!("failed to execute cloudflare-workers test runner {display}")
-                    })?;
-                (child, Box::new(runner) as Box<dyn std::any::Any>, display)
-            }
-            None => {
-                let exe = crate::pack_command::compile_temp_native_exe(
+            let built_runner = match invocation.recipe {
+                Some(crate::recipe::Recipe::NodeWasm) => {
+                    BuiltRunner::NodeWasm(crate::wasm_build::compile_temp_wasm_runner(
+                        "baml-test-node-wasm-",
+                        "baml_test_node_wasm",
+                        &session.db,
+                        session.package,
+                        &linked,
+                        &roots,
+                        &pack_mode,
+                        &invocation.native_flags,
+                        &crate::wasm_build::TempWasmRunOptions {
+                            opt_level: Some(opt_level),
+                            ..Default::default()
+                        },
+                        reporter,
+                    )?)
+                }
+                Some(crate::recipe::Recipe::CloudflareWorkers) => BuiltRunner::CloudflareWorkers(
+                    crate::recipe::compile_temp_cloudflare_workers_runner(
+                        "baml-test-cf-worker-",
+                        &session.db,
+                        session.package,
+                        &linked,
+                        &roots,
+                        &driver_target.display_name,
+                        &serde_json::json!({}),
+                        None,
+                        false,
+                        Some(opt_level),
+                        &invocation.native_flags,
+                        reporter,
+                    )?,
+                ),
+                None => BuiltRunner::Native(crate::pack_command::compile_temp_native_exe(
                     "baml-test-native-",
                     "baml_test_native",
                     &session.db,
@@ -1641,24 +1628,87 @@ impl TestArgs {
                     &invocation.native_flags,
                     opt_level,
                     reporter,
-                )?;
-                reporter.spin(
-                    if invocation.list {
-                        "Discovering"
-                    } else {
-                        "Running"
-                    },
-                    "tests",
-                );
-                let display = exe.path.display().to_string();
-                let child = std::process::Command::new(&exe.path)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::inherit())
-                    .spawn()
-                    .with_context(|| format!("failed to execute native test binary {display}"))?;
-                (child, Box::new(exe) as Box<dyn std::any::Any>, display)
+                )?),
+            };
+            // Re-verify Tier 2 discovery guards AFTER compiling the test binary:
+            // if any Rust source, manifest profile, or watched file changed while
+            // rendering or compiling the pruned driver, discard it and rebuild
+            // once with every test selected.
+            if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
+                selected_impact = None;
+                cache_slot = None;
+                if !invocation.fail_fast_explicit {
+                    fail_fast = FailFast::Off;
+                }
+                reporter
+                    .warning("Rust inputs changed after discovery; rebuilding to run every test");
+                continue;
             }
+            break match built_runner {
+                BuiltRunner::NodeWasm(runner) => {
+                    reporter.spin(
+                        if invocation.list {
+                            "Discovering"
+                        } else {
+                            "Running"
+                        },
+                        "tests (node-wasm)",
+                    );
+                    let display = runner.entry_mjs.display().to_string();
+                    let child = std::process::Command::new("node")
+                        .arg(&runner.entry_mjs)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::inherit())
+                        .spawn()
+                        .with_context(|| {
+                            format!("failed to execute node-wasm test runner {display}")
+                        })?;
+                    (child, Box::new(runner) as Box<dyn std::any::Any>, display)
+                }
+                BuiltRunner::CloudflareWorkers(runner) => {
+                    reporter.spin(
+                        if invocation.list {
+                            "Discovering"
+                        } else {
+                            "Running"
+                        },
+                        "tests (cloudflare-workers)",
+                    );
+                    let display = runner.runner_mjs.display().to_string();
+                    let child = std::process::Command::new("node")
+                        .args(["--experimental-vm-modules", "--no-warnings"])
+                        .arg(&runner.runner_mjs)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::inherit())
+                        .spawn()
+                        .with_context(|| {
+                            format!("failed to execute cloudflare-workers test runner {display}")
+                        })?;
+                    (child, Box::new(runner) as Box<dyn std::any::Any>, display)
+                }
+                BuiltRunner::Native(exe) => {
+                    reporter.spin(
+                        if invocation.list {
+                            "Discovering"
+                        } else {
+                            "Running"
+                        },
+                        "tests",
+                    );
+                    let display = exe.path.display().to_string();
+                    let child = std::process::Command::new(&exe.path)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::inherit())
+                        .spawn()
+                        .with_context(|| {
+                            format!("failed to execute native test binary {display}")
+                        })?;
+                    (child, Box::new(exe) as Box<dyn std::any::Any>, display)
+                }
+            };
         };
         let stdout = child.stdout.take().expect("piped test stdout");
         let mut reader = std::io::BufReader::new(stdout);
@@ -1781,6 +1831,7 @@ impl TestArgs {
             invocation: TestInvocation,
             fail_fast: FailFast,
             selected_impact: Option<baml_test_impact::SelectedTests>,
+            tier2_guards: Vec<crate::rust::impact::DiscoveryInputGuard>,
             priorities: Vec<(String, f64)>,
             why: Vec<WhyPackage>,
             is_pure: bool,
@@ -1972,8 +2023,9 @@ impl TestArgs {
                     let priorities = join_priorities(ranking, reporter);
                     let mut fail_fast = invocation.fail_fast;
                     let mut pkg_why = Vec::new();
-                    let Ok(selected_impact) = resolve_impact_selection(
+                    let Ok((mut selected_impact, tier2_guards)) = resolve_impact_selection(
                         impact,
+                        &invocation,
                         &mut fail_fast,
                         invocation.fail_fast_explicit,
                         reporter,
@@ -1995,6 +2047,13 @@ impl TestArgs {
                         }
                         continue;
                     };
+
+                    if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
+                        selected_impact = None;
+                        if !invocation.fail_fast_explicit {
+                            fail_fast = FailFast::Off;
+                        }
+                    }
 
                     let cache_slot = if can_use_cache {
                         let retain_ref = selected_impact
@@ -2077,6 +2136,7 @@ impl TestArgs {
                             invocation: *invocation,
                             fail_fast,
                             selected_impact,
+                            tier2_guards,
                             priorities,
                             why: pkg_why,
                             is_pure,
@@ -2204,6 +2264,22 @@ impl TestArgs {
                         }) = iter.next()
                         {
                             run.push((name, label, immediate, batch_idx));
+                        }
+                    }
+
+                    // Re-verify Tier 2 discovery input guards for this batch right
+                    // before driver rendering (after any earlier isolated packages
+                    // have finished executing) so an earlier package mutating a
+                    // later package's Rust source falls back to running every test.
+                    for (_, _, _, bi) in &run {
+                        let item = &mut batched[*bi];
+                        if item.selected_impact.is_some() && !tier2_guards_fresh(&item.tier2_guards)
+                        {
+                            item.selected_impact = None;
+                            item.cache_slot = None;
+                            if !item.invocation.fail_fast_explicit {
+                                item.fail_fast = FailFast::Off;
+                            }
                         }
                     }
 
@@ -2338,6 +2414,19 @@ impl TestArgs {
                                 opt_level,
                                 reporter,
                             )?;
+                            // Re-verify Tier 2 discovery guards AFTER compiling
+                            // the unified binary: if any guarded Rust input
+                            // changed during driver synthesis or Cargo build,
+                            // fall back to fresh per-package execution so every
+                            // test runs.
+                            let all_guards_fresh = run.iter().all(|(_, _, _, bi)| {
+                                let item = &batched[*bi];
+                                item.selected_impact.is_none()
+                                    || tier2_guards_fresh(&item.tier2_guards)
+                            });
+                            if !all_guards_fresh {
+                                return Ok(None);
+                            }
                             let any_list =
                                 run.iter().all(|(_, _, _, bi)| batched[*bi].invocation.list);
                             reporter.spin(
@@ -2482,21 +2571,9 @@ impl TestArgs {
                             part.why = std::mem::take(&mut batched[batch_idx].why);
                             (exit, part)
                         } else if !shared_db_poisoned && let Some((db, _)) = shared_db.as_mut() {
-                            let item = &batched[batch_idx];
+                            let item = &mut batched[batch_idx];
                             let resolved = &resolved_projects[item.resolved_idx];
                             let run_single = (|| -> Result<(ExitCode, TestReport)> {
-                                let driver_source = render_native_test_driver(
-                                    &item.driver_fn_name,
-                                    &item.framing,
-                                    &item.invocation,
-                                    item.selected_impact
-                                        .as_ref()
-                                        .map(|s| (s.sites.as_slice(), s.known.as_deref())),
-                                    &item.priorities,
-                                    max_concurrency,
-                                    test_timeout_ms,
-                                    item.fail_fast,
-                                );
                                 let occupied: Vec<PathBuf> = resolved
                                     .package
                                     .files
@@ -2505,14 +2582,37 @@ impl TestArgs {
                                     .collect();
                                 let driver_path =
                                     synthetic_test_driver_path(&resolved.package.root, &occupied);
-                                db.add_test_driver(item.root, &driver_path, &driver_source)?;
+                                let exe = loop {
+                                    if item.selected_impact.is_some()
+                                        && !tier2_guards_fresh(&item.tier2_guards)
+                                    {
+                                        item.selected_impact = None;
+                                        item.cache_slot = None;
+                                        if !item.invocation.fail_fast_explicit {
+                                            item.fail_fast = FailFast::Off;
+                                        }
+                                    }
+                                    let driver_source = render_native_test_driver(
+                                        &item.driver_fn_name,
+                                        &item.framing,
+                                        &item.invocation,
+                                        item.selected_impact
+                                            .as_ref()
+                                            .map(|s| (s.sites.as_slice(), s.known.as_deref())),
+                                        &item.priorities,
+                                        max_concurrency,
+                                        test_timeout_ms,
+                                        item.fail_fast,
+                                    );
+                                    db.add_test_driver(item.root, &driver_path, &driver_source)?;
 
-                                reporter.spin("Checking", "BAML sources");
-                                let mut linked = {
-                                    let diagnostics = baml_db::ProjectDiagnostics::collect(db);
-                                    let world =
-                                        match baml_db::CheckedWorld::check(&diagnostics, item.root)
-                                        {
+                                    reporter.spin("Checking", "BAML sources");
+                                    let mut linked = {
+                                        let diagnostics = baml_db::ProjectDiagnostics::collect(db);
+                                        let world = match baml_db::CheckedWorld::check(
+                                            &diagnostics,
+                                            item.root,
+                                        ) {
                                             Ok(world) => world,
                                             Err(refused) => {
                                                 for diag in refused.errors() {
@@ -2526,48 +2626,60 @@ impl TestArgs {
                                                 ));
                                             }
                                         };
-                                    world
-                                        .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
-                                        .map_err(|e| anyhow!("compilation failed: {e}"))?
+                                        world
+                                            .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+                                            .map_err(|e| anyhow!("compilation failed: {e}"))?
+                                    };
+                                    let callables =
+                                        crate::pack_command::collect_native_callables(&linked);
+                                    let driver_target = crate::pack_command::find_native_callable(
+                                        &callables,
+                                        &item.driver_fn_name,
+                                    )?
+                                    .ok_or_else(|| {
+                                        anyhow!(
+                                            "synthetic native test driver `{}` not found",
+                                            item.driver_fn_name
+                                        )
+                                    })?;
+                                    let roots = baml_cranelift::CompileRoots {
+                                        funcs: vec![driver_target.func_id],
+                                        types: Vec::new(),
+                                        globals: Vec::new(),
+                                    };
+                                    crate::native_build::optimize_for_roots(
+                                        &mut linked,
+                                        &roots,
+                                        opt_level,
+                                    );
+                                    let pack_mode = baml_cranelift::PackMode::Single {
+                                        func: driver_target.func_id,
+                                        display_name: driver_target.display_name.clone(),
+                                    };
+                                    let exe = crate::pack_command::compile_temp_native_exe(
+                                        "baml-test-native-",
+                                        "baml_test_native",
+                                        db,
+                                        item.root,
+                                        &linked,
+                                        &roots,
+                                        &pack_mode,
+                                        &native_flags,
+                                        opt_level,
+                                        reporter,
+                                    )?;
+                                    if item.selected_impact.is_some()
+                                        && !tier2_guards_fresh(&item.tier2_guards)
+                                    {
+                                        item.selected_impact = None;
+                                        item.cache_slot = None;
+                                        if !item.invocation.fail_fast_explicit {
+                                            item.fail_fast = FailFast::Off;
+                                        }
+                                        continue;
+                                    }
+                                    break exe;
                                 };
-                                let callables =
-                                    crate::pack_command::collect_native_callables(&linked);
-                                let driver_target = crate::pack_command::find_native_callable(
-                                    &callables,
-                                    &item.driver_fn_name,
-                                )?
-                                .ok_or_else(|| {
-                                    anyhow!(
-                                        "synthetic native test driver `{}` not found",
-                                        item.driver_fn_name
-                                    )
-                                })?;
-                                let roots = baml_cranelift::CompileRoots {
-                                    funcs: vec![driver_target.func_id],
-                                    types: Vec::new(),
-                                    globals: Vec::new(),
-                                };
-                                crate::native_build::optimize_for_roots(
-                                    &mut linked,
-                                    &roots,
-                                    opt_level,
-                                );
-                                let pack_mode = baml_cranelift::PackMode::Single {
-                                    func: driver_target.func_id,
-                                    display_name: driver_target.display_name.clone(),
-                                };
-                                let exe = crate::pack_command::compile_temp_native_exe(
-                                    "baml-test-native-",
-                                    "baml_test_native",
-                                    db,
-                                    item.root,
-                                    &linked,
-                                    &roots,
-                                    &pack_mode,
-                                    &native_flags,
-                                    opt_level,
-                                    reporter,
-                                )?;
                                 reporter.spin(
                                     if item.invocation.list {
                                         "Discovering"
@@ -3603,12 +3715,20 @@ fn rust_since_context(
     })
 }
 
+fn tier2_guards_fresh(guards: &[crate::rust::impact::DiscoveryInputGuard]) -> bool {
+    guards
+        .iter()
+        .all(crate::rust::impact::DiscoveryInputGuard::still_matches)
+}
+
 /// Join the background impact-analysis thread, render its selection note or
 /// fallback warnings, adjust `fail_fast` on fallback, and return the narrowed
-/// selection (or `Err(())` when impact analysis itself failed).
+/// selection together with any Tier 2 discovery input guards (or `Err(())` when
+/// impact analysis itself failed).
 #[allow(clippy::too_many_arguments)]
 fn resolve_impact_selection(
     impact: Option<std::thread::JoinHandle<Result<crate::since::Impact>>>,
+    invocation: &TestInvocation,
     fail_fast: &mut FailFast,
     fail_fast_explicit: bool,
     reporter: &Reporter,
@@ -3616,9 +3736,15 @@ fn resolve_impact_selection(
     package: Option<&str>,
     since_explicit: bool,
     why_out: Option<&mut Vec<WhyPackage>>,
-) -> std::result::Result<Option<baml_test_impact::SelectedTests>, ()> {
+) -> std::result::Result<
+    (
+        Option<baml_test_impact::SelectedTests>,
+        Vec<crate::rust::impact::DiscoveryInputGuard>,
+    ),
+    (),
+> {
     let Some(thread) = impact else {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     };
     let mut impact = match thread.join() {
         Ok(Ok(impact)) => impact,
@@ -3633,12 +3759,12 @@ fn resolve_impact_selection(
             if !fail_fast_explicit {
                 *fail_fast = FailFast::Off;
             }
-            return Ok(None);
+            return Ok((None, Vec::new()));
         }
     };
     impact.verify_tier2_freshness();
     if !emit_selection {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     }
     let in_package = package.map_or_else(String::new, |name| format!(" of `{name}`"));
     match impact.selection {
@@ -3668,7 +3794,7 @@ fn resolve_impact_selection(
             if !fail_fast_explicit {
                 *fail_fast = FailFast::Off;
             }
-            Ok(None)
+            Ok((None, Vec::new()))
         }
         baml_test_impact::Selection::Some(selected) => {
             if let Some(why) = why_out {
@@ -3677,6 +3803,7 @@ fn resolve_impact_selection(
                     &impact.rev,
                     &selected,
                     &impact.assumptions,
+                    invocation,
                 ));
             }
             crate::reporter::print_note(format_args!(
@@ -3693,7 +3820,7 @@ fn resolve_impact_selection(
             if let Some(warning) = avoidable_selection(&selected, &impact.assumptions) {
                 reporter.warning(warning);
             }
-            Ok(Some(selected))
+            Ok((Some(selected), impact.tier2_guards))
         }
     }
 }
@@ -3889,23 +4016,131 @@ fn reason_breakdown(
     }
 }
 
+/// Glob matcher mirroring `testing/registry.baml`'s `_glob_match`.
+fn test_selector_matches(subject: &str, pattern: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return subject.contains(pattern);
+    }
+    let first = parts[0];
+    let last = parts[parts.len() - 1];
+    if !subject.starts_with(first) || !subject.ends_with(last) {
+        return false;
+    }
+    let start = first.len();
+    let Some(end_limit) = subject.len().checked_sub(last.len()) else {
+        return false;
+    };
+    if start > end_limit {
+        return false;
+    }
+    let mut pos = start;
+    for part in &parts[1..parts.len() - 1] {
+        if !part.is_empty() {
+            let Some(idx) = subject[pos..end_limit].find(part) else {
+                return false;
+            };
+            pos += idx + part.len();
+        }
+    }
+    true
+}
+
+fn decl_canonical_id(decl: &str) -> Option<String> {
+    let (rel, rest) = decl.split_once("::test:")?;
+    let raw = rest
+        .rsplit_once('#')
+        .filter(|(_, suffix)| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(rest, |(head, _)| head)
+        .trim();
+    let name: String = serde_json::from_str(raw).ok()?;
+    let mut prefix = String::from("root");
+    for seg in rel.split('/') {
+        if let Some(ns) = seg.strip_prefix("ns_")
+            && !ns.is_empty()
+        {
+            prefix.push_str("::");
+            prefix.push_str(ns);
+        }
+    }
+    Some(format!("{prefix}::{name}"))
+}
+
+fn decl_layer_matches(id: &str, include: &[String], exclude: &[String]) -> bool {
+    let descendant_prefix = format!("{id}::");
+    for pat in exclude {
+        if test_selector_matches(id, pat)
+            || (!pat.contains('*') && descendant_prefix.contains(pat.as_str()))
+            || (pat.ends_with('*') && test_selector_matches(&descendant_prefix, pat))
+        {
+            return false;
+        }
+    }
+    if include.is_empty() {
+        return true;
+    }
+    include.iter().any(|pat| {
+        if test_selector_matches(id, pat) {
+            return true;
+        }
+        if pat.contains("::") {
+            return match pat.find('*') {
+                None => pat.starts_with(&descendant_prefix),
+                Some(star) => {
+                    let literal = &pat[..star];
+                    descendant_prefix.starts_with(literal)
+                        || literal.starts_with(&descendant_prefix)
+                }
+            };
+        }
+        false
+    })
+}
+
+fn why_decl_passes_filters(decl: &str, invocation: &TestInvocation) -> bool {
+    if invocation.profile_include.is_empty()
+        && invocation.profile_exclude.is_empty()
+        && invocation.cli_include.is_empty()
+        && invocation.cli_exclude.is_empty()
+    {
+        return true;
+    }
+    let Some(id) = decl_canonical_id(decl) else {
+        // Dynamic test names cannot be resolved statically; keep conservatively.
+        return true;
+    };
+    decl_layer_matches(
+        &id,
+        &invocation.profile_include,
+        &invocation.profile_exclude,
+    ) && decl_layer_matches(&id, &invocation.cli_include, &invocation.cli_exclude)
+}
+
 /// Build the structured `--why` explanation and ranked pruning-blocker list
-/// for one narrowed package.
+/// for one narrowed package, applying active profile and CLI `--include` /
+/// `--exclude` filters so filtered-out declarations are not reported as
+/// selected tests or pruning blockers.
 fn build_why_package(
     package: Option<&str>,
     since: &str,
     selected: &baml_test_impact::SelectedTests,
     assumptions: &baml_test_impact::Assumptions,
+    invocation: &TestInvocation,
 ) -> WhyPackage {
     use std::collections::BTreeMap;
 
     use baml_test_impact::Reason;
 
-    let selected_tests: Vec<WhyTest> = selected
+    let filtered_reasons: Vec<(&String, &Reason)> = selected
         .reasons
         .iter()
+        .filter(|(decl, _)| why_decl_passes_filters(decl, invocation))
+        .collect();
+
+    let selected_tests: Vec<WhyTest> = filtered_reasons
+        .iter()
         .map(|(decl, reason)| WhyTest {
-            declaration: decl.clone(),
+            declaration: (*decl).clone(),
             reason: reason.to_string(),
         })
         .collect();
@@ -3913,7 +4148,7 @@ fn build_why_package(
     let mut unannotated_fns: BTreeMap<&str, usize> = BTreeMap::new();
     let mut globals: BTreeMap<&str, usize> = BTreeMap::new();
     let mut effects: BTreeMap<&str, usize> = BTreeMap::new();
-    for reason in selected.reasons.values() {
+    for (_, reason) in filtered_reasons {
         match reason {
             Reason::Added | Reason::Changed => {}
             Reason::HasEffects {
@@ -3957,7 +4192,7 @@ fn build_why_package(
             kind: "unannotated rust",
             name: func.to_owned(),
             tests: count,
-            suggestion: "add `//baml:effects none` (or specific tags like `//baml:effects FsRead`) above this declaration".to_owned(),
+            suggestion: "verify this function's effects and add `//baml:effects none` only if it is pure, or specific tags like `//baml:effects FsRead` above this declaration".to_owned(),
         });
     }
     for (global, count) in globals {
@@ -4114,7 +4349,7 @@ fn avoidable_selection(
     );
     if unannotated_tests > 0 {
         message.push_str(
-            "\n  Add `//baml:effects none` (or specific tags like `//baml:effects FsRead`) above those `rust function` declarations so `baml test` can prune tests that call them; run `baml test --list --why` for details.",
+            "\n  Verify each `rust function`'s effects and add `//baml:effects none` only if it is pure (or specific tags like `//baml:effects FsRead`) above those declarations so `baml test` can prune tests that call them; run `baml test --list --why` for details.",
         );
     }
     if !advice.is_empty() {
@@ -4966,5 +5201,80 @@ args = ["--color", "never", "--log", "warn"]
         assert_eq!(list_frames.len(), 2);
         assert!(list_frames.iter().all(|f| f.get("summary").is_none()));
         assert!(list_frames.last().unwrap().get("why").is_some());
+    }
+
+    #[test]
+    fn build_why_package_respects_cli_exclude_and_include_filters() {
+        let mut reasons = std::collections::BTreeMap::new();
+        reasons.insert(
+            "main.baml::test:\"env_a\"".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        reasons.insert(
+            "main.baml::test:\"env_b\"".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        let selected = baml_test_impact::SelectedTests {
+            sites: vec!["s1".to_string(), "s2".to_string()],
+            total: 2,
+            known: None,
+            reasons,
+        };
+        let mut inv = TestInvocation {
+            package: None,
+            profile_include: Vec::new(),
+            profile_exclude: Vec::new(),
+            cli_include: Vec::new(),
+            cli_exclude: vec!["env_b".to_string()],
+            list: true,
+            fail_fast: FailFast::Off,
+            fail_fast_explicit: false,
+            fail_fast_ratio: 0.25,
+            since: Some("HEAD".to_string()),
+            since_explicit: true,
+            narrow: true,
+            no_prioritization: false,
+            why: true,
+            assumptions: baml_test_impact::Assumptions::default(),
+            native: false,
+            recipe: None,
+            opt: None,
+            native_flags: Default::default(),
+            no_cache: false,
+            output: Default::default(),
+            logs: LogFilter::Info,
+        };
+
+        let why = build_why_package(
+            None,
+            "HEAD",
+            &selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why.selected.len(), 1);
+        assert_eq!(why.selected[0].declaration, "main.baml::test:\"env_a\"");
+        assert_eq!(why.blockers.len(), 1);
+        assert_eq!(why.blockers[0].name, "EnvRead");
+        assert_eq!(why.blockers[0].tests, 1);
+
+        inv.cli_exclude.clear();
+        inv.cli_include = vec!["env_b".to_string()];
+        let why_inc = build_why_package(
+            None,
+            "HEAD",
+            &selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why_inc.selected.len(), 1);
+        assert_eq!(why_inc.selected[0].declaration, "main.baml::test:\"env_b\"");
+        assert_eq!(why_inc.blockers[0].tests, 1);
     }
 }

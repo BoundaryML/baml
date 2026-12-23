@@ -187,24 +187,26 @@ fn build_program_inner(
         )
     };
     let mut shared_features = can_share;
-    // Hold an exclusive per-program build lock across Cargo execution and
-    // archive/dep-info capture so two concurrent builds of the same
-    // `program_<id>` cannot overwrite `libprogram_<id>.a` before this process
-    // reads it into memory. If locking is unavailable (e.g. lock-less network
-    // drive), proceed with the build normally but skip archive certification
-    // and Tier 2 narrowing.
-    let program_lock = lock_program_build(&program.dir);
+    // Hold an exclusive workspace-wide build lock across Cargo execution,
+    // archive capture, linked-library fingerprinting, and pre/post input
+    // verification so no two cooperating programs sharing `.baml/rust/target`
+    // can overwrite either `libprogram_<id>.a` or any target-dir native library
+    // before this process hashes them. If locking is unavailable (e.g.
+    // lock-less network drive), proceed with the build normally but skip
+    // archive certification and Tier 2 narrowing.
+    let workspace_lock = lock_workspace_build(home);
     // Snapshot pre-build content-addressed Tier 1 fingerprints and write stamps
     // BEFORE Cargo runs so post-build verification (both ordinary HEAD
     // recording and Tier 2 discovery) can reject any concurrent source or
     // watched-file edit made while Cargo was compiling.
-    let pre_snapshot =
-        if program_lock.is_some() && shared_features && output_kind == NativeOutputKind::Executable
-        {
-            super::impact::snapshot_pre_build_state(home, all, triple, profile_enum, config.rust)
-        } else {
-            None
-        };
+    let pre_snapshot = if workspace_lock.is_some()
+        && shared_features
+        && output_kind == NativeOutputKind::Executable
+    {
+        super::impact::snapshot_pre_build_state(home, all, triple, profile_enum, config.rust)
+    } else {
+        None
+    };
     let mut output = run(shared_features)?;
     // Some `build.rs` scripts run a nightly Cargo, which then also believes that
     // it is another one.
@@ -230,21 +232,28 @@ fn build_program_inner(
     // holding `program_lock` (and BEFORE post-build cleanliness verification)
     // so a concurrent build replacing the archive path afterwards cannot
     // tamper with either Tier 2 discovery or HEAD snapshot recording.
+    let target_dir = RustDirs::of(home).target();
     let (candidate_archive_bytes, candidate_link_fingerprint, candidate_runtime_prefixes) =
-        if program_lock.is_some()
-            && (is_discovery
-                || (pre_snapshot.is_some()
-                    && shared_features
-                    && output_kind == NativeOutputKind::Executable))
+        if workspace_lock.is_some()
+            && pre_snapshot.is_some()
+            && shared_features
+            && output_kind == NativeOutputKind::Executable
         {
             let bytes = compiled
                 .link
                 .archives
                 .first()
                 .and_then(|p| std::fs::read(p).ok());
+            let freshness = pre_snapshot
+                .as_ref()
+                .map(|pre| (target_dir.as_path(), pre.started_at()));
             let link_fp = bytes.as_ref().and_then(|_| {
-                super::symbol_hash::compute_link_fingerprint(&compiled.link, &compiled.linked_libs)
-                    .ok()
+                super::symbol_hash::compute_link_fingerprint(
+                    &compiled.link,
+                    &compiled.linked_libs,
+                    freshness,
+                )
+                .ok()
             });
             let runtime_prefixes = bytes.as_ref().and_then(|_| {
                 let target_libdir = cargo.target_libdir(triple)?;
@@ -296,7 +305,7 @@ fn build_program_inner(
     } else {
         (None, std::collections::BTreeMap::new())
     };
-    drop(program_lock);
+    drop(workspace_lock);
     let (archive_bytes, link_fingerprint, runtime_member_prefixes) =
         if (!discovery_guards.is_empty()) || verified_head.is_some() {
             (
@@ -330,12 +339,15 @@ fn build_program_inner(
     })
 }
 
-/// Acquires an exclusive per-program build lock so two concurrent builds of the
-/// same `program_<id>` cannot overwrite `libprogram_<id>.a` between Cargo
-/// exiting and this process reading the archive bytes into memory. Returns
-/// `None` if locking is unavailable (e.g. on a lock-less network drive).
-fn lock_program_build(program_dir: &Path) -> Option<std::fs::File> {
-    let path = program_dir.join(".build.lock");
+/// Acquires an exclusive workspace-wide build lock under `.baml/rust/target/`
+/// so no two cooperating programs sharing the target directory can overwrite
+/// either `libprogram_<id>.a` or any separately linked target-dir library
+/// between Cargo exiting and this process fingerprinting them. Returns `None`
+/// if locking is unavailable (e.g. on a lock-less network drive).
+fn lock_workspace_build(home: &Path) -> Option<std::fs::File> {
+    let target_dir = RustDirs::of(home).target();
+    std::fs::create_dir_all(&target_dir).ok()?;
+    let path = target_dir.join(".baml-build.lock");
     let file = std::fs::File::options()
         .write(true)
         .create(true)

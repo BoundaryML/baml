@@ -1080,6 +1080,13 @@ fn hash_dir_tree(
                 continue;
             }
             if ft.is_dir() {
+                if !only_rust_managed {
+                    let rel = path.strip_prefix(root_dir).ok()?;
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    hasher.update(b"D\0");
+                    hasher.update(rel_str.as_bytes());
+                    hasher.update([0]);
+                }
                 stack.push(path);
             } else if ft.is_file() {
                 if only_rust_managed && !is_rust_managed_file(root_dir, &path) {
@@ -1088,6 +1095,7 @@ fn hash_dir_tree(
                 let rel = path.strip_prefix(root_dir).ok()?;
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
                 let bytes = std::fs::read(&path).ok()?;
+                hasher.update(b"F\0");
                 hasher.update(rel_str.as_bytes());
                 hasher.update([0]);
                 hasher.update((bytes.len() as u64).to_le_bytes());
@@ -1111,9 +1119,9 @@ fn hash_watched_path(path: &Path, home_dir: &Path, skip_target: bool) -> Option<
         }
         Ok(meta) if meta.is_dir() => {
             let mut hasher = Sha256::new();
-            hasher.update(b"dir\0");
+            hasher.update(b"dir-v2\0");
             hash_dir_tree(&mut hasher, path, home_dir, false, false, skip_target)?;
-            Some(format!("dir:{}", sha256_hex(hasher)))
+            Some(format!("dir-v2:{}", sha256_hex(hasher)))
         }
         Ok(_) => None,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some("missing".to_owned()),
@@ -1267,7 +1275,7 @@ fn compute_tier1_fingerprint(
     let pkg_rel = repo_rel_key(top, pkg_root)?;
     let cargo_config_fp = compute_cargo_config_fingerprint(home_dir, top)?;
     let mut hasher = Sha256::new();
-    hasher.update(b"baml-tier1-provenance-v2\0");
+    hasher.update(b"baml-tier1-provenance-v3\0");
     hasher.update(target_triple.as_bytes());
     hasher.update([0]);
     hasher.update(profile.as_str().as_bytes());
@@ -1656,7 +1664,7 @@ fn collect_input_stamps(
 
 /// Verify that a file or directory's `mtime` (and Unix `ctime`) is not strictly
 /// newer than `cutoff`.
-fn meta_unmodified_since(meta: &std::fs::Metadata, cutoff: SystemTime) -> bool {
+pub(super) fn meta_unmodified_since(meta: &std::fs::Metadata, cutoff: SystemTime) -> bool {
     let Ok(modified) = meta.modified() else {
         return false;
     };
@@ -1751,6 +1759,18 @@ impl DiscoveryInputGuard {
     /// watched `.d`/`build.rs` path, and default-tracked manifest directory
     /// still matches the state verified during Tier 2 discovery.
     pub(crate) fn still_matches(&self) -> bool {
+        // Re-resolve the effective Rust profile from the current manifest so an
+        // edit to `[rust].profile` between discovery and build invalidates the
+        // guard rather than hashing against the stale stored profile.
+        let Ok(current_profile) = resolve_profile(
+            &Home::new(self.home_dir.clone()),
+            self.rust_options.rust_profile,
+        ) else {
+            return false;
+        };
+        if current_profile != self.profile {
+            return false;
+        }
         let manifest_path = self.pkg_root.join(CARGO_TOML);
         let Some(closure) = read_cargo_closure(
             &manifest_path,
@@ -1818,6 +1838,12 @@ pub(super) struct PreBuildTier1Snapshot {
     dirty_files: BTreeSet<PathBuf>,
     fingerprints: BTreeMap<PathBuf, String>,
     input_stamps: BTreeMap<PathBuf, BTreeMap<PathBuf, Option<FileWriteStamp>>>,
+}
+
+impl PreBuildTier1Snapshot {
+    pub(super) fn started_at(&self) -> SystemTime {
+        self.started_at
+    }
 }
 
 fn collect_git_dirty_files(
@@ -3319,6 +3345,16 @@ checksum = "bbbb"
         assert!(
             watched_path_unmodified_since(&assets, &dir, cutoff, true),
             "default crate-directory write check should continue skipping `target/`"
+        );
+
+        // Adding an empty subdirectory inside an explicitly watched directory
+        // must also change its fingerprint (e.g. build.rs reading directory entries).
+        let before_empty = hash_watched_path(&assets, &dir, false).unwrap();
+        std::fs::create_dir_all(assets.join("empty_child")).unwrap();
+        let after_empty = hash_watched_path(&assets, &dir, false).unwrap();
+        assert_ne!(
+            before_empty, after_empty,
+            "watched-directory fingerprint must include empty subdirectory entries"
         );
     }
 
