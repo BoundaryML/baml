@@ -558,14 +558,7 @@ fn lookup_impl_member<'db>(
     // `impls_for_type` applies to the enumeration. `Self` widens with it:
     // bound to the literal, `cmp(self, other: Self)` on `"a"` would demand
     // a second `"a"` rather than any `string`.
-    let widened;
-    let receiver = match receiver.kind() {
-        InferTy::Literal(literal, _) => {
-            widened = Ty::intern(crate::infer::literal_base(literal));
-            &widened
-        }
-        _ => receiver,
-    };
+    let receiver = &receiver.widen_literal();
     let mut providers: Vec<(InferInterface, InterfaceMember<'db>)> = Vec::new();
     for resolved in impls_for_receiver(db, viewer, receiver) {
         if !env_discharges_rigid_bounds(db, facts, &resolved) {
