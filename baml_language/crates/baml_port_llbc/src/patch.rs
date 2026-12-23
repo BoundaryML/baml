@@ -357,12 +357,13 @@ pub(crate) fn from_cargo(
     let pkgs: BTreeMap<&PackageId, &Package> = meta.packages.iter().map(|p| (&p.id, p)).collect();
     let build = Build {
         cfg: Cfg::host()?,
+        denied: denied_lints()?,
         script_cfgs,
         meta,
         units,
         out,
     };
-    let kept = Kept::new(out, DIR, &build.cfg.set)?;
+    let kept = Kept::new(out, DIR, &(&build.cfg.set, &build.denied))?;
     let members = || -> Result<Walked> {
         copy_dir(ws_root, &out.join(&ws_copy))?;
         let mut sources = Sources::default();
@@ -555,6 +556,8 @@ struct Build<'a> {
     meta: &'a Metadata,
     units: &'a [Unit],
     cfg: Cfg,
+    /// See [`denied_lints`].
+    denied: Vec<String>,
     script_cfgs: ScriptCfgs,
     out: &'a Path,
 }
@@ -600,7 +603,7 @@ impl Build<'_> {
         let dir = self.out.join(copy);
         // Cargo caps the lints of a registry's crates, and the copies are none.
         edit_manifest(&dir.join("Cargo.toml"), |doc| {
-            doc.remove("lints");
+            doc.insert("lints", toml_edit::Item::Table(allowed(&self.denied)));
             Ok(())
         })?;
         if unit.bin.is_some() {
@@ -1926,6 +1929,49 @@ fn strip_lint_levels(attrs: &mut Vec<syn::Attribute>) {
     });
 }
 
+/// What `rustc` prints with `args`.
+fn rustc(args: &[&str]) -> Result<String> {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let out = std::process::Command::new(rustc)
+        .args(args)
+        .output()
+        .with_context(|| format!("running `rustc {}`", args.join(" ")))?;
+    if !out.status.success() {
+        bail!("`rustc {}` failed", args.join(" "));
+    }
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+/// The lints that are errors with no `deny` in the source. Allowing
+/// `warnings` leaves them as they are.
+fn denied_lints() -> Result<Vec<String>> {
+    Ok(denied(&rustc(&["-W", "help"])?))
+}
+
+/// Reads `rustc -W help` output: `arithmetic-overflow  deny  what it finds`.
+fn denied(help: &str) -> Vec<String> {
+    let lints = help.lines().filter_map(|line| {
+        let mut words = line.split_whitespace();
+        let (name, level) = (words.next()?, words.next()?);
+        matches!(level, "deny" | "forbid").then(|| name.replace('-', "_"))
+    });
+    lints.collect()
+}
+
+/// The `[lints]` of a manifest that allow every lint, those of `denied`
+/// among them. The compiler of the bindings can lack one of these.
+fn allowed(denied: &[String]) -> toml_edit::Table {
+    let mut rust = toml_edit::Table::new();
+    let rest = ["warnings", "unknown_lints"];
+    for lint in rest.into_iter().chain(denied.iter().map(String::as_str)) {
+        rust.insert(lint, toml_edit::value("allow"));
+    }
+    let mut lints = toml_edit::Table::new();
+    lints.set_implicit(true);
+    lints.insert("rust", toml_edit::Item::Table(rust));
+    lints
+}
+
 /// The configuration a crate compiles in: the host's `rustc --print cfg`
 /// and the crate's features. `test` is a parameter of each question.
 #[derive(Clone, Default)]
@@ -1935,15 +1981,7 @@ pub(crate) struct Cfg {
 
 impl Cfg {
     pub(crate) fn host() -> Result<Cfg> {
-        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        let out = std::process::Command::new(rustc)
-            .args(["--print", "cfg"])
-            .output()
-            .context("running `rustc --print cfg`")?;
-        if !out.status.success() {
-            bail!("`rustc --print cfg` failed");
-        }
-        Ok(Cfg::parse(&String::from_utf8(out.stdout)?))
+        Ok(Cfg::parse(&rustc(&["--print", "cfg"])?))
     }
 
     /// Reads `rustc --print cfg` output: `unix`, `target_os="macos"`.
@@ -2319,6 +2357,18 @@ mod tests {
             opened(import).contains("pub (crate) use"),
             "{}",
             opened(import)
+        );
+    }
+
+    #[test]
+    fn a_copy_allows_the_lints_that_are_errors_by_default() {
+        let help = "Lint checks provided by rustc:\n\n  name  default  meaning\n  ----  -------  -------\n  \
+                    dead-code  warn  unused\n  deref-nullptr  deny  detects a null pointer\n";
+        let denied = denied(help);
+        assert_eq!(denied, ["deref_nullptr"]);
+        assert_eq!(
+            allowed(&denied)["rust"].to_string(),
+            "warnings = \"allow\"\nunknown_lints = \"allow\"\nderef_nullptr = \"allow\"\n"
         );
     }
 
