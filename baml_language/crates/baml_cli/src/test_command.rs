@@ -2608,8 +2608,21 @@ impl TestArgs {
                             let no_immediate = run.iter().all(|(_, _, _, bi)| {
                                 batched[*bi].invocation.fail_fast != FailFast::Immediate
                             });
+                            let any_cached = run
+                                .iter()
+                                .any(|(_, _, _, bi)| batched[*bi].cache_slot.is_some());
                             let total_conc = usize::try_from(max_concurrency).unwrap_or(1).max(1);
-                            let active_pkgs = if batch_all_pure && no_immediate && run.len() >= 2 {
+                            // When per-package result caching is enabled, run each
+                            // package's driver at the full `max_concurrency` budget
+                            // (`active_pkgs = 1`) inside the single unified binary so
+                            // cached passes strictly match standalone `-p <pkg>` runs.
+                            // When caching is inactive (`--no-cache`, `--list`, `--since`),
+                            // split the concurrency budget across concurrent pure packages.
+                            let active_pkgs = if batch_all_pure
+                                && no_immediate
+                                && !any_cached
+                                && run.len() >= 2
+                            {
                                 total_conc.min(run.len()).max(1)
                             } else {
                                 1
@@ -6510,45 +6523,93 @@ fn claim_runtime_test_name(
     final_name
 }
 
-/// Compute exact runtime canonical IDs for every statically named test/testset
-/// root (both top-level and nested) using separate leaf and testset counters in
-/// package registration order, matching `TestRegistry::register_test_at` and
-/// `register_test_set_at`.
+/// Statically resolved canonical runtime ID for a test/testset declaration.
+enum ResolvedDeclId {
+    /// Exact single-registration runtime ID (top-level declarations, which
+    /// always execute once in package registration order).
+    Exact(String),
+    /// Base runtime ID for a unique nested declaration inside a `testset`
+    /// collector whose body may execute the declaration zero, one, or multiple
+    /// times (`base`, `base#2`, ...). Kept unless every possible instance is
+    /// excluded.
+    NestedBase(String),
+}
+
+impl ResolvedDeclId {
+    fn as_str(&self) -> &str {
+        match self {
+            ResolvedDeclId::Exact(s) | ResolvedDeclId::NestedBase(s) => s.as_str(),
+        }
+    }
+}
+
+/// Compute runtime canonical IDs for statically named test/testset roots using
+/// per-collector separate leaf and testset counters (mirroring `TestCollector`
+/// in `testing/registry.baml`).
+///
+/// Top-level declarations execute exactly once in package registration order,
+/// so they receive `ResolvedDeclId::Exact`. Nested declarations inside a
+/// `testset` collector can be registered multiple times (e.g. inside loops), so
+/// a first static occurrence receives `ResolvedDeclId::NestedBase` and
+/// subsequent static duplicates in the same collector are left unresolved
+/// (conservative fallback) rather than guessing an exact `#N` suffix.
 fn canonical_ids_for_selection(
     selected: &baml_test_impact::SelectedTests,
-) -> std::collections::HashMap<String, String> {
-    let mut test_counts = std::collections::HashMap::new();
-    let mut testset_counts = std::collections::HashMap::new();
+) -> std::collections::HashMap<String, ResolvedDeclId> {
+    type CollectorCounts = (
+        std::collections::HashMap<String, usize>,
+        std::collections::HashMap<String, usize>,
+    );
+    let mut per_collector: std::collections::HashMap<Option<&str>, CollectorCounts> =
+        std::collections::HashMap::new();
     let mut out = std::collections::HashMap::new();
     if selected.ordered_roots.is_empty() {
+        let (test_counts, testset_counts) = per_collector.entry(None).or_default();
         for decl in selected.reasons.keys() {
             let is_testset = selected.testsets.contains(decl.as_str());
             if let Some(base) = decl_base_canonical_id(decl) {
                 let counts = if is_testset {
-                    &mut testset_counts
+                    &mut *testset_counts
                 } else {
-                    &mut test_counts
+                    &mut *test_counts
                 };
-                out.insert(decl.clone(), claim_runtime_test_name(counts, &base));
+                out.insert(
+                    decl.clone(),
+                    ResolvedDeclId::Exact(claim_runtime_test_name(counts, &base)),
+                );
             }
         }
         return out;
     }
     for entry in &selected.ordered_roots {
-        let full_name = match entry.parent.as_deref() {
+        let parent_key = entry.parent.as_deref();
+        let full_name = match parent_key {
             None => decl_base_canonical_id(&entry.key),
-            Some(parent_key) => out.get(parent_key).and_then(|parent_id| {
-                let seg = nested_decl_segment_name(&entry.key, parent_key)?;
-                Some(format!("{parent_id}::{seg}"))
+            Some(pk) => out.get(pk).and_then(|parent_id: &ResolvedDeclId| {
+                let seg = nested_decl_segment_name(&entry.key, pk)?;
+                Some(format!("{}::{seg}", parent_id.as_str()))
             }),
         };
         if let Some(base) = full_name {
+            let (test_counts, testset_counts) = per_collector.entry(parent_key).or_default();
             let counts = if entry.is_testset {
-                &mut testset_counts
+                testset_counts
             } else {
-                &mut test_counts
+                test_counts
             };
-            out.insert(entry.key.clone(), claim_runtime_test_name(counts, &base));
+            let existing = counts.get(&base).copied().unwrap_or(0);
+            let claimed = claim_runtime_test_name(counts, &base);
+            if parent_key.is_none() {
+                out.insert(entry.key.clone(), ResolvedDeclId::Exact(claimed));
+            } else if existing == 0 {
+                // First static occurrence in this nested collector: runtime
+                // registrations may be `base` or `base#k` if inside a loop,
+                // so preserve conservative matching across both forms.
+                out.insert(entry.key.clone(), ResolvedDeclId::NestedBase(base));
+            }
+            // Nested static duplicate (`existing > 0`): omit from `out` so
+            // `why_decl_passes_filters` falls back conservatively instead of
+            // guessing a `#N` suffix that an earlier loop could shift.
         }
     }
     out
@@ -6596,7 +6657,7 @@ fn decl_layer_matches(id: &str, is_testset: bool, include: &[String], exclude: &
 fn why_decl_passes_filters(
     decl: &str,
     is_testset: bool,
-    canonical_ids: &std::collections::HashMap<String, String>,
+    canonical_ids: &std::collections::HashMap<String, ResolvedDeclId>,
     invocation: &TestInvocation,
 ) -> bool {
     if invocation.profile_include.is_empty()
@@ -6606,21 +6667,30 @@ fn why_decl_passes_filters(
     {
         return true;
     }
-    let Some(id) = canonical_ids.get(decl) else {
-        // Dynamic test names cannot be resolved statically; keep conservatively.
+    let Some(resolved) = canonical_ids.get(decl) else {
+        // Dynamic or multiplicity-ambiguous test names cannot be resolved
+        // statically; keep conservatively.
         return true;
     };
-    decl_layer_matches(
-        id,
-        is_testset,
-        &invocation.profile_include,
-        &invocation.profile_exclude,
-    ) && decl_layer_matches(
-        id,
-        is_testset,
-        &invocation.cli_include,
-        &invocation.cli_exclude,
-    )
+    let matches_both_layers = |id: &str| {
+        decl_layer_matches(
+            id,
+            is_testset,
+            &invocation.profile_include,
+            &invocation.profile_exclude,
+        ) && decl_layer_matches(
+            id,
+            is_testset,
+            &invocation.cli_include,
+            &invocation.cli_exclude,
+        )
+    };
+    match resolved {
+        ResolvedDeclId::Exact(id) => matches_both_layers(id),
+        ResolvedDeclId::NestedBase(base) => {
+            matches_both_layers(base) || matches_both_layers(&format!("{base}#2"))
+        }
+    }
 }
 
 /// Build the structured `--why` explanation and ranked pruning-blocker list
@@ -8392,6 +8462,110 @@ args = ["--color", "never", "--log", "warn"]
             )
             .is_none(),
             "excluded nested static leaf must not trigger avoidable_selection"
+        );
+
+        // Collector-scoped counters: a nested child inside `testset "foo#x"` must
+        // NOT increment the top-level counter for `root::foo`, so the second
+        // top-level `test "foo"` remains `root::foo#2` (not `#3`).
+        let mut scoped_reasons = std::collections::BTreeMap::new();
+        scoped_reasons.insert(
+            "main.baml::test:\"foo\"#1".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        let scoped_selected = baml_test_impact::SelectedTests {
+            sites: vec!["s3".to_string()],
+            nested_only: std::collections::BTreeMap::new(),
+            site_filters: std::collections::BTreeMap::new(),
+            total: 3,
+            known: None,
+            testsets: std::collections::BTreeSet::new(),
+            ordered_roots: vec![
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::test:\"foo\"".to_string(),
+                    parent: None,
+                    is_testset: false,
+                },
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::testset:\"foo#x\"".to_string(),
+                    parent: None,
+                    is_testset: true,
+                },
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::testset:\"foo#x\"::test:\"child\"".to_string(),
+                    parent: Some("main.baml::testset:\"foo#x\"".to_string()),
+                    is_testset: false,
+                },
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::test:\"foo\"#1".to_string(),
+                    parent: None,
+                    is_testset: false,
+                },
+            ],
+            reasons: scoped_reasons,
+        };
+        inv.cli_include.clear();
+        inv.cli_exclude = vec!["root::foo#2".to_string()];
+        let why_scoped = build_why_package(
+            None,
+            "HEAD",
+            &scoped_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert!(
+            why_scoped.selected.is_empty(),
+            "nested test under foo#x must not shift top-level root::foo#2 count"
+        );
+
+        // Nested static duplicate (e.g. second `test "case"` after a loop):
+        // do NOT guess `#2`, so `-x root::many::case#2` preserves its explanation.
+        let mut loop_dup_reasons = std::collections::BTreeMap::new();
+        loop_dup_reasons.insert(
+            "main.baml::testset:\"many\"::test:\"case\"#1".to_string(),
+            baml_test_impact::Reason::Changed,
+        );
+        let loop_dup_selected = baml_test_impact::SelectedTests {
+            sites: vec!["s2".to_string()],
+            nested_only: std::collections::BTreeMap::new(),
+            site_filters: std::collections::BTreeMap::new(),
+            total: 2,
+            known: None,
+            testsets: std::collections::BTreeSet::new(),
+            ordered_roots: vec![
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::testset:\"many\"".to_string(),
+                    parent: None,
+                    is_testset: true,
+                },
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::testset:\"many\"::test:\"case\"".to_string(),
+                    parent: Some("main.baml::testset:\"many\"".to_string()),
+                    is_testset: false,
+                },
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::testset:\"many\"::test:\"case\"#1".to_string(),
+                    parent: Some("main.baml::testset:\"many\"".to_string()),
+                    is_testset: false,
+                },
+            ],
+            reasons: loop_dup_reasons,
+        };
+        inv.cli_include.clear();
+        inv.cli_exclude = vec!["root::many::case#2".to_string()];
+        let why_loop_dup = build_why_package(
+            None,
+            "HEAD",
+            &loop_dup_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(
+            why_loop_dup.selected.len(),
+            1,
+            "nested duplicate declaration must fall back conservatively rather than guessing #2"
         );
     }
 }
