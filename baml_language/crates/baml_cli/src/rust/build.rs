@@ -87,16 +87,20 @@ pub(crate) fn build_program(
     output_kind: NativeOutputKind,
     config: &NativeBuildConfig<'_>,
 ) -> Result<BuiltRust> {
-    build_program_inner(packages, all, project, output_kind, config, false)
+    build_program_inner(packages, all, project, output_kind, config, false, None)
 }
 
 /// Like [`build_program`], using a distinct discovery program identity so Tier 2
 /// incremental discovery never overwrites an ordinary build's archive path.
+/// Takes an already-acquired workspace build lock so discovery can serialize
+/// `sync_all` + `complete` + Cargo against any concurrent ordinary build.
 pub(super) fn build_program_for_discovery(
     packages: &[RustPackage],
     all: &[RustPackage],
     project: &Home,
     config: &NativeBuildConfig<'_>,
+    build_lock: Option<std::fs::File>,
+    build_locked: bool,
 ) -> Result<BuiltRust> {
     build_program_inner(
         packages,
@@ -105,6 +109,7 @@ pub(super) fn build_program_for_discovery(
         NativeOutputKind::Executable,
         config,
         true,
+        Some((build_lock, build_locked)),
     )
 }
 
@@ -115,21 +120,26 @@ fn build_program_inner(
     output_kind: NativeOutputKind,
     config: &NativeBuildConfig<'_>,
     is_discovery: bool,
+    existing_build_lock: Option<(Option<std::fs::File>, bool)>,
 ) -> Result<BuiltRust> {
     let started = Instant::now();
     let cargo = Cargo::find(config.rust)?;
-    let manifest = complete(project)?;
     let home = &*project.dir;
     let triple = config.target_triple;
     // Hold the exclusive workspace build lock (`.baml/rust/target/.baml-build.lock`)
-    // across program preparation, Cargo execution, archive capture,
+    // across `complete`, program preparation, Cargo execution, archive capture,
     // linked-library fingerprinting, and pre/post input verification so no
-    // concurrent Cargo build can overwrite `program.dir` or `.baml/rust/target/`
-    // artifacts before this build certifies them. Preparation-only commands
-    // (`baml check`, `sync`, `complete`) only acquire `.baml/rust/lock`, so they
-    // remain unblocked during Cargo (and any concurrent edit to
-    // `.baml/rust/generated/` is detected via `generated_digest` + write stamps).
-    let (build_lock, build_locked) = lock_workspace_build(home)?;
+    // concurrent Cargo build (or discovery `sync_all`) can overwrite
+    // `.baml/rust/generated/`, `program.dir`, or `.baml/rust/target/` artifacts
+    // before this build certifies them. Preparation-only commands (`baml check`,
+    // `sync`, `complete`) only acquire `.baml/rust/lock`, so they remain
+    // unblocked during Cargo (and any concurrent edit to `.baml/rust/generated/`
+    // is detected via `generated_digest` + write stamps).
+    let (build_lock, build_locked) = match existing_build_lock {
+        Some(existing) => existing,
+        None => lock_workspace_build(home)?,
+    };
+    let manifest = complete(project)?;
     // Two builds of one program write the same crate and lockfiles. Cargo locks
     // only what it compiles. Strict lock order: `build_lock` -> `.baml/rust/lock`.
     let files = lock(home)?;
@@ -368,12 +378,86 @@ fn build_program_inner(
 }
 
 /// Env marker exported to child Cargo processes while `build_program_inner`
-/// holds `.baml/rust/target/.baml-build.lock`, storing every ancestor home as
-/// an OS path list so both direct (`A -> A`) and cross-home (`A -> B -> A`)
-/// recursive Cargo builds fail fast instead of deadlocking.
+/// holds `.baml/rust/target/.baml-build.lock`, storing every ancestor home in
+/// a lossless JSON encoding so both direct (`A -> A`) and cross-home
+/// (`A -> B -> A`) recursive Cargo builds fail fast even when paths contain
+/// platform path-list separators (like `:` on Unix).
 const RUST_BUILD_LOCK_HOMES_ENV: &str = "BAML_RUST_LOCK_HOME";
 
+/// Maximum time a nested Cargo build targeting a *different* home waits for
+/// that home's workspace build lock before failing fast to break potential
+/// cross-process `A -> B` / `B -> A` deadlock cycles.
+const NESTED_BUILD_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const NESTED_BUILD_LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn encode_build_lock_homes(homes: &[PathBuf]) -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let encoded: Vec<&[u8]> = homes.iter().map(|p| p.as_os_str().as_bytes()).collect();
+        let json =
+            serde_json::to_string(&encoded).expect("byte-vec JSON serialization cannot fail");
+        std::ffi::OsString::from(json)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        let encoded: Vec<Vec<u16>> = homes
+            .iter()
+            .map(|p| p.as_os_str().encode_wide().collect())
+            .collect();
+        let json = serde_json::to_string(&encoded).expect("u16-vec JSON serialization cannot fail");
+        std::ffi::OsString::from(json)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let encoded: Vec<String> = homes
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let json =
+            serde_json::to_string(&encoded).expect("string-vec JSON serialization cannot fail");
+        std::ffi::OsString::from(json)
+    }
+}
+
 fn parse_build_lock_homes(raw: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let Some(text) = raw.to_str() else {
+        return Vec::new();
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        if let Ok(entries) = serde_json::from_str::<Vec<Vec<u8>>>(text) {
+            return entries
+                .into_iter()
+                .filter(|b| !b.is_empty())
+                .map(|b| super::real_path(Path::new(std::ffi::OsStr::from_bytes(&b))))
+                .collect();
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt as _;
+        if let Ok(entries) = serde_json::from_str::<Vec<Vec<u16>>>(text) {
+            return entries
+                .into_iter()
+                .filter(|w| !w.is_empty())
+                .map(|w| super::real_path(Path::new(&std::ffi::OsString::from_wide(&w))))
+                .collect();
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        if let Ok(entries) = serde_json::from_str::<Vec<String>>(text) {
+            return entries
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .map(|s| super::real_path(Path::new(&s)))
+                .collect();
+        }
+    }
+    // Backwards-compatible fallback for plain single-path / path-list values.
     std::env::split_paths(raw)
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| super::real_path(&p))
@@ -394,9 +478,9 @@ fn ancestor_build_lock_homes() -> Vec<PathBuf> {
 fn join_build_lock_homes(mut homes: Vec<PathBuf>, home: &Path) -> std::ffi::OsString {
     let current = super::real_path(home);
     if !homes.contains(&current) {
-        homes.push(current.clone());
+        homes.push(current);
     }
-    std::env::join_paths(&homes).unwrap_or_else(|_| current.into_os_string())
+    encode_build_lock_homes(&homes)
 }
 
 fn extended_build_lock_homes_env(home: &Path) -> std::ffi::OsString {
@@ -406,8 +490,9 @@ fn extended_build_lock_homes_env(home: &Path) -> std::ffi::OsString {
 /// Acquire the exclusive workspace build lock (`.baml/rust/target/.baml-build.lock`),
 /// returning `(Some(file), true)` when locked, `(None, false)` on lock-less
 /// filesystems (`ErrorKind::Unsupported`), or an error if a recursive Cargo
-/// build (`A -> A` or `A -> B -> A`) would deadlock on an ancestor home's lock.
-fn lock_workspace_build(home: &Path) -> Result<(Option<std::fs::File>, bool)> {
+/// build (`A -> A`, `A -> B -> A`, or a cross-process `A -> B` / `B -> A`
+/// deadlock) cannot acquire the lock within bounds.
+pub(super) fn lock_workspace_build(home: &Path) -> Result<(Option<std::fs::File>, bool)> {
     let target_dir = RustDirs::of(home).target();
     std::fs::create_dir_all(&target_dir)
         .with_context(|| format!("cannot create the folder {}", target_dir.display()))?;
@@ -419,7 +504,8 @@ fn lock_workspace_build(home: &Path) -> Result<(Option<std::fs::File>, bool)> {
         .open(&path)
         .with_context(|| format!("cannot open {}", path.display()))?;
     let current = super::real_path(home);
-    if ancestor_build_lock_homes().contains(&current) {
+    let ancestors = ancestor_build_lock_homes();
+    if ancestors.contains(&current) {
         match file.try_lock() {
             Ok(()) => return Ok((Some(file), true)),
             Err(std::fs::TryLockError::WouldBlock) => {
@@ -436,6 +522,32 @@ fn lock_workspace_build(home: &Path) -> Result<(Option<std::fs::File>, bool)> {
             }
             Err(std::fs::TryLockError::Error(error)) => {
                 return Err(error).with_context(|| format!("cannot lock {}", path.display()));
+            }
+        }
+    }
+    if !ancestors.is_empty() {
+        let deadline = Instant::now() + NESTED_BUILD_LOCK_TIMEOUT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok((Some(file), true)),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        bail!(
+                            "nested `baml` Cargo build timed out waiting for workspace build lock \
+                             `{}` (possible cross-workspace build cycle)",
+                            path.display()
+                        );
+                    }
+                    std::thread::sleep(NESTED_BUILD_LOCK_POLL);
+                }
+                Err(std::fs::TryLockError::Error(error))
+                    if error.kind() == std::io::ErrorKind::Unsupported =>
+                {
+                    return Ok((None, false));
+                }
+                Err(std::fs::TryLockError::Error(error)) => {
+                    return Err(error).with_context(|| format!("cannot lock {}", path.display()));
+                }
             }
         }
     }
@@ -1034,7 +1146,21 @@ mod tests {
         let env_after_a_again = join_build_lock_homes(parsed_after_b, dir_a.path());
         assert_eq!(
             parse_build_lock_homes(&env_after_a_again),
-            vec![real_a, real_b]
+            vec![real_a.clone(), real_b]
         );
+
+        // Paths containing platform path-list separators (`:` on Unix) remain
+        // lossless and preserve every ancestor home.
+        #[cfg(unix)]
+        {
+            let colon_dir = dir_a.path().join("with:colon");
+            std::fs::create_dir_all(&colon_dir).unwrap();
+            let real_colon = super::super::real_path(&colon_dir);
+            let env_with_colon = join_build_lock_homes(vec![real_a.clone()], &colon_dir);
+            assert_eq!(
+                parse_build_lock_homes(&env_with_colon),
+                vec![real_a, real_colon]
+            );
+        }
     }
 }

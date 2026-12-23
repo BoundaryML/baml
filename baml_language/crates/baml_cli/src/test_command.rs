@@ -4088,27 +4088,83 @@ fn test_selector_matches(subject: &str, pattern: &str) -> bool {
     true
 }
 
-fn decl_canonical_id(decl: &str) -> Option<String> {
+/// Extract the unnumbered canonical runtime ID (`<owner>::<name>`) for a
+/// statically named test/testset declaration key, ignoring any analyzer `#N`
+/// suffix so numbering can be computed with the runtime's separate leaf and
+/// testset registration counters.
+fn decl_base_canonical_id(decl: &str) -> Option<String> {
     let (rel, rest) = decl.split_once("::test:")?;
-    // The analyzer numbers same-file duplicates from `#1`; the runtime registry
-    // numbers them from `#2` (`name`, `name#2`, `name#3`, ...).
-    let (raw, runtime_n) = match rest.rsplit_once('#') {
-        Some((head, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
-            (head, n.parse::<usize>().ok()?.checked_add(1)?)
-        }
-        _ => (rest, 1),
-    };
-    let raw = raw.trim();
+    let raw = rest
+        .rsplit_once('#')
+        .filter(|(_, suffix)| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(rest, |(head, _)| head)
+        .trim();
     let name: String = serde_json::from_str(raw).ok()?;
     let owner = baml_db::namespace::namespace_path(std::path::Path::new(rel))
         .iter()
         .fold("root".to_string(), |owner, seg| format!("{owner}.{seg}"));
-    let id = format!("{owner}::{name}");
-    Some(if runtime_n == 1 {
-        id
+    Some(format!("{owner}::{name}"))
+}
+
+/// Mirrors `_claim_test_name` in `testing/registry.baml`: numbers duplicates as
+/// `name`, `name#2`, `name#3`, ... and counts every `#`-delimited prefix.
+fn claim_runtime_test_name(
+    counts: &mut std::collections::HashMap<String, usize>,
+    full_name: &str,
+) -> String {
+    let count = counts.get(full_name).copied().unwrap_or(0);
+    let final_name = if count > 0 {
+        format!("{full_name}#{}", count + 1)
     } else {
-        format!("{id}#{runtime_n}")
-    })
+        full_name.to_owned()
+    };
+    let mut parts = final_name.split('#');
+    if let Some(first) = parts.next() {
+        let mut counted = first.to_owned();
+        for part in parts {
+            *counts.entry(counted.clone()).or_default() += 1;
+            counted.push('#');
+            counted.push_str(part);
+        }
+        *counts.entry(counted).or_default() += 1;
+    }
+    final_name
+}
+
+/// Compute exact runtime canonical IDs for every statically named test/testset
+/// root using separate leaf and testset counters in package registration order,
+/// matching `TestRegistry::register_test_at` and `register_test_set_at`.
+fn canonical_ids_for_selection(
+    selected: &baml_test_impact::SelectedTests,
+) -> std::collections::HashMap<String, String> {
+    let mut test_counts = std::collections::HashMap::new();
+    let mut testset_counts = std::collections::HashMap::new();
+    let mut out = std::collections::HashMap::new();
+    if selected.ordered_roots.is_empty() {
+        for decl in selected.reasons.keys() {
+            let is_testset = selected.testsets.contains(decl.as_str());
+            if let Some(base) = decl_base_canonical_id(decl) {
+                let counts = if is_testset {
+                    &mut testset_counts
+                } else {
+                    &mut test_counts
+                };
+                out.insert(decl.clone(), claim_runtime_test_name(counts, &base));
+            }
+        }
+        return out;
+    }
+    for (decl, is_testset) in &selected.ordered_roots {
+        if let Some(base) = decl_base_canonical_id(decl) {
+            let counts = if *is_testset {
+                &mut testset_counts
+            } else {
+                &mut test_counts
+            };
+            out.insert(decl.clone(), claim_runtime_test_name(counts, &base));
+        }
+    }
+    out
 }
 
 fn decl_layer_matches(id: &str, is_testset: bool, include: &[String], exclude: &[String]) -> bool {
@@ -4150,7 +4206,12 @@ fn decl_layer_matches(id: &str, is_testset: bool, include: &[String], exclude: &
     include.iter().any(|pat| test_selector_matches(id, pat))
 }
 
-fn why_decl_passes_filters(decl: &str, is_testset: bool, invocation: &TestInvocation) -> bool {
+fn why_decl_passes_filters(
+    decl: &str,
+    is_testset: bool,
+    canonical_ids: &std::collections::HashMap<String, String>,
+    invocation: &TestInvocation,
+) -> bool {
     if invocation.profile_include.is_empty()
         && invocation.profile_exclude.is_empty()
         && invocation.cli_include.is_empty()
@@ -4158,17 +4219,17 @@ fn why_decl_passes_filters(decl: &str, is_testset: bool, invocation: &TestInvoca
     {
         return true;
     }
-    let Some(id) = decl_canonical_id(decl) else {
+    let Some(id) = canonical_ids.get(decl) else {
         // Dynamic test names cannot be resolved statically; keep conservatively.
         return true;
     };
     decl_layer_matches(
-        &id,
+        id,
         is_testset,
         &invocation.profile_include,
         &invocation.profile_exclude,
     ) && decl_layer_matches(
-        &id,
+        id,
         is_testset,
         &invocation.cli_include,
         &invocation.cli_exclude,
@@ -4190,11 +4251,17 @@ fn build_why_package(
 
     use baml_test_impact::Reason;
 
+    let canonical_ids = canonical_ids_for_selection(selected);
     let filtered_reasons: Vec<(&String, &Reason)> = selected
         .reasons
         .iter()
         .filter(|(decl, _)| {
-            why_decl_passes_filters(decl, selected.testsets.contains(decl.as_str()), invocation)
+            why_decl_passes_filters(
+                decl,
+                selected.testsets.contains(decl.as_str()),
+                &canonical_ids,
+                invocation,
+            )
         })
         .collect();
 
@@ -4320,8 +4387,14 @@ fn avoidable_selection(
     // Effects whose ignoring would deselect a test: not those of a test that
     // a shared global or an unannotated Rust function keeps selected anyway.
     let mut ignorable = std::collections::BTreeSet::new();
+    let canonical_ids = canonical_ids_for_selection(selected);
     for (decl, reason) in &selected.reasons {
-        if !why_decl_passes_filters(decl, selected.testsets.contains(decl.as_str()), invocation) {
+        if !why_decl_passes_filters(
+            decl,
+            selected.testsets.contains(decl.as_str()),
+            &canonical_ids,
+            invocation,
+        ) {
             continue;
         }
         let (named, unannotated, through_global) = match reason {
@@ -5290,6 +5363,7 @@ args = ["--color", "never", "--log", "warn"]
             total: 2,
             known: None,
             testsets: std::collections::BTreeSet::new(),
+            ordered_roots: Vec::new(),
             reasons,
         };
         let mut inv = TestInvocation {
@@ -5391,6 +5465,7 @@ args = ["--color", "never", "--log", "warn"]
             total: 1,
             known: None,
             testsets: std::collections::BTreeSet::from(["main.baml::test:\"suite\"".to_string()]),
+            ordered_roots: Vec::new(),
             reasons: ts_reasons,
         };
         inv.cli_include.clear();
@@ -5463,6 +5538,7 @@ args = ["--color", "never", "--log", "warn"]
             total: 1,
             known: None,
             testsets: std::collections::BTreeSet::new(),
+            ordered_roots: Vec::new(),
             reasons: ns_reasons,
         };
         inv.cli_include.clear();
@@ -5477,19 +5553,9 @@ args = ["--color", "never", "--log", "warn"]
         assert!(why_ns.selected.is_empty());
         assert!(why_ns.blockers.is_empty());
 
-        // Same-file duplicate declarations (`#1` in analyzer) map to runtime `#2` IDs.
-        assert_eq!(
-            decl_canonical_id("main.baml::test:\"same\"").as_deref(),
-            Some("root::same")
-        );
-        assert_eq!(
-            decl_canonical_id("main.baml::test:\"same\"#1").as_deref(),
-            Some("root::same#2")
-        );
-        assert_eq!(
-            decl_canonical_id("oauth/login.baml::test:\"same\"#2").as_deref(),
-            Some("root.oauth::same#3")
-        );
+        // Same-kind duplicate declarations (`#1` in analyzer) map to runtime `#2` IDs,
+        // while a leaf `test "same"` followed by `testset "same"` keep separate counters
+        // so the testset stays `root::same` (matching `testing/registry.baml`).
         let mut dup_reasons = std::collections::BTreeMap::new();
         dup_reasons.insert(
             "main.baml::test:\"same\"".to_string(),
@@ -5510,6 +5576,10 @@ args = ["--color", "never", "--log", "warn"]
             total: 2,
             known: None,
             testsets: std::collections::BTreeSet::new(),
+            ordered_roots: vec![
+                ("main.baml::test:\"same\"".to_string(), false),
+                ("main.baml::test:\"same\"#1".to_string(), false),
+            ],
             reasons: dup_reasons,
         };
         inv.cli_include.clear();
@@ -5525,5 +5595,40 @@ args = ["--color", "never", "--log", "warn"]
         assert_eq!(why_dup.selected[0].declaration, "main.baml::test:\"same\"");
         assert_eq!(why_dup.blockers.len(), 1);
         assert_eq!(why_dup.blockers[0].tests, 1);
+
+        // Mixed leaf `test "same"` + `testset "same"` (#1 in analyzer): testset stays `root::same`.
+        let mut mixed_reasons = std::collections::BTreeMap::new();
+        mixed_reasons.insert(
+            "main.baml::test:\"same\"#1".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        let mixed_selected = baml_test_impact::SelectedTests {
+            sites: vec!["s2".to_string()],
+            total: 2,
+            known: None,
+            testsets: std::collections::BTreeSet::from(["main.baml::test:\"same\"#1".to_string()]),
+            ordered_roots: vec![
+                ("main.baml::test:\"same\"".to_string(), false),
+                ("main.baml::test:\"same\"#1".to_string(), true),
+            ],
+            reasons: mixed_reasons,
+        };
+        inv.cli_include.clear();
+        inv.cli_exclude = vec!["root::same::*".to_string()];
+        let why_mixed = build_why_package(
+            None,
+            "HEAD",
+            &mixed_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert!(
+            why_mixed.selected.is_empty(),
+            "testset following same-named leaf must remain root::same and match root::same::*"
+        );
+        assert!(why_mixed.blockers.is_empty());
     }
 }

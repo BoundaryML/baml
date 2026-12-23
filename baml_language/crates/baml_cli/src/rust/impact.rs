@@ -329,6 +329,12 @@ pub(crate) fn narrow_with_tier2(
         .iter()
         .filter_map(|&sr| dunce::canonicalize(db.root_directory(sr)).ok())
         .collect();
+    // Acquire the workspace build lock BEFORE `sync_all` so Tier 2 discovery
+    // never rewrites `.baml/rust/generated/` while a concurrent ordinary native
+    // build is running Cargo. Strict lock order: `build_lock` -> `.baml/rust/lock`.
+    let Ok((build_lock, build_locked)) = super::build::lock_workspace_build(&home.dir) else {
+        return guards;
+    };
     let Ok(all_packages) = sync_all(db, &build_roots, &home) else {
         return guards;
     };
@@ -361,9 +367,14 @@ pub(crate) fn narrow_with_tier2(
         },
         reporter: &quiet_reporter,
     };
-    let Ok(mut built) =
-        build_program_for_discovery(&direct_packages, &all_packages, &home, &build_cfg)
-    else {
+    let Ok(built) = build_program_for_discovery(
+        &direct_packages,
+        &all_packages,
+        &home,
+        &build_cfg,
+        build_lock,
+        build_locked,
+    ) else {
         return guards;
     };
     // When workspace-wide Cargo feature sharing is disabled and multiple Rust
@@ -384,6 +395,24 @@ pub(crate) fn narrow_with_tier2(
         return guards;
     };
 
+    // Require EVERY package compiled into the discovery program (both candidates
+    // and any baseline siblings included to reproduce program-wide link inputs /
+    // Linux constructors) to have a verified discovery guard matching the exact
+    // configuration identity that selected `base_snap`.
+    let all_direct_verified = direct_packages.iter().all(|pkg| {
+        let pkg_dir = real_path(&pkg.dir);
+        built.discovery_guards.get(&pkg_dir).is_some_and(|guard| {
+            guard.cargo_config_fingerprint == cargo_config_fingerprint
+                && guard.profile == profile
+                && guard.triple == ctx.target_triple
+                && guard.rust_options.strict == ctx.rust.strict
+        })
+    });
+    if !all_direct_verified {
+        return guards;
+    }
+
+    let mut any_narrowed = false;
     for Tier2Candidate {
         root: sr,
         pkg_dir,
@@ -391,19 +420,7 @@ pub(crate) fn narrow_with_tier2(
         connectors,
     } in candidates
     {
-        let Some(guard) = built.discovery_guards.remove(&pkg_dir) else {
-            continue;
-        };
-        // Require the discovery build to have been verified under the exact
-        // same configuration identity (`cargo_config_fingerprint`, `profile`,
-        // `target_triple`, `strict`) that selected `base_snap` so a Cargo
-        // config edit between baseline lookup and the locked build cannot
-        // compare mismatched configurations.
-        if guard.cargo_config_fingerprint != cargo_config_fingerprint
-            || guard.profile != profile
-            || guard.triple != ctx.target_triple
-            || guard.rust_options.strict != ctx.rust.strict
-        {
+        if !built.discovery_guards.contains_key(&pkg_dir) {
             continue;
         }
         let Some(base_pkg) = base_snap.package_hashes_for(&pkg_key, &built.program_name) else {
@@ -421,9 +438,15 @@ pub(crate) fn narrow_with_tier2(
             head_pkg.with_build_context(built.shared_features, link_fingerprint.to_owned());
         let narrowed = symbol_hash::diff_package_hashes(base_pkg, &head_pkg);
         if narrowed != PackageRustImpact::DirtyAll {
-            guards.push(guard);
+            any_narrowed = true;
         }
         impact.packages.insert(sr, narrowed);
+    }
+    // Forward guards for EVERY package in the discovery program (including
+    // baseline siblings) so editing a sibling that contributes program-wide
+    // link inputs or constructors invalidates the runner's freshness check.
+    if any_narrowed {
+        guards.extend(built.discovery_guards.into_values());
     }
     guards
 }

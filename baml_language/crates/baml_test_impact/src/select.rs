@@ -67,6 +67,10 @@ pub struct SelectedTests {
     pub known: Option<Vec<String>>,
     /// Selected root keys that are `testset` containers (rather than leaf `test`s).
     pub testsets: BTreeSet<String>,
+    /// Every head test/testset root in `(file, index)` registration order:
+    /// `(root_key, is_testset)`. Used by CLI `--why` filtering to assign exact
+    /// runtime canonical IDs with separate leaf and testset duplicate counters.
+    pub ordered_roots: Vec<(String, bool)>,
 }
 
 /// Why a test was selected.
@@ -468,6 +472,23 @@ pub fn select(
     }
     selected.sites.sort();
     selected.sites.dedup();
+    let mut ordered: Vec<(&str, usize, &str, bool)> = head
+        .roots
+        .iter()
+        .filter_map(|root| {
+            let RootKind::Test { site } = &root.kind else {
+                return None;
+            };
+            let (file, idx) = site.rsplit_once('#')?;
+            let idx = idx.parse::<usize>().ok()?;
+            Some((file, idx, root.key.as_str(), root.is_testset))
+        })
+        .collect();
+    ordered.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+    selected.ordered_roots = ordered
+        .into_iter()
+        .map(|(_, _, key, is_testset)| (key.to_owned(), is_testset))
+        .collect();
     known.sort();
     known.dedup();
     selected.known = Some(known);
