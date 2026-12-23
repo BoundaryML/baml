@@ -2816,3 +2816,65 @@ fn one_task_at_a_time_never_overlaps_tasks() {
     assert_eq!(TURNS.load(Ordering::SeqCst), 80);
     assert_eq!(OVERLAPS.load(Ordering::SeqCst), 0);
 }
+
+/// A task that never suspends on its own is preempted for one waiting for its
+/// turn on a [`Scheduler::one_task_at_a_time`]: the waiting task has left the
+/// run queues, so only the permit knows about it.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn one_task_at_a_time_preempts_for_a_waiting_task() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    static OTHER_RAN: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn spinner(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        STARTED.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !OTHER_RAN.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            // The check compiled code makes on every loop iteration.
+            if unsafe { (*worker).stack_limit().load(Ordering::SeqCst) } == usize::MAX {
+                worker = unsafe { task_yield(worker) };
+            }
+            std::hint::spin_loop();
+        }
+        unsafe { *out = Value::int(i64::from(OTHER_RAN.load(Ordering::SeqCst))) };
+        worker
+    }
+    unsafe extern "C" fn other(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        while !STARTED.load(Ordering::SeqCst) {
+            worker = unsafe { task_yield(worker) };
+        }
+        OTHER_RAN.store(true, Ordering::SeqCst);
+        worker
+    }
+    unsafe extern "C" fn root(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        worker = unsafe { helper_spawn_global(worker, spinner, 0) };
+        worker = unsafe { helper_spawn_global(worker, other, 1) };
+        let spun;
+        (worker, spun) = unsafe { helper_await_global(worker, 0) };
+        (worker, _) = unsafe { helper_await_global(worker, 1) };
+        unsafe { *out = spun };
+        worker
+    }
+
+    let rt = Runtime::new(4, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::one_task_at_a_time(Arc::clone(&rt));
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+    sched.detach();
+    assert_eq!(res.as_int(), Some(1), "the other task never got a turn");
+}
