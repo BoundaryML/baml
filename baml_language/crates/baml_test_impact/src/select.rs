@@ -76,6 +76,18 @@ pub enum RunFilter {
     Only(BTreeSet<String>),
 }
 
+/// Static declaration identity entry for one `test` or `testset` root in
+/// `current`, in runtime registration order (parents before children).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderedRoot {
+    /// Analyzer root key (`RootSnapshot::key`).
+    pub key: String,
+    /// Enclosing `testset`'s analyzer root key (`None` for top-level roots).
+    pub parent: Option<String>,
+    /// `true` for `testset`, `false` for leaf `test`.
+    pub is_testset: bool,
+}
+
 /// A narrowed selection of current tests.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SelectedTests {
@@ -101,10 +113,11 @@ pub struct SelectedTests {
     pub known: Option<Vec<String>>,
     /// Selected root keys that are `testset` containers (rather than leaf `test`s).
     pub testsets: BTreeSet<String>,
-    /// Every top-level head test/testset root in `(file, index)` registration
-    /// order: `(root_key, is_testset)`. Used by CLI `--why` filtering to assign
-    /// exact runtime canonical IDs with separate leaf and testset counters.
-    pub ordered_roots: Vec<(String, bool)>,
+    /// Every head test/testset root (both top-level and nested) in runtime
+    /// registration order (parents before children). Used by CLI `--why`
+    /// filtering to assign exact runtime canonical IDs with separate leaf and
+    /// testset duplicate counters.
+    pub ordered_roots: Vec<OrderedRoot>,
 }
 
 impl SelectedTests {
@@ -522,10 +535,11 @@ pub fn select(
         }
     }
 
-    // Reordered stateful tests (top-level or nested siblings inside a testset),
-    // and any reordered sibling under a custom-runner / escaping-collector
-    // testset (whose runner can observe child registration order even for pure tests).
-    let stateful: BTreeSet<&str> = base
+    // Reordered stateful tests or containers (including wrapper `testset`s whose
+    // nested descendants access tracked mutable state), and any reordered sibling
+    // under a custom-runner / escaping-collector testset (whose runner can
+    // observe child registration order even for pure tests).
+    let mut stateful: BTreeSet<&str> = base
         .roots
         .iter()
         .chain(&head.roots)
@@ -534,6 +548,14 @@ pub fn select(
         })
         .map(|root| root.key.as_str())
         .collect();
+    let mut state_stack: Vec<&str> = stateful.iter().copied().collect();
+    while let Some(node) = state_stack.pop() {
+        for &parent in parents_of.get(node).into_iter().flatten() {
+            if stateful.insert(parent) {
+                state_stack.push(parent);
+            }
+        }
+    }
     for (key, _) in reordered_tests(base, head) {
         if stateful.contains(key) || has_custom_ancestor(key) {
             changed.insert(key);
@@ -818,35 +840,100 @@ pub fn select(
     }
     selected.sites.sort();
     selected.sites.dedup();
-    let mut ordered: Vec<(&str, usize, &str, bool)> = head
-        .roots
-        .iter()
-        .filter(|root| root.parent.is_none())
-        .filter_map(|root| {
-            let (site, is_testset) = match &root.kind {
-                RootKind::Test { site, .. } => (site.as_str(), false),
-                RootKind::TestSet { site, .. } => (site.as_str(), true),
-                RootKind::Initializer => return None,
-            };
-            let (_, idx) = site.rsplit_once('#')?;
-            let idx = idx.parse::<usize>().ok()?;
-            // Order by original root-relative source path (matching
-            // `baml_compiler2_hir::package_test_files`), NOT by the encoded
-            // site key where punctuation escaping can reorder files like
-            // `a-b.baml` vs `a0.baml`.
-            let (rel_path, _) = root.key.split_once("::test:")?;
-            Some((rel_path, idx, root.key.as_str(), is_testset))
-        })
-        .collect();
-    ordered.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
-    selected.ordered_roots = ordered
-        .into_iter()
-        .map(|(_, _, key, is_testset)| (key.to_owned(), is_testset))
-        .collect();
+    selected.ordered_roots = collect_ordered_roots(head);
     known.sort();
     known.dedup();
     selected.known = Some(known);
     Selection::Some(selected)
+}
+
+/// Collect every `test` and `testset` root in `head` (both top-level and nested)
+/// in runtime registration order (parents before children; top-level ordered by
+/// original root-relative source path and declaration index, nested children
+/// ordered by source `@offset` within their parent).
+fn collect_ordered_roots(head: &ImpactSnapshot) -> Vec<OrderedRoot> {
+    fn emit_subtree<'a>(
+        key: &'a str,
+        parent: Option<&'a str>,
+        is_testset: bool,
+        children_by_parent: &BTreeMap<&'a str, Vec<(usize, &'a str, bool)>>,
+        out: &mut Vec<OrderedRoot>,
+    ) {
+        out.push(OrderedRoot {
+            key: key.to_owned(),
+            parent: parent.map(str::to_owned),
+            is_testset,
+        });
+        if let Some(children) = children_by_parent.get(key) {
+            for &(_, child_key, child_is_testset) in children {
+                emit_subtree(
+                    child_key,
+                    Some(key),
+                    child_is_testset,
+                    children_by_parent,
+                    out,
+                );
+            }
+        }
+    }
+
+    let mut top_level: Vec<(&str, usize, &str, bool)> = Vec::new();
+    let mut children_by_parent: BTreeMap<&str, Vec<(usize, &str, bool)>> = BTreeMap::new();
+    for root in &head.roots {
+        let (site, is_testset) = match &root.kind {
+            RootKind::Test { site, .. } => (site.as_str(), false),
+            RootKind::TestSet { site, .. } => (site.as_str(), true),
+            RootKind::Initializer => continue,
+        };
+        if let Some(parent) = root.parent.as_deref() {
+            let Some((_, offset_str)) = site.rsplit_once('@') else {
+                continue;
+            };
+            let Ok(offset) = offset_str.parse::<usize>() else {
+                continue;
+            };
+            children_by_parent.entry(parent).or_default().push((
+                offset,
+                root.key.as_str(),
+                is_testset,
+            ));
+        } else {
+            let Some((_, idx_str)) = site.rsplit_once('#') else {
+                continue;
+            };
+            let Ok(idx) = idx_str.parse::<usize>() else {
+                continue;
+            };
+            // Order by original root-relative source path (matching
+            // `baml_compiler2_hir::package_test_files`), NOT by the encoded
+            // site key where punctuation escaping can reorder files like
+            // `a-b.baml` vs `a0.baml`.
+            let Some((rel_path, _)) = root
+                .key
+                .split_once("::test:")
+                .or_else(|| root.key.split_once("::testset:"))
+            else {
+                continue;
+            };
+            top_level.push((rel_path, idx, root.key.as_str(), is_testset));
+        }
+    }
+    top_level.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+    for children in children_by_parent.values_mut() {
+        children.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    }
+
+    let mut ordered_roots = Vec::with_capacity(head.roots.len());
+    for (_, _, key, is_testset) in top_level {
+        emit_subtree(
+            key,
+            None,
+            is_testset,
+            &children_by_parent,
+            &mut ordered_roots,
+        );
+    }
+    ordered_roots
 }
 
 fn reason_for_root(

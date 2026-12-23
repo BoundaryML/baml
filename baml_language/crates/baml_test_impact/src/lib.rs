@@ -21,7 +21,7 @@ pub use analyze::{
     is_external_state,
 };
 pub use select::{
-    Assumptions, CAPTURED_LOCAL_PREFIX, Reason, RunFilter, SelectedTests, Selection,
+    Assumptions, CAPTURED_LOCAL_PREFIX, OrderedRoot, Reason, RunFilter, SelectedTests, Selection,
     USES_OTHER_PACKAGES, select,
 };
 pub use snapshot::{Fingerprint, ImpactSnapshot, RootKind, RootSnapshot, UNKNOWN_EFFECTS};

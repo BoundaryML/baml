@@ -3141,6 +3141,82 @@ testset "outer" {
 }
 
 #[test]
+fn reordered_wrapper_containers_with_stateful_descendants_are_detected() {
+    let base = r#"
+const G: int[] = [];
+
+testset "A" {
+    testset "setup" {
+        G.push(1);
+        test "a" { assert.is_true(true) }
+    }
+}
+testset "B" {
+    testset "check" {
+        let n = G.length();
+        test "b" { assert.equal(n, 1) }
+    }
+}
+testset "Pure1" {
+    test "p1" { assert.equal(1, 1) }
+}
+testset "Pure2" {
+    test "p2" { assert.equal(2, 2) }
+}
+"#;
+    let swapped_stateful = r#"
+const G: int[] = [];
+
+testset "B" {
+    testset "check" {
+        let n = G.length();
+        test "b" { assert.equal(n, 1) }
+    }
+}
+testset "A" {
+    testset "setup" {
+        G.push(1);
+        test "a" { assert.is_true(true) }
+    }
+}
+testset "Pure1" {
+    test "p1" { assert.equal(1, 1) }
+}
+testset "Pure2" {
+    test "p2" { assert.equal(2, 2) }
+}
+"#;
+    assert_eq!(selected(base, swapped_stateful), ["a", "b"]);
+
+    // Swapping pure wrapper containers with no stateful descendants still prunes.
+    let pure_base = r#"
+testset "Pure1" {
+    testset "inner1" {
+        test "p1" { assert.equal(1, 1) }
+    }
+}
+testset "Pure2" {
+    testset "inner2" {
+        test "p2" { assert.equal(2, 2) }
+    }
+}
+"#;
+    let pure_swapped = r#"
+testset "Pure2" {
+    testset "inner2" {
+        test "p2" { assert.equal(2, 2) }
+    }
+}
+testset "Pure1" {
+    testset "inner1" {
+        test "p1" { assert.equal(1, 1) }
+    }
+}
+"#;
+    assert_eq!(selected(pure_base, pure_swapped), Vec::<String>::new());
+}
+
+#[test]
 fn optional_chaining_mutation_on_nullable_global_container() {
     let base = r#"
 const G: int[]? = [];

@@ -2797,9 +2797,25 @@ impl TestArgs {
                                     &mut reader,
                                 );
                                 drop(reader);
-                                let child_status = child.wait().with_context(|| {
-                                    format!("failed waiting for unified test runner {exe_display}")
-                                })?;
+                                let child_status = match child.wait() {
+                                    Ok(status) => status,
+                                    Err(err) => {
+                                        if batch_all_pure {
+                                            return Ok(None);
+                                        }
+                                        let reason = format!(
+                                            "failed waiting for unified test runner {exe_display}: {err}"
+                                        );
+                                        crate::reporter::print_error(&reason);
+                                        let mut outputs = Vec::with_capacity(run.len());
+                                        for _ in &run {
+                                            let mut part = TestReport::default();
+                                            record_runner_crash(&mut part, reason.clone());
+                                            outputs.push(Some((ExitCode::Failure, part)));
+                                        }
+                                        return Ok(Some(outputs));
+                                    }
+                                };
                                 drop(exe);
                                 if !child_status.success() {
                                     if batch_all_pure {
@@ -2822,11 +2838,28 @@ impl TestArgs {
                                     }
                                     return Ok(Some(outputs));
                                 }
-                                let payloads = read_res.with_context(|| {
-                                format!(
-                                    "failed to read output from unified native test binary {exe_display}"
-                                )
-                            })?;
+                                let payloads = match read_res {
+                                    Ok(payloads) => payloads,
+                                    Err(err) => {
+                                        if batch_all_pure {
+                                            return Ok(None);
+                                        }
+                                        // Impure batch already spawned and exited: report the
+                                        // post-spawn framing/read failure instead of rerunning
+                                        // side-effecting tests.
+                                        let reason = format!(
+                                            "failed to read output from unified native test binary {exe_display}: {err}"
+                                        );
+                                        crate::reporter::print_error(&reason);
+                                        let mut outputs = Vec::with_capacity(run.len());
+                                        for _ in &run {
+                                            let mut part = TestReport::default();
+                                            record_runner_crash(&mut part, reason.clone());
+                                            outputs.push(Some((ExitCode::Failure, part)));
+                                        }
+                                        return Ok(Some(outputs));
+                                    }
+                                };
 
                                 let mut outputs: Vec<BatchedOutcome> =
                                     (0..run.len()).map(|_| None).collect();
@@ -2855,25 +2888,52 @@ impl TestArgs {
                                     };
                                     let mut part = TestReport::default();
                                     let exit = if item.invocation.list {
-                                        let tests =
-                                            parse_native_list_payload(&payload, &item.framing)?;
+                                        let tests = match parse_native_list_payload(
+                                            &payload,
+                                            &item.framing,
+                                        ) {
+                                            Ok(tests) => tests,
+                                            Err(err) => {
+                                                if batch_all_pure {
+                                                    return Ok(None);
+                                                }
+                                                let reason = format!(
+                                                    "failed to parse list output from unified native test binary {exe_display}: {err}"
+                                                );
+                                                crate::reporter::print_error(&reason);
+                                                record_runner_crash(&mut part, reason);
+                                                outputs[pos] = Some((ExitCode::Failure, part));
+                                                continue;
+                                            }
+                                        };
                                         let st = list_tests(tests, &mut part);
                                         attach_priorities(&mut part, &item.priorities);
                                         st
                                     } else {
-                                        let flat = parse_native_flat_report_payload(
+                                        let flat = match parse_native_flat_report_payload(
                                             &payload,
                                             &item.framing,
-                                        )?;
-                                        // Passing pure-package runs are compiler-proven
-                                        // deterministic and independent of
-                                        // `pkg_max_concurrency` vs `max_concurrency`,
-                                        // so caching their passing report under
-                                        // `item.cache_slot` is sound even when the
-                                        // concurrency budget is split across parallel
-                                        // pure packages.
-                                        let cache_copy = ((batch_all_pure
-                                            || pkg_max_concurrency == max_concurrency)
+                                        ) {
+                                            Ok(flat) => flat,
+                                            Err(err) => {
+                                                if batch_all_pure {
+                                                    return Ok(None);
+                                                }
+                                                let reason = format!(
+                                                    "failed to parse test report from unified native test binary {exe_display}: {err}"
+                                                );
+                                                crate::reporter::print_error(&reason);
+                                                record_runner_crash(&mut part, reason);
+                                                outputs[pos] = Some((ExitCode::Failure, part));
+                                                continue;
+                                            }
+                                        };
+                                        // Only publish a cached pass under `item.cache_slot`
+                                        // (which is keyed by `max_concurrency`) when this
+                                        // driver actually ran with the full `max_concurrency`
+                                        // budget; skip writing when concurrency was divided
+                                        // across concurrent packages in the batch.
+                                        let cache_copy = (pkg_max_concurrency == max_concurrency
                                             && item.cache_slot.is_some()
                                             && flat.failed == 0)
                                             .then(|| flat.clone());
@@ -6391,22 +6451,38 @@ fn test_selector_matches(subject: &str, pattern: &str) -> bool {
     true
 }
 
-/// Extract the unnumbered canonical runtime ID (`<owner>::<name>`) for a
-/// statically named test/testset declaration key, ignoring any analyzer `#N`
-/// suffix so numbering can be computed with the runtime's separate leaf and
-/// testset registration counters.
-fn decl_base_canonical_id(decl: &str) -> Option<String> {
-    let (rel, rest) = decl.split_once("::test:")?;
+fn parse_decl_literal_name(rest: &str) -> Option<String> {
     let raw = rest
         .rsplit_once('#')
         .filter(|(_, suffix)| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
         .map_or(rest, |(head, _)| head)
         .trim();
-    let name: String = serde_json::from_str(raw).ok()?;
+    serde_json::from_str(raw).ok()
+}
+
+/// Extract the unnumbered canonical runtime ID (`<owner>::<name>`) for a
+/// statically named top-level `test` or `testset` declaration key, ignoring any
+/// analyzer `#N` suffix so numbering can be computed with the runtime's
+/// separate leaf and testset registration counters.
+fn decl_base_canonical_id(decl: &str) -> Option<String> {
+    let (rel, rest) = decl
+        .split_once("::test:")
+        .or_else(|| decl.split_once("::testset:"))?;
+    let name = parse_decl_literal_name(rest)?;
     let owner = baml_db::namespace::namespace_path(std::path::Path::new(rel))
         .iter()
         .fold("root".to_string(), |owner, seg| format!("{owner}.{seg}"));
     Some(format!("{owner}::{name}"))
+}
+
+/// Extract the static leaf/testset segment name of a nested declaration `decl`
+/// directly beneath `parent_key`.
+fn nested_decl_segment_name(decl: &str, parent_key: &str) -> Option<String> {
+    let after_parent = decl.strip_prefix(parent_key)?;
+    let rest = after_parent
+        .strip_prefix("::test:")
+        .or_else(|| after_parent.strip_prefix("::testset:"))?;
+    parse_decl_literal_name(rest)
 }
 
 /// Mirrors `_claim_test_name` in `testing/registry.baml`: numbers duplicates as
@@ -6435,8 +6511,9 @@ fn claim_runtime_test_name(
 }
 
 /// Compute exact runtime canonical IDs for every statically named test/testset
-/// root using separate leaf and testset counters in package registration order,
-/// matching `TestRegistry::register_test_at` and `register_test_set_at`.
+/// root (both top-level and nested) using separate leaf and testset counters in
+/// package registration order, matching `TestRegistry::register_test_at` and
+/// `register_test_set_at`.
 fn canonical_ids_for_selection(
     selected: &baml_test_impact::SelectedTests,
 ) -> std::collections::HashMap<String, String> {
@@ -6457,14 +6534,21 @@ fn canonical_ids_for_selection(
         }
         return out;
     }
-    for (decl, is_testset) in &selected.ordered_roots {
-        if let Some(base) = decl_base_canonical_id(decl) {
-            let counts = if *is_testset {
+    for entry in &selected.ordered_roots {
+        let full_name = match entry.parent.as_deref() {
+            None => decl_base_canonical_id(&entry.key),
+            Some(parent_key) => out.get(parent_key).and_then(|parent_id| {
+                let seg = nested_decl_segment_name(&entry.key, parent_key)?;
+                Some(format!("{parent_id}::{seg}"))
+            }),
+        };
+        if let Some(base) = full_name {
+            let counts = if entry.is_testset {
                 &mut testset_counts
             } else {
                 &mut test_counts
             };
-            out.insert(decl.clone(), claim_runtime_test_name(counts, &base));
+            out.insert(entry.key.clone(), claim_runtime_test_name(counts, &base));
         }
     }
     out
@@ -8183,8 +8267,16 @@ args = ["--color", "never", "--log", "warn"]
             known: None,
             testsets: std::collections::BTreeSet::new(),
             ordered_roots: vec![
-                ("main.baml::test:\"same\"".to_string(), false),
-                ("main.baml::test:\"same\"#1".to_string(), false),
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::test:\"same\"".to_string(),
+                    parent: None,
+                    is_testset: false,
+                },
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::test:\"same\"#1".to_string(),
+                    parent: None,
+                    is_testset: false,
+                },
             ],
             reasons: dup_reasons,
         };
@@ -8202,10 +8294,10 @@ args = ["--color", "never", "--log", "warn"]
         assert_eq!(why_dup.blockers.len(), 1);
         assert_eq!(why_dup.blockers[0].tests, 1);
 
-        // Mixed leaf `test "same"` + `testset "same"` (#1 in analyzer): testset stays `root::same`.
+        // Mixed leaf `test "same"` + `testset "same"`: testset stays `root::same`.
         let mut mixed_reasons = std::collections::BTreeMap::new();
         mixed_reasons.insert(
-            "main.baml::test:\"same\"#1".to_string(),
+            "main.baml::testset:\"same\"".to_string(),
             baml_test_impact::Reason::HasEffects {
                 effects: vec!["EnvRead".to_string()],
                 unannotated_rust: Vec::new(),
@@ -8217,10 +8309,18 @@ args = ["--color", "never", "--log", "warn"]
             site_filters: std::collections::BTreeMap::new(),
             total: 2,
             known: None,
-            testsets: std::collections::BTreeSet::from(["main.baml::test:\"same\"#1".to_string()]),
+            testsets: std::collections::BTreeSet::from(["main.baml::testset:\"same\"".to_string()]),
             ordered_roots: vec![
-                ("main.baml::test:\"same\"".to_string(), false),
-                ("main.baml::test:\"same\"#1".to_string(), true),
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::test:\"same\"".to_string(),
+                    parent: None,
+                    is_testset: false,
+                },
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::testset:\"same\"".to_string(),
+                    parent: None,
+                    is_testset: true,
+                },
             ],
             reasons: mixed_reasons,
         };
@@ -8238,5 +8338,60 @@ args = ["--color", "never", "--log", "warn"]
             "testset following same-named leaf must remain root::same and match root::same::*"
         );
         assert!(why_mixed.blockers.is_empty());
+
+        // Static nested leaf `root::suite::leaf` resolves through its parent testset
+        // so `-x root::suite::leaf` removes it from `--why` and avoidable warnings.
+        let mut nested_reasons = std::collections::BTreeMap::new();
+        nested_reasons.insert(
+            "main.baml::testset:\"suite\"::test:\"leaf\"".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        let nested_selected = baml_test_impact::SelectedTests {
+            sites: vec!["s1".to_string()],
+            nested_only: std::collections::BTreeMap::new(),
+            site_filters: std::collections::BTreeMap::new(),
+            total: 1,
+            known: None,
+            testsets: std::collections::BTreeSet::new(),
+            ordered_roots: vec![
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::testset:\"suite\"".to_string(),
+                    parent: None,
+                    is_testset: true,
+                },
+                baml_test_impact::OrderedRoot {
+                    key: "main.baml::testset:\"suite\"::test:\"leaf\"".to_string(),
+                    parent: Some("main.baml::testset:\"suite\"".to_string()),
+                    is_testset: false,
+                },
+            ],
+            reasons: nested_reasons,
+        };
+        inv.cli_include.clear();
+        inv.cli_exclude = vec!["root::suite::leaf".to_string()];
+        let why_nested = build_why_package(
+            None,
+            "HEAD",
+            &nested_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert!(
+            why_nested.selected.is_empty(),
+            "excluded nested static leaf must be filtered out of --why"
+        );
+        assert!(why_nested.blockers.is_empty());
+        assert!(
+            avoidable_selection(
+                &nested_selected,
+                &baml_test_impact::Assumptions::default(),
+                &inv,
+            )
+            .is_none(),
+            "excluded nested static leaf must not trigger avoidable_selection"
+        );
     }
 }
