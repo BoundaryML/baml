@@ -173,6 +173,37 @@ class ReleaseManifestTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("wrapper artifact mismatch missing=", result.stderr)
 
+    def test_optional_wasm_target_libs_emitted_in_toolchain_manifest(self) -> None:
+        target_libs_dir = self.root / "target-libs"
+        target_libs_dir.mkdir()
+        wasm_archive = target_libs_dir / "baml-language-1.2.3-wasm32-unknown-unknown.tar.gz"
+        wasm_archive.write_bytes(b"fake-wasm-target-libs")
+
+        output = self.root / "with-target-libs"
+        self.run_tool(output, "--target-libs-dir", str(target_libs_dir))
+
+        manifest = json.loads((output / "version" / "1.2.3.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(manifest["artifacts"]), 8)
+        self.assertNotIn("wasm32-unknown-unknown", manifest["artifacts"])
+        self.assertIn("target_libs", manifest)
+        self.assertIn("wasm32-unknown-unknown", manifest["target_libs"])
+        entry = manifest["target_libs"]["wasm32-unknown-unknown"]
+        self.assertEqual(
+            entry["url"],
+            "https://github.com/BoundaryML/baml/releases/download/baml-language-1.2.3/baml-language-1.2.3-wasm32-unknown-unknown.tar.gz",
+        )
+        self.assertEqual(len(entry["sha256"]), 64)
+
+        # Also works when the wasm32 target-libs archive sits inside --toolchain-dir itself.
+        (self.toolchain / "baml-language-1.2.3-wasm32-unknown-unknown.tar.gz").write_bytes(
+            b"fake-wasm-target-libs"
+        )
+        colocated = self.root / "with-colocated-target-libs"
+        self.run_tool(colocated)
+        colocated_manifest = json.loads((colocated / "version" / "1.2.3.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(colocated_manifest["artifacts"]), 8)
+        self.assertIn("wasm32-unknown-unknown", colocated_manifest["target_libs"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -482,7 +482,7 @@ fn interface_field_group<'db>(
 /// `field as class_field` link that names it.
 ///
 /// A field-bearing interface can only be implemented in the class body
-/// (`OutOfBodyImplementsFieldInterface`), so the `implements` blocks in the
+/// (`OutOfBodyImplementsInClassOnlyInterface`, E0126), so the `implements` blocks in the
 /// class's own file are the complete set of links that can name this field
 /// — no search of other files can add one.
 fn class_field_group<'db>(

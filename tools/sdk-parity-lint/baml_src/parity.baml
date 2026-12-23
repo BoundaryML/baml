@@ -166,6 +166,7 @@ function build_parity_report_with_tests(
     }
     let sorted_ids = all_ids
         .keys()
+        .collect()
         .sort_by_key(
             (sdk_test_id) -> {
                 sdk_test_id

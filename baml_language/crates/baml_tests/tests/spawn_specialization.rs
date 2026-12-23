@@ -1,6 +1,6 @@
 //! Spawn bytecode specialization regressions.
 //!
-//! Basic spawn/await execution cases live in `baml_src/ns_spawn_basic` after
+//! Basic spawn/await execution cases live in `baml_src/spawn_basic` after
 //! the test-speedup refactor. These stay as Rust tests because they assert on
 //! emitted bytecode.
 

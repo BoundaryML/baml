@@ -263,28 +263,38 @@ def write_release(version: Version) -> None:
     RELEASE_TOML.write_text(f'[release]\ncanary_version = "{version}"\n', encoding="utf-8")
 
 
-def git_output(*args: str) -> str | None:
+def git_output(*args: str, timeout: float | None = None) -> str | None:
+    env = None
+    if timeout is not None:
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
         return subprocess.check_output(
             ["git", *args],
             cwd=ROOT,
+            env=env,
             stderr=subprocess.DEVNULL,
             text=True,
+            timeout=timeout,
         ).strip()
-    except (subprocess.CalledProcessError, FileNotFoundError):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
         return None
 
 
-def previous_release_toml() -> str | None:
-    if not (ROOT / ".git").exists():
-        return None
+def remote_default_branch() -> str | None:
+    # A normal `git fetch` does not update local `refs/remotes/origin/HEAD`,
+    # so query the remote's live HEAD symref (non-mutating, short timeout)
+    # before trusting the cached symref.
+    symref = git_output("ls-remote", "--symref", "origin", "HEAD", timeout=3.0)
+    if symref:
+        for line in symref.splitlines():
+            if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
+                branch = line.removeprefix("ref: refs/heads/").removesuffix("\tHEAD")
+                if branch:
+                    return f"origin/{branch}"
+    return None
 
-    candidates: list[str] = []
-    base_ref = os.environ.get("GITHUB_BASE_REF")
-    if base_ref:
-        candidates.extend([f"origin/{base_ref}", base_ref])
-    candidates.extend(["origin/canary", "origin/main"])
 
+def read_release_toml_at_merge_base(candidates: list[str]) -> str | None:
     for candidate in candidates:
         merge_base = git_output("merge-base", "HEAD", candidate)
         if not merge_base:
@@ -293,6 +303,32 @@ def previous_release_toml() -> str | None:
         if content:
             return content
     return None
+
+
+def previous_release_toml() -> str | None:
+    if not (ROOT / ".git").exists():
+        return None
+
+    base_ref = os.environ.get("GITHUB_BASE_REF")
+    if base_ref:
+        content = read_release_toml_at_merge_base([f"origin/{base_ref}", base_ref])
+        if content:
+            return content
+
+    candidates: list[str] = []
+    live_default = remote_default_branch()
+    if live_default:
+        candidates.append(live_default)
+    origin_head = git_output("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    if origin_head and origin_head.startswith("refs/remotes/"):
+        cached = origin_head.removeprefix("refs/remotes/")
+        if cached not in candidates:
+            candidates.append(cached)
+    for fallback in ("origin/canary", "origin/main"):
+        if fallback not in candidates:
+            candidates.append(fallback)
+
+    return read_release_toml_at_merge_base(candidates)
 
 
 SEATTLE = "America/Los_Angeles"

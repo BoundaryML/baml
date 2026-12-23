@@ -1,0 +1,59 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0126
+
+  × interface `Marker` is marked `//baml:in_class_only` and can only be implemented in a class body, not out-of-body
+   ╭─[bad_impl.baml:2:11]
+ 2 │ implement Marker for Holder {}
+   ·           ──────
+   ╰────
+
+  [type] E0126
+
+  × interface `baml.panics.Panic` is marked `//baml:in_class_only` and can only be implemented in a class body, not out-of-body
+   ╭─[bad_impl.baml:3:11]
+ 3 │ implement baml.panics.Panic for Holder {}
+   ·           ─────────────────
+   ╰────
+
+  [type] E0126
+
+  × interface `baml.panics.Panic` is marked `//baml:in_class_only` and can only be implemented in a class body, not out-of-body
+   ╭─[main.baml:6:11]
+ 6 │ implement baml.panics.Panic for A {}
+   ·           ─────────────────
+   ╰────
+
+  [type] E0126
+
+  × interface `Redacted` is marked `//baml:in_class_only` and can only be implemented in a class body, not out-of-body
+    ╭─[main.baml:12:11]
+ 12 │ implement Redacted for Secret {}
+    ·           ────────
+    ╰────
+
+  [type] E0126
+
+  × interface `baml.panics.Panic` is marked `//baml:in_class_only` and can only be implemented in a class body, not out-of-body
+    ╭─[main.baml:14:11]
+ 14 │ implement baml.panics.Panic for string {}
+    ·           ─────────────────
+    ╰────
+
+  [type] E0139
+
+  × orphan rule: a foreign interface `baml.panics.Panic` can only be implemented for a local type
+    ╭─[main.baml:14:11]
+ 14 │ implement baml.panics.Panic for string {}
+    ·           ─────────────────
+    ╰────
+
+  [type] E0126
+
+  × interface `baml.panics.Panic` is marked `//baml:in_class_only` and can only be implemented in a class body, not out-of-body
+    ╭─[main.baml:17:11]
+ 17 │ implement baml.panics.Panic for E {}
+    ·           ─────────────────
+    ╰────

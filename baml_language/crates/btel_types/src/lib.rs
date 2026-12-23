@@ -297,8 +297,9 @@ pub enum InvocationOutcome {
     Ok,
     Errored,
     Cancelled,
-    /// Errored by a panic: a `baml.panics` value other than `Cancelled` or
-    /// `Exit`. Still an error; the wire writes ERRORED plus a panic flag.
+    /// Errored by a panic: any panic class instance (`Class.is_panic`) other
+    /// than `baml.panics.Cancelled` or `baml.panics.Exit`. Still an error; the
+    /// wire writes ERRORED plus a panic flag.
     Panicked,
 }
 

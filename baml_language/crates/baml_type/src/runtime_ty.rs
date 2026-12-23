@@ -16,8 +16,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    DeclName, Freshness, Head, Interface, Name, NotRuntimeTy, RuntimeFunctionParamTy,
-    RuntimeInterface, RuntimeTy, Ty, TypeName,
+    DefaultCompilerHead, Freshness, Head, Interface, Name, NotRuntimeTy, ParamTy,
+    RuntimeFunctionParamTy, RuntimeInterface, RuntimeTy, Ty, TypeName,
 };
 
 // Head-agnostic: none of these mention a nominal head, so they are defined for
@@ -32,11 +32,6 @@ impl<N: Clone> RuntimeTy<N> {
     /// `int` with default attributes.
     pub fn int() -> Self {
         RuntimeTy::Int
-    }
-
-    /// `bigint` with default attributes.
-    pub fn bigint() -> Self {
-        RuntimeTy::Bigint
     }
 
     /// `float` with default attributes.
@@ -146,7 +141,6 @@ impl<N: Clone> RuntimeTy<N> {
             | RuntimeTy::String
             | RuntimeTy::Bool
             | RuntimeTy::Uint8Array
-            | RuntimeTy::Media(..)
             | RuntimeTy::Literal(..)
             | RuntimeTy::Class(..)
             | RuntimeTy::Interface(..)
@@ -180,7 +174,6 @@ impl<N: Clone> RuntimeTy<N> {
             | RuntimeTy::String
             | RuntimeTy::Bool
             | RuntimeTy::Uint8Array
-            | RuntimeTy::Media(..)
             | RuntimeTy::Literal(..)
             | RuntimeTy::Class(..)
             | RuntimeTy::Interface(..)
@@ -203,6 +196,25 @@ impl<N: Clone> RuntimeTy<N> {
     /// True if this is a union that includes `null` — i.e. an optional type.
     pub fn is_nullable_union(&self) -> bool {
         matches!(self, RuntimeTy::Union(members) if members.iter().any(RuntimeTy::is_null))
+    }
+
+    /// The members of this type: a union's, with nested unions spliced in
+    /// place, and any other type as its own one member. Nothing is dropped
+    /// or reordered.
+    pub fn union_members(&self) -> Vec<&RuntimeTy<N>> {
+        fn splice<'t, N: Clone>(ty: &'t RuntimeTy<N>, out: &mut Vec<&'t RuntimeTy<N>>) {
+            match ty {
+                RuntimeTy::Union(members) => {
+                    for member in members {
+                        splice(member, out);
+                    }
+                }
+                _ => out.push(ty),
+            }
+        }
+        let mut out = Vec::new();
+        splice(self, &mut out);
+        out
     }
 
     // --- Transforms ---
@@ -296,8 +308,9 @@ impl<N: Clone + crate::HeadDisplay> std::fmt::Display for RuntimeTy<N> {
 /// to keep opaque. Built per package by the compiler (see
 /// `baml_compiler2_mir::resolved_aliases_for_package`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedAliases<N: Head = DeclName> {
+pub struct ResolvedAliases<N: Head = DefaultCompilerHead> {
     pub aliases: HashMap<N, Ty<N>>,
+    pub generic_aliases: HashMap<N, (Vec<ParamTy>, Ty<N>)>,
     pub recursive: HashSet<N>,
 }
 
@@ -305,6 +318,7 @@ impl<N: Head> Default for ResolvedAliases<N> {
     fn default() -> Self {
         Self {
             aliases: HashMap::new(),
+            generic_aliases: HashMap::new(),
             recursive: HashSet::new(),
         }
     }
@@ -315,6 +329,15 @@ impl<N: Head> ResolvedAliases<N> {
     /// the recursive set (DFS cycle detection) here - the one constructor,
     /// so a caller cannot pair aliases with a stale recursive set.
     pub fn from_aliases(aliases: HashMap<N, Ty<N>>) -> Self {
+        Self::from_aliases_with_generics(aliases, HashMap::new())
+    }
+
+    /// Build the environment with both non-generic aliases (which may be
+    /// recursive) and generic type aliases (which always expand before runtime).
+    pub fn from_aliases_with_generics(
+        aliases: HashMap<N, Ty<N>>,
+        generic_aliases: HashMap<N, (Vec<ParamTy>, Ty<N>)>,
+    ) -> Self {
         let mut recursive = HashSet::new();
         for name in aliases.keys() {
             let mut visited = HashSet::new();
@@ -323,7 +346,21 @@ impl<N: Head> ResolvedAliases<N> {
                 recursive.insert(name.clone());
             }
         }
-        ResolvedAliases { aliases, recursive }
+        ResolvedAliases {
+            aliases,
+            generic_aliases,
+            recursive,
+        }
+    }
+
+    /// Expand a generic type alias application by substituting `args` for its
+    /// declared parameters in its body.
+    pub fn expand_generic_alias(&self, name: &N, args: &[Ty<N>]) -> Option<Ty<N>> {
+        let (params, body) = self.generic_aliases.get(name)?;
+        if params.len() != args.len() {
+            return None;
+        }
+        Some(substitute_params(body, params, args))
     }
 
     /// Lower a [`Ty`] into a [`RuntimeTy`] using this alias environment.
@@ -340,6 +377,93 @@ impl<N: Head> ResolvedAliases<N> {
             unreachable!("{e}: an error-recovery type reached runtime lowering")
         })
     }
+}
+
+/// Substitute `params -> args` into `ty`, usable even when the `salsa` feature
+/// (which gates `crate::unify`) is disabled (e.g., in `bex2_runtime`).
+pub fn substitute_params<N: Head>(ty: &Ty<N>, params: &[ParamTy], args: &[Ty<N>]) -> Ty<N> {
+    if params.is_empty() || args.is_empty() {
+        return ty.clone();
+    }
+    fn go<N: Head>(ty: &Ty<N>, params: &[ParamTy], args: &[Ty<N>]) -> Ty<N> {
+        match ty {
+            Ty::TypeVar(p) => params
+                .iter()
+                .zip(args.iter())
+                .find_map(|(param, arg)| (param == p).then(|| arg.clone()))
+                .unwrap_or_else(|| ty.clone()),
+            Ty::List(inner) => Ty::List(Box::new(go(inner, params, args))),
+            Ty::Map { key, value } => Ty::Map {
+                key: Box::new(go(key, params, args)),
+                value: Box::new(go(value, params, args)),
+            },
+            Ty::Future(value, error) => Ty::Future(
+                Box::new(go(value, params, args)),
+                Box::new(go(error, params, args)),
+            ),
+            Ty::AssociatedTypeProjection {
+                base,
+                interface,
+                member,
+            } => Ty::AssociatedTypeProjection {
+                base: Box::new(go(base, params, args)),
+                interface: Box::new(interface.map_tys(|t| go(t, params, args))),
+                member: member.clone(),
+            },
+            Ty::Union(members) => {
+                let mut flat = Vec::new();
+                for m in members {
+                    let sub = go(m, params, args);
+                    match sub {
+                        Ty::Union(inner) => flat.extend(inner),
+                        other => flat.push(other),
+                    }
+                }
+                match flat.len() {
+                    0 => Ty::Never,
+                    1 => flat.pop().unwrap(),
+                    _ => Ty::Union(flat.into()),
+                }
+            }
+            Ty::Tuple(elements) => {
+                Ty::Tuple(elements.iter().map(|e| go(e, params, args)).collect())
+            }
+            Ty::Function {
+                params: fn_params,
+                ret,
+                throws,
+            } => Ty::Function {
+                params: fn_params
+                    .iter()
+                    .map(|p| crate::FunctionParamTy {
+                        name: p.name.clone(),
+                        ty: go(&p.ty, params, args),
+                        mode: p.mode,
+                    })
+                    .collect(),
+                ret: Box::new(go(ret, params, args)),
+                throws: Box::new(go(throws, params, args)),
+            },
+            Ty::Class(name, type_args) => Ty::Class(
+                name.clone(),
+                type_args.iter().map(|t| go(t, params, args)).collect(),
+            ),
+            Ty::GenericTypeAlias(name, type_args) => Ty::GenericTypeAlias(
+                name.clone(),
+                type_args.iter().map(|t| go(t, params, args)).collect(),
+            ),
+            Ty::Interface(name, type_args, associated_bindings) => Ty::Interface(
+                name.clone(),
+                type_args.iter().map(|t| go(t, params, args)).collect(),
+                associated_bindings
+                    .iter()
+                    .map(|(k, v)| (k.clone(), go(v, params, args)))
+                    .collect(),
+            ),
+            _ => ty.clone(),
+        }
+    }
+    go(ty, params, args)
 }
 
 /// Lower a compiler-facing [`Ty`] into a runtime-safe [`RuntimeTy`], expanding
@@ -366,7 +490,6 @@ pub fn lower_to_runtime<N: Head>(
         Ty::Bool => RuntimeTy::Bool,
         Ty::Null => RuntimeTy::Null,
         Ty::Uint8Array => RuntimeTy::Uint8Array,
-        Ty::Media(kind) => RuntimeTy::Media(*kind),
 
         // Named types
         Ty::Class(qtn, type_args) => RuntimeTy::Class(qtn.clone(), lower_vec(type_args, resolved)?),
@@ -396,6 +519,16 @@ pub fn lower_to_runtime<N: Head>(
                 // `TypeContext::alias_def`) is enforced rather than assumed.
                 return Err(NotRuntimeTy {
                     variant: "TypeAlias (not in the resolved-alias environment)",
+                });
+            }
+        }
+        Ty::GenericTypeAlias(qtn, args) => {
+            if let Some((params, body)) = resolved.generic_aliases.get(qtn) {
+                let expanded = substitute_params(body, params, args);
+                lower_to_runtime(&expanded, resolved)?
+            } else {
+                return Err(NotRuntimeTy {
+                    variant: "GenericTypeAlias (not in the resolved-alias environment)",
                 });
             }
         }
@@ -522,6 +655,12 @@ fn ty_has_cycle<N: Head>(
 ) -> bool {
     match ty {
         Ty::TypeAlias(qn) if aliases.contains_key(qn) => has_cycle(qn, aliases, visited, stack),
+        Ty::GenericTypeAlias(qn, args) => {
+            (aliases.contains_key(qn) && has_cycle(qn, aliases, visited, stack))
+                || args
+                    .iter()
+                    .any(|t| ty_has_cycle(t, aliases, visited, stack))
+        }
         Ty::List(inner) => ty_has_cycle(inner, aliases, visited, stack),
         Ty::Map { key, value, .. } => {
             ty_has_cycle(key, aliases, visited, stack)
@@ -573,7 +712,6 @@ fn ty_has_cycle<N: Head>(
         | Ty::Bool
         | Ty::Null
         | Ty::Uint8Array
-        | Ty::Media(..)
         | Ty::Literal(..)
         | Ty::Enum(..)
         | Ty::EnumVariant(..)

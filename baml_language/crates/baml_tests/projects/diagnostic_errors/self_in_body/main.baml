@@ -4,7 +4,7 @@
 // name its own instantiation as a value type — so every body-position `Self`
 // there is an unresolved-type error. The sound alternative is to name the
 // enclosing type explicitly, e.g. `Box<T>` (exercised as a runtime test in
-// `ns_match_self_workaround`).
+// `match_self_workaround`).
 //
 // In an INTERFACE default-method body `Self` is a real rigid type variable
 // bounded by the interface, so body-position `Self` (patterns, `is`,
@@ -13,7 +13,7 @@
 //
 // In an IMPLEMENTS-BLOCK body (in-body or free) `Self` is statically
 // substituted to the block's `for` target and is likewise not an error —
-// exercised as runtime tests in `ns_self_frame_slot`, not pinned here.
+// exercised as runtime tests in `self_frame_slot`, not pinned here.
 
 // ── Class-body method: match arm, `is`, and turbofish ────────────────────────
 

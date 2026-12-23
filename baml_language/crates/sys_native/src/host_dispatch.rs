@@ -121,7 +121,7 @@ pub fn next_call_id() -> u32 {
 
 fn allocate_candidate(counter: &AtomicU32) -> u32 {
     counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
             Some(id.wrapping_add(1).max(1))
         })
         .expect("candidate update always succeeds")

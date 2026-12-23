@@ -219,6 +219,8 @@ impl ToJsonCache {
             return Ok(false);
         };
         let key = match vm.get_object(ptr) {
+            // Like an inline int, a boxed one cannot carry an override.
+            Object::Int(_) => return Ok(false),
             Object::Float(_) => OverrideKey::Float,
             Object::String(_) => OverrideKey::String,
             Object::Bigint(_) => OverrideKey::Bigint,
@@ -452,8 +454,6 @@ enum Key<'k> {
         index: usize,
         text: &'k str,
     },
-    /// A key the walk spells itself.
-    Text(&'static str),
 }
 
 /// A container the walk is inside.
@@ -493,13 +493,12 @@ struct WritePlan {
 /// What the walk does with a heap value.
 enum Shape {
     Float(f64),
+    Int(i64),
     String,
     Bigint,
     Array(Vec<Value>),
     Map,
     Instance(HeapPtr),
-    /// A media value, written in its tagged form.
-    Media(baml_type::ConcreteMediaKind),
     Variant(HeapPtr, usize),
     /// No JSON form: the message, and the `SerializationError.reason` tag.
     Unserializable(&'static str, &'static str),
@@ -508,6 +507,7 @@ enum Shape {
 /// What the walk does with a heap value inside an override's result.
 enum JsonShape {
     Float(f64),
+    Int(i64),
     String,
     Bigint,
     Array(Vec<Value>),
@@ -664,6 +664,7 @@ impl Walker<'_, '_> {
         }
         let shape = match vm.get_object(ptr) {
             Object::Float(f) => Shape::Float(*f),
+            Object::Int(i) => Shape::Int(*i),
             Object::String(_) => Shape::String,
             Object::Bigint(_) => Shape::Bigint,
             Object::Array(values) => Shape::Array(values.to_vec()),
@@ -687,25 +688,21 @@ impl Walker<'_, '_> {
             Object::Future(_) => {
                 Shape::Unserializable("a future has no JSON form (await it first)", "future")
             }
-            // A media value writes its tagged form; any other state lives in
-            // the runtime, which gives it no form outside.
-            Object::RustInstance(instance) => match instance.payload.as_media() {
-                Some(media) => Shape::Media(media.kind),
-                None => Shape::Unserializable(
-                    "a value whose state lives in the runtime has no JSON form",
-                    "unserializable",
-                ),
-            },
+            // State that lives in the runtime has no form outside it.
+            Object::RustInstance(_) => Shape::Unserializable(
+                "a value whose state lives in the runtime has no JSON form",
+                "unserializable",
+            ),
             _ => Shape::Unserializable("value has no json representation", "unserializable"),
         };
         match shape {
             Shape::Float(f) => self.float(vm, value, f, sink)?,
+            Shape::Int(i) => sink.int(vm, i),
             Shape::String => sink.string(vm, value),
             Shape::Bigint => sink.bigint(vm, value),
             Shape::Array(values) => self.open_array(vm, ptr, values, false, sink)?,
             Shape::Map => self.open_map(vm, ptr, false, sink)?,
             Shape::Instance(class) => self.open_instance(vm, ptr, class, sink)?,
-            Shape::Media(kind) => self.write_media(vm, value, kind, sink)?,
             Shape::Variant(enm, index) => {
                 let name = match vm.get_object(enm) {
                     Object::Enum(e) => match e.variants.get(index) {
@@ -783,6 +780,7 @@ impl Walker<'_, '_> {
     ) -> Result<(), Stopped> {
         let shape = match vm.get_object(ptr) {
             Object::Float(f) => JsonShape::Float(*f),
+            Object::Int(i) => JsonShape::Int(*i),
             Object::String(_) => JsonShape::String,
             Object::Bigint(_) => JsonShape::Bigint,
             Object::Array(values) => JsonShape::Array(values.to_vec()),
@@ -797,6 +795,7 @@ impl Walker<'_, '_> {
         };
         match shape {
             JsonShape::Float(f) => self.float(vm, value, f, sink)?,
+            JsonShape::Int(i) => sink.int(vm, i),
             JsonShape::Null | JsonShape::Variant(None) => sink.null(vm),
             JsonShape::String => sink.string(vm, value),
             JsonShape::Bigint => sink.bigint(vm, value),
@@ -996,44 +995,6 @@ impl Walker<'_, '_> {
         sink.begin_object(vm);
         Ok(())
     }
-
-    /// The tagged object for a media value: `{ "kind": "image"|..., "source":
-    /// "url"|"base64", "value": <data>, "mime": <mime_type-or-null> }`, with
-    /// `"name": <name>` when the value has one. `value` is the URL or the
-    /// base64 payload depending on `source`.
-    fn write_media(
-        &mut self,
-        vm: &mut BexVm,
-        value: Value,
-        kind: baml_type::ConcreteMediaKind,
-        sink: &mut impl Sink,
-    ) -> Result<(), Stopped> {
-        let Some(media) = super::read_media_value(vm, value) else {
-            return Err(self.refuse(vm, "expected media instance", "media"));
-        };
-        let (source, payload) = match media.url() {
-            Some(url) => ("url", url),
-            None => ("base64", media.base64().as_str().to_owned()),
-        };
-        sink.begin_object(vm);
-        sink.key(vm, true, Key::Text("kind"));
-        sink.text(vm, kind.tag_str());
-        sink.key(vm, false, Key::Text("source"));
-        sink.text(vm, source);
-        sink.key(vm, false, Key::Text("value"));
-        sink.text(vm, &payload);
-        sink.key(vm, false, Key::Text("mime"));
-        match media.mime_type() {
-            Some(mime) => sink.text(vm, &mime),
-            None => sink.null(vm),
-        }
-        if let Some(name) = media.name() {
-            sink.key(vm, false, Key::Text("name"));
-            sink.text(vm, &name);
-        }
-        sink.end_object(vm, false);
-        Ok(())
-    }
 }
 
 // ─── Text ────────────────────────────────────────────────────────────────────
@@ -1149,7 +1110,6 @@ impl Sink for TextSink<'_> {
         match key {
             Key::Value(value) => self.string(vm, value),
             Key::Field { text, .. } => write_escaped(&mut self.out, text),
-            Key::Text(text) => write_escaped(&mut self.out, text),
         }
         self.out
             .extend_from_slice(if self.indent.is_empty() { b":" } else { b": " });
@@ -1251,8 +1211,9 @@ impl Sink for ValueSink {
         self.emit(Value::bool(b));
     }
 
-    fn int(&mut self, _: &mut BexVm, i: i64) {
-        self.emit(Value::int(i));
+    fn int(&mut self, vm: &mut BexVm, i: i64) {
+        let value = vm.int_value(i);
+        self.emit(value);
     }
 
     fn float(&mut self, _: &mut BexVm, value: Value, _: f64) {
@@ -1262,10 +1223,14 @@ impl Sink for ValueSink {
     /// A bigint that fits `int` is an `int` in `json`, as `parse` reads it.
     fn bigint(&mut self, vm: &mut BexVm, value: Value) {
         let small = match value.as_object_ptr().map(|ptr| vm.get_object(ptr)) {
-            Some(Object::Bigint(b)) => i64::try_from(&**b).ok().and_then(Value::try_int),
+            Some(Object::Bigint(b)) => i64::try_from(&**b).ok(),
             _ => None,
         };
-        self.emit(small.unwrap_or(value));
+        let value = match small {
+            Some(int) => vm.int_value(int),
+            None => value,
+        };
+        self.emit(value);
     }
 
     fn string(&mut self, _: &mut BexVm, value: Value) {
@@ -1311,10 +1276,6 @@ impl Sink for ValueSink {
                     .or_insert_with(|| Value::object(vm.alloc_string(text)));
                 (bex_vm_types::map_string_hash(text), value)
             }
-            Key::Text(text) => (
-                bex_vm_types::map_string_hash(text),
-                Value::object(vm.alloc_string(text)),
-            ),
         };
         if let Some(Building::Object(_, next)) = self.building.last_mut() {
             *next = Some((hash, key));

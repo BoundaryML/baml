@@ -76,8 +76,8 @@ Just want to install it and run something? Install the toolchain and run a proje
 brew install baml
 # or: curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s
 
+baml skill add
 baml init
-baml agent install
 baml run main
 ```
 
@@ -219,13 +219,13 @@ BAML includes tools that help agents find, run, test, and distribute code withou
 
 ### The filesystem is the namespace structure
 
-AI agents spend too much time searching large projects. In BAML, namespace directories use an `ns_` prefix, and the directory tree is the program map:
+AI agents spend too much time searching large projects. In BAML, every folder in `baml_src/` is a namespace, and the directory tree is the program map:
 
 ```text
 baml_src/
-├── ns_catalog/
+├── catalog/
 │   └── product.baml
-└── ns_orders/
+└── orders/
     └── order.baml
 ```
 
@@ -371,10 +371,6 @@ Teams can move one function at a time. BAML can call into the host application t
 
 Design proposal: [BEP-030](https://beps.boundaryml.com/beps/30).
 
-### Recursive self-improvement
-
-Boundary runs thousands of simulated agents against BAML to find places where the language, errors, CLI, and skill are difficult to use. Agent Tries BAML measures these attempts, and its arena compares which version of the BAML skill helps agents succeed faster.
-
 ### Supply-chain tradeoff
 
 BAML does not yet have a package manager. That removes one familiar source of dependency and supply-chain risk, but it also means reusable package distribution is still being designed.
@@ -490,8 +486,8 @@ brew install baml
 # Install script on macOS or Linux
 curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s
 
-# Arch Linux
-yay -S baml-bin
+# Arch Linux (AUR)
+paru -S baml-bin  # or: yay -S baml-bin
 ```
 
 ```powershell
@@ -502,8 +498,8 @@ irm https://pkg.boundaryml.com/install.ps1 | iex
 Then initialize a project, install the version-matched agent skill, and run its entry point:
 
 ```sh
+baml skill add
 baml init
-baml agent install
 baml run main
 ```
 

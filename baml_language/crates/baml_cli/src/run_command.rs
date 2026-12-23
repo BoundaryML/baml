@@ -21,9 +21,10 @@ use sys_native::CallId;
 use crate::{
     output::{CommandContext, RawCommand, Report, Style},
     project_load::{
-        find_project_root_from, load_project_or_default, resolve_standalone_file,
+        find_project_root_from, is_in_project, one_project_dir, resolve_standalone_file,
         validate_file_project_flags, workspace_db,
     },
+    project_session::ProjectSession,
     reporter::Reporter,
 };
 
@@ -195,10 +196,16 @@ Examples:
     baml run --file script.baml
 
   List available targets:
-    baml run --list")]
+    baml run --list
+
+  Run the web app of a workspace:
+    baml run -p web")]
 pub struct RunArgs {
     #[command(flatten)]
     pub compiler: crate::commands::CompilerArgs,
+
+    #[command(flatten)]
+    pub package: crate::project_load::PackageArg,
 
     /// Function or script to run as the sole entry point.
     ///
@@ -294,6 +301,28 @@ pub struct RunArgs {
     #[arg(long, help_heading = "Run output options")]
     pub include_generated: bool,
 
+    /// Compile and run natively via Cranelift (AOT) instead of the VM.
+    #[arg(long, help_heading = "Build options")]
+    pub native: bool,
+
+    /// Compile and run as WebAssembly (via `baml_wasm` + `baml-lld` + Node.js).
+    #[arg(long, help_heading = "Build options")]
+    pub wasm: bool,
+
+    /// Compile and run inside a named recipe environment (e.g. Cloudflare Workers).
+    #[arg(
+        long,
+        value_enum,
+        value_name = "RECIPE",
+        hide_possible_values = true,
+        help = "Compile and run inside a recipe environment [possible values: cloudflare-workers, node-wasm]",
+        help_heading = "Build options"
+    )]
+    pub recipe: Option<crate::recipe::Recipe>,
+
+    #[command(flatten)]
+    pub native_flags: crate::pack_command::NativeBuildFlags,
+
     /// The global `--project-dir`, set by [`RawCommand::run`].
     #[arg(skip)]
     pub project_dir: Option<PathBuf>,
@@ -351,14 +380,14 @@ impl Prepared {
 }
 
 /// A standalone source loaded into its own workspace database.
-struct StandaloneSource {
-    db: ProjectDatabase,
-    package: SourceRoot,
+pub(crate) struct StandaloneSource {
+    pub(crate) db: ProjectDatabase,
+    pub(crate) package: SourceRoot,
     file: PathBuf,
     /// The text compiled, which `--hot` compares later saves with.
     content: String,
     root: PathBuf,
-    needs_format_hint: bool,
+    pub(crate) needs_format_hint: bool,
 }
 
 impl RunArgs {
@@ -398,6 +427,22 @@ impl RunArgs {
             .map(Option::unwrap_or_default)
     }
 
+    /// Point `--project-dir` at the package `-p`, or the folder, stands for.
+    fn choose_package(&mut self) -> Result<()> {
+        let name = self.package.package.as_deref();
+        if self.file.is_some() {
+            if name.is_some() {
+                crate::usage_bail!("`--file` loads one file and no package; leave out `-p`.");
+            }
+            return Ok(());
+        }
+        // An expression that needs no package runs anywhere.
+        if name.is_some() || self.expression.is_none() {
+            self.project_dir = one_project_dir(self.project_dir.as_deref(), name, "baml run")?;
+        }
+        Ok(())
+    }
+
     fn validate_stdin_consumer(&self, input_source: Option<&str>, input_flag: &str) -> Result<()> {
         baml_exec::ensure_single_stdin_consumer(
             self.context.as_deref(),
@@ -415,6 +460,7 @@ impl RawCommand for RunArgs {
     fn run(&self, cx: &CommandContext) -> Result<crate::ExitCode> {
         let mut args = self.clone();
         args.project_dir.clone_from(&cx.project_dir);
+        args.choose_package()?;
         args.output_format = match cx.format {
             crate::output::OutputFormat::Text => OutputFormat::Text,
             crate::output::OutputFormat::Json | crate::output::OutputFormat::Jsonl => {
@@ -455,14 +501,29 @@ impl RunArgs {
         // reject an explicit combination up front.
         validate_file_project_flags(self.file.as_deref(), self.project_dir.as_deref())?;
 
-        if self.expression.is_some() {
-            if self.list {
-                crate::usage_bail!(
-                    "`-e` is not compatible with `--list`. Expression mode \
-                     evaluates an expression; `--list` enumerates targets — \
-                     pick one."
-                );
-            }
+        if self.native && self.wasm {
+            crate::usage_bail!("`--native` and `--wasm` are mutually exclusive.");
+        }
+        if self.native && self.recipe.is_some() {
+            crate::usage_bail!("`--native` and `--recipe` are mutually exclusive.");
+        }
+        if (self.native || self.wasm || self.recipe.is_some()) && self.hot {
+            crate::usage_bail!(
+                "`--native`/`--wasm`/`--recipe` and `--hot` are mutually exclusive."
+            );
+        }
+        self.native_flags
+            .validate(self.native || self.wasm || self.recipe.is_some())?;
+        if self.recipe.is_some() && self.expression.is_some() {
+            crate::usage_bail!("`--recipe` cannot be combined with `-e`/`--expression`.");
+        }
+
+        if self.expression.is_some() && self.list {
+            crate::usage_bail!(
+                "`-e` is not compatible with `--list`. Expression mode \
+                 evaluates an expression; `--list` enumerates targets — \
+                 pick one."
+            );
         }
 
         if let Some(expr_source) = &self.expression {
@@ -470,11 +531,15 @@ impl RunArgs {
             // `-e -` reads stdin / `-e @file` reads file. Load once so
             // the engine compile and `argv[1]` see the same text.
             let expr_body = load_expression_source(expr_source)?;
-            return self.run_expression(&expr_body, reporter);
+            return if self.native || self.wasm {
+                self.run_native_expression(&expr_body, reporter)
+            } else {
+                self.run_expression(&expr_body, reporter)
+            };
         }
 
-        // `--list` short-circuit doesn't need a resolved target; load
-        // the project and print before we get to dispatch.
+        // `--list` does not execute anything; always use the shared listing
+        // path even when `--native` is passed.
         if self.list {
             let Prepared {
                 db,
@@ -506,26 +571,448 @@ impl RunArgs {
             return Ok(crate::ExitCode::Success);
         }
 
+        // Helpful redirect when the user typed a path as the positional
+        // (e.g. `baml run baml_src/main.baml`). Positional `<TARGET>` is
+        // always a function name; for a `.baml` source use `--file`.
+        if let Some(target) = &self.target
+            && looks_like_path(target)
+        {
+            crate::usage_bail!(
+                "positional `<TARGET>` is a function name, not a file path. \
+                 For a single-file source, use `--file {target}` and pass the \
+                 function via `-f <NAME>`. For example:\n\
+                 \n    `baml run --file {target} -f <NAME>`\n",
+            );
+        }
+
+        if let Some(recipe) = self.recipe {
+            return self.run_recipe(recipe, reporter);
+        }
+
+        if self.native || self.wasm {
+            return self.run_native(reporter);
+        }
+
         if self.target.is_none() && self.functions.is_empty() {
             return self.run_default_target(reporter);
         }
 
         if let Some(target) = &self.target {
-            // Helpful redirect when the user typed a path as the
-            // positional (e.g. `baml run baml_src/main.baml`). Positional
-            // `<TARGET>` is always a function name; for a `.baml` source
-            // use `--file`.
-            if looks_like_path(target) {
-                crate::usage_bail!(
-                    "positional `<TARGET>` is a function name, not a file path. \
-                     For a single-file source, use `--file {target}` and pass the \
-                     function via `-f <NAME>`. For example:\n\
-                     \n    `baml run --file {target} -f <NAME>`\n",
-                );
-            }
             return self.run_single_target(target, reporter);
         }
         self.run_subcommand_targets(reporter)
+    }
+
+    // ========================================================================
+    // Recipe execution (`baml run --recipe cloudflare-workers`)
+    // ========================================================================
+
+    fn run_recipe(
+        &self,
+        recipe: crate::recipe::Recipe,
+        reporter: &Reporter,
+    ) -> Result<crate::ExitCode> {
+        if self.context.is_some() {
+            crate::usage_bail!("`--context` is not supported with `--recipe` yet.");
+        }
+        let is_default = self.target.is_none() && self.functions.is_empty();
+        let print_help = || {
+            Self::print_run_help_to_stderr();
+            Ok(crate::ExitCode::Failure)
+        };
+        if is_default
+            && self.file.is_none()
+            && find_project_root_from(self.project_dir.as_deref())?.is_none()
+        {
+            return print_help();
+        }
+
+        let (db, package, mut linked, needs_format_hint) =
+            crate::pack_command::load_linked_mir_unoptimized(
+                self.file.as_deref(),
+                self.project_dir.as_deref(),
+                "cannot run: compilation errors found",
+            )?;
+        Self::emit_format_hint_if_needed(reporter, needs_format_hint);
+
+        let (resolved, effective_args) = if !self.functions.is_empty() {
+            let (_, targets) =
+                crate::pack_command::resolve_native_targets(&linked, None, &self.functions)?;
+            let (chosen, rest) = if let Some(first) = self.target_args.first()
+                && let Some(found) = targets
+                    .iter()
+                    .find(|t| t.subcommand_name == *first || t.display_name == *first)
+            {
+                (found.clone(), self.target_args[1..].to_vec())
+            } else if targets.len() == 1 {
+                (targets[0].clone(), self.target_args.clone())
+            } else {
+                crate::usage_bail!(
+                    "pass the target function name after `--` when multiple `-f` targets are given"
+                );
+            };
+            (chosen, rest)
+        } else {
+            let target = self.target.as_deref().unwrap_or(ENTRY_POINT);
+            let callables = crate::pack_command::collect_native_callables(&linked);
+            if is_default
+                && self.file.is_none()
+                && crate::pack_command::find_native_callable(&callables, ENTRY_POINT)?.is_none()
+            {
+                return print_help();
+            }
+            let found = if let Some(found) =
+                crate::pack_command::find_native_callable(&callables, target)?
+            {
+                found
+            } else if !target.ends_with(&format!(".{ENTRY_POINT}"))
+                && let Some(found) = crate::pack_command::find_native_callable(
+                    &callables,
+                    &format!("{target}.{ENTRY_POINT}"),
+                )?
+            {
+                found
+            } else {
+                return Err(
+                    crate::pack_command::resolve_one_native(&callables, target).unwrap_err()
+                );
+            };
+            (found, self.target_args.clone())
+        };
+
+        let roots = baml_cranelift::CompileRoots {
+            funcs: vec![resolved.func_id],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
+
+        match recipe {
+            crate::recipe::Recipe::CloudflareWorkers => {
+                let (pkg, lf) = linked.func(resolved.func_id);
+                let wasm_export_name = baml_wasm::format_func_display_name(&linked, *pkg, &lf.key);
+                let guest_argv = self.build_argv(&resolved.display_name);
+                crate::recipe::run_cloudflare_workers_recipe(
+                    &db,
+                    package,
+                    &linked,
+                    &roots,
+                    &wasm_export_name,
+                    resolved.func_id,
+                    &effective_args,
+                    &guest_argv,
+                    matches!(self.output_format, OutputFormat::Json),
+                    &self.native_flags,
+                    reporter,
+                )
+            }
+            crate::recipe::Recipe::NodeWasm => {
+                let pack_mode = baml_cranelift::PackMode::Single {
+                    func: resolved.func_id,
+                    display_name: resolved.display_name.clone(),
+                };
+                let (output_override, forwarded_args) =
+                    prepare_wasm_cli_args(&linked, &pack_mode, &effective_args)?;
+                let effective_format = output_override.unwrap_or(self.output_format);
+                let run_opts = crate::wasm_build::TempWasmRunOptions {
+                    guest_argv: Some(self.build_argv(&resolved.display_name)),
+                    output_format_json: matches!(effective_format, OutputFormat::Json),
+                    opt_level: None,
+                };
+                let runner = crate::wasm_build::compile_temp_wasm_runner(
+                    "baml-run-node-wasm-",
+                    "baml_run_node_wasm",
+                    &db,
+                    package,
+                    &linked,
+                    &roots,
+                    &pack_mode,
+                    &self.native_flags,
+                    &run_opts,
+                    reporter,
+                )?;
+                let status = std::process::Command::new("node")
+                    .arg(&runner.entry_mjs)
+                    .args(&forwarded_args)
+                    .stdin(std::process::Stdio::inherit())
+                    .stdout(std::process::Stdio::inherit())
+                    .stderr(std::process::Stdio::inherit())
+                    .status()
+                    .with_context(|| {
+                        format!(
+                            "failed to execute `node {}` (ensure Node.js 22+ is installed on PATH)",
+                            runner.entry_mjs.display()
+                        )
+                    })?;
+                drop(runner);
+                if status.success() {
+                    Ok(crate::ExitCode::Success)
+                } else {
+                    match status.code() {
+                        Some(1) => Ok(crate::ExitCode::Failure),
+                        Some(2) => Ok(crate::ExitCode::Usage),
+                        Some(code) => std::process::exit(code),
+                        None => Ok(crate::ExitCode::Failure),
+                    }
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // Native AOT execution (`baml run --native`)
+    // ========================================================================
+
+    fn run_native(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
+        if self.context.is_some() {
+            crate::usage_bail!("`--context` is not supported with `--native` yet.");
+        }
+        let is_default = self.target.is_none() && self.functions.is_empty();
+        let print_help = || {
+            Self::print_run_help_to_stderr();
+            Ok(crate::ExitCode::Failure)
+        };
+        if is_default && self.file.is_none() && !is_in_project(self.project_dir.as_deref())? {
+            return print_help();
+        }
+
+        let (db, package, mut linked, needs_format_hint) =
+            crate::pack_command::load_linked_mir_unoptimized(
+                self.file.as_deref(),
+                self.project_dir.as_deref(),
+                "cannot run: compilation errors found",
+            )?;
+
+        if !self.functions.is_empty() {
+            Self::emit_format_hint_if_needed(reporter, needs_format_hint);
+            let (pack_mode, resolved) =
+                crate::pack_command::resolve_native_targets(&linked, None, &self.functions)?;
+            crate::pack_command::validate_native_help_params(&linked, &resolved)?;
+            let roots = baml_cranelift::CompileRoots {
+                funcs: resolved.iter().map(|r| r.func_id).collect(),
+                types: Vec::new(),
+                globals: Vec::new(),
+            };
+            crate::native_build::optimize_for_roots(
+                &mut linked,
+                &roots,
+                crate::project_session::CLI_OPT_LEVEL,
+            );
+            let entry_token = self.target_args.first().map(String::as_str).unwrap_or("");
+            return self.compile_and_exec_native(
+                &db,
+                package,
+                &linked,
+                &roots,
+                &pack_mode,
+                entry_token,
+                &self.target_args,
+                reporter,
+            );
+        }
+
+        let target = self.target.as_deref().unwrap_or(ENTRY_POINT);
+        let callables = crate::pack_command::collect_native_callables(&linked);
+        let scripts = if self.file.is_some() {
+            HashMap::new()
+        } else {
+            let (_toml_path, content) = Self::project_toml(&db, package);
+            Self::parse_scripts(&content)
+        };
+        if is_default
+            && self.file.is_none()
+            && crate::pack_command::find_native_callable(&callables, ENTRY_POINT)?.is_none()
+            && !scripts.contains_key(ENTRY_POINT)
+        {
+            return print_help();
+        }
+
+        Self::emit_format_hint_if_needed(reporter, needs_format_hint);
+        let (resolved, effective_args) = if let Some(script_tokens) = scripts.get(target) {
+            let expansion = parse_script_body(script_tokens)?;
+            let func_name = expansion
+                .function
+                .or_else(|| {
+                    crate::pack_command::find_native_callable(&callables, ENTRY_POINT)
+                        .ok()
+                        .flatten()
+                        .map(|_| ENTRY_POINT.to_owned())
+                })
+                .ok_or_else(|| {
+                    anyhow!(
+                        "script `{target}` has no `--function` and the project has no \
+                         `{ENTRY_POINT}`. Add `--function <name>` to the script body."
+                    )
+                })?;
+            let found = crate::pack_command::resolve_one_native(&callables, &func_name)?;
+            let mut merged = expansion.extra_args;
+            merged.extend(self.target_args.iter().cloned());
+            (found, merged)
+        } else if let Some(found) = crate::pack_command::find_native_callable(&callables, target)? {
+            (found, self.target_args.clone())
+        } else if !target.ends_with(&format!(".{ENTRY_POINT}"))
+            && let Some(found) = crate::pack_command::find_native_callable(
+                &callables,
+                &format!("{target}.{ENTRY_POINT}"),
+            )?
+        {
+            (found, self.target_args.clone())
+        } else {
+            return Err(crate::pack_command::resolve_one_native(&callables, target).unwrap_err());
+        };
+
+        crate::pack_command::validate_native_help_params(&linked, std::slice::from_ref(&resolved))?;
+        let roots = baml_cranelift::CompileRoots {
+            funcs: vec![resolved.func_id],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
+        let pack_mode = baml_cranelift::PackMode::Single {
+            func: resolved.func_id,
+            display_name: resolved.display_name,
+        };
+        self.compile_and_exec_native(
+            &db,
+            package,
+            &linked,
+            &roots,
+            &pack_mode,
+            target,
+            &effective_args,
+            reporter,
+        )
+    }
+
+    fn run_native_expression(
+        &self,
+        expr_body: &str,
+        reporter: &Reporter,
+    ) -> Result<crate::ExitCode> {
+        if self.context.is_some() {
+            crate::usage_bail!("`--context` is not supported with `--native` yet.");
+        }
+        let ExpressionDb { db, package, .. } =
+            expression_db(self.file.as_deref(), self.project_dir.as_deref(), expr_body)?;
+        let mut linked = {
+            let diagnostics = ProjectDiagnostics::collect(&db);
+            let world = crate::check_command::checked_world(
+                &diagnostics,
+                package,
+                "cannot evaluate expression: compilation errors",
+            )?;
+            world
+                .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+                .map_err(|e| anyhow!("compilation failed: {e}"))?
+        };
+        let callables = crate::pack_command::collect_native_callables(&linked);
+        let entry = crate::pack_command::find_native_callable(&callables, EXPRESSION_ENTRY)?
+            .ok_or_else(|| anyhow!("synthetic expression entry `{EXPRESSION_ENTRY}` not found"))?;
+        let roots = baml_cranelift::CompileRoots {
+            funcs: vec![entry.func_id],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
+        let pack_mode = baml_cranelift::PackMode::Single {
+            func: entry.func_id,
+            display_name: entry.display_name,
+        };
+        self.compile_and_exec_native(
+            &db,
+            package,
+            &linked,
+            &roots,
+            &pack_mode,
+            expr_body,
+            &[],
+            reporter,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_and_exec_native(
+        &self,
+        db: &ProjectDatabase,
+        package: SourceRoot,
+        linked: &baml_mir_linker::LinkedMirProgram,
+        roots: &baml_cranelift::CompileRoots,
+        pack_mode: &baml_cranelift::PackMode,
+        entry_token: &str,
+        child_args: &[String],
+        reporter: &Reporter,
+    ) -> Result<crate::ExitCode> {
+        let status = if self.wasm {
+            let (output_override, forwarded_args) =
+                prepare_wasm_cli_args(linked, pack_mode, child_args)?;
+            let effective_format = output_override.unwrap_or(self.output_format);
+            let run_opts = crate::wasm_build::TempWasmRunOptions {
+                guest_argv: Some(self.build_argv(entry_token)),
+                output_format_json: matches!(effective_format, OutputFormat::Json),
+                opt_level: None,
+            };
+            let runner = crate::wasm_build::compile_temp_wasm_runner(
+                "baml-run-wasm-",
+                "baml_run_wasm",
+                db,
+                package,
+                linked,
+                roots,
+                pack_mode,
+                &self.native_flags,
+                &run_opts,
+                reporter,
+            )?;
+            let st = crate::wasm_build::spawn_node_inherited(&runner.entry_mjs, &forwarded_args)?;
+            drop(runner);
+            st
+        } else {
+            let exe = crate::pack_command::compile_temp_native_exe(
+                "baml-run-native-",
+                "baml_run_native",
+                db,
+                package,
+                linked,
+                roots,
+                pack_mode,
+                &self.native_flags,
+                crate::project_session::CLI_OPT_LEVEL,
+                reporter,
+            )?;
+            let st = std::process::Command::new(&exe.path)
+                .args(child_args)
+                .stdin(std::process::Stdio::inherit())
+                .stdout(std::process::Stdio::inherit())
+                .stderr(std::process::Stdio::inherit())
+                .status()
+                .with_context(|| {
+                    format!("failed to execute native binary {}", exe.path.display())
+                })?;
+            // Drop temporary directory before returning or exiting.
+            drop(exe);
+            st
+        };
+        if status.success() {
+            return Ok(crate::ExitCode::Success);
+        }
+        match status.code() {
+            Some(1) => Ok(crate::ExitCode::Failure),
+            Some(2) => Ok(crate::ExitCode::Usage),
+            Some(code) => std::process::exit(code),
+            None => Ok(crate::ExitCode::Failure),
+        }
     }
 
     /// Positional `<TARGET>` path: one function, no subcommand layer.
@@ -540,7 +1027,7 @@ impl RunArgs {
         if self.file.is_some() {
             return self.run_single_target(ENTRY_POINT, reporter);
         }
-        if crate::project_load::resolve_project_layout(self.project_dir.as_deref())?.is_none() {
+        if !is_in_project(self.project_dir.as_deref())? {
             return print_help();
         }
         let prepared = self.load_and_compile()?;
@@ -565,7 +1052,7 @@ impl RunArgs {
         prepared: Prepared,
         reporter: &Reporter,
     ) -> Result<crate::ExitCode> {
-        let mut argv = self.build_argv_for_single(target);
+        let mut argv = self.build_argv(target);
         let catalog = UserFunctionCatalog::from_program(&prepared.program)?;
         Self::emit_format_hint_if_needed(reporter, prepared.needs_format_hint);
         let project_root = Self::project_root(&prepared.db, prepared.package);
@@ -672,7 +1159,7 @@ impl RunArgs {
 
     /// `-f` mode: build a multi-subcommand parser, dispatch the chosen one.
     fn run_subcommand_targets(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
-        let mut argv = self.build_argv_for_subcommand();
+        let mut argv = self.build_argv("");
         let prepared = self.load_and_compile()?;
         let catalog = UserFunctionCatalog::from_program(&prepared.program)?;
         Self::emit_format_hint_if_needed(reporter, prepared.needs_format_hint);
@@ -848,20 +1335,8 @@ impl RunArgs {
             }
             _ => failure_status(&engine),
         };
-        log_output.block_on(
-            &rt,
-            crate::shutdown::shutdown_engine_future(
-                &engine,
-                reporter,
-                status,
-                self.shutdown.shutdown_timeout,
-            ),
-            logs.as_ref(),
-        );
-        if let Some(error) = engine.initial_cloud_authorization_error() {
-            return Err(error.into());
-        }
-        let unhandled_spawn_failed = report_unhandled_spawn_errors(&engine, reporter);
+        let unhandled_spawn_failed =
+            self.shutdown_and_report(&rt, &engine, log_output, logs.as_ref(), reporter, status)?;
 
         match dispatch_result {
             Ok(baml_exec::DispatchResult::Ok) if !unhandled_spawn_failed => {
@@ -883,59 +1358,44 @@ impl RunArgs {
         }
     }
 
+    fn shutdown_and_report(
+        &self,
+        rt: &tokio::runtime::Runtime,
+        engine: &Arc<BexEngine>,
+        log_output: LogOutput,
+        logs: Option<&TraceLogger>,
+        reporter: &Reporter,
+        status: bex_engine::ProcessStatus,
+    ) -> Result<bool> {
+        log_output.block_on(
+            rt,
+            crate::shutdown::shutdown_engine_future(
+                engine,
+                reporter,
+                status,
+                self.shutdown.shutdown_timeout,
+            ),
+            logs,
+        );
+        if let Some(error) = engine.initial_cloud_authorization_error() {
+            return Err(error.into());
+        }
+        Ok(report_unhandled_spawn_errors(engine, reporter))
+    }
+
     /// Build the argv vector exposed to BAML via `baml.sys.argv()`.
     ///
     /// Per BEP-027 §"`baml.argv`":
     ///   [0] = path to the `baml` executable
-    ///   [1] = entry path (resolved below)
+    ///   [1] = entry path (`target`, `expr_body`, or `""` placeholder patched
+    ///         after subcommand parsing)
     ///   [2+] = user tokens after `--`, verbatim
-    ///
-    /// `argv[1]` resolution by dispatch mode:
-    ///
-    /// - `-e`            → placeholder (the raw `-e` argument). Callers
-    ///   should use [`Self::build_argv_for_expression`] with the already-
-    ///   loaded source text so `argv[1]` is the **expression source**.
-    /// - positional `<TARGET>` → the target name verbatim; patched
-    ///   post-resolve to the engine display name (drops `user.` prefix
-    ///   the user may have spelled) or to the post-expansion function
-    ///   name for `[scripts]` aliases.
-    /// - `-f` (multi-target) → placeholder; patched after parse to the
-    ///   chosen subcommand name.
-    fn build_argv_for_single(&self, target: &str) -> Vec<String> {
+    fn build_argv(&self, entry: &str) -> Vec<String> {
         let executable = std::env::current_exe()
             .ok()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "baml".to_string());
-        let mut argv = vec![executable, target.to_string()];
-        argv.extend(self.target_args.iter().cloned());
-        argv
-    }
-
-    /// Multi-target placeholder: `argv[1]` is the empty string until
-    /// the subcommand is parsed off the trailing tokens, then patched
-    /// by the caller. Post-`--` tokens are appended verbatim so
-    /// `baml.sys.argv()` reflects exactly what the user typed.
-    fn build_argv_for_subcommand(&self) -> Vec<String> {
-        let executable = std::env::current_exe()
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "baml".to_string());
-        let mut argv = vec![executable, String::new()];
-        argv.extend(self.target_args.iter().cloned());
-        argv
-    }
-
-    /// Variant of [`Self::build_argv`] that uses the resolved expression
-    /// body (already de-referenced from `@file` / stdin) for `argv[1]`.
-    /// See BEP-027 §"`baml.argv`": `argv[1]` for `-e` is "the expression
-    /// source" — the contents the user actually evaluates.
-    fn build_argv_for_expression(&self, expr_body: &str) -> Vec<String> {
-        let executable = std::env::current_exe()
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "baml".to_string());
-
-        let mut argv = vec![executable, expr_body.to_string()];
+        let mut argv = vec![executable, entry.to_string()];
         argv.extend(self.target_args.iter().cloned());
         argv
     }
@@ -943,151 +1403,66 @@ impl RunArgs {
     /// Load the project (or standalone `--file`), check diagnostics,
     /// and compile to bytecode without executing user code.
     fn load_and_compile(&self) -> Result<Prepared> {
-        if let Some(file) = self.file.as_deref() {
-            return self.load_and_compile_standalone(file);
-        }
-
-        let mut session = crate::project_session::ProjectSession::open(
-            self.project_dir.as_deref(),
-            crate::project_session::CacheUse::ReadWrite,
-        )?;
-        if session.is_empty() {
-            anyhow::bail!("no `.baml` files found in {}", session.root().display());
-        }
-        let needs_format_hint = session.needs_format_hint();
-
-        if let Some(program) = session.try_cached_program() {
-            if program.validate().is_ok() {
-                return Ok(Prepared {
-                    recording_root: session.root().to_path_buf(),
-                    launch_context: Default::default(),
-                    recording_sources: crate::runtime_telemetry::session_sources(&session),
-                    db: session.db,
-                    package: session.package,
-                    program,
+        let (db, package, recording_root, recording_sources, needs_format_hint, err_ctx) =
+            if let Some(file_path) = self.file.as_deref() {
+                let StandaloneSource {
+                    db,
+                    package,
+                    root,
                     needs_format_hint,
-                });
-            }
-        }
+                    file,
+                    content,
+                } = load_standalone_source(file_path)?;
+                let recording_sources = if baml_env::hotswap_enabled() {
+                    vec![(crate::hot_reload::file_key(&file), content)]
+                } else {
+                    Vec::new()
+                };
+                (
+                    db,
+                    package,
+                    root,
+                    recording_sources,
+                    needs_format_hint,
+                    format!("cannot run: compilation errors in {}", file_path.display()),
+                )
+            } else {
+                let session = crate::project_session::ProjectSession::open(
+                    self.project_dir.as_deref(),
+                    None,
+                    "baml run",
+                )?;
+                if session.is_empty() {
+                    anyhow::bail!("no `.baml` files found in {}", session.root().display());
+                }
+                let needs_format_hint = session.needs_format_hint();
+                let recording_root = session.root().to_path_buf();
+                let recording_sources = crate::runtime_telemetry::session_sources(&session);
+                (
+                    session.db,
+                    session.package,
+                    recording_root,
+                    recording_sources,
+                    needs_format_hint,
+                    "cannot run: compilation errors found".to_string(),
+                )
+            };
 
-        // Seed the stdlib typed interface before the first typecheck query (a
-        // build constant, so it applies to every compile and is gated off under
-        // verify) and install the served check rows — the same warm-database
-        // setup `check` and `test` run.
-        let warmth = session.warm_prep();
-        let (served, stdlib_interface_hit) = (warmth.served, warmth.stdlib_interface_hit);
-        let db = &session.db;
-        let package = session.package;
-        let cache = &session.cache;
-
-        // `baml run` keeps the compile phase silent; the program's output is
-        // the point. Compile/count progress belongs to `check` and `generate`.
-        //
-        // With a cache, gate diagnostics through the incremental collector: it
-        // serves the check rows of an unchanged project and checks every file
-        // otherwise, returning the fresh per-file blobs to persist. Without a
-        // cache, run the honest full check (no blobs to store).
-        let (diagnostics, fresh_diagnostics) = if let Some(ctx) = cache {
-            let incremental = ctx.collect_diagnostics_incremental(db, package, served.as_ref());
-            (incremental.merged, Some(incremental.fresh_by_file))
-        } else {
-            (ProjectDiagnostics::collect(db), None)
-        };
-        // Only errors stop the run. Warnings are deliberately not surfaced:
-        // a successful execution prints only the program's output.
-        let world = crate::check_command::checked_world(
-            &diagnostics,
-            package,
-            "cannot run: compilation errors found",
-        )?;
-        let program = crate::bytecode_cache::compile_program(&world, cache.as_ref())
-            .map_err(|e| anyhow!("compilation failed: {e}"))?;
-        if let Some(ctx) = cache {
-            let fresh = fresh_diagnostics
-                .as_ref()
-                .expect("a cache is present, so fresh diagnostics were computed");
-            ctx.verify_and_store(
-                &session,
-                &program,
-                fresh,
-                served.as_ref(),
-                stdlib_interface_hit,
-            )?;
-        }
-        Ok(Prepared {
-            recording_root: session.root().to_path_buf(),
-            launch_context: Default::default(),
-            recording_sources: crate::runtime_telemetry::session_sources(&session),
-            db: session.db,
-            package: session.package,
-            program,
-            needs_format_hint,
-        })
-    }
-
-    /// Load a single .baml file in hermetic standalone mode.
-    ///
-    /// Does NOT load the surrounding project — only the specified file.
-    /// The same file runs identically on any machine regardless of project context.
-    fn load_and_compile_standalone(&self, file_path: &Path) -> Result<Prepared> {
-        let display = file_path.display().to_string();
-        let StandaloneSource {
-            db,
-            package,
-            root,
-            needs_format_hint,
-            file,
-            content,
-        } = self.load_standalone_source(file_path)?;
-
-        // Keep standalone compilation quiet for `baml run`; diagnostics still
-        // render through the reporter when needed.
+        // `baml run` keeps the compile phase silent; only errors stop the run.
         let program = {
             let diagnostics = ProjectDiagnostics::collect(&db);
-            let world = crate::check_command::checked_world(
-                &diagnostics,
-                package,
-                &format!("cannot run: compilation errors in {display}"),
-            )?;
-            crate::bytecode_cache::compile_program(&world, None)
+            let world = crate::check_command::checked_world(&diagnostics, package, &err_ctx)?;
+            world
+                .compile(crate::project_session::CLI_OPT_LEVEL)
                 .map_err(|e| anyhow!("compilation failed: {e}"))?
         };
         Ok(Prepared {
             db,
             package,
             program,
-            recording_root: root,
+            recording_root,
             launch_context: Default::default(),
-            // `--hot` compares edits with this. Recording it only with the flag
-            // on keeps standalone telemetry as it was.
-            recording_sources: if baml_env::hotswap_enabled() {
-                vec![(crate::hot_reload::file_key(&file), content)]
-            } else {
-                Vec::new()
-            },
-            needs_format_hint,
-        })
-    }
-
-    /// Load one standalone source into a fresh workspace database.
-    fn load_standalone_source(&self, file_path: &Path) -> Result<StandaloneSource> {
-        let canonical = resolve_standalone_file(file_path)?;
-
-        let content = std::fs::read_to_string(&canonical)
-            .with_context(|| format!("failed to read {}", canonical.display()))?;
-        let needs_format_hint = source_needs_format_hint(&content);
-
-        // Project root is the file's parent so relative imports resolve.
-        let parent = canonical.parent().unwrap_or_else(|| Path::new("."));
-
-        let (mut db, package) = workspace_db(parent);
-        db.add_or_update_file_in(package, &canonical, &content);
-        Ok(StandaloneSource {
-            db,
-            package,
-            root: parent.to_path_buf(),
-            file: canonical,
-            content,
+            recording_sources,
             needs_format_hint,
         })
     }
@@ -1110,78 +1485,11 @@ impl RunArgs {
     /// from inline / `@file` / stdin by the caller. We avoid re-reading
     /// because `-e -` reads stdin once.
     fn run_expression(&self, expr_body: &str, reporter: &Reporter) -> Result<crate::ExitCode> {
-        // An explicit standalone file is always part of the expression's
-        // compilation context. Without one, preserve the isolation-first path
-        // that keeps unrelated project errors from blocking independent probes.
-        // BUG: isolation first means a path reads differently from the project
-        // it runs beside: `log.info("x")` is the stdlib here but the project's
-        // own `log` item in a function of the project (an item of the root
-        // namespace shadows the package). Compile in the project when it is
-        // found and compiles, and fall back to isolation only on its errors.
-        let standalone = self
-            .file
-            .as_deref()
-            .map(|file| self.load_standalone_source(file))
-            .transpose()?;
-        let discovered_root = if standalone.is_none() {
-            find_project_root_from(self.project_dir.as_deref())?
-        } else {
-            None
-        };
-        let isolated_root = standalone
-            .as_ref()
-            .map(|standalone| standalone.root.clone())
-            .or_else(|| discovered_root.clone())
-            .unwrap_or_else(|| std::env::temp_dir().join("baml_expr"));
-        if standalone.is_none() && discovered_root.is_none() {
-            std::fs::create_dir_all(&isolated_root).ok();
-        }
-
-        let expression_path = match standalone.as_ref() {
-            Some(source) => {
-                synthetic_expression_path(&isolated_root, std::slice::from_ref(&source.file))
-            }
-            None => synthetic_expression_path(&isolated_root, &[]),
-        };
-        let (mut expression_db, expression_workspace) = match standalone {
-            Some(standalone) => (standalone.db, standalone.package),
-            None => workspace_db(&isolated_root),
-        };
-        let synthetic = expression_source(
-            &mut expression_db,
-            expression_workspace,
-            &expression_path,
-            expr_body,
-        );
-        // The isolated compile's verdict decides whether the expression needs
-        // the surrounding project.
-        let isolated = CheckedWorld::check(
-            &ProjectDiagnostics::collect(&expression_db),
-            expression_workspace,
-        )
-        .map(|_| ());
-
-        let (db, package) = match isolated {
-            Ok(()) => (expression_db, expression_workspace),
-            Err(refused) => {
-                if discovered_root.is_none() {
-                    return Err(crate::check_command::refused_world_error(
-                        &expression_db,
-                        &refused,
-                        "cannot evaluate expression: compilation errors",
-                    ));
-                }
-                // The expression may refer to project declarations. Preserve
-                // that existing behavior by retrying with the surrounding
-                // project only when the isolated compile proves it necessary.
-                let mut project = load_project_or_default(self.project_dir.as_deref())?;
-                let expr_path = synthetic_expression_path(project.root(), &project.files);
-                project
-                    .db
-                    .add_or_update_file_in(project.package, &expr_path, &synthetic);
-                (project.db, project.package)
-            }
-        };
+        let ExpressionDb {
+            db,
+            package,
+            discovered_root,
+        } = expression_db(self.file.as_deref(), self.project_dir.as_deref(), expr_body)?;
 
         // BEP-027 §"`baml.argv`": `argv[1]` for `-e` is "the expression
         // source" — the loaded body text, not the `@path` reference. This
@@ -1196,7 +1504,8 @@ impl RunArgs {
                 package,
                 "cannot evaluate expression: compilation errors",
             )?;
-            crate::bytecode_cache::compile_program(&world, None)
+            world
+                .compile(crate::project_session::CLI_OPT_LEVEL)
                 .map_err(|e| anyhow!("compilation failed: {e}"))?
         };
         let prepared = Prepared {
@@ -1208,7 +1517,7 @@ impl RunArgs {
             recording_sources: Vec::new(),
             needs_format_hint: false,
         };
-        let engine = prepared.into_engine(self.build_argv_for_expression(expr_body))?;
+        let engine = prepared.into_engine(self.build_argv(expr_body))?;
 
         let rt = tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
         let engine = Arc::new(engine);
@@ -1256,20 +1565,8 @@ impl RunArgs {
             }
             _ => failure_status(&engine),
         };
-        log_output.block_on(
-            &rt,
-            crate::shutdown::shutdown_engine_future(
-                &engine,
-                reporter,
-                status,
-                self.shutdown.shutdown_timeout,
-            ),
-            logs.as_ref(),
-        );
-        if let Some(error) = engine.initial_cloud_authorization_error() {
-            return Err(error.into());
-        }
-        let unhandled_spawn_failed = report_unhandled_spawn_errors(&engine, reporter);
+        let unhandled_spawn_failed =
+            self.shutdown_and_report(&rt, &engine, log_output, logs.as_ref(), reporter, status)?;
 
         match output_succeeded {
             Ok(true) if !unhandled_spawn_failed => Ok(crate::ExitCode::Success),
@@ -1344,7 +1641,7 @@ impl RunArgs {
 
     /// The project root: the directory the package's root was added at.
     fn project_root(db: &ProjectDatabase, package: SourceRoot) -> PathBuf {
-        package.path(db).clone()
+        db.root_directory(package).to_path_buf()
     }
 
     fn project_toml(db: &ProjectDatabase, package: SourceRoot) -> (PathBuf, String) {
@@ -1868,8 +2165,123 @@ fn surface_clap_error(err: clap::Error) -> Result<crate::ExitCode> {
     })
 }
 
+/// Load one standalone source into a fresh workspace database.
+pub(crate) fn load_standalone_source(file_path: &Path) -> Result<StandaloneSource> {
+    let canonical = resolve_standalone_file(file_path)?;
+
+    let content = std::fs::read_to_string(&canonical)
+        .with_context(|| format!("failed to read {}", canonical.display()))?;
+    let needs_format_hint = source_needs_format_hint(&content);
+
+    // Project root is the file's parent so relative imports resolve.
+    let parent = canonical.parent().unwrap_or_else(|| Path::new("."));
+
+    let (mut db, package) = workspace_db(parent);
+    db.add_or_update_file_in(package, &canonical, &content)?;
+    Ok(StandaloneSource {
+        db,
+        package,
+        root: parent.to_path_buf(),
+        file: canonical,
+        content,
+        needs_format_hint,
+    })
+}
+
+/// The database a `-e` expression compiles in, and the project root found
+/// for it, if any.
+pub(crate) struct ExpressionDb {
+    pub(crate) db: ProjectDatabase,
+    pub(crate) package: SourceRoot,
+    pub(crate) discovered_root: Option<PathBuf>,
+}
+
+/// Loads `expr_body` as [`expression_source`] wraps it. An explicit `file` is
+/// compiled with the expression as its standalone context. Otherwise the
+/// expression is first compiled with only the standard library in scope, so
+/// unrelated project errors cannot block an independent probe; if that fails
+/// and a project is found, it is compiled in that project so it can refer to
+/// the project's declarations. A database whose expression does not compile is
+/// returned as it is, for the caller's check to report.
+pub(crate) fn expression_db(
+    file: Option<&Path>,
+    project_dir: Option<&Path>,
+    expr_body: &str,
+) -> Result<ExpressionDb> {
+    // BUG: isolation first means a path reads differently from the project
+    // it runs beside: `log.info("x")` is the stdlib here but the project's
+    // own `log` item in a function of the project (an item of the root
+    // namespace shadows the package). Compile in the project when it is
+    // found and compiles, and fall back to isolation only on its errors.
+    let standalone = file.map(load_standalone_source).transpose()?;
+    let discovered_root = if standalone.is_none() {
+        find_project_root_from(project_dir)?
+    } else {
+        None
+    };
+    let isolated_root = standalone
+        .as_ref()
+        .map(|standalone| standalone.root.clone())
+        .or_else(|| discovered_root.clone())
+        .unwrap_or_else(|| std::env::temp_dir().join("baml_expr"));
+    if standalone.is_none() && discovered_root.is_none() {
+        std::fs::create_dir_all(&isolated_root).ok();
+    }
+
+    let expression_path = match standalone.as_ref() {
+        Some(source) => {
+            synthetic_expression_path(&isolated_root, std::slice::from_ref(&source.file))
+        }
+        None => synthetic_expression_path(&isolated_root, &[]),
+    };
+    let (mut expression_db, expression_workspace) = match standalone {
+        Some(standalone) => (standalone.db, standalone.package),
+        None => workspace_db(&isolated_root),
+    };
+    let synthetic = expression_source(
+        &mut expression_db,
+        expression_workspace,
+        &expression_path,
+        expr_body,
+    )?;
+    // The isolated compile's verdict decides whether the expression needs
+    // the surrounding project.
+    let isolated = CheckedWorld::check(
+        &ProjectDiagnostics::collect(&expression_db),
+        expression_workspace,
+    )
+    .is_ok();
+    if isolated || file.is_some() || !is_in_project(project_dir)? {
+        return Ok(ExpressionDb {
+            db: expression_db,
+            package: expression_workspace,
+            discovered_root,
+        });
+    }
+    // The expression may refer to project declarations. Preserve that
+    // existing behavior by retrying with the surrounding project only when
+    // the isolated compile proves it necessary.
+    let mut project = ProjectSession::open_lenient(project_dir, None, "baml run")?;
+    let files: Vec<PathBuf> = project
+        .resolved
+        .package
+        .files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    let expr_path = synthetic_expression_path(project.root(), &files);
+    project
+        .db
+        .add_or_update_file_in(project.package, &expr_path, &synthetic)?;
+    Ok(ExpressionDb {
+        db: project.db,
+        package: project.package,
+        discovered_root,
+    })
+}
+
 /// Load expression source from -e argument: inline string, @file, or - for stdin.
-fn load_expression_source(source: &str) -> Result<String> {
+pub(crate) fn load_expression_source(source: &str) -> Result<String> {
     if source == "-" {
         std::io::read_to_string(std::io::stdin()).context("failed to read expression from stdin")
     } else if let Some(path) = source.strip_prefix('@') {
@@ -1900,14 +2312,14 @@ fn expression_source(
     package: SourceRoot,
     path: &Path,
     expr_body: &str,
-) -> String {
+) -> Result<String> {
     use baml_db::baml_compiler2_hir::{
         body::function_body,
         item_data::{file_functions, function_data},
     };
 
     let as_body = format!("function {EXPRESSION_ENTRY}() -> unknown {{\n{expr_body}\n}}");
-    let file = db.add_or_update_file_in(package, path, &as_body);
+    let file = db.add_or_update_file_in(package, path, &as_body)?;
     let entry = file_functions(db, file)
         .iter()
         .copied()
@@ -1915,13 +2327,13 @@ fn expression_source(
     // Text that leaves no such function did not parse as a body; its
     // diagnostics read best against the plain form.
     if entry.is_none_or(|entry| function_body(db, entry).has_final_expr()) {
-        return as_body;
+        return Ok(as_body);
     }
     let as_lambda = format!(
         "function {EXPRESSION_ENTRY}() -> unknown {{ let baml_run_expr_body__ = () -> {{\n{expr_body}\n}}\n; baml_run_expr_body__() }}"
     );
-    db.add_or_update_file_in(package, path, &as_lambda);
-    as_lambda
+    db.add_or_update_file_in(package, path, &as_lambda)?;
+    Ok(as_lambda)
 }
 
 fn synthetic_expression_path(root: &Path, occupied: &[PathBuf]) -> PathBuf {
@@ -1975,6 +2387,142 @@ impl Report for TargetList {
             self.include_generated,
         )
     }
+}
+
+fn is_bool_or_optional_bool_template(ty: &baml_bcu::mir::TyTemplate) -> bool {
+    match ty {
+        baml_bcu::mir::TyTemplate::Bool => true,
+        baml_bcu::mir::TyTemplate::Union(members) => {
+            let mut non_null = members
+                .iter()
+                .filter(|m| !matches!(m, baml_bcu::mir::TyTemplate::Null));
+            matches!(
+                (non_null.next(), non_null.next()),
+                (Some(only), None) if is_bool_or_optional_bool_template(only)
+            )
+        }
+        _ => false,
+    }
+}
+
+fn parse_output_format_value(val: &str) -> Result<OutputFormat> {
+    match val {
+        "text" => Ok(OutputFormat::Text),
+        "json" => Ok(OutputFormat::Json),
+        other => crate::usage_bail!(
+            "invalid value `{other}` for `--output-format` (expected `text` or `json`)"
+        ),
+    }
+}
+
+/// Strips `--output-format <text|json>` / `--output-format=<text|json>` from
+/// typed Wasm CLI target arguments (respecting `--` and value-taking flags) so
+/// the guest parameter parser does not reject it as an unknown flag.
+fn extract_wasm_output_format(
+    args: &[String],
+    bool_flags: &[&str],
+) -> Result<(Option<OutputFormat>, Vec<String>)> {
+    let mut output_override = None;
+    let mut forwarded = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" {
+            forwarded.extend(args[i..].iter().cloned());
+            break;
+        }
+        if arg == "--output-format" {
+            let Some(val) = args.get(i + 1) else {
+                crate::usage_bail!("`--output-format` requires a value (`text` or `json`)");
+            };
+            output_override = Some(parse_output_format_value(val)?);
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--output-format=") {
+            output_override = Some(parse_output_format_value(val)?);
+            i += 1;
+            continue;
+        }
+        forwarded.push(arg.clone());
+        // If this is a value-taking `--<param>` flag, forward its value token
+        // verbatim so e.g. `--name --output-format` is treated as the value of `--name`.
+        if let Some(flag_name) = arg.strip_prefix("--")
+            && !flag_name.is_empty()
+            && !flag_name.contains('=')
+            && flag_name != "help"
+            && !bool_flags.contains(&flag_name)
+            && let Some(next_val) = args.get(i + 1)
+        {
+            forwarded.push(next_val.clone());
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    Ok((output_override, forwarded))
+}
+
+/// Prepares CLI arguments for `baml run --wasm`:
+/// - For parameterless targets, bypasses typed CLI argument parsing (leaving raw
+///   tokens in `guest_argv` for `baml.sys.argv()`).
+/// - For typed targets, extracts target-level `--output-format` overrides and
+///   forwards the remaining parameter flags to the guest.
+fn prepare_wasm_cli_args(
+    linked: &baml_mir_linker::LinkedMirProgram,
+    pack_mode: &baml_cranelift::PackMode,
+    child_args: &[String],
+) -> Result<(Option<OutputFormat>, Vec<String>)> {
+    let (target_func, sub_prefix, target_args) = match pack_mode {
+        baml_cranelift::PackMode::Single { func, .. } => (Some(*func), None, child_args),
+        baml_cranelift::PackMode::Subcommands(targets) => {
+            if let Some(sub) = child_args.first()
+                && let Some(matched) = targets.iter().find(|t| t.subcommand_name == *sub)
+            {
+                (Some(matched.func), Some(sub.clone()), &child_args[1..])
+            } else {
+                (None, None, child_args)
+            }
+        }
+    };
+
+    if let Some(fid) = target_func {
+        let (_, lf) = linked.func(fid);
+        let is_parameterless = lf
+            .body
+            .signature
+            .as_ref()
+            .map_or(lf.body.arity == 0, |s| s.param_names.is_empty());
+        if is_parameterless {
+            // Parameterless targets read raw tokens via `baml.sys.argv()` (`guest_argv`);
+            // forward only the subcommand name (if any) so typed CLI parsing sees 0 args.
+            let forwarded = sub_prefix.into_iter().collect();
+            return Ok((None, forwarded));
+        }
+        let bool_flags: Vec<&str> = lf
+            .body
+            .signature
+            .as_ref()
+            .map(|sig| {
+                sig.param_names
+                    .iter()
+                    .zip(sig.param_types.iter())
+                    .filter_map(|(name, ty)| {
+                        is_bool_or_optional_bool_template(ty).then_some(name.as_str())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (output_override, rest) = extract_wasm_output_format(target_args, &bool_flags)?;
+        let mut forwarded = Vec::with_capacity(usize::from(sub_prefix.is_some()) + rest.len());
+        if let Some(sub) = sub_prefix {
+            forwarded.push(sub);
+        }
+        forwarded.extend(rest);
+        return Ok((output_override, forwarded));
+    }
+
+    Ok((None, child_args.to_vec()))
 }
 
 #[cfg(test)]
@@ -2191,7 +2739,7 @@ mod tests {
     // ── Default-valued `RunArgs` fixture for behavior tests ───────────
 
     /// Signature fixture for namespace tests; `compile_multi_file`
-    /// supports folder-based namespaces (`ns_<name>/foo.baml`) which the
+    /// supports folder-based namespaces (`<name>/foo.baml`) which the
     /// single-source `compile_source` helper can't express.
     fn engine_from_files(files: &[(&str, &str)]) -> UserFunctionCatalog {
         let snapshot = baml_tests::stdlib_prefix::compile_multi_file(files);
@@ -2203,15 +2751,15 @@ mod tests {
         let program = baml_tests::stdlib_prefix::compile_multi_file(&[
             ("main.baml", "function Identity<T>(value: T) -> T { value }"),
             (
-                "ns_nominal/main.baml",
+                "nominal/main.baml",
                 include_str!("../tests/fixtures/catalog_types/baml_src/main.baml"),
             ),
             (
-                "ns_one/main.baml",
+                "one/main.baml",
                 "function Echo(value: string = \"default\") -> string { value }",
             ),
             (
-                "ns_two/main.baml",
+                "two/main.baml",
                 "function Echo(value: int?) -> int? { value }",
             ),
         ]);
@@ -2303,7 +2851,12 @@ mod tests {
             log: LogFilter::Off,
             shutdown: crate::shutdown::ShutdownArgs::default(),
             include_generated: false,
+            native: false,
+            wasm: false,
+            recipe: None,
+            native_flags: crate::pack_command::NativeBuildFlags::default(),
             project_dir: None,
+            package: crate::project_load::PackageArg::default(),
             target_args: Vec::new(),
         }
     }
@@ -2576,7 +3129,7 @@ mod tests {
         assert!(RunArgs::parse_scripts("").is_empty());
     }
 
-    // ── Namespaced `-f` targets (folder-based `ns_<name>/`) ──────────
+    // ── Namespaced `-f` targets (folder-based `<name>/`) ──────────
 
     /// `baml run -f llm.Summarize` resolves to the namespaced function
     /// and surfaces `Summarize` (the leaf segment) as the subcommand
@@ -2584,7 +3137,7 @@ mod tests {
     #[test]
     fn test_run_subcommand_resolves_namespaced_target() {
         let engine = engine_from_files(&[(
-            "ns_llm/summarize.baml",
+            "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
         )]);
         let mut args = run_args();
@@ -2603,11 +3156,11 @@ mod tests {
     fn test_run_subcommand_multi_namespaced() {
         let engine = engine_from_files(&[
             (
-                "ns_llm/summarize.baml",
+                "llm/summarize.baml",
                 "function Summarize(text: string) -> string { text }",
             ),
             (
-                "ns_util/greet.baml",
+                "util/greet.baml",
                 "function Greet(name: string) -> string { name }",
             ),
         ]);
@@ -2627,8 +3180,8 @@ mod tests {
     #[test]
     fn test_run_subcommand_namespaced_name_collision_errors() {
         let engine = engine_from_files(&[
-            ("ns_llm/foo.baml", "function Foo() -> int { 1 }"),
-            ("ns_util/foo.baml", "function Foo() -> int { 2 }"),
+            ("llm/foo.baml", "function Foo() -> int { 1 }"),
+            ("util/foo.baml", "function Foo() -> int { 2 }"),
         ]);
         let mut args = run_args();
         args.functions = vec!["llm.Foo".into(), "util.Foo".into()];
@@ -2645,7 +3198,7 @@ mod tests {
     #[test]
     fn test_run_subcommand_namespaced_resolves_via_bare_name() {
         let engine = engine_from_files(&[(
-            "ns_llm/summarize.baml",
+            "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
         )]);
         let mut args = run_args();
@@ -2660,12 +3213,38 @@ mod tests {
     #[test]
     fn test_run_subcommand_unknown_function_errors() {
         let engine = engine_from_files(&[(
-            "ns_llm/summarize.baml",
+            "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
         )]);
         let mut args = run_args();
         args.functions = vec!["DoesNotExist".into()];
         let err = args.resolve_subcommand_targets(&engine).unwrap_err();
         assert!(format!("{err}").contains("not found"));
+    }
+
+    #[test]
+    fn test_extract_wasm_output_format_handles_overrides_and_values() {
+        let (fmt, rest) = extract_wasm_output_format(
+            &[s("--name"), s("Ada"), s("--output-format"), s("json")],
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(fmt, Some(OutputFormat::Json)));
+        assert_eq!(rest, vec!["--name", "Ada"]);
+
+        let (fmt, rest) = extract_wasm_output_format(
+            &[
+                s("--verbose"),
+                s("--output-format=text"),
+                s("--name"),
+                s("--output-format"),
+            ],
+            &["verbose"],
+        )
+        .unwrap();
+        assert!(matches!(fmt, Some(OutputFormat::Text)));
+        assert_eq!(rest, vec!["--verbose", "--name", "--output-format"]);
+
+        assert!(extract_wasm_output_format(&[s("--output-format"), s("yaml")], &[]).is_err());
     }
 }

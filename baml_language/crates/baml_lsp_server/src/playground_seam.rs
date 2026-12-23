@@ -261,18 +261,10 @@ impl PlaygroundSeam {
             let mut files: Vec<PlaygroundSourceFile> = db
                 .root_files(entry.root)
                 .into_iter()
-                .map(|file| {
-                    let path = file.path(db);
-                    let relative_path = path
-                        .strip_prefix(&entry.path)
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .into_owned();
-                    PlaygroundSourceFile {
-                        path: path.to_string_lossy().into_owned(),
-                        relative_path,
-                        content: file.text(db).clone(),
-                    }
+                .map(|file| PlaygroundSourceFile {
+                    path: db.file_location(file).to_string_lossy().into_owned(),
+                    relative_path: file.path(db).to_string(),
+                    content: file.text(db).clone(),
                 })
                 .collect();
             files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
@@ -728,8 +720,8 @@ impl PlaygroundSeam {
         // against this root: the process serves every project at once and
         // never changes directory.
         let sys_ops = Arc::new(self.platform.for_root(root));
-        // Playground runs record to the project's `.baml/btel`, like `baml run`.
-        let recording_root = root.to_path_buf();
+        // Playground runs record to the home's `.baml/btel`, like `baml run`.
+        let recording_root = bex_events::history::path::history_home(root);
         let candidate = tokio::task::spawn_blocking(move || {
             construct_engine_candidate(*program, sys_ops, revision, Some(&recording_root))
         })
@@ -869,7 +861,17 @@ impl PlaygroundSeam {
         let engine = Arc::clone(&ticket.engine);
         let cancel = ticket.cancel.clone();
 
-        let registry = match engine.collect_tests(call_id, cancel.clone()).await {
+        let registry = match engine
+            .call_function_bound_args(
+                "testing.registry",
+                vec![bex_engine::BexCallArg::OmittedDefault],
+                bex_project::FunctionCallContextBuilder::new(call_id)
+                    .with_cancel_token(cancel.clone())
+                    .build(),
+                false, // a handle to the live registry, not a deep copy
+            )
+            .await
+        {
             Ok(registry) => registry,
             Err(error) => {
                 // A stale or cancelled collection emits nothing; a failure for
@@ -883,8 +885,8 @@ impl PlaygroundSeam {
             }
         };
 
-        // Null means the project has no tests (`$init_test` absent), which is
-        // a different state from "not collected yet".
+        // `testing.registry` always answers with a handle; a project with no
+        // tests gets an empty registry.
         let handle = match &registry {
             bex_project::BexExternalValue::Handle(handle) => Some(handle.clone()),
             bex_project::BexExternalValue::Null => None,

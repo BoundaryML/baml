@@ -1,4 +1,4 @@
-//! `baml.regex` — pattern compilation and matching (`$rust_function`).
+//! `baml.regex` — pattern compilation and matching (`rust function`).
 //!
 //! The engines, the dialect split, and the error classification all live in
 //! `sys_regex`, which the compiler also uses to check a *constant* pattern at
@@ -54,11 +54,6 @@ const ERROR_KIND: baml_base::LangItem = crate::lang_items::BAML_REGEX_ERROR_KIND
 )]
 const fn offset_int(chars: usize) -> i64 {
     chars as i64
-}
-
-/// Encode an optional error-span codepoint offset as a BAML value.
-fn offset_value(chars: usize) -> Value {
-    Value::try_int(offset_int(chars)).unwrap_or(Value::NULL)
 }
 
 /// Build a capture with a shared substring and precomputed codepoint offsets.
@@ -176,7 +171,10 @@ fn error_value(vm: &mut BexVm, pattern: &str, err: &BuildError) -> Result<Value,
     let (span_start, span_end) = match err.span {
         Some((start, end)) => {
             let chars = sys_regex::char_offsets(pattern, &[start, end]);
-            (offset_value(chars[0]), offset_value(chars[1]))
+            (
+                vm.int_value(offset_int(chars[0])),
+                vm.int_value(offset_int(chars[1])),
+            )
         }
         None => (Value::NULL, Value::NULL),
     };

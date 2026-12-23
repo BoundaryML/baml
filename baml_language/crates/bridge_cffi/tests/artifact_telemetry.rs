@@ -52,7 +52,8 @@ async fn generated_bridge_honors_only_the_publishers_recording_variable() {
     if scenario == "legacy" {
         run_generated_policy("", |policy| policy.recording_level_envvar = None).await;
     } else {
-        run_generated_main("[bridge.env_var_names]\nBAML_TELEMETRY = \"ACME_TELEMETRY\"").await;
+        run_generated_main("[telemetry.bridge.env_var_names]\nBAML_TELEMETRY = \"ACME_TELEMETRY\"")
+            .await;
     }
 }
 
@@ -63,7 +64,8 @@ async fn generated_bridge_honors_only_the_publishers_recording_variable() {
 async fn generated_bridge_loads_silently_with_unusable_telemetry_settings() {
     const SCENARIO: &str = "BAML_TEST_UNUSABLE_TELEMETRY";
     if baml_env::raw_var(SCENARIO).is_some() {
-        run_generated_main("[bridge.env_var_names]\nBAML_TELEMETRY = \"ACME_TELEMETRY\"").await;
+        run_generated_main("[telemetry.bridge.env_var_names]\nBAML_TELEMETRY = \"ACME_TELEMETRY\"")
+            .await;
         return;
     }
     let server = wiremock::MockServer::start().await;
@@ -290,9 +292,9 @@ async fn destination_bindings_can_reuse_the_default_recording_variable() {
     const SCENARIO: &str = "BAML_TEST_BRIDGE_DESTINATION_COLLISION";
     if let Some(scenario) = baml_env::raw_var(SCENARIO) {
         run_generated_main(if scenario == "api_key" {
-            "[bridge.env_var_names]\nBOUNDARY_PROJECT = \"ACME_PROJECT\"\nBOUNDARY_API_KEY = \"BAML_TELEMETRY\""
+            "[telemetry.bridge.env_var_names]\nBOUNDARY_PROJECT = \"ACME_PROJECT\"\nBOUNDARY_API_KEY = \"BAML_TELEMETRY\""
         } else {
-            "[bridge.env_var_names]\nBOUNDARY_PROJECT = \"BAML_TELEMETRY\"\nBOUNDARY_API_KEY = \"ACME_KEY\""
+            "[telemetry.bridge.env_var_names]\nBOUNDARY_PROJECT = \"BAML_TELEMETRY\"\nBOUNDARY_API_KEY = \"ACME_KEY\""
         }).await;
         return;
     }
@@ -493,9 +495,9 @@ async fn generated_policy_opt_out_matrix() {
                 .unwrap();
         }
         let binding = if policy_name.contains("custom") {
-            "[bridge.env_var_names]\nBAML_TELEMETRY = \"ACME_TELEMETRY\""
+            "[telemetry.bridge.env_var_names]\nBAML_TELEMETRY = \"ACME_TELEMETRY\""
         } else if policy_name == "standard" {
-            "[bridge.env_var_names]\nBAML_TELEMETRY = \"BAML_TELEMETRY\""
+            "[telemetry.bridge.env_var_names]\nBAML_TELEMETRY = \"BAML_TELEMETRY\""
         } else {
             ""
         };

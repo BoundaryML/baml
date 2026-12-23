@@ -66,13 +66,10 @@ fn run_incomplete_log_repro_sequence() {
     db.workspace(root);
 
     let source = r##"
-client GPT4o {
-  provider openai
-  options {
-    model "gpt-5"
-    api_key env.OPENAI_API_KEY
-  }
-}
+const GPT4o = openai.ResponsesClient.new(
+  model = "gpt-5",
+  api_key = env.OPENAI_API_KEY,
+);
 
 class GuessResponse {
   game_won bool

@@ -244,8 +244,9 @@ func (x *BamlOutboundError) GetTrace() []string {
 	return nil
 }
 
-// A panic value (a `baml.panics.*` type). Raised host-side as `BamlPanic`
-// with `.value` = the decoded value — unless `is_exit_panic` is set.
+// A panic value (an instance of a class implementing `baml.panics.Panic`).
+// Raised host-side as `BamlPanic` with `.value` = the decoded value — unless
+// `is_exit_panic` is set.
 type BamlOutboundPanic struct {
 	state         protoimpl.MessageState
 	sizeCache     protoimpl.SizeCache

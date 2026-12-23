@@ -103,8 +103,11 @@ pub fn file_outline(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Ou
             Definition::Class(_)
             | Definition::Enum(_)
             | Definition::Interface(_)
-            | Definition::TypeAlias(_)
-            | Definition::Let(_) => false,
+            | Definition::TypeAlias(_) => false,
+            Definition::Let(loc) => matches!(
+                let_data(db, loc).origin,
+                LetOrigin::TestFile | LetOrigin::TestList
+            ),
         };
         if is_internal {
             continue;
@@ -112,25 +115,9 @@ pub fn file_outline(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Ou
 
         // Value-namespace items have no children in the outline. (Function
         // params / return types could be surfaced as children later.)
-        //
-        // For `Definition::Let`, use the `LetOrigin` to report the symbol
-        // kind the user wrote (`client`) rather than the generic `Let` kind.
-        // `Definition::source_kind` computes the same mapping but reads the
-        // raw item tree; `let_data` is the HIR firewall query.
-        let kind = match contrib.definition {
-            Definition::Let(loc) => match let_data(db, loc).origin {
-                LetOrigin::Client => DefinitionKind::Client,
-                LetOrigin::Source => DefinitionKind::Let,
-            },
-            Definition::Class(_)
-            | Definition::Enum(_)
-            | Definition::Interface(_)
-            | Definition::TypeAlias(_)
-            | Definition::Function(_) => contrib.definition.kind(),
-        };
         items.push(OutlineItem {
             name: name.to_string(),
-            kind,
+            kind: contrib.definition.kind(),
             range: definition_full_span(db, contrib.definition),
             name_span: contrib.name_span,
             children: Vec::new(),

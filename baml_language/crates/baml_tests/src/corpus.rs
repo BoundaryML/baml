@@ -2,8 +2,8 @@
 //!
 //! Every project that compiles cleanly lives in `baml_src/`: the runtime test
 //! namespaces (executed via `baml_cli/tests/baml_corpus.rs`) alongside the
-//! compile-only compiler-phase fixtures under `ns_fixtures/` (excluded from
-//! execution by the `offline` profile in `baml_src/baml.toml`). This module
+//! compile-only compiler-phase fixtures under `fixtures/` (excluded from
+//! execution by the `offline` profile in `baml.toml`). This module
 //! builds ONE `ProjectDatabase` over the corpus and derives every snapshot
 //! from that shared compile:
 //!
@@ -37,7 +37,10 @@ use std::{
 
 use baml_base::SourceFile;
 use baml_compiler2_hir::item_data::{file_functions, function_source_map};
-use baml_compiler2_mir::{OptLevel, lower_function, pretty::display_function};
+use baml_compiler2_mir::{
+    BcuResolver, InlineCallee, OptLevel, func_id_for_function, lower_package,
+    pretty::display_function,
+};
 use baml_db::ProjectDatabase;
 use bex_vm::debug::{BytecodeFormat, display_program};
 use bex_vm_types::Function;
@@ -172,6 +175,11 @@ fn validate_snapshot_policy(files: &[(String, String)]) {
 /// MIR for selected functions in source order. Everything else is still
 /// lowered by full-corpus bytecode emission, but does not get a textual dump.
 fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], out: &mut String) {
+    let root = file.source_root(db);
+    let module = lower_package(db, root, OptLevel::Two)
+        .as_ref()
+        .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
+    let resolver = BcuResolver::new(db, root, module).expect("resolver binds");
     let mut functions = file_functions(db, file).to_vec();
     functions.sort_by_key(|loc| function_source_map(db, *loc).span.start());
     let mut found = std::collections::BTreeSet::new();
@@ -180,17 +188,26 @@ fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], o
         let name = &file.text(db)[name_span];
         if names.contains(&name) {
             found.insert(name.to_owned());
-            let mir = lower_function(db, func_loc, OptLevel::Two)
-                .as_ref()
-                .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
-            writeln!(out, "{}", display_function(db, mir)).unwrap();
+            let func_id = func_id_for_function(db, root, func_loc)
+                .unwrap_or_else(|| panic!("MIR snapshot function {name} has no FuncId"));
+            let mir = &module
+                .funcs
+                .get_local(func_id)
+                .expect("local function exists")
+                .body;
+            writeln!(
+                out,
+                "{}",
+                display_function(&resolver, &InlineCallee::Func(func_id), mir)
+            )
+            .unwrap();
         }
     }
     for name in names {
         assert!(
             found.contains(*name),
             "MIR snapshot function {name} missing from {}",
-            file.path(db).display()
+            file.path(db)
         );
     }
 }
@@ -277,13 +294,7 @@ fn corpus_snapshots() {
     let diagnostics = baml_db::collect_compiler2_diagnostics(&db);
 
     let all_files = baml_compiler2_hir::compiler2_all_files(&db);
-    let mut sources: HashMap<baml_db::FileId, String> = HashMap::new();
-    let mut file_paths: HashMap<baml_db::FileId, PathBuf> = HashMap::new();
-    for source_file in &all_files {
-        let file_id = source_file.file_id(&db);
-        sources.insert(file_id, source_file.text(&db).to_string());
-        file_paths.insert(file_id, source_file.path(&db));
-    }
+    let (sources, file_paths) = crate::utils::sources_to_render(&db, &all_files);
 
     // Diagnostic spans must tightly cover the offending construct, never the
     // leading/trailing whitespace around it.

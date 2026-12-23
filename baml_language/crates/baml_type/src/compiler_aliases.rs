@@ -6,17 +6,23 @@
 //!
 //! Carriers live in the language packages the compiler knows by identity
 //! ([`LangPackage`]); which root each one is installed at is the caller's
-//! [`LangRoots`], so a compile-time head ([`DeclName`]) is matched by root and
+//! `LangRoots`, so a compile-time head (`DeclName`) is matched by root and
 //! a wire name ([`TypeName`]) by the package's manifest spelling. Neither
 //! lookup compares a package name string of its own.
 
-use baml_base::{LangItem, LangPackage, LangRoots, Name, Path, static_path};
+#[cfg(feature = "salsa")]
+use baml_base::LangRoots;
+use baml_base::{LangItem, LangPackage, Name, Path, static_path};
 
-use crate::{DeclName, PrimitiveType, QualifiedTypeName, TypeName};
+#[cfg(feature = "salsa")]
+use crate::DeclName;
+use crate::{MediaKind, PrimitiveType, QualifiedTypeName, TypeName};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AliasTarget {
     Primitive(PrimitiveType),
+    /// `image`, `audio`, `video`, `pdf`: the `baml.media` class of that kind.
+    Media(MediaKind),
     List,
     Map,
     Future,
@@ -57,6 +63,7 @@ impl Definition {
 
     /// The declaration's compile-time head, or `None` when `lang` has no
     /// installation of its package (a database without the standard library).
+    #[cfg(feature = "salsa")]
     pub fn decl_name(self, lang: LangRoots) -> Option<DeclName> {
         DeclName::of_lang_item(lang, self.item())
     }
@@ -80,11 +87,12 @@ impl Definition {
     }
 
     /// Whether `name` is this declaration under `lang`'s installation.
+    #[cfg(feature = "salsa")]
     pub fn matches(self, lang: LangRoots, name: &DeclName) -> bool {
         lang.is(self.package, name.root()) && self.matches_path(name)
     }
 
-    /// [`matches`](Self::matches) for a wire name.
+    /// `Self::matches` for a wire name.
     pub fn matches_type_name(self, name: &TypeName) -> bool {
         !name.is_local()
             && name.package().as_str() == self.package.manifest_name()
@@ -116,6 +124,9 @@ pub enum Construction {
     },
     /// An alias expands through the ordinary alias resolver, not a constructor.
     Alias,
+    /// The spelling names a class declared in a language package, which is an
+    /// ordinary class: source constructs it and it implements interfaces.
+    Class,
     /// A compiler type with no value constructor or addressable declaration.
     None,
 }
@@ -201,7 +212,11 @@ impl CompilerAlias {
             },
             AliasTarget::Future => InferTy::Future(args[0].clone(), args[1].clone()),
             AliasTarget::Type => InferTy::Type,
-            AliasTarget::Json | AliasTarget::Void | AliasTarget::Never | AliasTarget::Unknown => {
+            AliasTarget::Media(_)
+            | AliasTarget::Json
+            | AliasTarget::Void
+            | AliasTarget::Never
+            | AliasTarget::Unknown => {
                 return None;
             }
         };
@@ -238,6 +253,19 @@ const fn intrinsic(target: AliasTarget, spelling: &'static str) -> CompilerAlias
         arity: 0,
         definition: None,
         construction: Construction::None,
+    }
+}
+
+const fn media(kind: MediaKind, spelling: &'static str, spelled: &'static [Name]) -> CompilerAlias {
+    CompilerAlias {
+        target: AliasTarget::Media(kind),
+        spelling: Spelling::Named(spelling),
+        arity: 0,
+        definition: Some(Definition {
+            package: LangPackage::Baml,
+            spelled,
+        }),
+        construction: Construction::Class,
     }
 }
 
@@ -291,34 +319,10 @@ pub const ALL: &[CompilerAlias] = &[
         "byte-string literals",
         true,
     ),
-    primitive(
-        PrimitiveType::Image,
-        "image",
-        static_path!(baml.media.Image),
-        "image factory methods",
-        true,
-    ),
-    primitive(
-        PrimitiveType::Audio,
-        "audio",
-        static_path!(baml.media.Audio),
-        "audio factory methods",
-        true,
-    ),
-    primitive(
-        PrimitiveType::Video,
-        "video",
-        static_path!(baml.media.Video),
-        "video factory methods",
-        true,
-    ),
-    primitive(
-        PrimitiveType::Pdf,
-        "pdf",
-        static_path!(baml.media.Pdf),
-        "pdf factory methods",
-        true,
-    ),
+    media(MediaKind::Image, "image", static_path!(baml.media.Image)),
+    media(MediaKind::Audio, "audio", static_path!(baml.media.Audio)),
+    media(MediaKind::Video, "video", static_path!(baml.media.Video)),
+    media(MediaKind::Pdf, "pdf", static_path!(baml.media.Pdf)),
     CompilerAlias {
         target: AliasTarget::List,
         spelling: Spelling::PostfixArray,
@@ -391,7 +395,7 @@ pub const ALL: &[CompilerAlias] = &[
 pub fn member_owner(
     receiver: &crate::interned::Ty,
 ) -> Option<(Definition, Vec<crate::interned::Ty>)> {
-    use crate::{MediaKind, interned::InferTy};
+    use crate::interned::InferTy;
     let scalar = |primitive| (AliasTarget::Primitive(primitive), Vec::new());
     let (target, args) = match receiver.kind() {
         InferTy::Int => scalar(PrimitiveType::Int),
@@ -402,13 +406,6 @@ pub fn member_owner(
         InferTy::Null => scalar(PrimitiveType::Null),
         InferTy::Uint8Array => scalar(PrimitiveType::Uint8Array),
         InferTy::Literal(literal, _) => scalar(PrimitiveType::from_literal(literal)),
-        InferTy::Media(kind) => scalar(match kind {
-            MediaKind::Image => PrimitiveType::Image,
-            MediaKind::Audio => PrimitiveType::Audio,
-            MediaKind::Video => PrimitiveType::Video,
-            MediaKind::Pdf => PrimitiveType::Pdf,
-            MediaKind::Generic => return None,
-        }),
         InferTy::List(element) => (AliasTarget::List, vec![element.clone()]),
         InferTy::Map { key, value, .. } => (AliasTarget::Map, vec![key.clone(), value.clone()]),
         InferTy::Future(value, error) => (AliasTarget::Future, vec![value.clone(), error.clone()]),
@@ -432,6 +429,7 @@ pub fn by_spelling(spelling: &str) -> Option<&'static CompilerAlias> {
 /// The entry whose carrier declaration is `name` under `lang`'s installed
 /// language packages. Keyed on the full definition path, so a user's own
 /// `class Int` and `reflect.Class` stay nominal.
+#[cfg(feature = "salsa")]
 pub fn by_definition(lang: LangRoots, name: &DeclName) -> Option<&'static CompilerAlias> {
     ALL.iter().find(|entry| {
         entry
@@ -440,7 +438,17 @@ pub fn by_definition(lang: LangRoots, name: &DeclName) -> Option<&'static Compil
     })
 }
 
-/// [`by_definition`] for a wire name.
+/// The media kind of the `baml.media` class `name` under `lang`, or `None`
+/// when `name` is not one of the four.
+#[cfg(feature = "salsa")]
+pub fn media_class(lang: LangRoots, name: &DeclName) -> Option<MediaKind> {
+    match by_definition(lang, name)?.target {
+        AliasTarget::Media(kind) => Some(kind),
+        _ => None,
+    }
+}
+
+/// `by_definition` for a wire name.
 pub fn by_type_name(name: &TypeName) -> Option<&'static CompilerAlias> {
     ALL.iter().find(|entry| {
         entry
@@ -449,7 +457,7 @@ pub fn by_type_name(name: &TypeName) -> Option<&'static CompilerAlias> {
     })
 }
 
-/// [`by_definition`] for a path inside a language package.
+/// `by_definition` for a path inside a language package.
 pub fn by_definition_path(package: LangPackage, path: &[&str]) -> Option<&'static CompilerAlias> {
     ALL.iter().find(|entry| {
         entry.definition.is_some_and(|definition| {
@@ -463,7 +471,7 @@ pub fn by_definition_path(package: LangPackage, path: &[&str]) -> Option<&'stati
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "salsa"))]
 mod tests {
     use super::*;
 
@@ -491,23 +499,19 @@ mod tests {
                 // `T[]` is postfix syntax with no bare keyword, and
                 // `int[].filled` does not parse.
                 ("array", false),
-                ("audio", true),
                 // `baml.future.Future` is spelled by its own path.
                 ("baml.future.Future", false),
                 ("bigint", true),
                 ("bool", true),
                 ("float", true),
-                ("image", true),
                 ("int", true),
                 // `map<string, int>.of` does not parse.
                 ("map", false),
                 ("null", true),
-                ("pdf", true),
                 // `reflect.Type` is spelled by its own path.
                 ("reflect.Type", false),
                 ("string", true),
                 ("uint8array", true),
-                ("video", true),
             ],
             "got {actual:?}"
         );
@@ -598,7 +602,7 @@ mod tests {
                 "{path}"
             );
         }
-        let image = AliasTarget::Primitive(PrimitiveType::Image);
+        let image = AliasTarget::Media(MediaKind::Image);
         assert_eq!(
             by_definition(lang, &decl("baml.media.Image"))
                 .unwrap()
@@ -623,7 +627,7 @@ mod tests {
         let other = LangRoots::default().with(LangPackage::Baml, test_roots::root("other"));
         assert!(by_definition(other, &head).is_none());
         // And with no standard library installed, a carrier has no head at all.
-        let image = by_target(AliasTarget::Primitive(PrimitiveType::Image));
+        let image = by_target(AliasTarget::Media(MediaKind::Image));
         assert!(
             image
                 .definition
@@ -634,21 +638,19 @@ mod tests {
     }
 
     #[test]
-    fn carrier_lowering_preserves_media_and_container_identity() {
-        let image = by_target(AliasTarget::Primitive(PrimitiveType::Image))
-            .lower_class(&[])
-            .unwrap();
-        assert!(matches!(image.kind(), InferTy::Media(MediaKind::Image)));
+    fn carrier_lowering_keeps_media_classes_nominal_and_containers_structural() {
+        // A media spelling names its class, which stays a class.
+        assert!(
+            by_target(AliasTarget::Media(MediaKind::Image))
+                .lower_class(&[])
+                .is_none()
+        );
+        let image = Ty::intern(InferTy::String);
         let list = by_target(AliasTarget::List)
             .lower_class(std::slice::from_ref(&image))
             .unwrap();
         assert!(matches!(list.kind(), InferTy::List(element) if element == &image));
         assert!(by_target(AliasTarget::List).lower_class(&[]).is_none());
-        assert!(
-            by_target(AliasTarget::Primitive(PrimitiveType::Image))
-                .lower_class(&[image])
-                .is_none()
-        );
         // JSON's recursive expansion belongs to ordinary alias lowering.
         assert!(by_target(AliasTarget::Json).lower_class(&[]).is_none());
         let error = Ty::intern(InferTy::Never);

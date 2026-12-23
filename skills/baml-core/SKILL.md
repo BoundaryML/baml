@@ -21,6 +21,7 @@ It largely behaves like something between TypeScript and Rust: the syntax reads 
 brew install baml                # CLI binary: `baml`
 
 baml init                        # new project (baml.toml + baml_src/)
+baml init --workspace            # several packages, or a repo that has other code too
 baml help <command>              # CLI options and examples
 baml describe baml.json          # reference for any module/type/method/signature/keyword
 baml describe Array --limit 120  #   (Array, String, Map, assert, match, patterns, spawn, python, ...)
@@ -40,8 +41,45 @@ baml <command> --output-format json  # one JSON document on stdout, status on st
 
 **Check code quality as you go, not just at the end.** Run `baml codequality --functions` each time you finish a function or a piece of a feature, and look for anything that stands out: a function far more complex, more nested, or longer than the rest. Simplify those while the code is fresh, keeping the tests passing. Don't hill-climb the numbers: the metrics point at code worth a second look, and they aren't a score to lower. Splitting a function or moving logic around just to shrink a metric makes the code worse. `baml help codequality` explains each metric.
 
-- `baml pack` can create a binary.
-- **Call BAML from Python / TS.** Declare a `[generator.<name>]` in `baml.toml`, run `baml generate`, then import the typed `baml_sdk`. Install + usage: `baml describe python` / `baml describe typescript` / `baml describe baml_sdk`. The selected toolchain must match the installed language bridge; use `baml toolchain use <channel-or-version>` to select it. Keep AI-related things and workflow logic in BAML as much as possible.
+- `baml build` can create a standalone native executable (or `--vm` / `--wasm` / `--recipe cloudflare-workers`).
+- **Call BAML from Python / TS.** Declare a `[bridge.<name>]` in `baml.toml`, run `baml bridge build`, then import the typed `baml_sdk`. Install + usage: `baml describe python` / `baml describe typescript` / `baml describe baml_sdk`. The selected toolchain must match the installed language bridge; use `baml toolchain use <channel-or-version>` to select it. Keep AI-related things and workflow logic in BAML as much as possible.
+
+## Workspaces
+
+Use one for several BAML packages, or to add BAML to a repo with several parts. One package needs only `baml init`.
+
+```text
+baml.workspace.toml              # marks the top; may be empty
+apps/triage/{baml.toml,baml_src/}      # things you run; nothing can depend on an app
+packages/tickets/{baml.toml,baml_src/} # code that packages share
+web/  data/  packages/ui-kit/    # other code can sit anywhere, and is ignored
+```
+
+```bash
+baml init --workspace            # at the top; also creates a first package, named like the folder: in apps/,
+                                 #   or in packages/ next to code in another language (package.json, go.mod, ...)
+baml new tickets                 # packages/tickets/
+baml new --app triage            # apps/triage/
+baml init                        # inside an existing folder of packages/ or apps/: makes it a package
+```
+
+- **Names** have lowercase letters, digits and `_`. `baml new my-tools` makes the folder `my-tools` and the package `my_tools`.
+- **Dependencies** go in the `baml.toml` of the package that uses them, and code uses that name: `tickets.Ticket`.
+
+```toml
+[dependencies]
+tickets = { path = "../../packages/tickets" }   # from an app; from a package: "../tickets"
+```
+
+  To write a path once, list it in `[dependencies]` of `baml.workspace.toml` (`tickets = { path = "packages/tickets" }`) and use `tickets = { workspace = true }` in each package.
+- **Inside its own code a package is `root`**, never its name: `root.Ticket` or just `Ticket` in `tickets`, `tickets.Ticket` (not `root.tickets.Ticket`) in the packages that depend on it. There are no imports.
+- **Only `baml_src/` is read.** A `.baml` file in no package is an error (move it, delete it, or ignore it with `.gitignore`); one next to a `baml_src/` is skipped with a warning.
+- **From the top**, `baml check`, `test` and `fmt` cover every package; `-p <package>` picks one. `baml run`, `build`, `bridge build`, `bridge add`, `codequality`, and `describe` for a package's own names need `-p <package>`. Inside a package's folder, all of them act on that package.
+- **`baml test` in a git repo runs only the tests that your uncommitted changes can affect.** A package that uses code of other packages always runs all its tests. `baml test --all` runs everything.
+- **Results start with the package**, as in `triage root::sorts`. The selector is the part after it: `baml test -p triage -i "root::sorts"`.
+- **`baml build -p triage`** writes the binary to the current folder; `-o <path>` puts it elsewhere.
+- **Paths.** A bridge's `destination` is relative to its package's `baml.toml`. Relative paths in a program resolve from the folder where the command runs, also with `-p`.
+- **Recordings.** `baml run` and `baml test` write to `.baml/` in each package. Add `.baml/` to `.gitignore`.
 
 ## Language essentials
 
@@ -74,21 +112,26 @@ The rest of the language:
 - **Spread in list and map literals.** `[0, ...xs, 3]` builds a new list with the elements of `xs` copied in at that position, and `{ ...defaults, "type": 3 }` builds a new map with the entries of `defaults` copied in. A literal can hold several spreads in any position (`[...a, ...b]`, `{ ...a, "k": 1, ...b }`). The copy is shallow: the new container holds the same element and value references, so a class instance or nested list is shared with the operand. The operand is never changed, and the result is never an alias of it. Members are evaluated left to right, each operand once. In a map, a later member overrides an earlier one with an equal key; the key keeps the position where it first appeared, as with `m.set`. The operand of a list spread must have a list type and the operand of a map spread a map type, known at compile time (E0190 otherwise). A nullable container (`T[]?`), `unknown`, `baml.json.json`, any other union, and a class instance are rejected. Handle `null` first (`[...(xs ?? [])]`, `{ ...(m ?? {}) }`) or narrow with `match`. Because the result is a new container, an operand's elements only need to fit the result's element type: `let animals: Animal[] = [...dogs];` compiles although a `Dog[]` is not an `Animal[]`. In a `match` arm or an `if` body, `{` opens a block, so parenthesize a map literal there: `_ => ({ ...m, "k": 1 })`.
 - **Tuples.** `let pair: (int, string) = (1, "a");` groups values with fixed, individually typed slots. Read with `pair.0` / `pair.1`, or destructure with `let (let n, let s) = pair;`. Slots cannot be reassigned. A one-element tuple needs a trailing comma: `(int,)` / `(1,)`.
 - **Strings.** Backtick strings interpolate `${...}`; the old `#" "#` syntax is removed. Escape with `` \` `` / `\${`; nest with extra backticks.
-- **Namespaces =** `ns_*` **directories, no imports.** A folder `ns_<name>/` under `baml_src/` puts its files in namespace `<name>`; files in `baml_src/` itself are the `root` namespace (nesting stacks: `ns_a/ns_b/` → `root.a.b`; non-`ns_` folders don't namespace). Same namespace = same scope: files share definitions with no import. To reach *another* namespace, use the **absolute** path `root.<ns>.<name>` (for example, `root.llm.Response`). Run a target by its namespace-relative path (`baml run agent.main`), but `baml run -e` evaluates in the root scope, so reach in with the absolute form: `baml run -e 'root.agent.main()'`. Keep namespaces as flat as practical, like Go packages.
+- **Namespaces = folders, no imports.** A project's `.baml` files are in its `baml_src/`, and only there. Files directly in `baml_src/` are the `root` namespace, and every folder of BAML files inside it is a namespace named exactly like the folder: `baml_src/billing/` is `root.billing`, `baml_src/billing/stripe/` is `root.billing.stripe`. So folder names must be BAML names, and not keywords (`tests/`, not `test/`). A folder starting with `_` is not a namespace: its files belong to the namespace around it. A folder with its own `baml.toml` is a separate package. Same namespace = same scope: files share definitions with no import. To reach *another* namespace, use the **absolute** path `root.<ns>.<name>` (for example, `root.llm.Response`). Run a target by its namespace-relative path (`baml run agent.main`), but `baml run -e` evaluates in the root scope, so reach in with the absolute form: `baml run -e 'root.agent.main()'`. Keep namespaces as flat as practical, like Go packages.
 - **Logging.** BAML has `log.info(..)`, `log.debug(..)`, `log.warn(..)`, and `log.error(..)`.
 - **Reflection.** BAML has full reflection: `reflect.Type.of<T>()`, function signatures, `reflect.call_any`, and classes and enums built at runtime. `reflect.Package.current().globals()` maps each global (clients included) to its value; `get_global<T>(name)` / `find_global<T>(name)` read one by name. Explore it with `baml describe reflect`.
 
 ## Errors
 
-- **Raise** with `throw baml.errors.InvalidArgument { message: "…" }` or an instance of your own class (error types are ordinary classes; the builtins are `baml.errors.*`: `InvalidArgument`/`ParseError`/`Io`/`Timeout`/…; `baml describe baml.errors`). Annotate a fallible signature with `-> T throws ErrType`. Errors propagate implicitly; callers needn't re-declare.
-- **`catch` for some, `catch_all` for all.** `expr catch (e) { baml.errors.ParseError => fallback }` handles a *specific* error and lets the rest propagate; `expr catch_all (e) { _ => fallback }` is *exhaustive*, for a workflow top / entrypoint.
+- **Raise** with `throw baml.errors.InvalidArgument { message: "…" }` or an instance of your own class (error types are ordinary classes; the builtins are `baml.errors.*`: `InvalidArgument`/`ParseError`/`Io`/`Timeout`/…; `baml describe baml.errors`). Errors propagate implicitly; callers needn't re-declare.
+- **`throws` is inferred.** Leave it off a function, a lambda, or a function-typed parameter (`f: () -> int` throws whatever the argument throws) and the compiler works it out. Write it to pin a contract (guideline 19): `-> T throws ErrType`, or `throws ErrType | _` to pin some types and infer the rest. It must be written on interface methods and on stored function types (a class field, an alias body, a list or map element).
+- **`catch` for some, `catch_all` for all.** `expr catch (e) { baml.errors.ParseError => fallback }` handles a *specific* error and lets the rest propagate; `expr catch_all (e) { baml.errors.ParseError => fallback, _ => … }` must cover every error, for a workflow top / entrypoint. Don't return a default from a `_` arm: that hides a failure nobody planned for. Record `e` or rethrow it. Convert an error to text (`e.to_string()`) only where it is stored or shown; until then pass the value, so callers can still match on it.
+- **Declare the errors callers must handle; avoid `throws unknown`.** Where a clause must be written (a stored function type, an interface method), declare the error type implementors must throw: `run: (string) -> string throws ToolFailed`. An implementor converts its own errors to that type, and a caller matches it with named arms. `throws unknown` is an anti-pattern: a caller can still let the error propagate, but the one that handles it needs a `_` arm, and a new error compiles silently. On a function with a body or a function-typed parameter, leave the clause off rather than write `throws unknown`. See guideline 30.
+- **`baml.errors.UnknownError` is a fallback** for an error of unknown type that reaches you anyway, from code you don't control. Convert it at that boundary: `f(input) catch_all (e) { _ => throw baml.errors.UnknownError.from<ToolFailed>(e) }` throws `ToolFailed | baml.errors.UnknownError`. `from<T>(e)` returns a `T` unchanged, unwraps an `UnknownError` that holds a `T`, and wraps anything else; `T` can be a union (`from<A | B>`). `with_message<T>(e, "…")` also adds context, and `u.data` is the wrapped value. Prefer a declared error type where you can.
+- **Pick the error type by how much is known.** A union when the set is known (`throws NotFound | Timeout`); a class generic over its error type when there is one per instance (`class Step<E> { run: () -> string throws E, }`); an associated type when there is one per implementor (`interface Store { type Error = never; function get(self, key: string) -> string throws Self.Error; }`, as `ai.Runner` does).
+- **A panic is not an error.** `baml.sys.panic("…")` and runtime faults like a missing subscript raise a `baml.panics.*` value. It is not part of `throws`, and a `_` arm does not catch it, in `catch_all` either; only an arm that names a `baml.panics.*` class does (`baml.panics.Panic` names them all). `await` re-raises a spawned task's panic in the awaiter, and `all_settled` reports it as `Panicked`. For cleanup that must run, use `defer`: it runs on a panic too.
 - **Error context.** `catch (e, ctx)` binds a **`baml.errors.Context`** alongside the error. An error thrown while handling another chains onto it, so `ctx.root_cause()` / `ctx.cause` walk back to the original failure and `ctx.to_string()` renders the whole chain (Python `__context__`-style).
 - Throw for failures; return a union of classes when every outcome is a normal result, like the states of a job. See the [Style guidelines](#style-guidelines).
 
 ## Concurrency and resources
 
-- **Concurrency = green threads.** `spawn { … }` returns a `Future`; `await` collects it. Combine many with `baml.future.all` / `all_settled` / `race` / `any`. `all_settled` returns `Success<T>`, `Failure<E>`, or `Panicked` for each input; input cancellation is a `Panicked` outcome. Configure a spawn with a `with` clause: `spawn with limit, token { … }`. Each value listed is a `baml.spawn.Modifier` that transforms the plan the spawn builds, left to right. `baml.sync.Semaphore.new(n)` caps concurrency (excess spawns queue; a running task takes a slot with `sem.with(fn)`), a `baml.spawn.CancelToken` cancels cooperatively, `baml.spawn.Root.new()` detaches the task from its spawner's cancellation. Use it to parallelize LLM and HTTP calls. Tasks run in parallel even between awaits, so guard an object's own state with `baml.sync.atomic(self, () -> { ... })`, or several objects at once with `baml.sync.atomic([a, b], ...)` (re-entrant; only other `atomic` blocks on the same key are excluded, code outside them is not protected). `baml describe spawn` / `baml describe baml.sync` / `baml describe baml.future`.
-- **Resource safety.** `defer { … }` runs a block at scope exit, LIFO, on *every* path (return / throw / fall-through), like Go. A class method named `function cleanup(self) -> void` is a **finalizer**: it runs at most once per instance whether you call it, `defer` it, or the GC reclaims it.
+- **Concurrency = green threads.** `spawn { … }` returns a `Future`; `await` collects it. Combine many with `baml.future.all` / `all_settled` / `race` / `any`. `all_settled` returns `Success<T>`, `Failure<E>`, or `Panicked` for each input; input cancellation is a `Panicked` outcome. A task that throws or panics with nobody awaiting it is still reported: it fails `baml test` (as `testing::unhandled_spawn_error`) and `baml run`. Configure a spawn with a `with` clause: `spawn with limit, token { … }`. Each value listed is a `baml.spawn.Modifier` that transforms the plan the spawn builds, left to right. `baml.sync.Semaphore.new(n)` caps concurrency (excess spawns queue; a running task takes a slot with `sem.with(fn)`), `baml.spawn.CancelToken.new()` makes a token: `tok.cancel()` cancels every task spawned `with tok`, and awaiting one throws `baml.panics.Cancelled` (catchable); `tok.is_cancelled()` checks it, and `CancelToken.any([a, b])` fires when any input fires (cancelling it doesn't cancel the inputs). `baml.spawn.Root.new()` detaches the task from its spawner's cancellation. Use it to parallelize LLM and HTTP calls. Tasks run in parallel even between awaits, so guard an object's own state with `baml.sync.atomic(self, () -> { ... })`, or several objects at once with `baml.sync.atomic([a, b], ...)` (re-entrant; only other `atomic` blocks on the same key are excluded, code outside them is not protected). `baml describe spawn` / `baml describe baml.sync` / `baml describe baml.future`.
+- **Resource safety.** `defer { … }` runs a block at scope exit, LIFO, on *every* path (return / throw / panic / fall-through), like Go. A class method named `function cleanup(self) -> void` is a **finalizer**: it runs at most once per instance whether you call it, `defer` it, or the GC reclaims it.
 
 ## Tracing
 
@@ -138,7 +181,7 @@ test "checkout charges and adds the fee" {
 
 - **LLM function = typed return.** The RETURN TYPE *is* the schema the model must produce (`class`, `enum`, literal union, `string[]`, `T?`). Structured output is just a typed value; hand it to ordinary code.
 - **Prompts are backtick strings with `${...}` interpolation.** Write `prompt:` ``… ${arg} …``, and **always inject `${ctx.output_format()}`** for a structured return.
-- **Clients are values, not config blocks.** `client Fast = openai.ResponsesClient.new(model = "…", api_key = env.OPENAI_API_KEY);`. The old `client<llm> Name { provider: …, options: {…} }` block is **removed**. Anything implementing `ai.Client` works (`openai.ResponsesClient`, `openai.ChatClient`, `anthropic.Client`, …; constructor parameters differ by provider). `api_key` and `base_url` accept `ai.Credential`: a literal string, `null` for the provider default, or a late-bound `env.NAME` reference resolved at request time. Compose reliability by **wrapping**: `ai.clients.Retry.new(inner = c, max_attempts = 3)` and `ai.clients.RoundRobin.new(members = […])` have `.new`, but `ai.clients.Fallback { members: […] }` does **not**; construct it as a class literal. Then use `client: Fast` in the function, or the shorthand `client: "openai/gpt-6-luna"`. `baml describe openai` / `baml describe ai.Credential` / `baml describe ai.clients`.
+- **Bind a client value with `const`.** `const Fast = openai.ResponsesClient.new(model = "…", api_key = env.OPENAI_API_KEY);`. Anything implementing `ai.Client` works (`openai.ResponsesClient`, `openai.ChatClient`, `anthropic.Client`, …; constructor parameters differ by provider). `api_key` and `base_url` accept `ai.Credential`: a literal string, `null` for the provider default, or a late-bound `env.NAME` reference resolved at request time. Compose reliability by **wrapping**: `ai.clients.Retry.new(inner = c, max_attempts = 3)` and `ai.clients.RoundRobin.new(members = […])` have `.new`, but `ai.clients.Fallback { members: […] }` does **not**; construct it as a class literal. Then use `client: Fast` in the function, or the shorthand `client: "openai/gpt-6-luna"`. `baml describe openai` / `baml describe ai.Credential` / `baml describe ai.clients`.
 - **Shape the schema with field attributes.** `@description("…")` adds a `///` hint the model sees in `${ctx.output_format()}`; `@alias("name")` renames the emitted JSON key. Chain: `tags: string[] @alias("labels") @description("…")`. On output types, `///` comments, `@description`, and enum names all render into `ctx.output_format()`, so editing them edits the prompt; put notes in `//` comments.
 
 ### Running AI functions
@@ -234,15 +277,15 @@ class Invoice {
     note: string?,
 }
 
-// Clients are ordinary values implementing `ai.Client` (no `client<llm> { }` block).
+// Clients are ordinary values implementing `ai.Client`.
 // `env.OPENAI_API_KEY` is a late-bound reference resolved when a request runs.
-client Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
+const Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
 
 // Compose reliability by wrapping a client. `Retry`/`RoundRobin` have `.new(...)`;
 // `Fallback` has no `.new`, so construct it as a class literal.
-client Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
+const Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
 
-client Safe = ai.clients.Fallback {
+const Safe = ai.clients.Fallback {
     members: [Reliable, anthropic.Client.new(model = "claude-sonnet-5-5")],
 };
 
@@ -599,6 +642,19 @@ function rate_limited() -> int {
     (await a) + (await b)
 }
 
+// Cancelling a token cancels its tasks; awaiting one throws baml.panics.Cancelled.
+function cancel_demo() -> int {
+    let tok = baml.spawn.CancelToken.new();
+    let slow = spawn with tok {
+        baml.sys.sleep(baml.time.Duration.from_seconds(60n));
+        42
+    };
+    tok.cancel();
+    (await slow) catch (e) {
+        baml.panics.Cancelled => 0,
+    }
+}
+
 // while-let drains an optional-returning source; the loop exits when the pattern fails.
 function drain(stack: string[]) -> string {
     let out: string[] = [];
@@ -613,6 +669,7 @@ test "resources + concurrency" {
     assert.equal(root_cause_demo(), "disk full");
     assert.equal(concurrent_squares([1, 2, 3]), 14);
     assert.equal(rate_limited(), 3);
+    assert.equal(cancel_demo(), 0);
     assert.equal(drain(["a", "b", "c"]), "cba")
 }
 ```
@@ -1187,6 +1244,9 @@ inferred, a change deep in the call tree can add a new error that reaches your u
 change to the signature. Pin it on functions other packages or the generated SDK call, so
 that change is a compile error instead. Leave it inferred on internal helpers.
 
+Pin explicit types, never `throws unknown`: it accepts every later change, which is what
+pinning is there to prevent (guideline 30).
+
 Bad:
 
 ```baml
@@ -1258,7 +1318,7 @@ function describe(job: Job) -> string {
 Bad:
 
 ```baml
-client Fast = openai.ResponsesClient.new(model = "gpt-5.6-luna");
+const Fast = openai.ResponsesClient.new(model = "gpt-5.6-luna");
 
 class Summary {
     text: string,
@@ -1282,7 +1342,7 @@ function ExtractOutline(notes: string) -> Outline {
 Good:
 
 ```baml
-client Fast = openai.ResponsesClient.new(model = "gpt-5.6-luna");
+const Fast = openai.ResponsesClient.new(model = "gpt-5.6-luna");
 
 function Extract<Output>(notes: string) -> Output {
     client: Fast
@@ -1400,7 +1460,8 @@ function email_domain(emails: map<string, string>, id: string) -> string
 ### 24. Catch the errors you can handle, not everything
 
 `_` also catches failures you didn't plan for. Name the errors you can recover from and let
-the rest propagate.
+the rest propagate. Where a `_` arm is needed, record or rethrow the error in it; don't return
+a default.
 
 Bad:
 
@@ -1587,10 +1648,73 @@ function order_total(subtotal: float, weight_kg: float, distance_km: float) -> f
 }
 ```
 
+### 30. Declare the error type implementors must throw
+
+When you write a function type or interface method that others implement, declare the error
+type they must throw. Each implementor converts its own errors to it, and a caller handles it
+with `catch_all` and one named arm per type. Adding an error type later is then a compile
+error in that caller. `throws unknown` gives up all of this: a caller can let the error
+propagate, but whichever one handles it needs a `_` arm, and a `_` arm keeps compiling when a
+new error appears.
+
+Bad:
+
+```baml
+class Tool {
+    name: string,
+    run: (string) -> string throws unknown,
+}
+
+function answer(tool: Tool, input: string) -> string {
+    (tool.run)(input) catch_all (e) {
+        _ => "tool failed",
+    }
+}
+```
+
+Good:
+
+```baml
+class ToolFailed {
+    tool: string,
+    reason: string,
+}
+
+class Tool {
+    name: string,
+    run: (string) -> string throws ToolFailed,
+}
+
+function double_tool() -> Tool {
+    Tool {
+        name: "double",
+        run: (input: string) -> string {
+            let n = int.parse(input) catch (e) {
+                baml.errors.ParseError => throw ToolFailed {
+                    tool: "double",
+                    reason: e.to_string(),
+                },
+            };
+            `${n * 2}`
+        },
+    }
+}
+
+function answer(tool: Tool, input: string) -> string {
+    (tool.run)(input) catch_all (e) {
+        ToolFailed => `${e.tool} failed: ${e.reason}`,
+    }
+}
+```
+
+If an error of unknown type reaches you anyway, from code you don't control, convert it where
+it enters with `baml.errors.UnknownError.from<ToolFailed>(e)` and declare
+`throws ToolFailed | baml.errors.UnknownError`. Use this as a fallback, not as the contract.
+
 ### Project layout and conventions
 
-1. For a multi-step LLM workflow, you can mirror its steps in the tree: numbered folders (`1_extract/`, `2_classify/`) and a top function that only calls the steps in order.
-2. Group related files into directories once a folder gets crowded (past about 8 files); folders without an `ns_` prefix don't create namespaces, so nest freely.
+1. For a multi-step LLM workflow, you can mirror its steps in the tree: one folder per step (`extract/`, `classify/`) and a top function that only calls the steps in order.
+2. Every folder is a namespace, so add one for a part of the program that deserves its own name, not to tidy up. When a folder only gets crowded (past about 8 files), group related files in a folder starting with `_` (`_parsing/`), which adds no namespace.
 3. AI functions and their output classes go in `<name>_prompt.baml` with no logic; the code around them in `<name>.baml`; tests in `<name>_test.baml`, or at the bottom of the source file, as in Rust.
 4. Entry points take `client: ai.Client? = null` and pass it to every call; tests run offline on saved replies (`F@spec(args).parse(reply)`) or a fake client.
 5. Mark the main steps of a workflow with `//#` comments; the BAML visualizer shows them. Annotate the flow, not every line:

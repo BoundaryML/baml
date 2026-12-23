@@ -206,7 +206,7 @@ baml_sdk.symbol_collisions.lorem.Ipsum ip =
 
 ## Primitive Namespace
 
-Derived from `ns_primitives/types.baml` and
+Derived from `primitives/types.baml` and
 `type_shapes/generated/baml_sdk/primitives`.
 
 ```java
@@ -387,7 +387,7 @@ public sealed interface Union2<T0, T1> extends BamlUnion permits Union2.Arm0, Un
 
 ## Generics And Instance Methods
 
-Derived from `ns_generics/types.baml`, `ns_generics/methods.baml`, and
+Derived from `generics/types.baml`, `generics/methods.baml`, and
 `type_shapes/generated/baml_sdk/generics`.
 
 Generic classes are Java generics (`class Wrapper<T>`); BAML methods are emitted
@@ -533,7 +533,7 @@ full explicit-generics emitter surface now ships in `generated/baml_sdk/**`:
 
 ## Cross-Namespace References
 
-Derived from `ns_symbol_collisions/ns_lorem/uses.baml`.
+Derived from `symbol_collisions/lorem/uses.baml`.
 
 Cross-package field types are **fully-qualified references** — Java allows an FQN
 in any type position, so no import machinery is needed and the namespace boundary
@@ -706,7 +706,7 @@ trailing-`ctx` sibling.
 
 ## Static And Instance Methods
 
-Derived from `function_calls/baml_src/ns_methods_on_classes/types.baml`.
+Derived from `function_calls/baml_src/methods_on_classes/types.baml`.
 
 ```java
 // baml_sdk/methods_on_classes/Greeter.java
@@ -749,7 +749,7 @@ separate binding — the method *is* the binding (`emit.rs:216-251,348-353`).
 
 ## Throws Javadoc  *(Python: Throws Docstrings)*
 
-Derived from `function_calls/baml_src/ns_raises_test/types.baml` and
+Derived from `function_calls/baml_src/raises_test/types.baml` and
 `function_calls/generated/baml_sdk/raises_test`.
 
 Thrown types are **documented, not encoded in the return type or as checked
@@ -799,7 +799,7 @@ carries the decoded value on `.value()` with `.baml_trace()` / `.class_name()`
 
 ## Host Callable Types
 
-Derived from `function_calls/baml_src/ns_host_callable_tests/main.baml`.
+Derived from `function_calls/baml_src/host_callable_tests/main.baml`.
 
 The **parameter types** for host callables **are emitted and compile today**:
 `translate_callable` maps arity/return onto `java.util.function.*`

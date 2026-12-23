@@ -83,7 +83,7 @@ fn structural_types() {
 #[test]
 fn removed_items_and_recovery() {
     insta::assert_snapshot!(tree(
-        "client<llm> GPT { provider openai }\nretry_policy R { max_retries 3 }\ngenerator g { output_type python }\ntemplate_string Tpl(x: string) #\"hi\"#\ntype_builder { class X { a int } }\ndynamic class D { a int }\ntest Legacy { functions [F] args { a 1 } }\nclasss Oops { a int }\ntyppe Two = int\n"
+        "retry_policy R { max_retries 3 }\ngenerator g { output_type python }\ntemplate_string Tpl(x: string) #\"hi\"#\ntype_builder { class X { a int } }\ndynamic class D { a int }\ntest Legacy { functions [F] args { a 1 } }\nclasss Oops { a int }\ntyppe Two = int\n"
     ));
 }
 
@@ -363,7 +363,7 @@ fn recovery_decides_after_parsing() {
 #[test]
 fn unclosed_bodies_resync_at_the_next_item() {
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n\nclass Foo { a int }\nclient<llm> X {\n provider x\n\nretry_policy R {\n\nenum E { A }\n"
+        "function f() -> int {\n\nclass Foo { a int }\nconst X = 1;\n\nretry_policy R {\n\nenum E { A }\n"
     ));
 }
 
@@ -403,7 +403,7 @@ fn template_tags_out_of_place_are_reported() {
 #[test]
 fn docs_and_directives_are_fields_of_their_declaration() {
     use baml_syntax::nodes::{AnyDoc, Directive, DirectiveKind, FunctionDef};
-    let text = "// file header\n\n/// Adds.\n// a plain comment is transparent\n/// Twice.\n//baml:mut_self\n/// baml:$trace=trace.span\nfunction f(x: int) -> int { x } // tail\n\nclass C {\n  /// The field.\n  x: int\n  @@dynamic\n}\n\n/// alias\ntype A = int;\n/// global\nlet g = 1;\n";
+    let text = "// file header\n\n/// Adds.\n// a plain comment is transparent\n/// Twice.\n//rust:allow_object_writes\n/// baml:$trace=trace.span\nfunction f(x: int) -> int { x } // tail\n\nclass C {\n  /// The field.\n  x: int\n  @@dynamic\n}\n\n/// alias\ntype A = int;\n/// global\nlet g = 1;\n";
     let parse = parse(text);
     assert!(parse.errors.is_empty(), "{:?}", parse.errors);
     let t = &parse.tree;
@@ -421,7 +421,7 @@ fn docs_and_directives_are_fields_of_their_declaration() {
         [
             None,
             None,
-            Some(DirectiveKind::MutSelf),
+            Some(DirectiveKind::RustObjectWrites),
             Some(DirectiveKind::Trace)
         ]
     );
@@ -469,7 +469,7 @@ fn directives_belong_to_function_definitions() {
     // rowan lowering's check; a second trace hook and a malformed one are
     // reported by function name, or without one when the name is missing.
     insta::assert_snapshot!(tree(
-        "/// baml:$trace=hook\nclass C {\n  //baml:mut_self\n  x: int\n  /// baml:$trace=hook\n  function m(self) -> int { 1 }\n}\n//baml:trace_passthrough\nenum E {\n  //baml:vm\n  A\n}\n/// baml:$trace=bad()\ntype T = int;\ninterface I {\n  //baml:fallible\n  function s(self) -> int;\n}\n//baml:nope\nlet g = 1;\n/// baml:$trace=a\n/// baml:$trace=b\nfunction f() -> int { 1 }\n/// baml:$trace=bad()\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction () -> int { 1 }\n"
+        "/// baml:$trace=hook\nclass C {\n  //rust:allow_object_writes\n  x: int\n  /// baml:$trace=hook\n  function m(self) -> int { 1 }\n}\n//baml:trace_passthrough\nenum E {\n  //rust:async\n  A\n}\n/// baml:$trace=bad()\ntype T = int;\ninterface I {\n  //rust:allow_object_writes\n  function s(self) -> int;\n}\n//baml:nope\nlet g = 1;\n/// baml:$trace=a\n/// baml:$trace=b\nfunction f() -> int { 1 }\n/// baml:$trace=bad()\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction () -> int { 1 }\n"
     ));
 }
 
@@ -780,5 +780,85 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
     assert!(
         differences.is_empty(),
         "`upcast` does not read as a plain word in:\n{differences}"
+    );
+}
+
+#[test]
+fn rust_crate_syntax_parses_cleanly() {
+    use baml_syntax::nodes::{ClassDef, FunctionDef};
+
+    let source = r#"
+rust function bare() -> int
+
+//rust:async
+rust "http" function get(url: string) -> string
+
+rust class Bare {}
+
+rust "http" class Response {
+    rust function status(self) -> int
+    rust "other" function helper() -> int
+    rust "http" function headers(self) -> string
+}
+
+class Plain {
+    rust: string,
+    rust "http" function fetch(self) -> string
+}
+"#;
+    let parsed = parse(source);
+    assert_eq!(parsed.errors, [], "expected zero parse errors");
+
+    let tree = &parsed.tree;
+    let classes: Vec<_> = tree
+        .arenas()
+        .ids::<ClassDef>()
+        .map(|id| {
+            let c = tree.get(id);
+            let name = tree.token_text(tree.get(c.name.unwrap()).token.idx);
+            let rust_crate = c
+                .rust_crate
+                .map(|lit| tree.token_text(tree.get(lit).token.idx));
+            (name, c.rust.is_some(), rust_crate)
+        })
+        .collect();
+    assert_eq!(
+        classes,
+        vec![
+            ("Bare", true, None),
+            ("Response", true, Some("\"http\"")),
+            ("Plain", false, None),
+        ]
+    );
+
+    let funcs: Vec<_> = tree
+        .arenas()
+        .ids::<FunctionDef>()
+        .map(|id| {
+            let f = tree.get(id);
+            let name = tree.token_text(tree.get(f.name.unwrap()).token.idx);
+            let rust_crate = f
+                .rust_crate
+                .map(|lit| tree.token_text(tree.get(lit).token.idx));
+            (name, f.modifier.is_some(), rust_crate)
+        })
+        .collect();
+    assert_eq!(
+        funcs,
+        vec![
+            ("bare", true, None),
+            ("get", true, Some("\"http\"")),
+            ("status", true, None),
+            ("helper", true, Some("\"other\"")),
+            ("headers", true, Some("\"http\"")),
+            ("fetch", true, Some("\"http\"")),
+        ]
+    );
+
+    // `builtin` never takes a crate name.
+    let bad_builtin = parse("builtin \"http\" function nope() -> int\n");
+    assert!(
+        !bad_builtin.errors.is_empty(),
+        "expected parse error for `builtin \"http\" function`"
     );
 }

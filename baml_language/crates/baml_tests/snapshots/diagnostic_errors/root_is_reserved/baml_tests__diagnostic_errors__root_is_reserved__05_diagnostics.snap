@@ -5,6 +5,33 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
+   ╭─[alias/item.baml:1:6]
+ 1 │ type root = int
+   ·      ──┬─
+   ·        ╰── `root` is this package
+   ╰────
+
+  [hir] E0176
+
+  × `root` is the path to this package and cannot name a binding, an item, or a type parameter
+   ╭─[enum/item.baml:1:6]
+ 1 │ enum root {
+   ·      ──┬─
+   ·        ╰── `root` is this package
+   ╰────
+
+  [hir] E0176
+
+  × `root` is the path to this package and cannot name a binding, an item, or a type parameter
+   ╭─[interface/item.baml:1:11]
+ 1 │ interface root {
+   ·           ──┬─
+   ·             ╰── `root` is this package
+   ╰────
+
+  [hir] E0176
+
+  × `root` is the path to this package and cannot name a binding, an item, or a type parameter
    ╭─[main.baml:8:7]
  8 │ class root {
    ·       ──┬─
@@ -177,30 +204,3 @@ source: crates/baml_tests/src/generated_tests.rs
     ·              ──┬─
     ·                ╰── `root` is this package
     ╰────
-
-  [hir] E0176
-
-  × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-   ╭─[ns_alias/item.baml:1:6]
- 1 │ type root = int
-   ·      ──┬─
-   ·        ╰── `root` is this package
-   ╰────
-
-  [hir] E0176
-
-  × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-   ╭─[ns_enum/item.baml:1:6]
- 1 │ enum root {
-   ·      ──┬─
-   ·        ╰── `root` is this package
-   ╰────
-
-  [hir] E0176
-
-  × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-   ╭─[ns_interface/item.baml:1:11]
- 1 │ interface root {
-   ·           ──┬─
-   ·             ╰── `root` is this package
-   ╰────

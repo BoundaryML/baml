@@ -1,0 +1,2 @@
+# Two packages with a `rust class` each, where `b` uses `a` from BAML and from
+# Rust. Run `baml test --native` here, or rust_class_packages_e2e.rs.

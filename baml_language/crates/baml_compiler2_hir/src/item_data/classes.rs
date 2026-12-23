@@ -18,6 +18,12 @@ pub struct ClassData<'db> {
     pub name: Name,
     /// Generic type parameters, each with its conjunction of bounds.
     pub generic_params: Vec<GenericParamData>,
+    /// `Some` for a `rust class`, with the kind of its Rust state: it
+    /// declares no fields, and only its own functions create an instance.
+    pub rust_type: Option<baml_base::RustPayloadKind>,
+    /// Optional crate name from `rust "<crate>" class ...`. `None` for bare
+    /// `rust class` (default crate) and plain classes.
+    pub rust_crate: Option<Name>,
     /// Every type reference in this class's *signature* — bounds and field
     /// types. Scoped to the item, so edits to sibling items cannot renumber
     /// these ids.
@@ -42,25 +48,8 @@ pub struct ClassSourceMap {
     pub field_name_spans: Vec<TextRange>,
 }
 
-/// Semantic data for one class. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn class_data<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> ClassData<'db> {
-    lower(db, class).0
-}
+firewall_queries!("one class": ClassLoc => class_data -> ClassData<'db>, class_source_map -> ClassSourceMap);
 
-/// Spans for one class. Kept separate from [`class_data`] so that a
-/// whitespace-only edit invalidates this but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn class_source_map<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> ClassSourceMap {
-    lower(db, class).1
-}
-
-/// The `*_data` and `*_source_map` queries each call this and keep one half, so
-/// `lower` runs once per query — not a single shared pass. It is deterministic,
-/// so the `TypeRefId`s the data half hands out validly index the source map's
-/// arena. The split into two queries is purely about what each one lets
-/// downstream depend on.
-///
 /// Type refs are allocated in a fixed order (bounds, then fields) so that ids
 /// are a pure function of the class's shape.
 fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, ClassSourceMap) {
@@ -90,6 +79,10 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
         ClassData {
             name: data.name.clone(),
             generic_params,
+            rust_type: data
+                .is_rust
+                .then(|| rust_payload_kind(db, file, &data.name)),
+            rust_crate: data.rust_crate.clone(),
             type_refs: store,
             fields,
             methods: data
@@ -115,4 +108,28 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
                 .unwrap_or_default(),
         },
     )
+}
+
+/// The kind of Rust state of the `rust class` named `name` in `file`, looked
+/// up by the class's path (`baml.regex.Regex`). Non-stdlib `rust class`es
+/// always use [`baml_base::RustPayloadKind::Foreign`].
+fn rust_payload_kind(
+    db: &dyn crate::Db,
+    file: baml_base::SourceFile,
+    name: &Name,
+) -> baml_base::RustPayloadKind {
+    let package = crate::file_package::file_package(db, file);
+    if package.root.kind(db) != baml_base::SourceRootKind::Stdlib {
+        return baml_base::RustPayloadKind::Foreign;
+    }
+    let path = package
+        .root
+        .self_name(db)
+        .into_iter()
+        .chain(package.namespace_path)
+        .chain(std::iter::once(name.clone()))
+        .map(|segment| segment.as_str().to_owned())
+        .collect::<Vec<_>>()
+        .join(".");
+    baml_base::RustPayloadKind::of_class(&path)
 }

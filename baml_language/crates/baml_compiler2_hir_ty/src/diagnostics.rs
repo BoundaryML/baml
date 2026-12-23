@@ -337,6 +337,98 @@ impl fmt::Display for ShadowedParamOwner {
     }
 }
 
+/// A function-typed parameter that writes `throws unknown`, named by an E0096
+/// whose uncovered type is `unknown`. An omitted clause on such a parameter
+/// is inferred per call, so the written clause is what erases the caller's
+/// error type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownThrowsParam {
+    pub param: Name,
+    /// The called function that declares the parameter; `None` when it is a
+    /// parameter of the function the diagnostic is in.
+    pub callee: Option<Name>,
+}
+
+/// What an E0096 whose uncovered type is `unknown` needs to spell its help.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownThrowsHelp {
+    /// The declared clause without `baml.errors.UnknownError`: the `T` of
+    /// the `UnknownError.from<T>` the help suggests. `never` when the clause
+    /// declares nothing else.
+    pub known: Ty,
+    /// The clause already lists `baml.errors.UnknownError`, which is the
+    /// state right after following the help at one call and not yet at
+    /// another.
+    pub declares_unknown_error: bool,
+    /// The function-typed parameter the `unknown` enters through, if any.
+    pub param: Option<UnknownThrowsParam>,
+}
+
+/// The help lines of an E0096 whose uncovered type is `unknown`, each
+/// starting with a newline. `spell` is the renderer's own type speller, so
+/// this crate's `Display` and `baml_db`'s file-aware message share the
+/// wording.
+pub fn unknown_throws_violation_help(
+    declared: &Ty,
+    help: &UnknownThrowsHelp,
+    spell: &dyn Fn(&Ty) -> String,
+) -> String {
+    let mut text = String::new();
+    // Lead with a specific error type at the source of `unknown`; the
+    // `UnknownError` conversion is the fallback for code the user does not
+    // control.
+    match &help.param {
+        Some(UnknownThrowsParam {
+            param,
+            callee: Some(callee),
+        }) => {
+            let _ = write!(
+                text,
+                "\nhelp: parameter `{param}` of `{callee}` is declared `throws unknown`, which hides what the function passed to it throws. Declare the specific error type it must throw instead, or remove `throws unknown` so a call to `{callee}` throws what its argument throws"
+            );
+        }
+        Some(UnknownThrowsParam {
+            param,
+            callee: None,
+        }) => {
+            let _ = write!(
+                text,
+                "\nhelp: parameter `{param}` is declared `throws unknown`, which hides what the function passed to it throws. Declare the specific error type it must throw instead, or remove `throws unknown` so BAML infers what `{param}` throws at each call"
+            );
+        }
+        None => text.push_str(
+            "\nhelp: declare a specific error type where `unknown` comes from: a function type or interface method written `throws unknown` should name the error type its implementations must throw",
+        ),
+    }
+    let known = spell(&help.known);
+    let _ = write!(
+        text,
+        "\nhelp: if the `unknown` comes from code you don't control, convert it where it enters: `catch_all (e) {{ _ => throw baml.errors.UnknownError.from<{known}>(e) }}`"
+    );
+    if help.declares_unknown_error {
+        text.push_str("; the clause already lists `baml.errors.UnknownError`");
+    } else if matches!(help.known, Ty::Never) {
+        text.push_str(", then declare `throws baml.errors.UnknownError`");
+    } else {
+        let _ = write!(
+            text,
+            ", then declare `throws {known} | baml.errors.UnknownError`"
+        );
+    }
+    if matches!(declared, Ty::Never) {
+        text.push_str(
+            ". Removing the `throws` clause also compiles, but passes `unknown` on to callers",
+        );
+    } else {
+        let _ = write!(
+            text,
+            ". Removing the clause, or writing `throws {} | _`, also compiles, but passes `unknown` on to callers",
+            spell(declared)
+        );
+    }
+    text
+}
+
 /// What went wrong — no location info, just the semantic error.
 ///
 /// `TirTypeError` is intentionally span-free for Salsa cacheability.
@@ -345,6 +437,10 @@ impl fmt::Display for ShadowedParamOwner {
 pub enum TirTypeError {
     /// A declaration trace hook is invalid.
     InvalidTraceHook {
+        message: String,
+    },
+    /// A `//baml:trust_me_bro` function body is not a single string literal.
+    InvalidTrustMeBroBody {
         message: String,
     },
     /// Type mismatch: expected vs actual.
@@ -474,7 +570,7 @@ pub enum TirTypeError {
         class_name: baml_type::DeclName,
         companion: baml_type::type_kind::BuiltinCompanion,
     },
-    /// A class literal for a `@@rust_type` class. Only the class's own
+    /// A class literal for a `rust class`. Only the class's own
     /// native functions create its state.
     CannotConstructOpaqueClass {
         class_name: baml_type::DeclName,
@@ -489,11 +585,6 @@ pub enum TirTypeError {
     /// binding: it shadows every item and names no class.
     ConstructedTypeParameter {
         name: Name,
-    },
-    /// A builtin that is lowered where it is called (`log.info`,
-    /// `baml.spawn.__spawn`, ...) was referenced as a value.
-    CallSiteBuiltinValue {
-        reference: String,
     },
     /// Unreachable code after a diverging statement (return/break/continue).
     DeadCode {
@@ -515,6 +606,10 @@ pub enum TirTypeError {
     NotIterable {
         ty: Ty,
     },
+    /// Explicit call or method reference to `baml.Cleanup.cleanup` (E0195).
+    /// Cleanup finalizers are run automatically by the garbage collector and
+    /// cannot be invoked or taken as function values by user code.
+    ExplicitCleanupCall,
     /// The operand of a `...spread` in a list literal is statically no list,
     /// or in a map literal no map (`[...maybe_list]` with `maybe_list: int[]?`).
     /// `ty` is the operand's type.
@@ -686,6 +781,9 @@ pub enum TirTypeError {
     },
     /// The special `self` receiver cannot declare a default.
     SelfParamDefault,
+    /// A `self` parameter on a function that no class, interface or
+    /// `implements` block owns: there is no receiver type for it to take.
+    SelfParamOutsideMethod,
     /// A default expression referenced a later parameter from the same signature.
     DefaultParamForwardReference {
         param: Name,
@@ -800,6 +898,9 @@ pub enum TirTypeError {
         /// What the body may throw beyond the clause, as ONE type so the
         /// renderer parenthesizes what needs it.
         extra: Ty,
+        /// `Some` exactly when `extra` is or includes `unknown`: what the
+        /// message's help lines are spelled from.
+        unknown_help: Option<UnknownThrowsHelp>,
     },
     /// Inferred escaping throws are explainable through a single callback path.
     CallbackThrowsContractViolation {
@@ -855,6 +956,11 @@ pub enum TirTypeError {
     /// A generic type parameter declared more than once in the same parameter list.
     DuplicateGenericParam {
         name: Name,
+    },
+    /// A generic type parameter on a type alias never appears in its RHS.
+    UnusedTypeAliasGenericParam {
+        alias: Name,
+        param: Name,
     },
     /// An associated type declared more than once on the same interface.
     DuplicateAssociatedType {
@@ -1118,12 +1224,6 @@ pub enum TirTypeError {
         /// The interface as far as inference determined it.
         interface: Ty,
     },
-    /// An integer literal (or a constant-folded integer expression) is outside
-    /// the representable `int` range `[-2^62, 2^62-1]`. `int` is 63-bit; larger
-    /// magnitudes need a `bigint` literal (`n` suffix).
-    IntegerLiteralOutOfRange {
-        value: i64,
-    },
     /// BEP-044: a generic parameter's bound (`<T extends X>`) resolved to a
     /// concrete non-interface type. Generic bounds must be interfaces.
     GenericBoundNotInterface {
@@ -1197,22 +1297,18 @@ pub enum TirTypeError {
         interface: DeclName,
         method: Name,
     },
-    /// A `$rust_io_function` (sys-op) method inside an `implements` block has
-    /// method-level generic parameters. An impl-block method is reached only
-    /// through interface (virtual) dispatch, which does not reconstruct the
-    /// synthetic type-argument slots a generic sys-op's glue reads off the
-    /// stack — so such a call would fail at runtime. (A generic sys-op declared
-    /// directly on a class is fine: it lowers to a direct `SysOp` instruction,
-    /// which does supply those slots.) Impl conformance.
-    GenericSysOpMethodInInterfaceImpl {
+    /// An interface that declares fields or is marked `//baml:in_class_only` is
+    /// implemented out-of-body (`implement I for T`). Such interfaces can only be
+    /// implemented inside a class body (E0126).
+    OutOfBodyImplementsInClassOnlyInterface {
         interface: DeclName,
-        method: Name,
+        /// True when the interface carries `//baml:in_class_only` (as opposed to
+        /// only declaring fields).
+        in_class_only: bool,
     },
-    /// An interface that declares fields is implemented out-of-body
-    /// (`implement I for T`). A field-bearing interface can only be implemented in the
-    /// class body, where its fields are satisfied by the class's own fields (E0126).
-    OutOfBodyImplementsFieldInterface {
-        interface: DeclName,
+    /// A `rust class` directly declares `implements baml.Cleanup` (E0196).
+    RustClassImplementsCleanup {
+        class_name: Name,
     },
     /// An `implements` block provides a method the interface neither requires nor
     /// declares as a default — so it overrides nothing. Impl conformance (E0115).
@@ -1397,8 +1493,7 @@ pub enum TirTypeError {
     /// parameters have no generic binder to open an effect parameter on, so they must declare it
     /// explicitly.
     FunctionTypeMissingThrows,
-    /// A top-level declaration's initializer reaches an io sysop. Top-level
-    /// declarations (`client Foo = …`, `let x = …`) are evaluated by the
+    /// A global initializer reaches an io sysop. Global initializers are evaluated by the
     /// synthesized `$init` chainer when the engine is created, on a path that
     /// cannot suspend — so the io does not fail with a catchable BAML error,
     /// it kills engine construction with an opaque `InitFailed`. Detected by
@@ -1406,9 +1501,6 @@ pub enum TirTypeError {
     InitIoNotAllowed {
         /// The declaration's name.
         declaration: Name,
-        /// `client Foo = …` (true) versus a global variable, `const NAME = …`
-        /// (false). Only affects wording.
-        is_client: bool,
         /// Fully-qualified name of the io sysop reached (`baml.env.get`).
         sysop: Name,
         /// The first call hop from the initializer toward `sysop`. `None` when
@@ -1422,9 +1514,6 @@ pub enum TirTypeError {
     InitSuspendNotAllowed {
         /// The declaration's name.
         declaration: Name,
-        /// `client Foo = …` (true) versus a global variable, `const NAME = …`
-        /// (false).
-        is_client: bool,
         /// The suspending operation: `"spawn"` or `"await"`.
         operation: &'static str,
         /// The first call hop from the initializer toward the operation.
@@ -1436,7 +1525,6 @@ pub enum TirTypeError {
     /// from being created, so it must be handled where the value is made.
     InitThrowNotHandled {
         declaration: Name,
-        is_client: bool,
         thrown: Ty,
     },
     /// A member of an LLM function's return type that a model's JSON answer
@@ -1511,8 +1599,6 @@ pub enum TirTypeError {
     /// what it holds may change.
     AssignmentToGlobal {
         name: Name,
-        /// `client Foo = …` (true) versus a global variable (false).
-        is_client: bool,
     },
     /// A `return` written in an expression that is not a function body.
     ReturnOutsideFunctionBody {
@@ -1614,7 +1700,8 @@ impl TirTypeError {
         let f = &mut out;
         let written: fmt::Result = (|| -> fmt::Result {
             match self {
-                TirTypeError::InvalidTraceHook { message } => f.write_str(message),
+                TirTypeError::InvalidTraceHook { message }
+                | TirTypeError::InvalidTrustMeBroBody { message } => f.write_str(message),
                 TirTypeError::TypeMismatch { expected, got } => {
                     write!(
                         f,
@@ -1813,14 +1900,9 @@ impl TirTypeError {
                 }
                 TirTypeError::CannotConstructOpaqueClass { class_name } => write!(
                     f,
-                    "class `{}` cannot be built with a class literal: it is a `@@rust_type` \
-                     class, whose state only its own functions create",
+                    "class `{}` cannot be built with a class literal: it is a `rust class`, \
+                     whose state only its own functions create",
                     class_name.spell(vp)
-                ),
-                TirTypeError::CallSiteBuiltinValue { reference } => write!(
-                    f,
-                    "`{reference}` can only be called directly, not used as a value; to pass \
-                 it along, wrap the call in a lambda"
                 ),
                 TirTypeError::CannotConstructAlias { name, denotes } => write!(
                     f,
@@ -1881,6 +1963,12 @@ impl TirTypeError {
                 }
                 TirTypeError::NotIterable { ty } => {
                     write!(f, "cannot iterate over type `{}`", ty.spell(vp))
+                }
+                TirTypeError::ExplicitCleanupCall => {
+                    write!(
+                        f,
+                        "cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector"
+                    )
                 }
                 TirTypeError::InvalidSpreadOperand { ty, container } => {
                     let noun = container.noun();
@@ -2126,7 +2214,7 @@ impl TirTypeError {
                 TirTypeError::TupleElementNotAssignable => {
                     write!(
                         f,
-                        "cannot replace a tuple slot: tuple slots are immutable; build a new tuple instead (mutable children can still be changed)"
+                        "cannot assign to a tuple field: tuples are immutable; build a new tuple instead"
                     )
                 }
                 TirTypeError::TupleIndexOutOfRange {
@@ -2194,6 +2282,13 @@ impl TirTypeError {
                 }
                 TirTypeError::SelfParamDefault => {
                     write!(f, "`self` cannot have a default value")
+                }
+                TirTypeError::SelfParamOutsideMethod => {
+                    write!(
+                        f,
+                        "`self` is the receiver of a method; this function is not declared in a \
+                         class, interface or `implements` block"
+                    )
                 }
                 TirTypeError::DefaultParamForwardReference { param, referenced } => {
                     write!(
@@ -2310,13 +2405,25 @@ impl TirTypeError {
                     f,
                     "invalid catch binding type `{type_name}`; use a concrete type instead"
                 ),
-                TirTypeError::ThrowsContractViolation { declared, extra } => {
+                TirTypeError::ThrowsContractViolation {
+                    declared,
+                    extra,
+                    unknown_help,
+                } => {
                     write!(
                         f,
                         "declared throws is `{}`, but this function may also throw `{}`",
                         declared.spell(vp),
                         extra.spell(vp)
-                    )
+                    )?;
+                    match unknown_help {
+                        Some(help) => f.write_str(&unknown_throws_violation_help(
+                            declared,
+                            help,
+                            &|ty: &Ty| ty.spell(vp),
+                        )),
+                        None => Ok(()),
+                    }
                 }
                 TirTypeError::CallbackThrowsContractViolation {
                     callback_name,
@@ -2491,6 +2598,12 @@ impl TirTypeError {
                     write!(
                         f,
                         "generic type parameter `{name}` is declared more than once"
+                    )
+                }
+                TirTypeError::UnusedTypeAliasGenericParam { alias, param } => {
+                    write!(
+                        f,
+                        "unused generic type parameter `{param}` on type alias `{alias}`"
                     )
                 }
                 TirTypeError::DuplicateAssociatedType { name } => {
@@ -2793,12 +2906,6 @@ impl TirTypeError {
                     value_type.spell(vp),
                     interface.spell(vp)
                 ),
-                TirTypeError::IntegerLiteralOutOfRange { value } => write!(
-                    f,
-                    "integer literal `{value}` is out of range for `int` \
-                 (which holds -4611686018427387904 to 4611686018427387903); \
-                 append `n` to write it as a `bigint`"
-                ),
                 TirTypeError::GenericBoundNotInterface { bound } => write!(
                     f,
                     "generic bound `{}` is not an interface; bounds must be interfaces",
@@ -2881,23 +2988,32 @@ impl TirTypeError {
                         interface.spell(vp)
                     )
                 }
-                TirTypeError::GenericSysOpMethodInInterfaceImpl { interface, method } => {
-                    write!(
-                        f,
-                        "`$rust_io_function` method `{method}` implementing interface `{}` may not \
-                     declare its own generic parameters: a sys-op reached through interface \
-                     dispatch cannot carry method-level type arguments",
-                        interface.spell(vp)
-                    )
+                TirTypeError::OutOfBodyImplementsInClassOnlyInterface {
+                    interface,
+                    in_class_only,
+                } => {
+                    if *in_class_only {
+                        write!(
+                            f,
+                            "interface `{}` is marked `//baml:in_class_only` and can only be \
+                             implemented in a class body, not out-of-body",
+                            interface.spell(vp)
+                        )
+                    } else {
+                        write!(
+                            f,
+                            "interface `{}` declares fields and can only be implemented in the \
+                             class body, not out-of-body",
+                            interface.spell(vp)
+                        )
+                    }
                 }
-                TirTypeError::OutOfBodyImplementsFieldInterface { interface } => {
-                    write!(
-                        f,
-                        "interface `{}` declares fields and can only be implemented in the class \
-                     body, not out-of-body",
-                        interface.spell(vp)
-                    )
-                }
+                TirTypeError::RustClassImplementsCleanup { class_name } => write!(
+                    f,
+                    "rust class `{class_name}` cannot implement `baml.Cleanup`; use Rust `Drop` \
+                     for GC teardown and a regular `close(self)` method for `defer`, or wrap it \
+                     in an ordinary `class` for an async finalizer",
+                ),
                 TirTypeError::UnknownInterfaceMember { interface, member } => {
                     write!(
                         f,
@@ -3147,11 +3263,9 @@ impl TirTypeError {
                 }
                 TirTypeError::InitIoNotAllowed {
                     declaration,
-                    is_client,
                     sysop,
                     via,
                 } => {
-                    let kind = if *is_client { "client" } else { "global" };
                     let reach = match via {
                         Some(via) => {
                             format!("reaches `{sysop}`, which performs io, through `{via}`")
@@ -3160,7 +3274,7 @@ impl TirTypeError {
                     };
                     write!(
                         f,
-                        "{kind} `{declaration}` {reach} — top-level declarations are evaluated at \
+                        "global `{declaration}` {reach} — top-level declarations are evaluated at \
                      startup (`$init`), where io is unavailable; resolve at request time \
                      instead — e.g. `env.X`, a late-bound reference read only when the \
                      request is made"
@@ -3168,18 +3282,16 @@ impl TirTypeError {
                 }
                 TirTypeError::InitSuspendNotAllowed {
                     declaration,
-                    is_client,
                     operation,
                     via,
                 } => {
-                    let kind = if *is_client { "client" } else { "global" };
                     let reach = match via {
                         Some(via) => format!("reaches `{operation}` through `{via}`"),
                         None => format!("uses `{operation}`"),
                     };
                     write!(
                         f,
-                        "{kind} `{declaration}` {reach} — top-level declarations are evaluated \
+                        "global `{declaration}` {reach} — top-level declarations are evaluated \
                      once at startup (`$init`), before anything can be scheduled or waited \
                      on; compute the value synchronously, or move the concurrent work into \
                      the function that needs it"
@@ -3261,28 +3373,21 @@ impl TirTypeError {
                 ),
                 TirTypeError::InitThrowNotHandled {
                     declaration,
-                    is_client,
                     thrown,
                 } => {
-                    let kind = if *is_client { "client" } else { "global" };
                     write!(
                         f,
-                        "{kind} `{declaration}` can throw `{}` while it is initialized — globals \
+                        "global `{declaration}` can throw `{}` while it is initialized — globals \
                      are evaluated once, at startup, and an uncaught throw there stops the \
                      program from starting; if that is not intended, handle it in the \
                      initializer with `catch`",
                         thrown.spell(vp)
                     )
                 }
-                TirTypeError::AssignmentToGlobal { name, is_client } => {
-                    let kind = if *is_client {
-                        "client"
-                    } else {
-                        "global variable"
-                    };
+                TirTypeError::AssignmentToGlobal { name } => {
                     write!(
                         f,
-                        "cannot assign to {kind} `{name}` — top-level bindings are set once, at \
+                        "cannot assign to global variable `{name}` — top-level bindings are set once, at \
                      startup, and shared by every call, so they cannot be reassigned; \
                      declare a local (`let x = {name};`) to work with a copy of the binding, \
                      or change what it holds through its fields or elements"

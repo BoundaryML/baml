@@ -4,7 +4,7 @@
 // it is for the written `identity<int>`; and one stored with nothing to infer
 // the instantiation from is refused where it is stored. (The run-time half,
 // the value carrying its type arguments, is pinned by the corpus in
-// `baml_src/ns_instantiation_expr/inferred_instantiation.baml`.)
+// `baml_src/instantiation_expr/inferred_instantiation.baml`.)
 function identity<T>(x: T) -> T { x }
 
 function get_identity() -> (int) -> int throws never { identity }

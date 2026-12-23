@@ -1,4 +1,4 @@
-// The wrapper's command line. The wrapper owns `toolchain` and `self`;
+// The wrapper's command line. The wrapper owns `toolchain`, `self` and `self-update`;
 // every other command belongs to the selected toolchain's CLI and is
 // forwarded with its tokens untouched.
 
@@ -8,7 +8,7 @@ const OUTPUT_FORMAT = "output-format";
 
 // The CLI's other global options that take a value. The wrapper never
 // reads them; it declares them to find the command that follows them.
-const CLI_VALUE_OPTIONS = ["output-preset", "color", "hyperlinks", "diagnostic-format", "agent-skill-check"];
+const CLI_VALUE_OPTIONS = ["output-preset", "color", "hyperlinks", "diagnostic-format"];
 
 // The CLI commands telemetry may name. Any other forwarded command is
 // recorded as plain `baml`, so a typo or a private name is never sent.
@@ -16,12 +16,14 @@ const CLI_COMMANDS = [
     "check",
     "run",
     "test",
+    "bridge",
     "generate",
     "fmt",
     "lsp",
     "playground",
     "init",
     "new",
+    "build",
     "pack",
     "describe",
     "codequality",
@@ -31,6 +33,7 @@ const CLI_COMMANDS = [
     "login",
     "logout",
     "ide",
+    "skill",
     "agent",
     "telemetry",
 ];
@@ -42,11 +45,12 @@ const ROOT_HELP = `
 
     Wrapper commands:
       toolchain     Manage language toolchains
+      self-update   Update the wrapper executable
       self update   Update the wrapper executable
 
     CLI commands (provided by the selected toolchain):
-      new, init, check, fmt, test, run, pack, generate, describe, codequality,
-      playground, local, cloud, query, login, logout, ide, agent, telemetry, lsp
+      new, init, check, fmt, test, run, build, bridge, describe, codequality,
+      playground, local, cloud, query, login, logout, ide, skill, telemetry, lsp
 
     Options:
       --project-dir <path>      Select a filesystem project
@@ -63,7 +67,7 @@ enum OutputFormat {
 }
 
 // The commands the wrapper runs itself.
-const WRAPPER_COMMANDS = ["toolchain", "self"];
+const WRAPPER_COMMANDS = ["toolchain", "self", "self-update"];
 
 class WrapperCli {
     function command() -> root.clap.Command {
@@ -85,6 +89,7 @@ class WrapperCli {
                 ),
             )
             .subcommand(WrapperCli.toolchain())
+            .subcommand(WrapperCli.self_update_command("self-update"))
             .subcommand(WrapperCli.self_command());
         CLI_VALUE_OPTIONS.reduce(
             (spec: root.clap.Command, name: string) -> root.clap.Command {
@@ -113,7 +118,7 @@ class WrapperCli {
             )
             .subcommand(
                 root.clap.Command.new("use")
-                    .about("Install if needed and select in the closest baml.toml")
+                    .about("Install if needed and select for this project or workspace")
                     .arg(
                         root.clap.Arg.new("selector").value_name("SELECTOR").required(true).help(
                             "canary, nightly, an exact release version, or a local baml-cli path",
@@ -171,10 +176,14 @@ class WrapperCli {
 
     function self_command() -> root.clap.Command {
         root.clap.Command.new("self").about("Manage the wrapper executable").subcommand(
-            root.clap.Command.new("update")
-                .about("Update the wrapper executable independently of language toolchains")
-                .after_help("Use baml toolchain status to check language updates."),
+            WrapperCli.self_update_command("update"),
         )
+    }
+
+    function self_update_command(name: string) -> root.clap.Command {
+        root.clap.Command.new(name)
+            .about("Update the wrapper executable independently of language toolchains")
+            .after_help("Use baml toolchain status to check language updates.")
     }
 
     // The CLI's `--output-format` also takes values only it understands,
@@ -254,7 +263,7 @@ class WrapperCli {
                     } else {
                         "baml"
                     }
-                } else if (command == "self") {
+                } else if (command == "self" || command == "self-update") {
                     "baml self update"
                 } else {
                     ["baml"].concat(path.slice(0, 2)).join(" ")

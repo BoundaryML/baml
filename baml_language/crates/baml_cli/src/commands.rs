@@ -17,8 +17,9 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 
 use crate::{
     ExitCode,
+    cloud::CloudScope,
     output::{run_command, run_raw},
-    recordings::{Backend, CloudScope, Query, RecordingsCommands},
+    recordings::{Backend, Query, RecordingsCommands},
 };
 
 pub(crate) const fn release_version() -> &'static str {
@@ -134,11 +135,14 @@ pub(crate) enum Commands {
     #[command(about = "Run a BAML function or script")]
     Run(crate::run_command::RunArgs),
 
-    #[command(about = "Package a BAML target as a standalone executable")]
-    Pack(crate::pack_command::PackArgs),
+    #[command(
+        name = "build",
+        about = "Build a BAML target as an executable, WebAssembly module, or recipe bundle"
+    )]
+    Build(crate::pack_command::PackArgs),
 
-    #[command(about = "Generate client code from BAML definitions")]
-    Generate(crate::generate::GenerateArgs),
+    #[command(name = "bridge", about = "Build or manage client SDK bridges")]
+    Bridge(crate::generate::BridgeArgs),
 
     #[command(about = "Describe a BAML symbol")]
     Describe(crate::describe_command::DescribeArgs),
@@ -161,7 +165,7 @@ pub(crate) enum Commands {
 
     #[command(
         about = "Boundary Cloud: everything that needs an account",
-        after_long_help = "Examples:\n  Log in:\n    baml cloud auth login\n\n  Query your cloud recordings:\n    baml cloud recordings query \"SELECT span_name FROM spans LIMIT 5\""
+        after_long_help = "Examples:\n  Log in:\n    baml cloud auth login\n\n  Query your cloud recordings:\n    baml cloud recordings query \"SELECT span_name FROM spans LIMIT 5\"\n\n  List the members of an organization:\n    baml cloud members list --org acme"
     )]
     Cloud(CloudArgs),
 
@@ -186,10 +190,13 @@ pub(crate) enum Commands {
 
     #[command(
         subcommand,
-        about = "Install the toolchain's BAML agent skill for this project",
-        after_long_help = "Examples:\n  Install the bundled skill:\n    baml agent install\n\n  Install in a specific project:\n    baml agent install --project-dir ./my-project"
+        about = "Add or refresh the toolchain's BAML agent skill for this project",
+        after_long_help = "Examples:\n  Add the bundled skill:\n    baml skill add\n\n  Add in a specific project:\n    baml skill add --project-dir ./my-project"
     )]
-    Agent(crate::agent_command::AgentCommand),
+    Skill(crate::skill_command::SkillCommand),
+
+    #[command(subcommand, about = "Deprecated alias for `baml skill`", hide = true)]
+    Agent(crate::skill_command::AgentCommand),
 
     #[command(
         about = "Show or change BAML CLI telemetry preferences",
@@ -202,6 +209,11 @@ pub(crate) enum Commands {
 
     #[command(about = "Start a language server", name = "lsp")]
     LanguageServer(crate::lsp::LanguageServerArgs),
+
+    // A compiler debugging aid whose output is not a stable format: public,
+    // but hidden from help.
+    #[command(name = "mir", about = "Print the MIR of BAML code", hide = true)]
+    Mir(crate::mir_command::MirArgs),
 
     // The detached telemetry flush child (see `telemetry::queue`). Spawned
     // by the CLI itself on exit / rotation; hidden from help but callable
@@ -250,6 +262,55 @@ pub(crate) enum CloudCommands {
         after_long_help = "Examples:\n  Run a query:\n    baml cloud recordings query \"SELECT span_name FROM spans LIMIT 5\"\n\n  Pick the project and environment:\n    baml cloud recordings query \"SELECT span_name FROM spans\" --project acme/app --env staging"
     )]
     Recordings(RecordingsCommands),
+
+    #[command(
+        subcommand,
+        about = "Manage organizations",
+        after_long_help = "Examples:\n  List your organizations:\n    baml cloud orgs list\n\n  Create one:\n    baml cloud orgs create \"Acme Inc\" --handle acme"
+    )]
+    Orgs(crate::cloud::organizations::OrgCommands),
+
+    #[command(
+        subcommand,
+        about = "Manage an organization's members",
+        after_long_help = "Examples:\n  List members:\n    baml cloud members list\n\n  Make a member an administrator:\n    baml cloud members update alice@acme.com --role admin"
+    )]
+    Members(crate::cloud::members::MembersCommands),
+
+    #[command(
+        subcommand,
+        about = "Manage an organization's pending invitations",
+        after_long_help = "Examples:\n  Invite someone:\n    baml cloud invitations create alice@acme.com\n\n  List pending invitations:\n    baml cloud invitations list"
+    )]
+    Invitations(crate::cloud::members::InvitationsCommands),
+
+    #[command(
+        subcommand,
+        about = "Manage an organization's projects",
+        after_long_help = "Examples:\n  List projects:\n    baml cloud projects list\n\n  Create one:\n    baml cloud projects create app --org acme"
+    )]
+    Projects(crate::cloud::organizations::ProjectCommands),
+
+    #[command(
+        subcommand,
+        about = "Manage a project's environments",
+        after_long_help = "Examples:\n  List environments:\n    baml cloud envs list --project acme/app\n\n  Show one:\n    baml cloud envs get staging"
+    )]
+    Envs(crate::cloud::organizations::EnvCommands),
+
+    #[command(
+        subcommand,
+        about = "Manage a project's dashboards",
+        after_long_help = "Examples:\n  List dashboards:\n    baml cloud dashboards list\n\n  Create one from an HTML file:\n    baml cloud dashboards create latency.html --key latency"
+    )]
+    Dashboards(crate::cloud::dashboards::DashboardsCommands),
+
+    #[command(
+        subcommand,
+        about = "Show how much an organization recorded",
+        after_long_help = "Examples:\n  Show the last 30 days:\n    baml cloud usage get"
+    )]
+    Usage(crate::cloud::usage::UsageCommands),
 }
 
 impl RuntimeCli {
@@ -337,8 +398,8 @@ impl RuntimeCli {
             Commands::Format(args) => run_command(args, cx),
             Commands::Test(args) => run_command(args, cx),
             Commands::Run(args) => run_raw(args, cx),
-            Commands::Pack(args) => run_command(args, cx),
-            Commands::Generate(args) => run_command(args, cx),
+            Commands::Build(args) => run_command(args, cx),
+            Commands::Bridge(args) => run_command(args, cx),
             Commands::Describe(args) => run_command(args, cx),
             Commands::CodeQuality(args) => run_command(args, cx),
             Commands::Playground(args) => run_command(args, cx),
@@ -346,6 +407,13 @@ impl RuntimeCli {
             Commands::Cloud(cloud) => match &cloud.command {
                 CloudCommands::Auth(command) => command.run(cx, &cloud.scope),
                 CloudCommands::Recordings(command) => command.run(cx, Backend::Cloud(&cloud.scope)),
+                CloudCommands::Orgs(command) => command.run(cx, &cloud.scope),
+                CloudCommands::Members(command) => command.run(cx, &cloud.scope),
+                CloudCommands::Invitations(command) => command.run(cx, &cloud.scope),
+                CloudCommands::Projects(command) => command.run(cx, &cloud.scope),
+                CloudCommands::Envs(command) => command.run(cx, &cloud.scope),
+                CloudCommands::Dashboards(command) => command.run(cx, &cloud.scope),
+                CloudCommands::Usage(command) => command.run(cx, &cloud.scope),
             },
             Commands::Query(args) => run_command(
                 &Query {
@@ -357,12 +425,14 @@ impl RuntimeCli {
             Commands::Login(args) => crate::auth::AuthCommands::run_one(args, cx),
             Commands::Logout(args) => crate::auth::AuthCommands::run_one(args, cx),
             Commands::Ide(crate::ide_command::IdeCommand::Install(args)) => run_command(args, cx),
-            Commands::Agent(crate::agent_command::AgentCommand::Install(args)) => {
-                run_command(args, cx)
+            Commands::Skill(crate::skill_command::SkillCommand::Add(args)) => run_command(args, cx),
+            Commands::Agent(crate::skill_command::AgentCommand::Install(args)) => {
+                run_command(&crate::skill_command::DeprecatedAgentInstall(args), cx)
             }
             Commands::Telemetry(args) => run_command(args, cx),
             Commands::Help(args) => run_command(args, cx),
             Commands::LanguageServer(args) => run_raw(args, cx),
+            Commands::Mir(args) => run_command(args, cx),
             // Handled by the early return above, before telemetry wiring.
             Commands::FlushTelemetry(args) => args.run(),
         }
@@ -380,9 +450,10 @@ impl Commands {
                 | Self::Format(_)
                 | Self::Test(_)
                 | Self::Run(_)
-                | Self::Pack(_)
-                | Self::Generate(_)
+                | Self::Build(_)
+                | Self::Bridge(_)
                 | Self::Describe(_)
+                | Self::CodeQuality(_)
                 | Self::Playground(_)
                 | Self::Query(_)
                 | Self::Local(_)
@@ -562,8 +633,8 @@ mod tests {
                 "Usage: baml [OPTIONS] <COMMAND>",
             ),
             (
-                &["baml-cli", "pack", "--help"],
-                "Usage: baml pack [OPTIONS] [FUNCTION]",
+                &["baml-cli", "build", "--help"],
+                "Usage: baml build [OPTIONS] [FUNCTION]",
             ),
             (
                 &["baml-cli", "ide", "--help"],
@@ -655,10 +726,15 @@ mod tests {
             &["baml", "describe", "--budget", "5"],
             &["baml", "describe", "--symbols"],
             &["baml", "describe", "baml", "--export"],
-            &["baml", "pack", "main", "--output-format", "debug"],
+            &["baml", "pack", "main"],
+            &["baml", "generate"],
+            &["baml", "build", "main", "--output-format", "debug"],
             &["baml", "run", "main", "--output-format", "debug"],
             &["baml", "codequality", "--output-format", "table"],
             &["baml", "agent", "install", "--dir", "x"],
+            &["baml", "skill", "add", "--dir", "x"],
+            &["baml", "check", "--agent-skill-check", "off"],
+            &["baml", "check", "--agent-skill-check=off"],
         ] {
             assert!(
                 RuntimeCli::command().try_get_matches_from(argv).is_err(),
@@ -669,35 +745,59 @@ mod tests {
     }
 
     #[test]
-    fn generate_add_help_lists_every_output_type() {
-        let help = help_for(&["baml-cli", "generate", "add", "--help"]);
-        for &output_type in baml_sdkgen_types::OutputType::all() {
-            assert!(
-                help.contains(output_type.add_name()),
-                "missing {output_type:?} in:\n{help}"
-            );
-        }
-    }
+    fn bridge_add_and_build_parse_language_and_recipe_forms() {
+        let help = help_for(&["baml-cli", "bridge", "add", "--help"]);
+        assert!(help.contains("--language"), "{help}");
+        assert!(!help.contains("--recipe"), "{help}");
+        assert!(help.contains("--destination"), "{help}");
 
-    #[test]
-    fn generate_accepts_bare_and_add_forms() {
-        let Commands::Generate(args) = parse(&["baml", "generate"]).command else {
-            panic!("expected generate command");
-        };
-        assert!(args.command.is_none());
-
-        let Commands::Generate(args) =
-            parse(&["baml", "generate", "add", "python/pydantic2"]).command
+        let Commands::Bridge(args) = parse(&[
+            "baml",
+            "bridge",
+            "add",
+            "--language",
+            "python",
+            "--destination",
+            "../",
+        ])
+        .command
         else {
-            panic!("expected generate command");
+            panic!("expected bridge command");
         };
-        let Some(crate::generate::GenerateCommand::Add(args)) = args.command else {
-            panic!("expected generate add command");
+        let crate::generate::BridgeCommand::Add(add) = args.command else {
+            panic!("expected bridge add command");
         };
+        assert_eq!(add.language, baml_sdkgen_types::OutputType::PythonPydantic);
         assert_eq!(
-            args.output_type,
-            baml_sdkgen_types::OutputType::PythonPydantic
+            add.destination.as_deref(),
+            Some(std::path::Path::new("../"))
         );
+
+        let Commands::Build(build) = parse(&[
+            "baml",
+            "build",
+            "--recipe",
+            "cloudflare-workers",
+            "--output",
+            "./worker",
+        ])
+        .command
+        else {
+            panic!("expected build command");
+        };
+        assert_eq!(build.recipe, Some(crate::recipe::Recipe::CloudflareWorkers));
+        assert_eq!(
+            build.output.as_deref(),
+            Some(std::path::Path::new("./worker"))
+        );
+
+        let Commands::Bridge(args) = parse(&["baml", "bridge", "build"]).command else {
+            panic!("expected bridge command");
+        };
+        assert!(matches!(
+            args.command,
+            crate::generate::BridgeCommand::Build(_)
+        ));
     }
 
     #[test]
@@ -713,8 +813,6 @@ mod tests {
             "always",
             "--diagnostic-format",
             "agent",
-            "--agent-skill-check",
-            "off",
         ]);
 
         assert_eq!(cli.output.preset, crate::output::OutputPreset::Human);
@@ -727,10 +825,6 @@ mod tests {
             cli.output.diagnostic_format,
             Some(crate::output::DiagnosticFormatChoice::Agent)
         );
-        assert_eq!(
-            cli.output.agent_skill_check,
-            crate::output::AgentSkillCheckChoice::Off
-        );
     }
 
     #[test]
@@ -742,7 +836,6 @@ mod tests {
             "color",
             "hyperlinks",
             "diagnostic_format",
-            "agent_skill_check",
         ] {
             let arg = command
                 .get_arguments()

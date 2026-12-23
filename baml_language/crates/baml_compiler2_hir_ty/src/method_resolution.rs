@@ -20,7 +20,7 @@ use baml_compiler2_hir::{
 };
 use baml_type::{
     DeclName, Name, ParamTy,
-    interned::{InferInterface, InferTy, Ty, TyVocabulary},
+    interned::{InferInterface, InferTy, InterfaceVocabulary, Ty, TyVocabulary},
     normalize::TypeContext as _,
 };
 
@@ -103,6 +103,13 @@ pub(crate) fn external_class_for_type(
         InferTy::TypeAlias(qtn) => {
             let expanded = facts.alias_def(qtn)?;
             external_class_for_type(facts, &Ty::from_plain(&expanded), fuel.checked_sub(1)?)
+        }
+        InferTy::GenericTypeAlias(qtn, args) => {
+            let (params, body) = facts.generic_alias_template(qtn)?;
+            let bindings: rustc_hash::FxHashMap<ParamTy, Ty> =
+                params.into_iter().zip(args.iter().cloned()).collect();
+            let expanded = Ty::from_plain(&body).substitute_bindings(&bindings);
+            external_class_for_type(facts, &expanded, fuel.checked_sub(1)?)
         }
         // The language root is looked up here, for a BUILTIN receiver, and
         // not once up front: only a builtin needs it to name its carrier,
@@ -522,7 +529,7 @@ fn lookup_impl_member<'db>(
     // identity — an over-match nothing re-checks) and a member's own
     // generics (an adopted default's own generic starts at
     // `1 + iface_generics`, inside the class frame's index range, and
-    // `substitute_class_params` would capture it as a class arg). `$` is
+    // `substitute_lookup_class_args` would capture it as a class arg). `$` is
     // unwritable in user identifiers, so `$probe$…` collides with nothing
     // a declaration produces; a bounded blanket therefore declines here
     // (fail closed) exactly like an argument-pinning impl.
@@ -596,9 +603,9 @@ fn lookup_impl_member<'db>(
                         // The same discipline whichever lane the method comes
                         // from: an exported row supplies its OWN refined
                         // signature, `linkability` and `builtin_kind` (a
-                        // mounted `$rust_function` impl method stays reserved
+                        // mounted `rust function` impl method stays reserved
                         // through this row, not the interface's).
-                        let frame_type_args = realized_impl_frame(&resolved);
+                        let frame_type_args = resolved.realized_frame();
                         member.ty = instantiate_callable_signature(db, callable, &frame_type_args);
                         member.pending_own = (!callable_signature(db, callable)
                             .generic_params
@@ -624,19 +631,19 @@ fn lookup_impl_member<'db>(
                                 realized,
                                 method,
                             } => {
-                                // Adoption requires a default BODY this
-                                // compilation can reference — a SOURCE block
-                                // adopting a SOURCE default with a body. An
+                                // Adoption names the interface's default
+                                // body, source or served alike, so a
+                                // consumer resolves one call the same way
+                                // however its dependency was installed. An
                                 // INCOMPLETE impl (required method not
-                                // provided — already diagnosed), an external
-                                // block, or an external interface keep the
-                                // virtual declarer: its slot is what links.
-                                match (resolved.block(), method) {
-                                    (DeclRef::Source(block), DeclRef::Source(func))
-                                        if baml_compiler2_hir::item_data::function_has_body(
-                                            db, func,
-                                        ) =>
-                                    {
+                                // provided, already diagnosed) has no body
+                                // to name and keeps the virtual declarer.
+                                match crate::impls::interface_default_body(
+                                    db,
+                                    &implemented.name,
+                                    name,
+                                ) {
+                                    Some(default) => {
                                         // The default's frame: `[Self =
                                         // receiver, iface args..]` —
                                         // associated types are not slots.
@@ -646,12 +653,12 @@ fn lookup_impl_member<'db>(
                                         frame_type_args
                                             .extend(implemented.generics.iter().cloned());
                                         MemberDeclarer::ImplMethod {
-                                            block: DeclRef::Source(block),
-                                            func: method,
+                                            block: resolved.block(),
+                                            func: default,
                                             frame_type_args,
                                         }
                                     }
-                                    (_, method) => MemberDeclarer::VirtualMethod {
+                                    None => MemberDeclarer::VirtualMethod {
                                         interface,
                                         realized,
                                         method,
@@ -853,7 +860,7 @@ fn extend_from_impls<'db>(
     out: &mut Vec<MemberCandidate<'db>>,
     self_ty: &baml_type::Ty,
 ) {
-    let facts = Facts::new(db);
+    let facts = Facts::new(db, viewer);
     let mut explicit: Vec<_> = impls_of_type(db, viewer, self_ty)
         .into_iter()
         .map(|resolved| resolved.implemented())
@@ -904,7 +911,7 @@ pub fn impls_of_type<'db>(
     viewer: baml_base::SourceRoot,
     self_ty: &baml_type::Ty,
 ) -> Vec<crate::impls::ResolvedImpl<'db>> {
-    let facts = Facts::new(db);
+    let facts = Facts::new(db, viewer);
     crate::impls::impls_for_type(db, viewer, self_ty)
         .into_iter()
         .filter(|resolved| env_discharges_rigid_bounds(db, &facts, resolved))
@@ -935,21 +942,6 @@ fn impls_for_receiver<'db>(
     crate::impls::impls_for_type(db, viewer, &closed.to_plain())
 }
 
-/// A matched impl's generic params realized through the match, in
-/// declaration order — the owner frame of any method the impl provides.
-fn realized_impl_frame(resolved: &crate::impls::ResolvedImpl<'_>) -> Vec<Ty> {
-    resolved
-        .facts
-        .generic_params()
-        .iter()
-        .map(|(param, _)| {
-            resolved.bindings.get(param).cloned().unwrap_or_else(|| {
-                unreachable!("matched impl left generic `{}` unbound", param.name())
-            })
-        })
-        .collect()
-}
-
 /// Discharges the bounds `bounds_hold` skipped as vacuous - impl params
 /// bound to RIGID vars - against the caller's param env: rustc's
 /// caller-bound (`ParamCandidate`) tier, checked here because the env
@@ -959,7 +951,7 @@ fn env_discharges_rigid_bounds<'db>(
     facts: &Facts<'db>,
     resolved: &crate::impls::ResolvedImpl<'db>,
 ) -> bool {
-    for (param, bounds) in resolved.facts.generic_params() {
+    for (param, bounds) in &resolved.facts.generic_params {
         let Some(actual) = resolved.bindings.get(param) else {
             continue;
         };
@@ -1019,49 +1011,27 @@ fn env_proves<'db>(
     false
 }
 
-/// Substitute the class frame's rigid parameters with the receiver's actual
-/// arguments — the tail of `lookup_impl_member`'s rigid-probe road. Keyed by
-/// full `ParamTy` identity (index AND name), never index alone: the probe's
-/// result mixes the class frame's rigid vars with a method's own rigid
-/// generics, whose frame indices can collide.
-fn substitute_class_params(ty: &Ty, frame: &[ParamTy], args: &[Ty]) -> Ty {
-    use baml_type::interned::TypeFlags;
-    if !ty.flags().contains(TypeFlags::HAS_TYPEVAR) {
-        return ty.clone();
-    }
-    if let InferTy::TypeVar(param) = ty.kind()
-        && let Some(position) = frame.iter().position(|candidate| candidate == param)
-        && let Some(replacement) = args.get(position)
-    {
-        return replacement.clone();
-    }
-    Ty::intern(
-        ty.kind()
-            .map_children(|child| substitute_class_params(child, frame, args)),
-    )
-}
-
-/// [`substitute_class_params`] over a whole lookup result: every carried type
-/// — the member type, pending prefixes, declarer frames, and realized
-/// interface views — trades the probe's rigid class vars for the receiver's
-/// actual (possibly still-unsolved) arguments.
+/// Trade the probe's rigid class vars for the receiver's actual (possibly
+/// still-unsolved) arguments in every type a lookup result carries — the
+/// member type, pending prefixes, declarer frames, and realized interface
+/// views; the tail of `lookup_impl_member`'s rigid-probe road. Keyed by full
+/// `ParamTy` identity (index AND name), never index alone: the probe's result
+/// mixes the class frame's rigid vars with a method's own rigid generics,
+/// whose frame indices can collide. A param the frame repeats takes the
+/// argument at its first position.
 fn substitute_lookup_class_args<'db>(
     lookup: InterfaceMemberLookup<'db>,
     frame: &[ParamTy],
     args: &[Ty],
 ) -> InterfaceMemberLookup<'db> {
-    let subst = |ty: &Ty| substitute_class_params(ty, frame, args);
-    let subst_ref = |realized: &InferInterface| {
-        InferInterface::new(
-            realized.name.clone(),
-            realized.generics.iter().map(subst).collect(),
-            realized
-                .associated_types
-                .iter()
-                .map(|(name, ty)| (name.clone(), subst(ty)))
-                .collect(),
-        )
-    };
+    let bindings: rustc_hash::FxHashMap<ParamTy, Ty> = frame
+        .iter()
+        .zip(args)
+        .rev()
+        .map(|(param, arg)| (param.clone(), arg.clone()))
+        .collect();
+    let subst = |ty: &Ty| ty.substitute_bindings(&bindings);
+    let subst_ref = |realized: &InferInterface| realized.substitute_bindings(&bindings);
     match lookup {
         InterfaceMemberLookup::Found(mut member) => {
             member.ty = subst(&member.ty);

@@ -45,6 +45,15 @@ pub(crate) fn prompt_callees<'db>(
 ) -> Callees<'db> {
     let mut seeds = Vec::new();
     segment_nodes(segments, &mut seeds);
+    let exprs = reachable_with_lambdas(body, seeds);
+    let inference = infer_body(db, BodyOwnerId::Function(spec));
+    let viewer = spec.file(db).source_root(db);
+    collect(db, viewer, inference, body, exprs.into_iter())
+}
+
+/// Every expression reachable from `seeds`, nested lambda bodies included:
+/// a lambda the author wrote is their code too, as in `body_callees`.
+fn reachable_with_lambdas(body: &ExprBody, mut seeds: Vec<BodyNode>) -> HashSet<ExprId> {
     let mut exprs = HashSet::new();
     let mut children = Vec::new();
     while let Some(node) = seeds.pop() {
@@ -52,8 +61,6 @@ pub(crate) fn prompt_callees<'db>(
             BodyNode::Expr(id) => {
                 for node in body.reachable_excluding_lambdas(id) {
                     let BodyNode::Expr(id) = node else { continue };
-                    // A lambda in an interpolation is the author's code too,
-                    // as lambdas are in `body_callees`.
                     if let Expr::Lambda(lambda) = &body.exprs[id]
                         && let Some(inner) = lambda.body
                     {
@@ -69,9 +76,7 @@ pub(crate) fn prompt_callees<'db>(
             }
         }
     }
-    let inference = infer_body(db, BodyOwnerId::Function(spec));
-    let viewer = spec.file(db).source_root(db);
-    collect(db, viewer, inference, body, exprs.into_iter())
+    exprs
 }
 
 fn segment_nodes(segments: &[TemplateSegment], out: &mut Vec<BodyNode>) {

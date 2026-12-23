@@ -829,7 +829,7 @@ fn build_router(
 
 fn history_project_root_for_project(project: &str) -> PathBuf {
     let fs_path = bex_project::FsPath::from_str(project.to_string());
-    bex_events::history::path::resolve_project_root(fs_path.as_path())
+    bex_events::history::path::history_home(fs_path.as_path())
 }
 
 // ---------------------------------------------------------------------------
@@ -1320,7 +1320,7 @@ fn apply_disk_text(owner: &baml_lsp::OwnerHandle, path: PathBuf, text: String) {
         }
         let applied = state.apply(vec![baml_lsp::SourceMutation::SetDisk { path, text }]);
         for (mutation, error) in &applied.rejected {
-            tracing::debug!(?mutation, %error, "disk watcher change not applied");
+            tracing::debug!(%mutation, %error, "disk watcher change not applied");
         }
     })));
 }

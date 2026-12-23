@@ -4,32 +4,21 @@
 
 /// Opaque handle to a prebuilt output-format schema. This supports the
 /// standalone `prompt` tag's parameterized output-format rendering.
-class OutputFormat {
-    function _render(
+rust class OutputFormat {
+    //baml:effects none
+    //rust:async
+    rust function _render(
         self,
-        prefix: string | null | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        or_splitter: string | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        enum_value_prefix: string | null | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        hoisted_class_prefix: string | null | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        always_hoist_enums: bool | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        quote_class_fields: bool | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        hoist_classes: bool | "auto" | string[] | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        map_style: "angle" | "object" | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-        render_null_as: string | null | root.internal.OutputFormatDefault =
-            root.internal.OutputFormatDefault.Auto,
-    ) -> string throws never {
-        $rust_io_function
-    }
-
-    @@rust_type("OutputFormat")
+        prefix: string | null | root.internal.OutputFormatDefault,
+        or_splitter: string | root.internal.OutputFormatDefault,
+        enum_value_prefix: string | null | root.internal.OutputFormatDefault,
+        hoisted_class_prefix: string | null | root.internal.OutputFormatDefault,
+        always_hoist_enums: bool | root.internal.OutputFormatDefault,
+        quote_class_fields: bool | root.internal.OutputFormatDefault,
+        hoist_classes: bool | "auto" | string[] | root.internal.OutputFormatDefault,
+        map_style: "angle" | "object" | root.internal.OutputFormatDefault,
+        render_null_as: string | null | root.internal.OutputFormatDefault,
+    ) -> string throws never
 }
 
 /// A typed chat-role marker produced by `${role("system")}` in a prompt.
@@ -76,15 +65,15 @@ class Context {
             root.internal.OutputFormatDefault.Auto,
     ) -> string throws never {
         self._output_format._render(
-            prefix = prefix,
-            or_splitter = or_splitter,
-            enum_value_prefix = enum_value_prefix,
-            hoisted_class_prefix = hoisted_class_prefix,
-            always_hoist_enums = always_hoist_enums,
-            quote_class_fields = quote_class_fields,
-            hoist_classes = hoist_classes,
-            map_style = map_style,
-            render_null_as = render_null_as,
+            prefix,
+            or_splitter,
+            enum_value_prefix,
+            hoisted_class_prefix,
+            always_hoist_enums,
+            quote_class_fields,
+            hoist_classes,
+            map_style,
+            render_null_as,
         )
     }
 }

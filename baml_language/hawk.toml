@@ -55,11 +55,6 @@ reason = "build-generated resource traits and their plain data"
 
 [[exclude]]
 crate = "bex_vm"
-module = "vm::compiled_rt"
-reason = "runtime operations called by the Rust that baml_compiler2_rust emits"
-
-[[exclude]]
-crate = "bex_vm"
 file = "crates/bex_vm/src/debug.rs"
 reason = "developer-facing bytecode disassembly and VM debugging utilities"
 

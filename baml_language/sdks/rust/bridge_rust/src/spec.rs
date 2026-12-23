@@ -930,13 +930,17 @@ mod tests {
         // beside the handle decides the class.
         assert_eq!(
             RuntimeInstance::decode(
-                instance_handle(8, wire::BamlHandleType::AdtRuntimeValue, "reflect.Session"),
+                instance_handle(
+                    8,
+                    wire::BamlHandleType::AdtRuntimeValue,
+                    "reflect.CompileArtifact"
+                ),
                 "reflect.Package",
             )
             .unwrap_err(),
             DecodeError::FqnMismatch {
                 expected: "reflect.Package",
-                got: "reflect.Session".to_string(),
+                got: "reflect.CompileArtifact".to_string(),
             }
         );
         // Any other handle kind, and the fields of a class value, are not

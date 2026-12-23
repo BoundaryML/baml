@@ -2,14 +2,17 @@ use baml_base::Name;
 use text_size::TextRange;
 
 use crate::{
+    item_data::common::{GenericParamData, lower_generic_params},
     loc::TypeAliasLoc,
     type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
 };
 
-/// Span-free semantic data for a `type X = ...` declaration.
+/// Span-free semantic data for a `type X<...> = ...` declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeAliasData {
     pub name: Name,
+    /// Generic type parameters, each with its conjunction of bounds.
+    pub generic_params: Vec<GenericParamData>,
     /// The type-reference arena owned by this alias. Scoped to the item, so
     /// edits to sibling items cannot renumber these ids.
     pub type_refs: TypeRefStore,
@@ -29,27 +32,8 @@ pub struct TypeAliasSourceMap {
     pub type_refs: TypeRefSourceMap,
 }
 
-/// Semantic data for one type alias. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn type_alias_data<'db>(db: &'db dyn crate::Db, alias: TypeAliasLoc<'db>) -> TypeAliasData {
-    lower(db, alias).0
-}
+firewall_queries!("one type alias": TypeAliasLoc => type_alias_data -> TypeAliasData, type_alias_source_map -> TypeAliasSourceMap);
 
-/// Spans for one type alias. Kept separate from [`type_alias_data`] so that a
-/// whitespace-only edit invalidates this but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn type_alias_source_map<'db>(
-    db: &'db dyn crate::Db,
-    alias: TypeAliasLoc<'db>,
-) -> TypeAliasSourceMap {
-    lower(db, alias).1
-}
-
-/// The `*_data` and `*_source_map` queries each call this and keep one half, so
-/// `lower` runs once per query — not a single shared pass. It is deterministic,
-/// so the `TypeRefId`s the data half hands out validly index the source map's
-/// arena. The split into two queries is purely about what each one lets
-/// downstream depend on.
 fn lower<'db>(
     db: &'db dyn crate::Db,
     alias: TypeAliasLoc<'db>,
@@ -60,12 +44,14 @@ fn lower<'db>(
     let data = &item_tree[alias.id(db)];
 
     let mut type_refs = TypeRefBuilder::new();
+    let generic_params = lower_generic_params(&data.generic_params, &mut type_refs);
     let value = data.type_expr.as_ref().map(|te| type_refs.lower(te));
     let (store, spans) = type_refs.finish();
 
     (
         TypeAliasData {
             name: data.name.clone(),
+            generic_params,
             type_refs: store,
             value,
             docstring: data.docstring.clone(),

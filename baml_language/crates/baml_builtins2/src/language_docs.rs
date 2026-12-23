@@ -57,13 +57,6 @@ mod tests {
                 spec.name
             );
         }
-        for spec in baml_base::CLIENT_CONFIG_KEY_SPECS {
-            assert!(
-                language_topic(spec.name).is_some(),
-                "missing topic for client config key `{}`",
-                spec.name
-            );
-        }
         for name in ["void", "never", "unknown"] {
             assert!(language_topic(name).is_some(), "missing topic for `{name}`");
         }

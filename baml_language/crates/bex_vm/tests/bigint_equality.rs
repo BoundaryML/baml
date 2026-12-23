@@ -41,7 +41,7 @@ fn equals(vm: &mut BexVm, a: Value, b: Value) -> bool {
             .as_bool()
             .unwrap_or_else(|| panic!("{EQUALS_EQUALS} did not return a bool: {v:?}")),
         NativeCallResult::Error(e) => panic!("{EQUALS_EQUALS} errored: {e:?}"),
-        NativeCallResult::YieldToCall { .. } => {
+        NativeCallResult::YieldToCall { .. } | NativeCallResult::Park { .. } => {
             panic!("{EQUALS_EQUALS} unexpectedly yielded on a bigint pair")
         }
     }

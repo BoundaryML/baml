@@ -5,7 +5,7 @@
 //! as a handle stating its specialized type, and the host can call it or pass
 //! it back in. In-language behavior (calling the value, `is`, equality) is
 //! covered by the corpus in
-//! `baml_tests/baml_src/ns_instantiation_expr/inferred_instantiation.baml`.
+//! `baml_tests/baml_src/instantiation_expr/inferred_instantiation.baml`.
 
 mod common;
 

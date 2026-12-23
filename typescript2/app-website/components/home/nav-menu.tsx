@@ -23,6 +23,7 @@ const COLUMNS: {
   },
   {
     links: [
+      ['Developer docs', '/docs'],
       ['Engineering blog', '/blog'],
       ['Podcast: ai that works', '/podcast'],
       ['Discord', '/discord'],

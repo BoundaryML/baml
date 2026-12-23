@@ -121,7 +121,12 @@ pub enum Object {
 
     Future(crate::Future) = cell_tag(20),
 
-    /// An instance of a `@@rust_type` class: its class, its type arguments,
+    /// Boxed int: an `int` outside the inline range of `Value` (see
+    /// [`Value::INLINE_INT_MIN`]). Built only by the heap's `int_value`, so an
+    /// int with an inline encoding is never boxed.
+    Int(i64) = cell_tag(25),
+
+    /// An instance of a `rust class`: its class, its type arguments,
     /// and its Rust-owned state in place of fields. Unlike a field-backed
     /// instance, it is an object cell: its state is one Rust value, not a
     /// run of slots its class lays out.
@@ -172,6 +177,7 @@ impl Object {
             | Object::Tuple(_)
             | Object::Map(_)
             | Object::Float(_)
+            | Object::Int(_)
             | Object::Future(_)
             | Object::Type(_) => true,
             Object::Package(_)
@@ -188,7 +194,7 @@ impl Object {
     }
 
     /// The class the instance at `ptr` belongs to and the type arguments it
-    /// was built at, for a field-backed or a `@@rust_type` instance alike:
+    /// was built at, for a field-backed or a `rust class` instance alike:
     /// what every class test (`is`, `match`, a typed `catch`) and every
     /// class-keyed dispatch asks of a value. A field-backed instance keeps
     /// both in its cell, so this reads the pointer, not an `Object`.
@@ -229,6 +235,7 @@ impl Object {
             | Object::Map(_)
             | Object::Tuple(_)
             | Object::Float(_)
+            | Object::Int(_)
             | Object::Future(_)
             | Object::Type(_)
             | Object::Tombstone => None,
@@ -288,6 +295,7 @@ impl Object {
             | Object::Tuple(_)
             | Object::Map(_)
             | Object::Float(_)
+            | Object::Int(_)
             | Object::Future(_)
             | Object::RustInstance(_)
             | Object::Tombstone => None,
@@ -322,6 +330,7 @@ impl Object {
             | Object::Tuple(_)
             | Object::Map(_)
             | Object::Float(_)
+            | Object::Int(_)
             | Object::Future(_)
             | Object::RustInstance(_)
             | Object::Tombstone => return false,
@@ -401,6 +410,7 @@ enum ObjectWire {
     /// so this round trip is exercised only by unit/link tooling.
     Type(Box<crate::RealizedTy>),
     Tuple(Vec<crate::RealizedTy>, Vec<Value>),
+    Int(i64),
 }
 
 impl BorshSerialize for Object {
@@ -440,13 +450,14 @@ impl BorshSerialize for Object {
                 ));
             }
             Self::Float(v) => ObjectWire::Float(*v),
+            Self::Int(v) => ObjectWire::Int(*v),
             Self::Future(v) => ObjectWire::Future(v.clone()),
             Self::Type(v) => ObjectWire::Type(Box::new(v.ty.clone())),
             Self::Tuple(v) => ObjectWire::Tuple(v.element_tys.to_vec(), v.slot_values().collect()),
             Self::RustInstance(_) => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
-                    "a `@@rust_type` instance cannot be serialized",
+                    "a `rust class` instance cannot be serialized",
                 ));
             }
             Self::HostClosure(_) => {
@@ -508,6 +519,7 @@ impl BorshDeserialize for Object {
                 ));
             }
             ObjectWire::Float(v) => Self::Float(v),
+            ObjectWire::Int(v) => Self::Int(v),
             ObjectWire::Future(v) => Self::Future(v),
             ObjectWire::Type(v) => Self::Type(Box::new(crate::types::TypeValue::new(*v))),
             ObjectWire::Tuple(tys, data) => Self::Tuple(
@@ -561,6 +573,7 @@ impl std::fmt::Display for Object {
             Object::Type(tv) => write!(f, "<type: {}>", tv.ty),
             Object::Future(future) => write!(f, "{}", future.read()),
             Object::Float(v) => write!(f, "{v}"),
+            Object::Int(v) => write!(f, "{v}"),
             Object::Tombstone => write!(f, "<tombstone>"),
             #[cfg(feature = "heap_debug")]
             Object::Sentinel(kind) => write!(f, "<sentinel {kind:?}>"),
@@ -592,9 +605,10 @@ pub enum ObjectType {
     Variant,
     Future(FutureType),
     Type,
-    /// An instance of a `@@rust_type` class.
+    /// An instance of a `rust class`.
     RustInstance,
     Float,
+    Int,
     /// Not a value: the slot's object is gone. See [`Object::Tombstone`].
     Tombstone,
     Tuple,
@@ -628,6 +642,7 @@ impl ObjectType {
             Object::Type(_) => Self::Type,
             Object::Future(fut) => Self::Future(fut.into()),
             Object::Float(_) => Self::Float,
+            Object::Int(_) => Self::Int,
             Object::Tombstone => Self::Tombstone,
             #[cfg(feature = "heap_debug")]
             Object::Sentinel(_) => Self::Any,
@@ -672,6 +687,7 @@ impl std::fmt::Display for ObjectType {
             ObjectType::Type => write!(f, "type"),
             ObjectType::RustInstance => write!(f, "rust_instance"),
             ObjectType::Float => write!(f, "float"),
+            ObjectType::Int => write!(f, "int"),
             ObjectType::Tombstone => write!(f, "tombstone"),
             ObjectType::Tuple => write!(f, "tuple"),
         }
@@ -747,7 +763,7 @@ mod wire_tests {
 }
 
 /// The instance a BEP-042 `cleanup` finalizer runs on: its class and its
-/// run-once latch. Field-backed and `@@rust_type` instances both qualify, so
+/// run-once latch. Field-backed and `rust class` instances both qualify, so
 /// the collector and the run-once guard read every instance the same way;
 /// whether the class has a finalizer is the class's to say.
 #[derive(Clone, Copy)]
@@ -755,7 +771,7 @@ pub enum CleanupSubject {
     /// A field-backed instance, whose latch is its cell header's
     /// [`CLEANED`](crate::CLEANED) bit.
     Instance(crate::InstanceRef),
-    /// A `@@rust_type` instance, an object cell whose header is its variant
+    /// A `rust class` instance, an object cell whose header is its variant
     /// tag, so its latch is inline.
     Rust {
         class: HeapPtr,
@@ -802,6 +818,7 @@ impl CleanupSubject {
             | Object::Map(_)
             | Object::Tuple(_)
             | Object::Float(_)
+            | Object::Int(_)
             | Object::Future(_)
             | Object::Type(_)
             | Object::Tombstone => None,

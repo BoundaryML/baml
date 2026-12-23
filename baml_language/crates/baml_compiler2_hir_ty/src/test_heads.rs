@@ -5,7 +5,6 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{LazyLock, Mutex},
 };
 
@@ -19,7 +18,7 @@ use crate::render::Viewpoint;
 /// yields another handle on the same storage.
 #[salsa::db]
 #[derive(Clone)]
-struct TestDb {
+pub(crate) struct TestDb {
     storage: salsa::Storage<Self>,
     roots: Option<SourceRootTable>,
 }
@@ -45,7 +44,7 @@ struct World {
 /// Every package a test may spell. The world is built once and never
 /// mutated afterwards, so viewpoints can borrow its database for `'static`;
 /// a test naming a package outside this list is told to add it here.
-const PACKAGES: [&str; 22] = [
+const PACKAGES: [&str; 23] = [
     "ai",
     "anthropic",
     "app",
@@ -54,6 +53,7 @@ const PACKAGES: [&str; 22] = [
     "aws",
     "baml",
     "claude_code",
+    "codex",
     "dep",
     "google",
     "ifacepkg",
@@ -84,7 +84,6 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
         let unnamed = package == "user";
         let root = SourceRoot::new(
             &db,
-            PathBuf::from(format!("<test>/{package}")),
             if unnamed {
                 SourceRootKind::Workspace
             } else {
@@ -144,16 +143,6 @@ pub(crate) fn local(name: Name) -> DeclName {
     DeclName::in_root(root("user"), Vec::new(), name)
 }
 
-/// `Class(name)` at the nameless workspace root, no type args.
-pub(crate) fn class(name: &str) -> Ty {
-    Ty::Class(local(Name::new(name)), Box::new([]))
-}
-
-/// `Class(name, args)` at the nameless workspace root.
-pub(crate) fn class_with_args(name: &str, args: Vec<Ty>) -> Ty {
-    Ty::Class(local(Name::new(name)), args.into())
-}
-
 /// The language-root table over the test roots.
 pub(crate) fn lang() -> LangRoots {
     LangPackage::ALL
@@ -168,6 +157,7 @@ pub(crate) fn alias_ctx(aliases: &dyn baml_type::unify::AliasMap) -> AliasEquivC
     AliasEquivCtx {
         aliases,
         lang: lang(),
+        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
     }
 }
 
@@ -182,4 +172,32 @@ pub(crate) fn no_aliases() -> AliasEquivCtx<'static> {
 /// workspace root (its own items bare, every other package spelled).
 pub(crate) fn viewpoint() -> Viewpoint<'static> {
     Viewpoint::user_facing(db(), root("user"))
+}
+
+/// Build a fresh single-file workspace [`TestDb`] containing `source`.
+pub(crate) fn make_test_db(source: &str) -> (TestDb, SourceRoot) {
+    use salsa::Setter as _;
+
+    let mut db = TestDb {
+        storage: salsa::Storage::default(),
+        roots: None,
+    };
+    let root = SourceRoot::new(
+        &db,
+        SourceRootKind::Workspace,
+        None,
+        Vec::new(),
+        None,
+        Vec::new(),
+    );
+    let file = baml_base::SourceFile::new(
+        &db,
+        source.to_string(),
+        baml_base::SourcePath::new("test.baml").unwrap(),
+        baml_base::FileId::new(0),
+        root,
+    );
+    root.set_files(&mut db).to(vec![file]);
+    db.roots = Some(SourceRootTable::new(&db, vec![root]));
+    (db, root)
 }

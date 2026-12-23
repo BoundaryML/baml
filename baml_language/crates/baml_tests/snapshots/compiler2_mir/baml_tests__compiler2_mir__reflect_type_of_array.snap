@@ -1,16 +1,17 @@
 ---
 source: crates/baml_tests/src/compiler2_mir/mod.rs
+assertion_line: 1198
 ---
 fn user.f() -> reflect.Type {
     // Locals:
     let _0: reflect.Type // _0 // return
 
     bb0: {
-        _0 = load_type(int[]);
         goto -> bb1;
     }
 
-    bb1: {
+    bb1 [inlined reflect.Type.of]: {
+        _0 = load_type(int[]);
         return;
     }
 }

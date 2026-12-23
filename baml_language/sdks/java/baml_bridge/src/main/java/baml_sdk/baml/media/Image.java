@@ -88,11 +88,6 @@ public final class Image implements BamlMedia {
         return handle.mediaName();
     }
 
-    /** Base64 payload (never {@code null}). */
-    public String base64() {
-        return handle.mediaBase64();
-    }
-
     /** MIME type, or {@code null} when none is set. */
     public String mime_type() {
         return handle.mediaMimeType();

@@ -1,0 +1,14 @@
+[package]
+name = "client"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "baml_src/lib.rs"
+
+[dependencies]
+baml_client = { workspace = true }
+
+[lints]
+workspace = true

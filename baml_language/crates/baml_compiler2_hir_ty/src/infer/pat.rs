@@ -120,7 +120,7 @@ impl<'db> InferenceContext<'db> {
                 });
             }
         }
-        let scrut_binding = self.narrowable_binding(body, scrutinee);
+        let mut scrut_binding = self.narrowable_binding(body, scrutinee);
         let branch_expectation = expected.adjust_for_branches(&mut self.table);
 
         // Arm execution can change outer locals. Do not restore an entry
@@ -176,6 +176,13 @@ impl<'db> InferenceContext<'db> {
             all_diverge = all_diverge.and(self.diverges());
             self.flow = saved_flow;
             arm_tys.push(arm_ty);
+            // A later arm runs after this guard. Where the guard writes the
+            // variable, what an arm matches is no longer what it holds.
+            if let (Some(binding), Some(guard)) = (scrut_binding, arm.guard)
+                && self.assigned_bindings(body, guard).contains(&binding)
+            {
+                scrut_binding = None;
+            }
             if arm.guard.is_none() {
                 if outcome.consumes_matched {
                     residual = self.subtract_narrow(&residual, &outcome.matched_ty);
@@ -432,7 +439,7 @@ impl<'db> InferenceContext<'db> {
                         .map(|_| self.table.new_var_ty())
                         .collect(),
                 };
-                Some(Ty::intern(InferTy::Class(qtn, args.into())))
+                Some(crate::lower::class_ty(self.lang(), qtn, args))
             }
             Pattern::Or(alts) => {
                 let alts = alts.clone();
@@ -682,7 +689,7 @@ impl<'db> InferenceContext<'db> {
                                         pat,
                                         name: name.clone(),
                                         first: existing.clone(),
-                                        other: ty.clone(),
+                                        other: ty,
                                     });
                                 }
                             }
@@ -1091,8 +1098,8 @@ impl<'db> InferenceContext<'db> {
     /// match - `Dog` matches an `Animal` scrutinee, and vice-versa).
     fn pattern_matchable(&self, pat: &baml_type::Ty, scrut: &baml_type::Ty) -> bool {
         use baml_type::Ty as P;
-        let pat = self.expand_alias_chain(pat);
-        let scrut = self.expand_alias_chain(scrut);
+        let pat = self.facts.unfold_alias(pat.clone(), 64);
+        let scrut = self.facts.unfold_alias(scrut.clone(), 64);
         match (&pat, &scrut) {
             (P::Never, _) => true,
             (P::List(a), P::List(b)) => self.pattern_matchable(a, b),
@@ -1120,6 +1127,11 @@ impl<'db> InferenceContext<'db> {
             {
                 true
             }
+            // Two interfaces: one class may implement both, so a value of
+            // one may be a value of the other.
+            (P::Interface(pat_qtn, ..), P::Interface(scrut_qtn, ..)) if pat_qtn != scrut_qtn => {
+                true
+            }
             _ => {
                 baml_type::normalize::is_subtype(&pat, &scrut, &self.facts)
                     || baml_type::normalize::is_subtype(&scrut, &pat, &self.facts)
@@ -1139,30 +1151,13 @@ impl<'db> InferenceContext<'db> {
     }
 
     fn flatten_union_members(&self, ty: &baml_type::Ty) -> Vec<baml_type::Ty> {
-        match self.expand_alias_chain(ty) {
+        match self.facts.unfold_alias(ty.clone(), 64) {
             baml_type::Ty::Union(members) => members
                 .iter()
                 .flat_map(|member| self.flatten_union_members(member))
                 .collect(),
             other => vec![other],
         }
-    }
-
-    /// Follow a top-level alias chain to its target (bounded; a cyclic or
-    /// unknown alias stays as written).
-    fn expand_alias_chain(&self, ty: &baml_type::Ty) -> baml_type::Ty {
-        use baml_type::normalize::TypeContext as _;
-        let mut ty = ty.clone();
-        for _ in 0..64 {
-            let baml_type::Ty::TypeAlias(qtn) = &ty else {
-                return ty;
-            };
-            match self.facts.alias_def(qtn) {
-                Some(next) => ty = next,
-                None => return ty,
-            }
-        }
-        ty
     }
 
     fn type_pattern_outcome_inner(&mut self, scrut: &Ty, pat_ty: &Ty) -> PatternOutcome {
@@ -1208,11 +1203,23 @@ impl<'db> InferenceContext<'db> {
                 } else {
                     DPat::or(alts, scrut_plain)
                 };
-                let matched =
-                    self.union_of(&claimed.iter().map(|&ty| ty.clone()).collect::<Vec<_>>());
+                // A member the pattern does not claim may still hold a value
+                // that passes the test (an interface beside the tested one,
+                // implemented by one class): the claimed members are then
+                // not every value that matched, and the pattern's type is.
+                let claims_every_match = members.iter().all(|member| {
+                    claimed.contains(&member) || self.provably_disjoint(member, pat_ty)
+                });
+                let matched_ty = if claims_every_match {
+                    let matched =
+                        self.union_of(&claimed.iter().map(|&ty| ty.clone()).collect::<Vec<_>>());
+                    self.narrow_to(&matched, pat_ty)
+                } else {
+                    pat_ty.clone()
+                };
                 return PatternOutcome {
                     dpat,
-                    matched_ty: self.narrow_to(&matched, pat_ty),
+                    matched_ty,
                     recorded_ty: None,
                     covers_type: false,
                     consumes_matched: true,
@@ -1267,9 +1274,6 @@ impl<'db> InferenceContext<'db> {
             return DPat::wildcard(col_plain);
         }
         match pat_ty.kind() {
-            InferTy::Literal(..) | InferTy::EnumVariant(..) | InferTy::Null => {
-                DPat::type_test(pat_plain, col_plain)
-            }
             InferTy::Bool => DPat::or(
                 [true, false]
                     .into_iter()
@@ -1319,24 +1323,11 @@ impl<'db> InferenceContext<'db> {
                     pat_plain,
                 )
             }
-            InferTy::Tuple(_) => DPat::type_test(pat_plain, col_plain),
-            InferTy::TypeVar(..) => {
-                // Rigid: covers only a column of the SAME variable;
-                // otherwise possible-but-not-covering (never a blanket
-                // claim - the B-633 rule).
-                if pat_ty == col {
-                    DPat::wildcard(col_plain)
-                } else {
-                    DPat::type_test(pat_plain, col_plain)
-                }
-            }
-            _ => {
-                if self.provable_subtype(col, pat_ty) {
-                    DPat::wildcard(col_plain)
-                } else {
-                    DPat::type_test(pat_plain, col_plain)
-                }
-            }
+            // Everything else the column does not provably fit is
+            // possible-but-not-covering. A rigid variable covers only a
+            // column of the SAME variable, which the rule above already
+            // took (never a blanket claim - the B-633 rule).
+            _ => DPat::type_test(pat_plain, col_plain),
         }
     }
 
@@ -1821,7 +1812,21 @@ impl<'db> InferenceContext<'db> {
             // suppressed - one rejection at the outermost link.
             let rest_ty = Ty::list(element.clone());
             if shape_ok {
-                self.lower_pattern(body, rest_pat, &rest_ty);
+                let outcome = self.lower_pattern(body, rest_pat, &rest_ty);
+                // Coverage counts only the fixed elements, so a rest has to
+                // take any middle: `[..let r: int[]]` on a `T[]` would stand
+                // for every list. A disjoint type is reported already.
+                if !outcome.covers_type
+                    && let Some(found) = outcome.recorded_ty
+                    && !rest_ty.has_error()
+                    && !self.provably_disjoint(&rest_ty, &found)
+                {
+                    self.report(super::PendingDiag::PatternScrutMismatch {
+                        pat: rest_pat,
+                        expected: rest_ty,
+                        found,
+                    });
+                }
             } else {
                 self.with_suppressed(Suppress::RestReject, |this| {
                     this.lower_pattern(body, rest_pat, &rest_ty)
@@ -1895,7 +1900,10 @@ impl<'db> InferenceContext<'db> {
         unfolding: &mut Vec<Ty>,
         holders: &mut Vec<(Ty, ListHolding)>,
     ) -> bool {
-        if let InferTy::TypeAlias(_) = ty.kind() {
+        if matches!(
+            ty.kind(),
+            InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..)
+        ) {
             if unfolding.contains(ty) {
                 return true;
             }
@@ -2150,34 +2158,32 @@ fn dpat_ty(ty: &Ty) -> baml_type::Ty {
 /// that reaches it (`TYPE_SYSTEM.md`, Pattern Matching: "a pattern that
 /// writes no type of its own").
 pub(super) fn binds_without_a_type(body: &ExprBody, pat: PatId) -> bool {
-    match &body.patterns[pat] {
-        Pattern::Wildcard => true,
-        Pattern::Bind { subpat: None, .. } => true,
-        Pattern::Bind {
-            subpat: Some(sub), ..
-        } => binds_without_a_type(body, *sub),
-        Pattern::Or(alternatives) => alternatives
-            .iter()
-            .all(|&alternative| binds_without_a_type(body, alternative)),
-        Pattern::Type(_) | Pattern::Class { .. } | Pattern::Array { .. } | Pattern::Tuple(_) => {
-            false
-        }
-    }
+    catches_all(body, pat, true)
 }
 
 /// Whether `pat` takes every value that reaches it: a pattern that
 /// [`binds_without_a_type`], or an or-pattern one of whose alternatives
 /// does (`Panic | _`).
 pub(super) fn takes_every_value(body: &ExprBody, pat: PatId) -> bool {
+    catches_all(body, pat, false)
+}
+
+/// [`binds_without_a_type`] (`every_alternative`) or [`takes_every_value`].
+fn catches_all(body: &ExprBody, pat: PatId, every_alternative: bool) -> bool {
     match &body.patterns[pat] {
         Pattern::Wildcard => true,
         Pattern::Bind { subpat: None, .. } => true,
         Pattern::Bind {
             subpat: Some(sub), ..
-        } => takes_every_value(body, *sub),
-        Pattern::Or(alternatives) => alternatives
-            .iter()
-            .any(|&alternative| takes_every_value(body, alternative)),
+        } => catches_all(body, *sub, every_alternative),
+        Pattern::Or(alternatives) => {
+            let catches = |&alternative: &PatId| catches_all(body, alternative, every_alternative);
+            if every_alternative {
+                alternatives.iter().all(catches)
+            } else {
+                alternatives.iter().any(catches)
+            }
+        }
         Pattern::Type(_) | Pattern::Class { .. } | Pattern::Array { .. } | Pattern::Tuple(_) => {
             false
         }
@@ -2215,6 +2221,7 @@ fn tuple_pattern_is_open(ty: &Ty) -> bool {
             | InferTy::AssociatedTypeProjection { .. }
             | InferTy::InferVar { .. }
             | InferTy::TypeAlias(_)
+            | InferTy::GenericTypeAlias(..)
             | InferTy::Error
     )
 }
@@ -2244,7 +2251,7 @@ fn list_holding(ty: &Ty) -> Option<ListHolding> {
         | InferTy::InferVar { .. }
         | InferTy::Error => Some(ListHolding::AnyElements),
         // An alias that did not unfold: its shape is not known here.
-        InferTy::TypeAlias(_) => Some(ListHolding::AnyElements),
+        InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..) => Some(ListHolding::AnyElements),
         // A union an alias unfolded to: a caller that needs its members
         // unfolds it first; one that does not cannot tell.
         InferTy::Union(_) => Some(ListHolding::AnyElements),
@@ -2255,7 +2262,6 @@ fn list_holding(ty: &Ty) -> Option<ListHolding> {
         | InferTy::Bool
         | InferTy::Null
         | InferTy::Uint8Array
-        | InferTy::Media(_)
         | InferTy::Literal(..)
         | InferTy::Class(..)
         | InferTy::Enum(_)
@@ -2351,7 +2357,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
 
     fn enumerate_ctors(&self, ty: &baml_type::Ty) -> Vec<Ctor> {
         use baml_type::Ty as P;
-        let ty = self.peel_aliases(ty.clone(), 8);
+        let ty = self.infer.facts.unfold_alias(ty.clone(), 8);
         match &ty {
             P::Bool => vec![
                 Ctor::Type(P::Literal(
@@ -2367,7 +2373,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
             P::Never => vec![],
             P::Union(members) => members
                 .iter()
-                .map(|member| Ctor::UnionMember(self.peel_aliases(member.clone(), 8)))
+                .map(|member| Ctor::UnionMember(self.infer.facts.unfold_alias(member.clone(), 8)))
                 .collect(),
             P::Enum(qtn) => self
                 .infer
@@ -2486,24 +2492,9 @@ impl PatCtx for HirPatCtx<'_, '_> {
     }
 
     fn list_element_type(&self, ty: &baml_type::Ty) -> baml_type::Ty {
-        match self.peel_aliases(ty.clone(), 8) {
+        match self.infer.facts.unfold_alias(ty.clone(), 8) {
             baml_type::Ty::List(element) => *element,
             other => other,
-        }
-    }
-}
-
-impl HirPatCtx<'_, '_> {
-    fn peel_aliases(&self, ty: baml_type::Ty, fuel: u32) -> baml_type::Ty {
-        if fuel == 0 {
-            return ty;
-        }
-        match &ty {
-            baml_type::Ty::TypeAlias(qtn) => match self.infer.facts.alias_def(qtn) {
-                Some(target) => self.peel_aliases(target, fuel - 1),
-                None => ty,
-            },
-            _ => ty,
         }
     }
 }

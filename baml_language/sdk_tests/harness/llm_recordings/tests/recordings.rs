@@ -313,7 +313,9 @@ async fn sse_snapshot_string() {
     )
     .await;
     validate_sse(&bytes);
-    settings().bind(|| insta::assert_binary_snapshot!("replay_extract_string.sse", bytes.clone()));
+    settings().bind(|| {
+        insta::assert_binary_snapshot!("replay_extract_string.sse", bytes.clone());
+    });
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -324,7 +326,9 @@ async fn sse_snapshot_doc() {
     )
     .await;
     validate_sse(&bytes);
-    settings().bind(|| insta::assert_binary_snapshot!("replay_extract_doc.sse", bytes.clone()));
+    settings().bind(|| {
+        insta::assert_binary_snapshot!("replay_extract_doc.sse", bytes.clone());
+    });
 }
 
 /// Capture when forced/missing, else validate the checked-in payload offline.

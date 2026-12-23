@@ -8,7 +8,7 @@ description = "BAML language-server protocol layer: owner-thread state, Salsa sn
 workspace = true
 
 [dependencies]
-baml_base = { workspace = true }
+baml_base = { workspace = true, features = [ "salsa" ] }
 baml_db = { workspace = true }
 baml_fmt = { workspace = true }
 baml_ide = { workspace = true }

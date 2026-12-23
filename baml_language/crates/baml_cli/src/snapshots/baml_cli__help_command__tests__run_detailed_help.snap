@@ -26,6 +26,9 @@ Examples:
   List available targets:
     baml run --list
 
+  Run the web app of a workspace:
+    baml run -p web
+
 Arguments:
   [TARGET]
           Function or script to run as the sole entry point.
@@ -42,6 +45,12 @@ Compiler options:
   -F, --features <FEATURES>
           Enable compiler features; repeatable or comma-separated [possible values: beta,
           display_all_warnings]
+
+Package options:
+  -p, --package <NAME>
+          Act on this package of the workspace, by its `name`.
+
+          By default the command acts on the package you are in, or on the only one there is.
 
 Target options:
   -f, --function <NAME>
@@ -95,6 +104,27 @@ Shutdown options:
           cancels immediately.
 
           [default: 15s]
+
+Build options:
+      --native
+          Compile and run natively via Cranelift (AOT) instead of the VM
+
+      --wasm
+          Compile and run as WebAssembly (via `baml_wasm` + `baml-lld` + Node.js)
+
+      --recipe <RECIPE>
+          Compile and run inside a recipe environment [possible values: cloudflare-workers,
+          node-wasm]
+
+Rust options:
+      --strict
+          Fail if a Rust function is still a `baml_todo!`
+
+      --locked
+          Fail if `Cargo.lock` would have to change
+
+      --offline
+          Compile without the network, with the Rust libraries that are already here
 
 Global options:
       --project-dir <PATH>

@@ -8,7 +8,7 @@ version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1b5d307320b3181d6d7954e663bd7c774a838b8220fe0593c86d9fb09f498b4b"
 dependencies = [
- "gimli",
+ "gimli 0.32.3",
 ]
 
 [[package]]
@@ -284,7 +284,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90"
 dependencies = [
  "axum-core",
- "base64",
+ "base64 0.22.1",
  "bytes",
  "form_urlencoded",
  "futures-util",
@@ -349,7 +349,7 @@ name = "baml_artifact"
 version = "0.0.0-beta"
 dependencies = [
  "baml_version",
- "base64",
+ "base64 0.22.1",
  "borsh",
  "log",
  "lz4_flex",
@@ -361,6 +361,7 @@ dependencies = [
 name = "baml_base"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_project_root",
  "borsh",
  "num-bigint",
  "salsa",
@@ -369,8 +370,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_bcu"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_artifact",
+ "baml_base",
+ "baml_type",
+ "baml_version",
+ "borsh",
+ "indexmap",
+ "num-bigint",
+ "sha2 0.10.9",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "baml_bridge"
-version = "0.26.0"
+version = "0.28.0"
 dependencies = [
  "hex",
  "indexmap",
@@ -417,28 +433,32 @@ version = "0.0.0-beta"
 dependencies = [
  "anyhow",
  "baml_artifact",
+ "baml_bcu",
  "baml_builtins2",
+ "baml_cranelift",
  "baml_db",
  "baml_env",
  "baml_exec",
  "baml_fmt",
  "baml_ide",
- "baml_linker_types",
  "baml_lsp_server",
+ "baml_mir_linker",
+ "baml_native_plan",
  "baml_parser",
  "baml_query_btel",
  "baml_release",
+ "baml_rust_workspace",
  "baml_sdkgen_types",
+ "baml_test_impact",
  "baml_tests",
- "baml_type",
  "baml_version",
+ "baml_wasm",
+ "base64 0.22.1",
  "bcs_api",
- "bex_cache",
  "bex_engine",
  "bex_events",
  "bex_project",
  "bex_vm_types",
- "borsh",
  "btel-core",
  "btel_bcs",
  "btel_file",
@@ -448,10 +468,15 @@ dependencies = [
  "clap",
  "console",
  "dunce",
+ "find-msvc-tools",
+ "flate2",
  "gix",
+ "glob",
  "hex",
  "indicatif",
  "insta",
+ "jiff",
+ "junction",
  "libc",
  "libsui",
  "mimalloc",
@@ -473,11 +498,13 @@ dependencies = [
  "sha2 0.10.9",
  "strsim",
  "sys_native",
+ "tar",
  "tempfile",
  "text-size",
  "tokio",
  "toml 0.8.23",
  "toml_edit 0.22.27",
+ "url",
  "uuid",
  "webbrowser",
  "wiremock",
@@ -507,12 +534,14 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_artifact",
  "baml_base",
+ "baml_bcu",
  "baml_builtins2",
  "baml_compiler2_ast",
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
  "baml_compiler2_mir",
  "baml_linker_types",
+ "baml_mir_linker",
  "baml_type",
  "baml_type_runtime",
  "bex_vm_types",
@@ -522,6 +551,7 @@ dependencies = [
  "rayon",
  "rustc-hash 2.1.2",
  "salsa",
+ "text-size",
 ]
 
 [[package]]
@@ -546,13 +576,13 @@ version = "0.1.0"
 dependencies = [
  "baml_artifact",
  "baml_base",
+ "baml_bcu",
  "baml_builtins2",
  "baml_compiler2_ast",
  "baml_compiler2_hir",
  "baml_compiler_diagnostics",
  "baml_type",
  "baml_type_runtime",
- "baml_version",
  "borsh",
  "ena",
  "indexmap",
@@ -578,7 +608,11 @@ dependencies = [
  "baml_db",
  "baml_parser",
  "baml_syntax",
+ "baml_test_impact",
+ "baml_type",
  "num-bigint",
+ "rayon",
+ "similar",
  "text-size",
 ]
 
@@ -586,7 +620,11 @@ dependencies = [
 name = "baml_compiler2_mir"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_artifact",
  "baml_base",
+ "baml_bcu",
+ "baml_builtins2",
+ "baml_builtins2_codegen",
  "baml_compiler2_ast",
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
@@ -595,24 +633,13 @@ dependencies = [
  "baml_type_runtime",
  "indexmap",
  "num-bigint",
+ "rayon",
  "rustc-hash 2.1.2",
  "salsa",
  "smol_str",
  "subenum",
-]
-
-[[package]]
-name = "baml_compiler2_rust"
-version = "0.0.0-beta"
-dependencies = [
- "baml_base",
- "baml_builtins2_codegen",
- "baml_compiler2_emit",
- "baml_compiler2_hir",
- "baml_compiler2_hir_ty",
- "baml_compiler2_mir",
- "baml_type",
- "bex_vm_types",
+ "text-size",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -640,31 +667,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_cranelift"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_base",
+ "baml_bcu",
+ "baml_mir_linker",
+ "baml_native_plan",
+ "baml_type",
+ "bex2_abi",
+ "bex2_heap_types",
+ "borsh",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-module",
+ "cranelift-object",
+ "rayon",
+ "rustc-hash 2.1.2",
+ "target-lexicon",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "baml_db"
 version = "0.0.0-beta"
 dependencies = [
  "baml_artifact",
  "baml_base",
+ "baml_bcu",
  "baml_builtins2",
  "baml_compiler2_ast",
  "baml_compiler2_emit",
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
  "baml_compiler2_mir",
- "baml_compiler2_rust",
  "baml_compiler_diagnostics",
+ "baml_env",
  "baml_linker",
  "baml_linker_types",
+ "baml_mir_linker",
  "baml_parser",
  "baml_project_root",
  "baml_type",
  "bex_vm_types",
  "borsh",
+ "hex",
  "ignore",
  "indexmap",
  "rayon",
  "salsa",
  "serde",
+ "sha2 0.10.9",
  "tempfile",
  "text-size",
  "thiserror 2.0.18",
@@ -694,10 +747,14 @@ dependencies = [
  "btel_types",
  "clap",
  "console",
+ "futures",
  "indexmap",
  "libc",
  "serde_json",
+ "signal-hook",
+ "signal-hook-tokio",
  "sys_native",
+ "sys_types",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -822,7 +879,7 @@ dependencies = [
  "baml_query_btel",
  "baml_test_support",
  "baml_version",
- "base64",
+ "base64 0.22.1",
  "bex_engine",
  "bex_events",
  "bex_heap",
@@ -856,11 +913,67 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_mir_linker"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_artifact",
+ "baml_base",
+ "baml_bcu",
+ "baml_type",
+ "indexmap",
+ "rayon",
+ "rustc-hash 2.1.2",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "baml_native_compiler"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_bcu",
+ "baml_cranelift",
+ "baml_db",
+ "baml_mir_linker",
+ "baml_native_plan",
+ "bex2_abi",
+ "borsh",
+]
+
+[[package]]
+name = "baml_native_plan"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_base",
+ "baml_bcu",
+ "baml_mir_linker",
+ "baml_type",
+ "bex2_abi",
+ "bex2_heap_types",
+ "borsh",
+ "rustc-hash 2.1.2",
+]
+
+[[package]]
+name = "baml_native_rt"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_type",
+ "bex2_abi",
+ "bex2_blocking",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "bex2_tokio_compat",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "baml_pack_host"
 version = "0.0.0-beta"
 dependencies = [
  "baml_artifact",
- "baml_env",
  "baml_exec",
  "bex_engine",
  "bex_events",
@@ -907,7 +1020,7 @@ dependencies = [
  "baml_env",
  "baml_query_btel",
  "baml_test_support",
- "base64",
+ "base64 0.22.1",
  "bex_engine",
  "bex_heap",
  "bex_vm_types",
@@ -940,7 +1053,6 @@ dependencies = [
  "dirs",
  "flate2",
  "reqwest",
- "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -948,6 +1060,22 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "zip",
+]
+
+[[package]]
+name = "baml_rust_workspace"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_base",
+ "baml_bcu",
+ "baml_type",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -987,6 +1115,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_test_impact"
+version = "0.1.0"
+dependencies = [
+ "baml_base",
+ "baml_compiler2_ast",
+ "baml_compiler2_hir",
+ "baml_compiler2_hir_ty",
+ "baml_db",
+ "baml_parser",
+ "baml_syntax",
+ "baml_type",
+ "baml_version",
+ "insta",
+ "rustc-hash 2.1.2",
+ "serde",
+ "serde_json",
+ "text-size",
+ "wasm-bindgen",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "baml_test_support"
 version = "0.0.0-beta"
 dependencies = [
@@ -1001,6 +1151,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_artifact",
  "baml_base",
+ "baml_bcu",
  "baml_builtins2",
  "baml_builtins2_codegen",
  "baml_cli",
@@ -1010,16 +1161,23 @@ dependencies = [
  "baml_compiler2_hir_ty",
  "baml_compiler2_mir",
  "baml_compiler_diagnostics",
+ "baml_cranelift",
  "baml_db",
  "baml_env",
  "baml_exec",
  "baml_fmt",
  "baml_linker",
  "baml_linker_types",
+ "baml_mir_linker",
  "baml_parser",
+ "baml_rust_workspace",
  "baml_syntax",
  "baml_test_support",
  "baml_type",
+ "baml_wasm",
+ "bex2_abi",
+ "bex2_heap_types",
+ "bex2_runtime",
  "bex_engine",
  "bex_events",
  "bex_external_types",
@@ -1073,6 +1231,8 @@ dependencies = [
 name = "baml_type_macros"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_type",
+ "borsh",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -1091,10 +1251,48 @@ name = "baml_version"
 version = "0.0.0-beta"
 
 [[package]]
+name = "baml_wasm"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_bcu",
+ "baml_mir_linker",
+ "baml_native_plan",
+ "baml_type",
+ "bex2_abi",
+ "bex2_heap_types",
+ "borsh",
+ "rustc-hash 2.1.2",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "wasm-encoder",
+ "wasmparser",
+]
+
+[[package]]
+name = "baml_wasm_compiler"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_bcu",
+ "baml_db",
+ "baml_mir_linker",
+ "baml_native_plan",
+ "baml_wasm",
+ "bex2_abi",
+ "borsh",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
+name = "base64"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "base64ct"
@@ -1113,9 +1311,9 @@ dependencies = [
 
 [[package]]
 name = "bcs-sdk"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfe3612a73f713a53a2e53da7adfee3a7e6153dc8cdf0f2c28c55254bc9ff615"
+checksum = "f5d3470f1595f7d475ef7dabdde18670931277ef7f5d86b9ad7d37633ebcef5f"
 dependencies = [
  "btel-core",
  "bytes",
@@ -1152,20 +1350,148 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 
 [[package]]
-name = "bex_cache"
+name = "bex2_abi"
 version = "0.0.0-beta"
 dependencies = [
- "baml_base",
- "baml_env",
- "baml_linker_types",
  "baml_type",
- "baml_version",
- "bex_vm_types",
+ "bex2_heap",
+ "bex2_heap_types",
  "borsh",
- "reqwest",
+ "rustc-hash 2.1.2",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "bex2_async_io"
+version = "0.0.0-beta"
+dependencies = [
+ "base64 0.22.1",
+ "bex2_abi",
+ "bex2_blocking",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_netpoll",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "bytes",
+ "futures",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "percent-encoding",
  "rustls",
- "sha2 0.10.9",
- "tempfile",
+ "rustls-pemfile",
+ "rustls-pki-types",
+ "socket2",
+ "url",
+]
+
+[[package]]
+name = "bex2_blocking"
+version = "0.0.0-beta"
+dependencies = [
+ "bex2_runtime",
+]
+
+[[package]]
+name = "bex2_heap"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_type",
+ "bex2_heap_types",
+]
+
+[[package]]
+name = "bex2_heap_types"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_type",
+ "bex2_heap_types_macros",
+ "bitflags 2.11.1",
+ "borsh",
+ "paste",
+ "ptr_meta",
+]
+
+[[package]]
+name = "bex2_heap_types_macros"
+version = "0.0.0-beta"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "bex2_io_core"
+version = "0.0.0-beta"
+dependencies = [
+ "bex2_tokio_compat",
+ "tokio",
+]
+
+[[package]]
+name = "bex2_netpoll"
+version = "0.0.0-beta"
+dependencies = [
+ "bex2_abi",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "libc",
+ "loom",
+]
+
+[[package]]
+name = "bex2_runtime"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_type",
+ "bex2_abi",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_scheduler",
+ "borsh",
+ "libc",
+ "num-bigint",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "bex2_scheduler"
+version = "0.0.0-beta"
+dependencies = [
+ "bex2_abi",
+ "bex2_heap",
+ "bex2_heap_types",
+ "libc",
+ "loom",
+]
+
+[[package]]
+name = "bex2_tokio_compat"
+version = "0.0.0-beta"
+dependencies = [
+ "bex2_blocking",
+ "tokio",
+]
+
+[[package]]
+name = "bex2_wasm"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_abi",
+ "bex2_heap",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "bex2_tokio_compat",
+ "borsh",
 ]
 
 [[package]]
@@ -1238,7 +1564,8 @@ dependencies = [
 name = "bex_events"
 version = "0.0.0-beta"
 dependencies = [
- "base64",
+ "baml_project_root",
+ "base64 0.22.1",
  "bex_vm_types",
  "btel_types",
  "loom",
@@ -1291,7 +1618,6 @@ dependencies = [
  "async-trait",
  "baml_artifact",
  "baml_base",
- "baml_builtins2",
  "baml_compiler2_emit",
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
@@ -1306,7 +1632,6 @@ dependencies = [
  "baml_test_support",
  "baml_type",
  "baml_version",
- "bex_cache",
  "bex_engine",
  "bex_external_types",
  "bex_heap",
@@ -1390,7 +1715,7 @@ dependencies = [
  "baml_linker_types",
  "baml_test_support",
  "baml_type",
- "base64",
+ "base64 0.22.1",
  "bex_heap",
  "bex_sap",
  "bex_str",
@@ -1403,9 +1728,9 @@ dependencies = [
  "btel_types",
  "chacha20poly1305",
  "console",
- "corosensei",
  "forked_google_cloud_auth",
  "getrandom 0.2.17",
+ "hmac",
  "indexmap",
  "itoa",
  "log",
@@ -1414,6 +1739,7 @@ dependencies = [
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
  "rand_xoshiro",
+ "rsa",
  "rustc-hash 2.1.2",
  "serde",
  "serde_json",
@@ -1595,7 +1921,7 @@ name = "bridge_ctypes"
 version = "0.1.0"
 dependencies = [
  "baml_type",
- "base64",
+ "base64 0.22.1",
  "bex_project",
  "indexmap",
  "num-bigint",
@@ -1700,7 +2026,7 @@ dependencies = [
  "baml_sdkgen_types",
  "baml_type",
  "baml_version",
- "base64",
+ "base64 0.22.1",
  "bex_project",
  "bridge_cffi",
  "bridge_ctypes",
@@ -1725,7 +2051,7 @@ dependencies = [
  "baml_ide",
  "baml_lsp",
  "baml_version",
- "base64",
+ "base64 0.22.1",
  "bex_events",
  "bex_heap",
  "bex_project",
@@ -1772,11 +2098,11 @@ dependencies = [
 
 [[package]]
 name = "btel-core"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a3b895b9ccc97f4a005038bed67f14043ce2b73f957fd93a1991bdd3c40a8af"
+checksum = "1223b7cfb2ca29016c42bf2e8edc0c730e485f6105c133fcb7da5eef564be5d7"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "num-bigint",
  "prost",
  "prost-build",
@@ -1918,7 +2244,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_type",
  "baml_version",
- "base64",
+ "base64 0.22.1",
  "bex_str",
  "borsh",
  "btel-core",
@@ -1945,6 +2271,9 @@ name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
+dependencies = [
+ "allocator-api2",
+]
 
 [[package]]
 name = "bytecount"
@@ -2325,19 +2654,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
-name = "corosensei"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6886a0c0f263965933c438626e7179139a62b978a33aa18281cbf0cd5a975f34"
-dependencies = [
- "autocfg",
- "cfg-if",
- "libc",
- "scopeguard",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "countme"
 version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2366,6 +2682,156 @@ checksum = "8b2a41393f66f16b0823bb79094d54ac5fbd34ab292ddafb9a0456ac9f87d201"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "cranelift-assembler-x64"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "222b23ccf36fe36ee1b99adff2510bd3762cb47e7332542dd4e1cb9c3c84cbbb"
+dependencies = [
+ "cranelift-assembler-x64-meta",
+]
+
+[[package]]
+name = "cranelift-assembler-x64-meta"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "952c71136beac218e5080b31797dcf74a0aa36a12d32eba4583606ed4825dfe5"
+dependencies = [
+ "cranelift-srcgen",
+]
+
+[[package]]
+name = "cranelift-bforest"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86ad6c0ef2b5f29d768c64107114579e53cbff031f73e7980460dd7b76be6cb3"
+dependencies = [
+ "cranelift-entity",
+ "wasmtime-internal-core",
+]
+
+[[package]]
+name = "cranelift-bitset"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f087c2d93f5f0a084213d61c1b3ba66530cbfc25a44dc9e9c058d6b542b110f"
+dependencies = [
+ "wasmtime-internal-core",
+]
+
+[[package]]
+name = "cranelift-codegen"
+version = "0.138.0"
+dependencies = [
+ "bumpalo",
+ "cranelift-assembler-x64",
+ "cranelift-bforest",
+ "cranelift-bitset",
+ "cranelift-codegen-meta",
+ "cranelift-codegen-shared",
+ "cranelift-control",
+ "cranelift-entity",
+ "cranelift-isle",
+ "gimli 0.33.0",
+ "hashbrown 0.17.1",
+ "libm",
+ "log",
+ "regalloc2",
+ "rustc-hash 2.1.2",
+ "serde",
+ "smallvec",
+ "target-lexicon",
+ "wasmtime-internal-core",
+]
+
+[[package]]
+name = "cranelift-codegen-meta"
+version = "0.138.0"
+dependencies = [
+ "cranelift-assembler-x64-meta",
+ "cranelift-codegen-shared",
+ "cranelift-srcgen",
+ "heck 0.5.0",
+]
+
+[[package]]
+name = "cranelift-codegen-shared"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e1aaed1dcf216d6eb0916982edd34403d21d5df9f360528e7a2b85203d760a7"
+
+[[package]]
+name = "cranelift-control"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff1d071a686ae206a65ecc9a498d16d6926ecb6120f434c618de8cdccd255ae7"
+dependencies = [
+ "arbitrary",
+]
+
+[[package]]
+name = "cranelift-entity"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a51ab5d8ff3bbc6b7df0a3d3c6740e9af488fb5d38654ce1595f598d3da21456"
+dependencies = [
+ "cranelift-bitset",
+ "wasmtime-internal-core",
+]
+
+[[package]]
+name = "cranelift-frontend"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "39e025bb120162a1b60d010bbc3237ac1b99b466702b5ae42a974e91afcb9725"
+dependencies = [
+ "cranelift-codegen",
+ "hashbrown 0.17.1",
+ "log",
+ "smallvec",
+ "target-lexicon",
+]
+
+[[package]]
+name = "cranelift-isle"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bbcbc8f5ef440b5583ed19889b071cbac376b2b8f311d30fc95880876909df3"
+
+[[package]]
+name = "cranelift-module"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bad5907df02fc0c07d39d61d5b6c51771dc51b8a159bb1a641c4496e9a94433"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen",
+ "cranelift-control",
+ "hashbrown 0.17.1",
+]
+
+[[package]]
+name = "cranelift-object"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12a75921e380c620472c8338905b817a7fc292f49817b8694f62688292a30764"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen",
+ "cranelift-control",
+ "cranelift-module",
+ "gimli 0.33.0",
+ "log",
+ "object 0.40.0",
+ "target-lexicon",
+]
+
+[[package]]
+name = "cranelift-srcgen"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1f395483422e6a1961f5e07cc8e200391f3766a5b33b240303c65b301df857c"
 
 [[package]]
 name = "crc32fast"
@@ -2943,7 +3409,7 @@ name = "forked_google_cloud_auth"
 version = "0.2.0"
 dependencies = [
  "async-trait",
- "base64",
+ "base64 0.22.1",
  "percent-encoding",
  "rsa",
  "serde_json",
@@ -3156,6 +3622,18 @@ name = "gimli"
 version = "0.32.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
+
+[[package]]
+name = "gimli"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bf7f043f89559805f8c7cacc432749b2fa0d0a0a9ee46ce47164ed5ba7f126c"
+dependencies = [
+ "fnv",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "stable_deref_trait",
+]
 
 [[package]]
 name = "gix"
@@ -3979,6 +4457,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
 name = "globset"
 version = "0.4.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4276,16 +4760,17 @@ dependencies = [
 
 [[package]]
 name = "hyper-util"
-version = "0.1.20"
+version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96547c2556ec9d12fb1578c4eaf448b04993e7fb79cbaad930a656880a6bdfa0"
+checksum = "ddc03d96684f9226b8a787cdb71488417b53ab5ea8fdb1dac946cb9431cc8bff"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "bytes",
  "futures-channel",
  "futures-util",
  "http",
  "http-body",
+ "httparse",
  "hyper",
  "ipnet",
  "libc",
@@ -4770,6 +5255,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "junction"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cde48f36530cbd91b65f050101e6c056d6eb743cea2a8f0f19beef69c6742ff8"
+dependencies = [
+ "scopeguard",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "kqueue"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4818,9 +5313,9 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
 name = "libc"
-version = "0.2.186"
+version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libloading"
@@ -4880,8 +5375,6 @@ dependencies = [
 [[package]]
 name = "libsui"
 version = "0.16.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3cd44dd0a322ec9fb05619e59067d1c767718238677369d9c5f004ea26a1184b"
 dependencies = [
  "image",
  "indexmap",
@@ -5611,6 +6104,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "object"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
+dependencies = [
+ "crc32fast",
+ "hashbrown 0.17.1",
+ "indexmap",
+ "memchr",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6162,6 +6667,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ptr_meta"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "743da816b98c921cdbe8628ef7381b76f25ecf4da599fc80aca90eae7ef70cc0"
+dependencies = [
+ "ptr_meta_derive",
+]
+
+[[package]]
+name = "ptr_meta_derive"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c8d9ca532f185d5d4db7a7c9d51420b452168ea1c2b913953281bd6fe1fcbd0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
+
+[[package]]
 name = "pulldown-cmark"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6543,6 +7068,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "regalloc2"
+version = "0.15.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f96f9aafc8017a29aac9910047746450f7379d9e9bb9c7dae1cf6ff925aac4e0"
+dependencies = [
+ "allocator-api2",
+ "bumpalo",
+ "hashbrown 0.17.1",
+ "log",
+ "rustc-hash 2.1.2",
+ "smallvec",
+]
+
+[[package]]
 name = "regex"
 version = "1.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6589,7 +7128,7 @@ version = "0.13.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "219c5811de6525e5416c7d5d53bb656d3afdbc6c5af816e0802bcfa42dbdc1c3"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "bytes",
  "futures-channel",
  "futures-core",
@@ -6992,7 +7531,7 @@ name = "sdk_test_csharp"
 version = "0.1.0"
 dependencies = [
  "baml_version",
- "base64",
+ "base64 0.22.1",
  "bex_project",
  "bridge_ctypes",
  "indexmap",
@@ -7089,7 +7628,7 @@ dependencies = [
  "baml_artifact",
  "baml_base",
  "baml_sdkgen_types",
- "base64",
+ "base64 0.22.1",
  "bex_vm_types",
  "serde",
  "serde_json",
@@ -7334,7 +7873,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
- "sha2-asm",
 ]
 
 [[package]]
@@ -7346,15 +7884,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
  "digest 0.11.3",
-]
-
-[[package]]
-name = "sha2-asm"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
-dependencies = [
- "cc",
 ]
 
 [[package]]
@@ -7373,6 +7902,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
+name = "signal-hook"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49f7447afd772ca79ad17ae0a3972a6b0df0cb4b80990fd82707593e9e012a74"
+dependencies = [
+ "cc",
+ "libc",
+ "signal-hook-registry",
+]
+
+[[package]]
 name = "signal-hook-registry"
 version = "1.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7380,6 +7920,18 @@ checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
  "errno",
  "libc",
+]
+
+[[package]]
+name = "signal-hook-tokio"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e513e435a8898a0002270f29d0a708b7879708fb5c4d00e46983ca2d2d378cf0"
+dependencies = [
+ "futures-core",
+ "libc",
+ "signal-hook",
+ "tokio",
 ]
 
 [[package]]
@@ -7510,6 +8062,300 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "std_archive"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "flate2",
+ "std_common_bindings",
+ "tar",
+ "zip",
+]
+
+[[package]]
+name = "std_common_bindings"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+]
+
+[[package]]
+name = "std_core"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "num-bigint",
+ "std_common_bindings",
+]
+
+[[package]]
+name = "std_crypto"
+version = "0.0.0-beta"
+dependencies = [
+ "aes-gcm-siv",
+ "baml_native_rt",
+ "bex2_runtime",
+ "chacha20poly1305",
+ "hmac",
+ "rsa",
+ "sha2 0.10.9",
+ "std_common_bindings",
+]
+
+[[package]]
+name = "std_csv"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_heap_types",
+ "bex2_runtime",
+ "num-bigint",
+ "parking_lot",
+ "serde_json",
+ "std_common_bindings",
+ "time",
+]
+
+[[package]]
+name = "std_env"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "std_common_bindings",
+]
+
+[[package]]
+name = "std_fs"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_blocking",
+ "bex2_runtime",
+ "std_common_bindings",
+ "tempfile",
+]
+
+[[package]]
+name = "std_glob"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "regex",
+ "std_common_bindings",
+ "walkdir",
+]
+
+[[package]]
+name = "std_http"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "base64 0.22.1",
+ "bex2_abi",
+ "bex2_async_io",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_netpoll",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "bytes",
+ "futures",
+ "h2",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pemfile",
+ "rustls-pki-types",
+ "serde_json",
+ "std_common_bindings",
+ "tokio",
+ "tokio-util",
+ "tower-service",
+ "tungstenite",
+ "url",
+ "webpki-roots",
+]
+
+[[package]]
+name = "std_io"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_blocking",
+ "bex2_runtime",
+ "std_common_bindings",
+]
+
+[[package]]
+name = "std_json"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "num-bigint",
+ "serde",
+ "serde_json",
+ "std_common_bindings",
+]
+
+[[package]]
+name = "std_net"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_abi",
+ "bex2_async_io",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_netpoll",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "std_common_bindings",
+]
+
+[[package]]
+name = "std_process"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_abi",
+ "bex2_async_io",
+ "bex2_blocking",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_netpoll",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "libc",
+ "std_common_bindings",
+]
+
+[[package]]
+name = "std_random"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "getrandom 0.2.17",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
+ "rand_xoshiro",
+ "std_common_bindings",
+]
+
+[[package]]
+name = "std_regex"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "fancy-regex",
+ "indexmap",
+ "regex",
+ "regex-syntax 0.8.10",
+ "std_common_bindings",
+]
+
+[[package]]
+name = "std_sap"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "std_common_bindings",
+]
+
+[[package]]
+name = "std_sys"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_abi",
+ "bex2_heap",
+ "bex2_runtime",
+ "std_common_bindings",
+]
+
+[[package]]
+name = "std_time"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "jiff",
+ "num-bigint",
+ "std_common_bindings",
+ "time",
+]
+
+[[package]]
+name = "std_toml"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "indexmap",
+ "num-bigint",
+ "std_common_bindings",
+ "time",
+ "toml 0.8.23",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
+name = "std_url"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "percent-encoding",
+ "std_common_bindings",
+ "url",
+]
+
+[[package]]
+name = "std_ws"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_abi",
+ "bex2_async_io",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_netpoll",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "http",
+ "hyper",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "serde_json",
+ "std_common_bindings",
+ "tungstenite",
+ "url",
+ "webpki-roots",
+]
+
+[[package]]
+name = "std_yaml"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "serde",
+ "std_common_bindings",
+ "yaml_serde",
+]
+
+[[package]]
 name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7638,6 +8484,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_env",
  "baml_type",
+ "base64 0.22.1",
  "bex_external_types",
  "bex_heap",
  "bex_resource_types",
@@ -8464,7 +9311,7 @@ version = "3.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dea7109cdcd5864d4eeb1b58a1648dc9bf520360d7af16ec26d0a9354bafcfc0"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "flate2",
  "log",
  "percent-encoding",
@@ -8481,7 +9328,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e994ba84b0bd1b1b0cf92878b7ef898a5c1760108fe7b6010327e274917a808c"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "http",
  "httparse",
  "log",
@@ -8759,6 +9606,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmtime-internal-core"
+version = "51.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd7abb27d389eee2f4e477c25d40a47bb837a08571bf0262c07aebe634e28774"
+dependencies = [
+ "hashbrown 0.17.1",
+ "libm",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.99"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8980,15 +9837,6 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
-dependencies = [
- "windows-targets 0.52.6",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.59.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets 0.52.6",
 ]
@@ -9222,7 +10070,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08db1edfb05d9b3c1542e521aea074442088292f00b5f28e435c714a98f85031"
 dependencies = [
  "assert-json-diff",
- "base64",
+ "base64 0.22.1",
  "deadpool",
  "futures",
  "http",

@@ -21,7 +21,7 @@ class WrapperInvocation {
             "environment"
         } else if (active.source == "default canary") {
             "fallback"
-        } else if (active.source.ends_with("baml.toml")) {
+        } else if (active.source.ends_with("/baml.toml") || active.source.ends_with("/baml.workspace.toml")) {
             "project"
         } else {
             "user"
@@ -40,7 +40,7 @@ class WrapperInvocation {
             validate_selector(env);
             return Selection.new(normalized(env, self.directory), "$BAML_TOOLCHAIN");
         }
-        if let path: string = closest_manifest(start = self.project) {
+        for (let path in project_manifests(start = self.project)) {
             let doc = document(path);
             if let toolchain: baml.toml.Table = table_at(doc, "toolchain", path) {
                 for (let key in ["version", "channel", "path"]) {
@@ -157,8 +157,7 @@ class WrapperInvocation {
         let path = if (global) {
             config_path()
         } else {
-            closest_manifest(start = self.project)
-                ?? throw ProjectNotFound { directory: self.project }
+            selection_manifest(self.project)
         };
         let original = read_text(path);
         if (global) {
@@ -263,7 +262,7 @@ class WrapperInvocation {
             return null;
         }
         baml.io.println(`selected version: ${result.version ?? "unknown"}`);
-        for (let name in result.available_releases.keys().sort()) {
+        for (let name in result.available_releases.keys().collect().sort()) {
             baml.io.println(`latest ${name}: ${result.available_releases[name]}`);
         }
         if (channel(result.selector)) {
@@ -350,12 +349,23 @@ class WrapperInvocation {
         let active = self.selection();
         let binary = active.ensure_installed(telemetry = self.telemetry);
         let warned = active.warn_if_outdated();
+        let wrapper_warned = WrapperFreshness.warn_if_outdated();
         let refresh = spawn { active.refresh_channel() };
+        let wrapper_refresh = spawn { WrapperFreshness.refresh() };
         WrapperTelemetry.finish(self.telemetry);
         let result = run_toolchain(binary, forwarded, $trace = trace.span(inputs = false, output = true, error = false));
+        if (result.signal != null) {
+            let _ = refresh.cancel();
+            let _ = wrapper_refresh.cancel();
+            baml.sys.exit(result.exit_code);
+        }
         await refresh;
         if (!warned) {
             active.warn_if_outdated();
+        }
+        await wrapper_refresh;
+        if (!wrapper_warned) {
+            WrapperFreshness.warn_if_outdated();
         }
         baml.sys.exit(result.exit_code)
     }
@@ -430,7 +440,7 @@ class ToolchainInventory {
         let recorded: map<string, string> = {};
         let state = document(state_path());
         if let channels: baml.toml.Table = table_at(state, "channels", state_path()) {
-            for (let name in channels.items.keys().sort()) {
+            for (let name in channels.items.keys().collect().sort()) {
                 if let entry: baml.toml.Table = table_at(channels, name, state_path()) {
                     let concrete = string_at(entry, "active_version", state_path()) ?? "";
                     version(concrete);
@@ -473,11 +483,31 @@ class ToolchainInventory {
                 .concat(
                     self.channels.keys().map((name) -> string {
                         `${name}: ${self.channels[name]}`
-                    }),
+                    }).collect(),
                 )
                 .concat(installed)
                 .concat(["Remote versions were not checked."])
                 .join("\n")
         }
     }
+}
+
+// Where `toolchain use` writes: the file that sets the toolchain now, else the
+// top of the workspace, so that every package in it uses the same one, else the
+// closest baml.toml.
+function selection_manifest(project: string) -> string {
+    let manifests = project_manifests(start = project);
+    for (let path in manifests) {
+        if let toolchain: baml.toml.Table = table_at(document(path), "toolchain", path) {
+            for (let key in ["version", "channel", "path"]) {
+                if (toolchain.items.get(key) != null) {
+                    return path;
+                }
+            }
+        }
+    }
+    if (manifests.length() == 0) {
+        throw ProjectNotFound { directory: project };
+    }
+    manifests[manifests.length() - 1]
 }

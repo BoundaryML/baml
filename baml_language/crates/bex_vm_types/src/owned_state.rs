@@ -1,4 +1,4 @@
-//! State a `@@rust_type` instance owns outright.
+//! State a `rust class` instance owns outright.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

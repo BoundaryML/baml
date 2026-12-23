@@ -4,9 +4,7 @@
 /// Pass a map for structured fields, or pass a string, number, bool,
 /// list, class instance, enum variant, or null to inspect that value directly.
 /// `event_name` labels the event; null or omitted still emits an unnamed log.
-function info(data: unknown, event_name: string? = null) -> void {
-    $compiler_intrinsic
-}
+builtin function info(data: unknown, event_name: string? = null) -> void
 
 /// Log a debug-level event with any BAML value.
 ///
@@ -14,9 +12,7 @@ function info(data: unknown, event_name: string? = null) -> void {
 /// Pass a map for structured fields, or pass a string, number, bool,
 /// list, class instance, enum variant, or null to inspect that value directly.
 /// `event_name` labels the event; null or omitted still emits an unnamed log.
-function debug(data: unknown, event_name: string? = null) -> void {
-    $compiler_intrinsic
-}
+builtin function debug(data: unknown, event_name: string? = null) -> void
 
 /// Log a warning-level event with any BAML value.
 ///
@@ -24,9 +20,7 @@ function debug(data: unknown, event_name: string? = null) -> void {
 /// Pass a map for structured fields, or pass a string, number, bool,
 /// list, class instance, enum variant, or null to inspect that value directly.
 /// `event_name` labels the event; null or omitted still emits an unnamed log.
-function warn(data: unknown, event_name: string? = null) -> void {
-    $compiler_intrinsic
-}
+builtin function warn(data: unknown, event_name: string? = null) -> void
 
 /// Log an error-level event with any BAML value.
 ///
@@ -34,6 +28,4 @@ function warn(data: unknown, event_name: string? = null) -> void {
 /// Pass a map for structured fields, or pass a string, number, bool,
 /// list, class instance, enum variant, or null to inspect that value directly.
 /// `event_name` labels the event; null or omitted still emits an unnamed log.
-function error(data: unknown, event_name: string? = null) -> void {
-    $compiler_intrinsic
-}
+builtin function error(data: unknown, event_name: string? = null) -> void

@@ -144,7 +144,7 @@ fn limits_are_explicit_and_what_they_cut_shows_in_the_capture() {
     assert!(b.leaves().reserve().is_none());
     // A list takes the items the value limit allows and records how many
     // its source had.
-    let ty = b.leaves().ty(baml_type::RealizedTy::Int);
+    let ty = b.leaves().ty(baml_type::RecordedTy::Int);
     let list = b.list(ty, [1, 2, 3].into_iter(), |_, n| SnapshotValue::Int(n));
     assert!(list.is_cut());
     assert!(matches!(
@@ -188,7 +188,7 @@ fn a_leaf_over_the_leaf_limit_is_cut_and_nothing_else_is() {
         ..limits
     });
     let mut b = pool.try_acquire().unwrap();
-    let ty = b.leaves().ty(baml_type::RealizedTy::Int);
+    let ty = b.leaves().ty(baml_type::RecordedTy::Int);
     // Each kind at the limit, then just over it. A bigint is measured as the
     // blob writes it, in limbs of eight bytes.
     let at = BexStr::from("12345678");
@@ -399,7 +399,7 @@ fn graph_hashes_preserve_cycles_aliases_and_reset_on_reuse() {
         let cell = |b: &mut Builder| b.leaves().object(SnapshotObject::Cell(root)).unwrap();
         let first = cell(&mut b);
         let second = if distinct { cell(&mut b) } else { first };
-        let ty = b.leaves().ty(baml_type::RealizedTy::Int);
+        let ty = b.leaves().ty(baml_type::RecordedTy::Int);
         let list = b.list(ty, [first, second].into_iter(), |_, id| {
             SnapshotValue::Object(id)
         });
@@ -431,7 +431,7 @@ fn blobs_ignore_discovery_order_unreachable_objects_and_reused_scratch() {
     // reserved in either order and optionally beside an unreachable object.
     let capture = |reverse: bool, stray: bool, shaper: &mut Shaper| {
         let mut b = pool.try_acquire().unwrap();
-        let ty = b.leaves().ty(baml_type::RealizedTy::Int);
+        let ty = b.leaves().ty(baml_type::RecordedTy::Int);
         if stray {
             b.leaves()
                 .object(SnapshotObject::Cell(SnapshotValue::Int(9)))

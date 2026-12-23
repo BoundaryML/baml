@@ -2,9 +2,10 @@
 //
 // catch discharges a SET of throw facts, not a value of a union type:
 // arms match fact-by-fact (definite handling subtracts the fact, the
-// residual rethrows), and an arm naming a `baml.panics.*` type is
-// ALWAYS claimable - panics are catchable at runtime but never part of
-// any `throws` contract, so they fold in per-arm beside the facts.
+// residual rethrows), and an arm naming a panic type (`baml.panics.Panic` or
+// any class implementing it) is ALWAYS claimable - panics are catchable at
+// runtime but never part of any `throws` contract, so they fold in per-arm
+// beside the facts.
 class CfNet {
     message string
 }
@@ -30,17 +31,17 @@ function cf_partial(x: int) -> int throws CfParse {
     n
 }
 
-// `+` panics on overflow but throws nothing: the channel is empty, yet
+// `/` panics on a zero divisor but throws nothing: the channel is empty, yet
 // the panic arm types by its claim.
 function cf_shout(x: int) -> string throws never {
-    let y = x + 1;
+    let y = 100 / x;
     if (y > 0) { "positive" } else { "non-positive" }
 }
 
 function cf_panic_catch(x: int) -> string throws never {
     let r = cf_shout(x) catch (e) {
      // ^ string
-        let err: baml.panics.IntegerOverflow => err.message
+        let err: baml.panics.DivisionByZero => string.from(err.dividend)
     };
     r
 }

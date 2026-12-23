@@ -2,17 +2,19 @@
 source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
-cleanup — Magic finalizer method, recognized by name, that runs at most once per instance.
+cleanup — Finalizer interface `baml.Cleanup` whose `cleanup(self)` runs at most once per instance.
 
 Syntax:
   class FileHandle {
     path: string
   
-    function cleanup(self) -> void {
-      baml.fs.remove(self.path) catch_all (e) {
-        _ => null,
-      };
+    implements baml.Cleanup {
+      function cleanup(self) -> void throws never {
+        baml.fs.remove(self.path) catch_all (e) {
+          _ => null,
+        };
+      }
     }
   }
 
-`cleanup` is a magic method recognized by name (like `to_json`), not an interface: if a class defines `function cleanup(self) -> void { ... }`, that method is its finalizer. It runs at most once per instance — a per-instance latch skips every call after the first — whether it is invoked explicitly (`value.cleanup()`), scheduled with `defer`, or reclaimed by the garbage collector. The blessed shape is exactly one `self` parameter (no default), no generic parameters, an explicit `-> void` return (or `-> null`, the same type), and no `throws` clause (an explicit `throws never` is also accepted). A finalizer must not propagate errors, so handle them internally with a `catch_all` arm, as in `baml.fs.remove(self.path) catch_all (e) { _ => null };`; a method named `cleanup` with any other shape is a malformed finalizer and is rejected. See `baml describe defer`.
+`baml.Cleanup` is an in-class-only interface (`//baml:in_class_only`) that opts a class into per-instance finalization. Implementing `baml.Cleanup` inside a class body registers its `function cleanup(self) -> void throws never` method as the class's finalizer. It runs at most once per instance — a per-instance latch skips every call after the first — whether invoked explicitly (`value.cleanup()`), scheduled with `defer`, called generically via `T extends baml.Cleanup`, or reclaimed by the garbage collector. Because a finalizer cannot propagate errors, handle them internally with a `catch_all` arm, as in `baml.fs.remove(self.path) catch_all (e) { _ => null };`. Classes that do not implement `baml.Cleanup` are free to declare unrelated methods named `cleanup(...)` without destructor semantics. See `baml describe defer`.

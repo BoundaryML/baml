@@ -3,7 +3,7 @@ source: crates/baml_tests/src/generated_tests.rs
 ---
 // Negative cases for the `reflect.Type.of` compiler intrinsic itself.
 // These complement `strict_normalization.baml` (which exercises Ty::Type
-// strictness via `ai.internal.get_return_type`) by hitting the intrinsic path
+// strictness across assignments and returns) by hitting the intrinsic path
 // directly.
 
 class User {

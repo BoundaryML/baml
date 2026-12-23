@@ -1,4 +1,4 @@
-// Generic *function-call* coverage (ns_generic_tests) — the INFERENCE variant.
+// Generic *function-call* coverage (generic_tests) — the INFERENCE variant.
 //
 // Port of python_pydantic2/function_calls/customizable/test_generic_inference.py.
 //

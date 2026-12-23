@@ -67,12 +67,7 @@ impl CursorTest {
         file: SourceFile,
         range: text_size::TextRange,
     ) -> String {
-        let filename = file
-            .path(&self.db)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("unknown")
-            .to_string();
+        let filename = file.path(&self.db).file_name().to_string();
 
         let text = file.text(&self.db);
         let offset: usize = range.start().into();

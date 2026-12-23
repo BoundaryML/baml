@@ -1,5 +1,8 @@
 # BAML Language Releases
 
+> [!WARNING]
+> **BAML v0 maintenance:** BAML v0 code and release workflows live in [`BoundaryML/baml0`](https://github.com/BoundaryML/baml0), **not** this repository — however, shipped v0 Go, Rust, IDE, and playground installs still depend on historical `0.x.y` / `v0.x.y` tags and GitHub Releases on `BoundaryML/baml`. See [RELEASING.v0.md](../RELEASING.v0.md) before touching v0 tags, releases, or publishing credentials.
+
 To see the status of the latest ongoing release, visit the status page for [`release-baml-language.yml`](https://github.com/BoundaryML/baml/actions/workflows/release-baml-language.yml). Release failure/success is automatically posted to Slack.
 
 **The current oncall is responsible for getting a canary release out every Friday and for investigating all failed releases.**
@@ -47,6 +50,7 @@ Canary and nightly releases ship the language toolchain and SDKs under the selec
 
 - Toolchain: `baml toolchain use 0.18.0 -g`
   - CLI itself (per-architecture, packaged in the GitHub release).
+  - Native build support in each toolchain archive: runtime and stdlib static archives (`lib/<target>/`) and the standalone Rust SDK (`rust/`). Before publishing, `verify-native-toolchain` installs the candidate with the official installer and checks, tests, runs and packs `examples/rust_ext` with `--native`; see [docs/native-toolchain.md](docs/native-toolchain.md).
   - `pkg.boundaryml.com` release manifests: `/manifest/v1/canary.json`, `/manifest/v1/nightly.json`, and `/manifest/v1/version/<version>.json`.
 - VS Code extension: `.vsix` (platform independent, packaged in the GitHub release and toolchain archives).
 - BAML bridges
@@ -73,7 +77,7 @@ The wrapper is the `baml` command that installs, selects, and launches language 
 3. The release workflow publishes wrapper archives and checksums (x64-linux-gnu, aarch64-linux-gnu, x64-linux-musl, aarch64-linux-musl, x64-darwin, aarch64-darwin, x64-windows, aarch64-windows) and a `baml-wrapper-<version>` GitHub release and tag, updates the wrapper download catalog, and tests and updates the BoundaryML Homebrew tap.
 4. Follow the release workflow and any resulting Homebrew Core version-bump PR through to success. Homebrew Core may open that PR automatically; its completion needs separate attention from the language release workflow.
 
-The person arranging the wrapper release must plan to monitor both the workflow and Homebrew follow-through, with the current oncall retaining responsibility for release failures. Users receive wrapper updates through the standalone installer's self-update support or their package manager. A language release with no wrapper version change reuses the published wrapper.
+The person arranging the wrapper release must plan to monitor both the workflow and Homebrew follow-through, with the current oncall retaining responsibility for release failures. Users receive wrapper updates through the standalone installer's self-update support or their package manager. A language release with no wrapper version change reuses the published wrapper. Normal CLI launches discover wrapper updates through `pkg.boundaryml.com/manifest/v1/wrapper.json` and print a terminal notice; exact/local toolchain selections still receive wrapper notices. The existing Slack release-result notification includes the wrapper version, release link, and update instructions when wrapper assets and the manifest have published successfully, even if a later language-release gate fails. Incomplete wrapper publication is reported without announcing availability. The wrapper catalog is published before the final language channel promotion gates.
 
 The published wrapper is the packed BAML implementation in `wrapper/`. `build2-baml-wrapper.reusable.yaml` uses the compiler and per-target pack hosts from this release’s toolchain artifacts, then `scripts/baml-pack-wrapper-release` produces the canonical `baml-wrapper[-no-self-update]-<version>-<target>` archives. `wrapper-baml` contains only those archives in a flat directory for the release, manifest, Homebrew, AUR binary, and WinGet publishers, which download this artifact by name. The AUR source package builds its own compiler and pack host, then packs the BAML wrapper with self-update disabled; source builds omit embedded BCS credentials. The generated PKGBUILD sets `BAML_GIT_SHA` to the release commit so compiler and host fingerprints agree even without Git metadata in the source archive.
 

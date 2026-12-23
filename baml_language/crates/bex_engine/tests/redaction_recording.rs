@@ -9,7 +9,7 @@ use btel_core::cas::{DecodeLimits, DecodedObject, DecodedValue, Redaction, decod
 use btel_recorder::RecordingConfig;
 use sys_native::SysOpsExt;
 
-const SOURCE: &str = include_str!("../../baml_tests/baml_src/ns_trace_redact/redact.baml");
+const SOURCE: &str = include_str!("../../baml_tests/baml_src/trace_redact/redact.baml");
 const SECRETS: [&str; 3] = [
     "secret-in-a-redacted-field",
     "secret-in-a-redacted-class",

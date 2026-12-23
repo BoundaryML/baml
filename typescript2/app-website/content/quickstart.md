@@ -20,9 +20,11 @@ brew install baml
 curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s
 ```
 
-### Arch Linux
+### Arch Linux (AUR)
 
 ```sh
+paru -S baml-bin
+# or
 yay -S baml-bin
 ```
 
@@ -38,22 +40,12 @@ Confirm that the executable is available:
 baml --version
 ```
 
-## 2. Initialize a project
+## 2. Install version-matched agent guidance
 
 From the repository where you want to use BAML, run:
 
 ```sh
-baml init
-```
-
-This creates the initial BAML project structure. BAML namespaces follow the filesystem, so an agent can inspect the project layout directly with tools such as `ls`.
-
-## 3. Install version-matched agent guidance
-
-Run:
-
-```sh
-baml agent install
+baml skill add
 ```
 
 This installs the BAML skill for supported coding agents, including Claude Code and Codex. The installed skill belongs with the project and matches its BAML toolchain.
@@ -66,6 +58,16 @@ When an agent works on `.baml` files, it should use:
 - `baml test` to run tests
 
 Do not rely on unrelated or older online documentation when it disagrees with the installed toolchain.
+
+## 3. Initialize a project
+
+Run:
+
+```sh
+baml init
+```
+
+This creates the initial BAML project structure. BAML namespaces follow the filesystem, so an agent can inspect the project layout directly with tools such as `ls`.
 
 ## 4. Run the project
 
@@ -136,7 +138,7 @@ baml playground
 
 We recommend your AI workflows or agents. Write the prompts, the tools, and the steps between them as BAML functions, and leave the rest of your app in the language it is in.
 
-BAML generates a typed SDK for most languages, so your existing code calls those functions like its own. The three ways to adopt BAML are described at https://boundaryml.com/adopt#incremental.
+BAML generates a typed SDK for most languages, so your existing code calls those functions like its own. See the incremental adoption guide at https://boundaryml.com/adopt#incremental.
 
 ## 6. Install the BAML code quality action
 
@@ -162,9 +164,7 @@ Inputs, outputs, and multi-project setups are documented at https://github.com/B
 
 ## Running BAML in production
 
-Boundary's cloud traces every BAML call and adds dashboards, alerts, and experiments on top. It is in early access. To use it, book a call with the founders and they will set it up with you:
-
-https://boundaryml.com/eap
+Boundary Cloud traces every BAML call and adds dashboards, alerts, and experiments. [Request early access](https://boundaryml.com/eap) or join an optional live walkthrough.
 
 ## Keeping BAML updated
 
@@ -182,7 +182,7 @@ Or use the built-in updater:
 baml self update
 ```
 
-After changing project toolchain versions, run `baml agent install` again if the CLI tells you the installed agent guidance needs refreshing.
+After changing project toolchain versions, run the `baml skill add` refresh command suggested by the CLI (including any `--project-dir` argument) if it tells you the installed agent guidance needs refreshing.
 
 ## Getting help
 

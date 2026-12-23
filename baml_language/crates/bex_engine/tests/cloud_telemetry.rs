@@ -28,8 +28,7 @@ mod telemetry;
 #[path = "support/trace_context.rs"]
 mod trace_context;
 
-const SOURCE: &str =
-    include_str!("../../baml_tests/baml_src/ns_cloud_telemetry/cloud_telemetry.baml");
+const SOURCE: &str = include_str!("../../baml_tests/baml_src/cloud_telemetry/cloud_telemetry.baml");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 /// Follow actual BCS upload references under snapshot pressure to verify
@@ -271,9 +270,7 @@ async fn capture_pressure_cannot_deadlock_vm_or_fail_execution() {
         .mount(&server)
         .await;
     let engine = telemetry::recording_engine(
-        include_str!(
-            "../../baml_tests/baml_src/ns_telemetry_performance/telemetry_performance.baml"
-        ),
+        include_str!("../../baml_tests/baml_src/telemetry_performance/telemetry_performance.baml"),
         &["capture"],
         TelemetryRecording::cloud(
             RecordingConfig::default(),

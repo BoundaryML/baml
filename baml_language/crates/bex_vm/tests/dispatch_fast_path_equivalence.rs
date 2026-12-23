@@ -21,6 +21,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use baml_test_support::compile_source;
 use bex_vm::{BexVm, VmExecState};
+use bex_vm_types::Program;
 use btel_types::context::{Context, ContextPatch, ContextValue};
 
 const PROGRAMS: &[(&str, &str)] = &[
@@ -201,26 +202,28 @@ const PROGRAMS: &[(&str, &str)] = &[
         r#"
         function grow(seed: int) -> int {
             let x = seed;
-            while (true) { x = x * 3; }
+            for (let i = 0; i < 100; i += 1) { x = x * 3; }
             x
         }
         function inc(seed: int) -> int {
             let x = seed;
-            while (true) { x = x + 4611686018427387; }
+            for (let i = 0; i < 3000; i += 1) { x = x + 4611686018427387; }
             x
         }
         function dec(seed: int) -> int {
             let x = seed;
-            while (true) { x = x - 4611686018427387; }
+            for (let i = 0; i < 2000; i += 1) { x = x - 4611686018427387; }
             x
         }
         function recurse(n: int) -> int { recurse(n + 1) }
+        function quotient(n: int) -> int { 100 / n }
         function main() -> int {
-            let a = grow(1) catch (e) { baml.panics.IntegerOverflow => 1 };
-            let b = inc(0) catch (e) { baml.panics.IntegerOverflow => 20 };
-            let c = dec(0) catch (e) { baml.panics.IntegerOverflow => 300 };
+            let a = grow(1) % 1000;
+            let b = inc(0) % 1000;
+            let c = dec(0) % 1000;
             let d = recurse(0) catch (e) { baml.panics.StackOverflow => 4000 };
-            a + b + c + d
+            let q = quotient(0) catch (e) { baml.panics.DivisionByZero => 50000 };
+            a + b + c + d + q
         }
         "#,
     ),
@@ -246,16 +249,15 @@ const INTERVALS: &[Option<u64>] = &[None, Some(1), Some(3), Some(64)];
 /// Run `main` to completion, returning its result (or the error's text) and
 /// how many times it yielded.
 fn run(
-    source: &str,
+    program: &Program,
     fast_path: bool,
     telemetry: bool,
     context: bool,
     interval: Option<u64>,
 ) -> (Result<i64, String>, usize) {
-    let program = compile_source(source);
     let entry = program.rendered_callables()["user.main"].object.raw();
     let flag = Arc::new(AtomicBool::new(interval.is_some()));
-    let mut vm = BexVm::from_program(program, Arc::clone(&flag)).expect("valid program");
+    let mut vm = BexVm::from_program(program.clone(), Arc::clone(&flag)).expect("valid program");
     vm.dispatch_fast_path = fast_path;
     if !telemetry {
         vm.disable_telemetry();
@@ -296,7 +298,8 @@ fn run(
 #[test]
 fn fast_path_matches_full_dispatch() {
     for (name, source) in PROGRAMS {
-        let expected = run(source, false, true, false, None).0;
+        let program = compile_source(source);
+        let expected = run(&program, false, true, false, None).0;
         assert!(expected.is_ok(), "{name}: {expected:?}");
         for telemetry in [true, false] {
             for context in [true, false] {
@@ -304,8 +307,8 @@ fn fast_path_matches_full_dispatch() {
                 // early-yield boundaries are those with one.
                 let intervals = if context { INTERVALS } else { &INTERVALS[..2] };
                 for &interval in intervals {
-                    let full = run(source, false, telemetry, context, interval);
-                    let fast = run(source, true, telemetry, context, interval);
+                    let full = run(&program, false, telemetry, context, interval);
+                    let fast = run(&program, true, telemetry, context, interval);
                     assert_eq!(
                         fast, full,
                         "{name}, telemetry {telemetry}, context {context}, early-yield \

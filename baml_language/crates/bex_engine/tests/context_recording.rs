@@ -187,13 +187,12 @@ async fn baml_context_reaches_local_files_and_cas_at_entry_and_completion() {
         }
     }
     for file in &files.files {
-        let id = btel_core::recording::cas_id(
-            file.header
-                .as_ref()
-                .unwrap()
-                .initial_context_cas_id
-                .unwrap(),
+        let header = file.header.as_ref().unwrap();
+        assert!(
+            header.command.is_empty(),
+            "local recordings omit process arguments just like cloud recordings"
         );
+        let id = btel_core::recording::cas_id(header.initial_context_cas_id.unwrap());
         let snapshot = cas.load(id).snapshot.unwrap();
         let (_, metadata) = trace_context::metadata(&snapshot);
         assert_eq!(
@@ -204,6 +203,7 @@ async fn baml_context_reaches_local_files_and_cas_at_entry_and_completion() {
             !metadata.contains_key("baml.ctx.app_version"),
             "program version is not process-shared metadata"
         );
+        trace_context::assert_environment_metadata(&metadata);
     }
     trace_context::assert_leaf_contexts(&files.files, &snapshots, 4099, Some("5.6.7+local"));
 }

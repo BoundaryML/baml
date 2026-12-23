@@ -43,6 +43,14 @@ clone_pinned https://github.com/protocolbuffers/protobuf.git v31.1 target/cpp-pr
 clone_pinned https://github.com/abseil/abseil-cpp.git 20250127.0 target/cpp-absl-src
 
 build_dir="target/bridge-cpp-smoke"
+# The runner cache can move between checkout paths, but CMake records its
+# original absolute build directory. Keep the downloaded sources and reset
+# only the generated configuration when the checkout moves.
+if [[ -f "$build_dir/CMakeCache.txt" ]] &&
+    ! grep -Fxq "CMAKE_CACHEFILE_DIR:INTERNAL=$(pwd -P)/$build_dir" "$build_dir/CMakeCache.txt"; then
+    rm -f "$build_dir/CMakeCache.txt"
+    rm -rf "$build_dir/CMakeFiles"
+fi
 cmake -B "$build_dir" -S "$bridge_cpp_dir/tests" \
     -DFETCHCONTENT_SOURCE_DIR_PROTOBUF="$PWD/target/cpp-protobuf-src" \
     -DFETCHCONTENT_SOURCE_DIR_ABSL="$PWD/target/cpp-absl-src" > /dev/null

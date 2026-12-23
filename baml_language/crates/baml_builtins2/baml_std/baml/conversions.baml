@@ -115,36 +115,55 @@ implement root.ToString for reflect.Tuple {
 /// value whose runtime class *does* implement `baml.ToString` renders through
 /// that override, so the default honors overrides at every depth, just as
 /// `string.from` does. Never throws.
-//baml:mut_vm
-//baml:may_yield
+//baml:dispatches to_string
+//baml:trust_me_bro
 function _to_string_default<T>(value: T) -> string throws never {
-    $rust_function
+    `
+        bb0: {
+            _0 = do_not_use_heap_call to_string_default(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
 }
 
 /// (internal) `string.from` for an `int`, `float`, `bool` or `null`, with the
 /// same text. The compiler calls it for a template hole or a `string.from` of
 /// one of those types: no package can override how a primitive renders
 /// (E0139), so the generic `baml.ToString` dispatch has nothing to find.
-//baml:vm
+//baml:trust_me_bro
 function _to_string_primitive(value: int | float | bool | null) -> string throws never {
-    $rust_function
+    `
+        bb0: {
+            _0 = do_not_use_heap_call to_string_primitive(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
 }
 
-/// (internal) Run-once guard for a user class's magic `cleanup(self) -> void`
-/// method (BEP-042), compiled into the method's prologue as
+/// (internal) Run-once guard for a class's `baml.Cleanup.cleanup` finalizer
+/// (BEP-042 / BEP-093), emitted into the method's MIR prologue as
 /// `if (!baml._cleanup_begin(self)) { return; }`.
 ///
 /// Atomically test-and-sets the receiver instance's per-instance "cleaned"
 /// latch and returns `true` only on the *first* invocation, so the body runs
 /// once. A second `cleanup` on the same instance — from an explicit call, a
-/// `defer`, or (later) the GC finalizer — returns `false` and the body is
-/// skipped. The latch is set on entry, so a `cleanup` that throws still counts
-/// as cleaned (BEP-042). A non-instance receiver returns `true` defensively;
-/// the guard is only emitted for class `cleanup` methods, whose `self` is
-/// always an instance.
-//baml:vm
-function _cleanup_begin<T>(value: T) -> bool throws never {
-    $rust_function
+/// `defer`, or the GC finalizer — returns `false` and the body is skipped. The
+/// latch is set on entry, so a `cleanup` that panics still counts as cleaned
+/// (BEP-042). A non-instance receiver returns `true` defensively; the guard is
+/// only emitted for in-body `implements baml.Cleanup` methods, whose `self` is
+/// always a class instance.
+//baml:trust_me_bro
+function _cleanup_begin(value: unknown) -> bool throws never {
+    `
+        bb0: {
+            _0 = heap.cleanup_begin(copy _1);
+            return;
+        }
+    `
 }
 
 /// JSON conversion with an implicit structural default.
@@ -191,10 +210,17 @@ interface ToJson {
 /// implement `baml.ToJson` renders through that override, so the default honors
 /// overrides at every depth, just as `baml.json.from` does. Throws
 /// `baml.json.SerializationError` for non-representable values.
-//baml:mut_vm
-//baml:may_yield
+//baml:dispatches to_json
+//baml:trust_me_bro
 function _to_json_default<T>(value: T) -> root.json.json throws root.json.SerializationError {
-    $rust_function
+    `
+        bb0: {
+            _0 = do_not_use_heap_call to_json_default(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
 }
 
 /// JSON deserialization with an implicit structural default.
@@ -307,21 +333,44 @@ interface FromLlmOutput {
 }
 
 /// Decode the root structurally while honoring nested FromJson implementations.
-//baml:mut_vm
-//baml:may_yield
+//baml:dispatches from_json
+//baml:trust_me_bro
 function _from_json_structural_default<T>(j: root.json.json) -> T throws root.json.DecodeError {
-    $rust_function
+    `
+        let _2: type;
+        bb0: {
+            _2 = load_type(T);
+            _0 = do_not_use_heap_call from_json_structural_default<copy _2>(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
 }
 
 /// Compare structurally in one cycle-aware walk, honoring nested Equals overrides.
-//baml:mut_vm
-//baml:may_yield
+//baml:dispatches eq neq
+//baml:trust_me_bro
 function _equals_structural_default(a: unknown, b: unknown) -> bool throws never {
-    $rust_function
+    `
+        bb0: {
+            _0 = do_not_use_heap_call equals_structural_default(copy _1, copy _2) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
 }
 
-//baml:mut_vm
-//baml:may_yield
+//baml:dispatches cmp
+//baml:trust_me_bro
 function _compare_structural_default(a: unknown, b: unknown) -> root.ops.Ordering throws never {
-    $rust_function
+    `
+        bb0: {
+            _0 = do_not_use_heap_call compare_structural_default(copy _1, copy _2) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
 }

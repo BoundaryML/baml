@@ -1,0 +1,43 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0186
+
+  × `FieldRenameWithToJson` implements `baml.ToJson`, so its `@json` attributes would be ignored. Remove the attributes or the override
+   ╭─[json_attribute_overrides.baml:5:7]
+ 5 │ class FieldRenameWithToJson {
+   ·       ─────────────────────
+   ╰────
+
+  [type] E0186
+
+  × `OmitNullsWithToJson` implements `baml.ToJson`, so its `@json` attributes would be ignored. Remove the attributes or the override
+    ╭─[json_attribute_overrides.baml:15:7]
+ 15 │ class OmitNullsWithToJson {
+    ·       ───────────────────
+    ╰────
+
+  [type] E0186
+
+  × `FieldRenameWithFromJson` implements `baml.FromJson`, so its `@json` attributes would be ignored. Remove the attributes or the override
+    ╭─[json_attribute_overrides.baml:26:7]
+ 26 │ class FieldRenameWithFromJson { a: string @json.rename("b") }
+    ·       ───────────────────────
+    ╰────
+
+  [type] E0186
+
+  × `OverriddenBox` implements `baml.ToJson`, so its `@json` attributes would be ignored. Remove the attributes or the override
+    ╭─[json_attribute_overrides.baml:32:7]
+ 32 │ class OverriddenBox<T> { a: T @json.rename("b") }
+    ·       ─────────────
+    ╰────
+
+  [type] E0186
+
+  × `OverriddenMode` implements `baml.ToJson`, so its `@json` attributes would be ignored. Remove the attributes or the override
+    ╭─[json_attribute_overrides.baml:38:6]
+ 38 │ enum OverriddenMode { Fast @json.rename("fast") }
+    ·      ──────────────
+    ╰────

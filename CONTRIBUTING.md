@@ -35,3 +35,8 @@ there before submitting, and format with:
 ```bash
 cargo fmt -- --config imports_granularity="Crate" --config group_imports="StdExternalCrate"
 ```
+
+# Pull Requests
+
+Before opening a PR, read [.github/PR_DESCRIPTION_GUIDE.md](./.github/PR_DESCRIPTION_GUIDE.md).
+Every PR description should show what a BAML user sees before and after the change, copied from real runs on the base commit and your branch.

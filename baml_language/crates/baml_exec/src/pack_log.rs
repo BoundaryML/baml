@@ -37,12 +37,11 @@ impl Default for PackLog {
 pub struct PackLogError(pub String);
 
 impl PackLog {
-    /// Read the `BAML_LOG` entry of `[pack.env_var_names]`. `btel_settings`
-    /// owns the table and rejects its unknown keys.
+    /// Read the `BAML_LOG` entry of `[build.env_var_names]`.
     pub fn from_manifest(manifest: &toml::Value) -> Result<Self, PackLogError> {
         let names = manifest
-            .get("pack")
-            .and_then(|pack| pack.get("env_var_names"))
+            .get("build")
+            .and_then(|build| build.get("env_var_names"))
             .and_then(toml::Value::as_table);
         let env_var = match names.and_then(|names| names.get(LOG_ENV)) {
             None => LOG_ENV,
@@ -51,18 +50,18 @@ impl PackLog {
                 .filter(|name| valid_env_var(name))
                 .ok_or_else(|| {
                     PackLogError(format!(
-                        "pack.env_var_names.{LOG_ENV} must be a valid environment-variable name (for example, \"ACME_LOG\"); omit it to use {LOG_ENV}."
+                        "build.env_var_names.{LOG_ENV} must be a valid environment-variable name (for example, \"ACME_LOG\"); omit it to use {LOG_ENV}."
                     ))
                 })?,
         };
         // Checked even when not renamed: another binding may be renamed to
         // the standard name.
-        if taken_names(names, &[LOG_ENV])
+        if taken_names(manifest, &[LOG_ENV])
             .iter()
             .any(|taken| taken.eq_ignore_ascii_case(env_var))
         {
             return Err(PackLogError(format!(
-                "pack.env_var_names: `{env_var}` is used by another binding; the {LOG_ENV} variable needs a name of its own (for example, \"ACME_LOG\")."
+                "build.env_var_names: `{env_var}` is used by another binding; the {LOG_ENV} variable needs a name of its own (for example, \"ACME_LOG\")."
             )));
         }
         Ok(Self {
@@ -95,8 +94,8 @@ mod tests {
     fn the_standard_name_unless_renamed() {
         for manifest in [
             "",
-            "[pack]\nhttp_bodies = false",
-            "[pack.env_var_names]\nBAML_TELEMETRY = \"ACME_TELEMETRY\"",
+            "[telemetry.build]\nhttp_bodies = false",
+            "[telemetry.build.env_var_names]\nBAML_TELEMETRY = \"ACME_TELEMETRY\"",
         ] {
             assert_eq!(
                 parse(manifest).unwrap().env_var(),
@@ -104,17 +103,17 @@ mod tests {
                 "{manifest}"
             );
         }
-        let renamed = parse("[pack.env_var_names]\nBAML_LOG = \"ACME_LOG\"").unwrap();
+        let renamed = parse("[build.env_var_names]\nBAML_LOG = \"ACME_LOG\"").unwrap();
         assert_eq!(renamed.env_var(), Ok("ACME_LOG"));
     }
 
     #[test]
     fn a_name_must_be_a_variable_name() {
         for value in ["\"\"", "\"1LOG\"", "\"ACME-LOG\"", "3"] {
-            let error = parse(&format!("[pack.env_var_names]\nBAML_LOG = {value}")).unwrap_err();
+            let error = parse(&format!("[build.env_var_names]\nBAML_LOG = {value}")).unwrap_err();
             assert_eq!(
                 error.0,
-                "pack.env_var_names.BAML_LOG must be a valid environment-variable name (for example, \"ACME_LOG\"); omit it to use BAML_LOG.",
+                "build.env_var_names.BAML_LOG must be a valid environment-variable name (for example, \"ACME_LOG\"); omit it to use BAML_LOG.",
                 "{value}"
             );
         }
@@ -122,34 +121,51 @@ mod tests {
 
     #[test]
     fn a_name_no_other_binding_uses() {
-        for (names, taken) in [
+        for (manifest, taken) in [
             // Another binding's standard name, ignoring case.
-            ("BAML_LOG = \"BAML_TELEMETRY\"", "BAML_TELEMETRY"),
-            ("BAML_LOG = \"baml_gc_growth\"", "baml_gc_growth"),
-            // A variable the host reads under a fixed name.
-            ("BAML_LOG = \"BOUNDARY_API_URL\"", "BOUNDARY_API_URL"),
-            ("BAML_LOG = \"BAML_CONTEXT\"", "BAML_CONTEXT"),
-            ("BAML_LOG = \"baml_home\"", "baml_home"),
             (
-                "BAML_LOG = \"BAML_COMPILED_BODIES\"",
-                "BAML_COMPILED_BODIES",
+                "[build.env_var_names]\nBAML_LOG = \"BAML_TELEMETRY\"",
+                "BAML_TELEMETRY",
+            ),
+            (
+                "[build.env_var_names]\nBAML_LOG = \"baml_gc_growth\"",
+                "baml_gc_growth",
+            ),
+            // A variable the host reads under a fixed name.
+            (
+                "[build.env_var_names]\nBAML_LOG = \"BOUNDARY_API_URL\"",
+                "BOUNDARY_API_URL",
+            ),
+            (
+                "[build.env_var_names]\nBAML_LOG = \"BAML_CONTEXT\"",
+                "BAML_CONTEXT",
+            ),
+            (
+                "[build.env_var_names]\nBAML_LOG = \"baml_home\"",
+                "baml_home",
             ),
             // Another binding renamed to this one's name.
             (
-                "BAML_LOG = \"ACME_LOG\"\nBAML_TELEMETRY = \"ACME_LOG\"",
+                "[build.env_var_names]\nBAML_LOG = \"ACME_LOG\"\n[telemetry.build.env_var_names]\nBAML_TELEMETRY = \"ACME_LOG\"",
                 "ACME_LOG",
             ),
             // Another binding renamed to this one's standard name.
-            ("BAML_TELEMETRY = \"BAML_LOG\"", "BAML_LOG"),
-            ("BAML_GC_GROWTH = \"baml_log\"", "BAML_LOG"),
+            (
+                "[telemetry.build.env_var_names]\nBAML_TELEMETRY = \"BAML_LOG\"",
+                "BAML_LOG",
+            ),
+            (
+                "[build.env_var_names]\nBAML_GC_GROWTH = \"baml_log\"",
+                "BAML_LOG",
+            ),
         ] {
-            let error = parse(&format!("[pack.env_var_names]\n{names}")).unwrap_err();
+            let error = parse(manifest).unwrap_err();
             assert_eq!(
                 error.0,
                 format!(
-                    "pack.env_var_names: `{taken}` is used by another binding; the BAML_LOG variable needs a name of its own (for example, \"ACME_LOG\")."
+                    "build.env_var_names: `{taken}` is used by another binding; the BAML_LOG variable needs a name of its own (for example, \"ACME_LOG\")."
                 ),
-                "{names}"
+                "{manifest}"
             );
         }
     }

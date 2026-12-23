@@ -1,20 +1,26 @@
-/// A mutable, growable array of bytes, each in the range 0–255.
+/// A mutable, fixed-length array of bytes, each in the range 0–255.
 ///
 /// The type for binary data: file contents, network payloads, encoded strings.
-/// `push`, `pop`, and `sort` modify the array in place; every other method here
-/// returns a new one.
+/// The length is set when the array is made. Assigning to an index and `sort`
+/// modify the array in place; every other method here returns a new one.
 ///
-/// The two ways of turning an `int` into a byte disagree deliberately. `push`
-/// silently masks its argument to the low 8 bits, as assigning into a JavaScript
-/// typed array does, while `from_array` throws `baml.errors.InvalidArgument` on
-/// anything outside 0–255.
+/// The two ways of turning an `int` into a byte disagree deliberately. Assigning
+/// to an index silently masks the value to the low 8 bits, as assigning into a
+/// JavaScript typed array does, while `from_array` throws
+/// `baml.errors.InvalidArgument` on anything outside 0–255.
 ///
 /// JavaScript's [`Uint8Array`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Uint8Array),
 /// Python's [`bytearray`](https://docs.python.org/3/library/stdtypes.html#bytearray).
 class Uint8Array {
     /// Returns the number of bytes.
+    //baml:trust_me_bro
     function length(self) -> int throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = len(_1);
+                return;
+            }
+        `
     }
 
     /// Returns the byte at `index`, or `null` if `index` is out of range.
@@ -31,23 +37,13 @@ class Uint8Array {
     /// b"abc".at(99)  // null
     /// ```
     function at(self, index: int) -> int? throws never {
-        $rust_function
-    }
-
-    /// Appends `item` to the end of the array and returns the new length.
-    ///
-    /// `item` is masked to its low 8 bits rather than rejected: `256` appends `0`,
-    /// and `-1` appends `255`. Use `from_array` when out-of-range input should be
-    /// an error instead.
-    //baml:mut_self
-    function push(self, item: int) -> int throws never {
-        $rust_function
-    }
-
-    /// Removes and returns the last byte, or `null` if the array is empty.
-    //baml:mut_self
-    function pop(self) -> int? throws never {
-        $rust_function
+        let len = self.length();
+        let i = if (index < 0) { len + index } else { index };
+        if (i < 0 || i >= len) {
+            null
+        } else {
+            self[i]
+        }
     }
 
     /// Returns a new array holding `self` followed by `other`.
@@ -57,8 +53,14 @@ class Uint8Array {
     /// ```baml
     /// b"abc".concat(b"def")  // [97, 98, 99, 100, 101, 102]
     /// ```
+    //baml:trust_me_bro
     function concat(self, other: uint8array) -> uint8array throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.bytes_concat(copy _1, copy _2);
+                return;
+            }
+        `
     }
 
     /// Returns true if the array contains `item`.
@@ -71,7 +73,7 @@ class Uint8Array {
     /// b"abc".includes(98)  // true
     /// ```
     function includes(self, item: int) -> bool throws never {
-        $rust_function
+        self.index_of(item) != null
     }
 
     /// Returns the index of the first occurrence of `item`, or `null` if it is
@@ -84,7 +86,18 @@ class Uint8Array {
     /// b"abc".index_of(122)  // null
     /// ```
     function index_of(self, item: int) -> int? throws never {
-        $rust_function
+        if (item < 0 || item > 255) {
+            return null;
+        }
+        let len = self.length();
+        let i = 0;
+        while (i < len) {
+            if (self[i] == item) {
+                return i;
+            }
+            i += 1;
+        }
+        null
     }
 
     /// Returns a new array with the bytes in reverse order.
@@ -98,7 +111,16 @@ class Uint8Array {
     /// b"abc".reverse()  // b"cba"
     /// ```
     function reverse(self) -> uint8array throws never {
-        $rust_function
+        let len = self.length();
+        let out = uint8array.zeroes(len) catch (e) {
+            _ => b"",
+        };
+        let i = 0;
+        while (i < len) {
+            out[i] = self[len - 1 - i];
+            i += 1;
+        }
+        out
     }
 
     /// Returns the bytes in `[start, end)`.
@@ -112,8 +134,14 @@ class Uint8Array {
     /// b"hello".slice(0, 3)    // b"hel"
     /// b"hello".slice(-3, -1)  // b"ll"
     /// ```
+    //baml:trust_me_bro
     function slice(self, start: int, end: int) -> uint8array throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.bytes_slice(copy _1, copy _2, copy _3);
+                return;
+            }
+        `
     }
 
     /// Creates an array of `size` zero bytes.
@@ -132,13 +160,21 @@ class Uint8Array {
     /// uint8array.zeroes(3)  // [0, 0, 0]
     /// uint8array.zeroes(0)  // []
     /// ```
+    //baml:trust_me_bro
     function zeroes(size: int) -> uint8array throws root.errors.InvalidArgument {
-        $rust_function
+        `
+            bb0: {
+                _0 = do_not_use_heap_call bytes_zeroes(copy _1) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 
     /// Creates a `uint8array` from an array of integers, one byte per element.
     ///
-    /// Unlike `push`, this validates rather than masks.
+    /// Unlike assigning to an index, this validates rather than masks.
     ///
     /// # Throws
     ///
@@ -151,7 +187,20 @@ class Uint8Array {
     /// uint8array.from_array([256])                      // throws — out of range
     /// ```
     function from_array(array: int[]) -> uint8array throws root.errors.InvalidArgument {
-        $rust_function
+        let len = array.length();
+        let out = uint8array.zeroes(len);
+        let i = 0;
+        while (i < len) {
+            let n = array[i];
+            if (n < 0 || n > 255) {
+                throw root.errors.InvalidArgument {
+                    message: `Value ${n} at index ${i} is out of range 0..=255`,
+                };
+            }
+            out[i] = n;
+            i += 1;
+        }
+        out
     }
 
     /// Returns the bytes as `int`s, each in the range 0–255.
@@ -162,7 +211,14 @@ class Uint8Array {
     /// b"hi".to_array()  // [104, 105]
     /// ```
     function to_array(self) -> int[] throws never {
-        $rust_function
+        let len = self.length();
+        let out: int[] = [];
+        let i = 0;
+        while (i < len) {
+            out.push(self[i]);
+            i += 1;
+        }
+        out
     }
 
     /// Decodes a hexadecimal string such as `"deadbeef"` into bytes.
@@ -181,9 +237,7 @@ class Uint8Array {
     /// ```baml
     /// uint8array.from_hex("deadbeef")  // [222, 173, 190, 239]
     /// ```
-    function from_hex(hex: string) -> uint8array throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust "std_core" function from_hex(hex: string) -> uint8array throws root.errors.InvalidArgument
 
     /// Encodes the bytes as a lowercase hexadecimal string, two characters per
     /// byte. Python's [`bytes.hex`](https://docs.python.org/3/library/stdtypes.html#bytes.hex).
@@ -193,9 +247,7 @@ class Uint8Array {
     /// ```baml
     /// uint8array.from_hex("deadbeef").to_hex()  // "deadbeef"
     /// ```
-    function to_hex(self) -> string throws never {
-        $rust_function
-    }
+    rust "std_core" function to_hex(self) -> string throws never
 
     /// Decodes a Base64-encoded string into bytes.
     ///
@@ -211,9 +263,8 @@ class Uint8Array {
     /// ```baml
     /// uint8array.from_base64("aGVsbG8=")   // [104, 101, 108, 108, 111]  ("hello")
     /// ```
-    function from_base64(base64: string) -> uint8array throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust "std_core" function from_base64(base64: string) -> uint8array
+        throws root.errors.InvalidArgument
 
     /// Encodes the bytes as a standard Base64 string, with `=` padding. Python's
     /// [`base64.b64encode`](https://docs.python.org/3/library/base64.html#base64.b64encode).
@@ -223,9 +274,7 @@ class Uint8Array {
     /// ```baml
     /// "hello".to_utf8().to_base64()   // "aGVsbG8="
     /// ```
-    function to_base64(self) -> string throws never {
-        $rust_function
-    }
+    rust "std_core" function to_base64(self) -> string throws never
 
     implements root.ToString {
         /// Lossily decodes the bytes as UTF-8.
@@ -246,17 +295,43 @@ class Uint8Array {
     }
 
     /// (internal) Native backing for the `to_string` implementation above.
+    //baml:trust_me_bro
     function _to_string_impl(self) -> string throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.bytes_to_string(copy _1);
+                return;
+            }
+        `
     }
 
-    // function map<E>(self, f: (int) -> int throws E) -> uint8array throws E {
-    //   $rust_function
-    // }
+    /// (internal) The Rust implementation of `baml.ops.Equals.eq`: whether
+    /// both arrays hold the same bytes.
+    function _eq(self, other: uint8array) -> bool throws never {
+        let len = self.length();
+        if (len != other.length()) {
+            return false;
+        }
+        let i = 0;
+        while (i < len) {
+            if (self[i] != other[i]) {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    // rust function map<E>(self, f: (int) -> int throws E) -> uint8array throws E
 
     /// Sorts the bytes in place, ascending.
-    //baml:mut_self
+    //baml:trust_me_bro
     function sort(self) -> null throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.bytes_sort(copy _1);
+                return;
+            }
+        `
     }
 }

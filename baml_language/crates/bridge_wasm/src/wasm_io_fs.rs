@@ -234,6 +234,18 @@ impl io::IoNamespaceFs for WasmIoFs {
             message: "Native installation operations are not supported by this host".into(),
         })
     }
+    fn make_temp_dir(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _prefix: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".into(),
+            message: "Native installation operations are not supported by this host".into(),
+        })
+    }
     fn lock(
         &self,
         _heap: &Arc<BexHeap>,
@@ -371,29 +383,6 @@ impl io::IoNamespaceFs for WasmIoFs {
                     message: format!("UTF-8 error: {e}"),
                 }),
             },
-            Err(e) => SysOpOutput::err(VmBamlError::Io {
-                message: format!("{e:?}"),
-            }),
-        }
-    }
-
-    fn write(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        path: String,
-        content: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        let data = content.into_bytes();
-        let Ok(len) = i64::try_from(data.len()) else {
-            return SysOpOutput::err(VmInternalError::BridgeFailure {
-                message: format!("write size {} exceeds i64::MAX", data.len()),
-            });
-        };
-        let uint8 = Uint8Array::from(data.as_slice());
-        match self.vfs().vfs_write_file(&path, &uint8) {
-            Ok(()) => SysOpOutput::ok(len),
             Err(e) => SysOpOutput::err(VmBamlError::Io {
                 message: format!("{e:?}"),
             }),

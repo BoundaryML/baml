@@ -1,4 +1,4 @@
-//! The wrapper's command-line parser (`wrapper/baml_src/ns_clap`) is a port
+//! The wrapper's command-line parser (`wrapper/baml_src/clap`) is a port
 //! of clap to BAML. This test holds it to clap: the same commands are built
 //! with both, thousands of generated command lines are parsed by both, and
 //! every outcome must agree.
@@ -371,14 +371,14 @@ fn difference(baml: &Outcome, clap: &Outcome) -> Option<String> {
 /// A project holding the parser and the commands under test.
 fn materialize() -> tempfile::TempDir {
     let project = tempfile::tempdir().expect("create a temporary project");
-    let parser = project.path().join("baml_src/ns_clap");
+    let parser = project.path().join("baml_src/clap");
     std::fs::create_dir_all(&parser).unwrap();
     std::fs::write(
         project.path().join("baml.toml"),
         "[package]\nname = \"conformance\"\n",
     )
     .unwrap();
-    let source = repo_root().join("baml_language/wrapper/baml_src/ns_clap");
+    let source = repo_root().join("baml_language/wrapper/baml_src/clap");
     for entry in std::fs::read_dir(&source).expect("the wrapper's parser sources") {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap();
@@ -396,11 +396,12 @@ fn materialize() -> tempfile::TempDir {
 }
 
 fn baml_outcomes(project: &Path, subject: &Subject, cases: &[Vec<String>]) -> Vec<Outcome> {
+    common::install_matching_skill(project);
     let cases_path = project.join(format!("{}.cases.json", subject.name));
     let out_path = project.join(format!("{}.out.json", subject.name));
     std::fs::write(&cases_path, serde_json::to_string(cases).unwrap()).unwrap();
     let output = Process::new(common::baml_cli())
-        .args(["--agent-skill-check", "off", "--color", "never", "run"])
+        .args(["--color", "never", "run"])
         .arg("--project-dir")
         .arg(project)
         .args(["conformance", "--", "--name", subject.name])
@@ -410,7 +411,7 @@ fn baml_outcomes(project: &Path, subject: &Subject, cases: &[Vec<String>]) -> Ve
         .arg(&out_path)
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("BAML_HOME", common::shared_baml_home())
-        .env("BAML_TELEMETRY", "off")
+        .env("BOUNDARY_API_KEY", "local")
         .env("DO_NOT_TRACK", "1")
         .output()
         .expect("spawn baml-cli run");

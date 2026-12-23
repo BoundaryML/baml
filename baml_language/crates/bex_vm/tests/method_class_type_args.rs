@@ -59,7 +59,6 @@ fn inject_function(
         telemetry_registration: bex_vm_types::FunctionRegistration::default(),
         telemetry_policy_id: bex_vm_types::TelemetryPolicyId::none(),
         hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
-        compiled_body: None,
         local_names: vec![],
         debug_locals: vec![],
         span: baml_type::Span::fake(),
@@ -109,7 +108,9 @@ fn alloc_instance_ntypeargs_stores_class_type_args() {
 
     // Add a synthetic class to the object pool.
     let class_ptr_idx = program.add_object(Object::Class(Box::new(Class {
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
+        media: None,
         path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("TestBox")),
         body: bex_vm_types::ClassBody::Fields(vec![]),
         description: None,
@@ -168,7 +169,9 @@ fn alloc_instance_ntypeargs_zero_gives_empty_class_type_args() {
     let mut program = compile_source(STUB_SOURCE);
 
     let class_ptr_idx = program.add_object(Object::Class(Box::new(Class {
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
+        media: None,
         path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("MonoClass")),
         body: bex_vm_types::ClassBody::Fields(vec![]),
         description: None,

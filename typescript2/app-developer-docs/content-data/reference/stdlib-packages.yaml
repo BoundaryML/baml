@@ -13,3 +13,4 @@ packages:
   - aws
   - vercel
   - claude_code
+  - codex

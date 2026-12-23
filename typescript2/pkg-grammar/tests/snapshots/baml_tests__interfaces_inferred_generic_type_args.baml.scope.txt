@@ -20,7 +20,7 @@
 20:1-3       "//"               source.baml comment.line.double-slash.baml
 21:1-79      "// NOTE: test bodies live in top-level helper functions — locals holding class" source.baml comment.line.double-slash.baml
 22:1-78      "// instances misbehave when compared/passed inside `test { ... }` blocks (the" source.baml comment.line.double-slash.baml
-23:1-79      "// same VM local-boxing caveat documented in `ns_class_type_args_at_runtime`)." source.baml comment.line.double-slash.baml
+23:1-76      "// same VM local-boxing caveat documented in `class_type_args_at_runtime`)." source.baml comment.line.double-slash.baml
 25:1-79      "// ═══════════════════════════════════════════════════════════════════════════" source.baml comment.line.double-slash.baml
 26:1-73      "// Showcase: a lazy cursor protocol — the exact shape `baml.iter` needs." source.baml comment.line.double-slash.baml
 27:1-3       "//"               source.baml comment.line.double-slash.baml

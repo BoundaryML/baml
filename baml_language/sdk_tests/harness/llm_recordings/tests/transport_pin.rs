@@ -23,7 +23,7 @@ async fn replay_sse_roundtrip() {
     ))
     .expect("read data/replay_server.baml");
 
-    let program = compile_multi_file(&[("ns_replay_server/replay_server.baml", src.as_str())]);
+    let program = compile_multi_file(&[("replay_server/replay_server.baml", src.as_str())]);
     let out = run_compiled(
         program,
         "replay_server.replay_sse_roundtrip",

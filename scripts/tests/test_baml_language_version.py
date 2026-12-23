@@ -515,5 +515,78 @@ class NightNamingTests(unittest.TestCase):
         self.assertEqual(len(named), len(set(named)))
 
 
+class PreviousReleaseLookupTests(unittest.TestCase):
+    def run_git(self, cwd: Path, *args: str) -> str:
+        return subprocess.check_output(
+            ["git", *args], cwd=cwd, text=True, stderr=subprocess.DEVNULL
+        ).strip()
+
+    def write_and_commit_version(self, repo: Path, version: str, message: str) -> None:
+        release_toml = repo / "baml_language" / "release.toml"
+        release_toml.parent.mkdir(parents=True, exist_ok=True)
+        release_toml.write_text(f'[release]\ncanary_version = "{version}"\n', encoding="utf-8")
+        self.run_git(repo, "add", "baml_language/release.toml")
+        self.run_git(
+            repo,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            message,
+        )
+
+    def test_prefers_live_remote_default_branch_over_stale_origin_head(self) -> None:
+        mod = version_tool_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            remote = base / "remote.git"
+            seed = base / "seed"
+            clone = base / "clone"
+
+            self.run_git(base, "init", "--bare", "-b", "canary", str(remote))
+            self.run_git(base, "clone", str(remote), str(seed))
+            self.write_and_commit_version(seed, "0.28.0", "canary baseline")
+            self.run_git(seed, "push", "-u", "origin", "canary")
+
+            # Existing clone gets origin/HEAD -> origin/canary.
+            self.run_git(base, "clone", str(remote), str(clone))
+            self.assertEqual(
+                self.run_git(clone, "symbolic-ref", "refs/remotes/origin/HEAD"),
+                "refs/remotes/origin/canary",
+            )
+
+            # Remote cuts over to main and advances version to 0.29.0.
+            self.run_git(seed, "checkout", "-b", "main")
+            self.write_and_commit_version(seed, "0.29.0", "main bump")
+            self.run_git(seed, "push", "-u", "origin", "main")
+            self.run_git(remote, "symbolic-ref", "HEAD", "refs/heads/main")
+
+            # Normal fetch keeps origin/HEAD stale at origin/canary.
+            self.run_git(clone, "fetch", "origin")
+            self.run_git(clone, "checkout", "-b", "feature", "origin/main")
+            self.assertEqual(
+                self.run_git(clone, "symbolic-ref", "refs/remotes/origin/HEAD"),
+                "refs/remotes/origin/canary",
+            )
+
+            with (
+                unittest.mock.patch.object(mod, "ROOT", clone),
+                unittest.mock.patch.dict(os.environ, {}, clear=False),
+            ):
+                os.environ.pop("GITHUB_BASE_REF", None)
+                content = mod.previous_release_toml()
+                self.assertIsNotNone(content)
+                self.assertIn('canary_version = "0.29.0"', content)
+
+                # Offline fallback: if remote is unreachable, falls back cleanly
+                # to cached origin/HEAD without failing.
+                self.run_git(clone, "remote", "set-url", "origin", str(base / "missing.git"))
+                offline = mod.previous_release_toml()
+                self.assertIsNotNone(offline)
+                self.assertIn('canary_version = "0.28.0"', offline)
+
+
 if __name__ == "__main__":
     unittest.main()

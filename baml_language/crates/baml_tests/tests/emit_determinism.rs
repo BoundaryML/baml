@@ -173,7 +173,8 @@ fn a_dependency_emits_identically_wherever_its_root_lives() {
             &Path::new(dependency_root).join("lib.baml"),
             "function shout(s: string) -> string throws never { s }\n\
              test \"shout_is_identity\" { assert.equal(shout(\"a\"), \"a\") }\n",
-        );
+        )
+        .unwrap();
         baml_compiler2_emit::emit_package(&db, dependency, OptLevel::Two)
             .expect("the dependency emits on its own")
             .unit
@@ -182,7 +183,9 @@ fn a_dependency_emits_identically_wherever_its_root_lives() {
     let there = dependency_unit("/opt/build/checkout/lib");
     let mut names = Vec::new();
     for object in &here.code {
-        if let bex_vm_types::Object::Function(function) = object {
+        if let bex_vm_types::Object::Function(function) = object
+            && matches!(function.kind, bex_vm_types::FunctionKind::Bytecode)
+        {
             assert_eq!(
                 function.source_file,
                 "lib.baml",

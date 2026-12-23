@@ -168,6 +168,9 @@ impl<'a> Viewpoint<'a> {
     /// such way — and for every declaration when no viewer is looking: a
     /// canonical rendering is for display, and nothing writes it as source.
     pub fn source_path(&self, decl: &DeclName) -> Result<String, Unspellable> {
+        if let Some(keyword) = self.media_keyword(decl) {
+            return Ok(keyword.to_string());
+        }
         if self.viewer.is_none() {
             return Err(Unspellable(decl.clone()));
         }
@@ -315,6 +318,9 @@ impl<'a> Viewpoint<'a> {
     /// ([`display_package`](Self::display_package); a diagnostic must still
     /// name it).
     pub fn path(&self, decl: &DeclName) -> String {
+        if let Some(keyword) = self.media_keyword(decl) {
+            return keyword.to_string();
+        }
         match self.package_segment(decl.root()) {
             Ok(None) => self.own_path(decl),
             Ok(Some(package)) => join_path(Some(&package), decl),
@@ -322,6 +328,20 @@ impl<'a> Viewpoint<'a> {
                 .reexport_path(decl)
                 .unwrap_or_else(|| join_path(Some(&self.display_package(decl.root())), decl)),
         }
+    }
+}
+
+impl Viewpoint<'_> {
+    /// The keyword that names `decl` when it is a `baml.media` class
+    /// (`image`, `audio`, `video`, `pdf`): what every package writes for it.
+    fn media_keyword(&self, decl: &DeclName) -> Option<&'static str> {
+        let lang = baml_compiler2_hir::package::lang_roots(self.db);
+        let alias = baml_type::compiler_aliases::by_definition(lang, decl)?;
+        matches!(
+            alias.target,
+            baml_type::compiler_aliases::AliasTarget::Media(_)
+        )
+        .then(|| alias.display_name())
     }
 }
 

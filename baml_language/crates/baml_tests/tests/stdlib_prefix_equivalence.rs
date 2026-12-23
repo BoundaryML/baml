@@ -41,8 +41,8 @@ function pick(flag: bool) -> float { if (flag) { 1.5 } else { 2.5 } }
         "sysops.baml",
         r#"
 // A direct sysop call: lowers to `sys_op`, but only while the compiler can see
-// the stdlib body behind `baml.io.println`.
-function shout(line: string) -> null { baml.io.println(line) }
+// the stdlib body behind `baml.io.print`.
+function shout(line: string) -> null { baml.io.print(line) }
 function encoded(xs: int[]) -> string { baml.json.stringify(xs) }
 "#,
     ),
@@ -94,7 +94,7 @@ function safe(n: int) -> int { risky(n) catch (e) { Bad => 0 } }
 "#,
     ),
     (
-        "ns_sub/nested.baml",
+        "sub/nested.baml",
         r#"
 class Inner { tag string }
 function tagged(t: string) -> Inner { Inner { tag: t } }
@@ -111,7 +111,7 @@ fn honest_bytes(opt: OptLevel) -> Vec<u8> {
     testing::assert_no_diagnostic_errors(&db);
     let program = CheckedWorld::collect(&db, package)
         .expect("the world checks")
-        .compile(opt)
+        .compile_with(opt, &baml_db::NoCache)
         .expect("honest compile");
     borsh::to_vec(&program).expect("serialize honest program")
 }

@@ -2,119 +2,13 @@ use std::sync::Arc;
 
 use bex_heap::TlabHolder;
 use bex_str::BexStr;
-use bex_vm_types::{HeapPtr, PromptAst, PromptAstSimple, RootHaver, RootVisitor, types::Value};
+use bex_vm_types::{InstanceRef, Object, PromptAst, PromptAstSimple, RealizedTy, types::Value};
 
-use super::{
-    Continuation, NativeCallResult, make_to_string_callee,
-    root::{StringRenderState, StructuralRenderSink, collect_to_string_overrides, render_to_sink},
-};
 use crate::{
-    BexVm, VmPanic,
-    errors::VmRustFnError,
-    package_ai::{
-        BamlClassPrompt, BamlNamespaceInternal, BamlPackageAi, PackageAiImpl, view as ai_view,
-    },
+    BexVm,
+    package_ai::{BamlNamespaceInternal, BamlPackageAi, PackageAiImpl},
     package_load::StdlibClass,
 };
-
-#[derive(Default)]
-struct PromptContentSink {
-    parts: Vec<Arc<PromptAstSimple>>,
-}
-
-impl PromptContentSink {
-    fn into_content(mut self) -> Arc<PromptAstSimple> {
-        // Legacy renderer parity: when media splits a message into parts,
-        // every text chunk was trimmed and whitespace-only chunks between
-        // media dropped. Text-only content is left untouched.
-        //
-        // A cache delimiter is zero-width here: the text on either side of it
-        // is one chunk for trimming, so only the edges facing media (or the
-        // ends of the message) are trimmed.
-        if self
-            .parts
-            .iter()
-            .any(|part| matches!(part.as_ref(), PromptAstSimple::Media(_)))
-        {
-            let mut trimmed = Vec::with_capacity(self.parts.len());
-            let mut run = Vec::new();
-            for part in self.parts {
-                if matches!(part.as_ref(), PromptAstSimple::Media(_)) {
-                    trim_leading_text(&mut run);
-                    trim_trailing_text(&mut run);
-                    trimmed.append(&mut run);
-                    trimmed.push(part);
-                } else {
-                    run.push(part);
-                }
-            }
-            trim_leading_text(&mut run);
-            trim_trailing_text(&mut run);
-            trimmed.append(&mut run);
-            self.parts = trimmed;
-        }
-        match self.parts.len() {
-            0 => Arc::new(PromptAstSimple::String(String::new())),
-            1 => self.parts.pop().unwrap(),
-            _ => Arc::new(PromptAstSimple::Multiple(self.parts)),
-        }
-    }
-}
-
-impl StructuralRenderSink for PromptContentSink {
-    type Error = VmRustFnError;
-
-    fn push_text(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-
-        if let Some(last) = self.parts.last_mut()
-            && let Some(PromptAstSimple::String(current)) = Arc::get_mut(last)
-        {
-            current.push_str(text);
-            return;
-        }
-        self.parts
-            .push(Arc::new(PromptAstSimple::String(text.to_string())));
-    }
-
-    fn try_push_special(&mut self, vm: &BexVm, value: Value) -> Result<bool, VmRustFnError> {
-        if let Some(media) = super::json::read_media_value(vm, value) {
-            self.parts.push(Arc::new(PromptAstSimple::Media(media)));
-            return Ok(true);
-        }
-        if let Some(args) = cache_delimiter_args(vm, value) {
-            let args = prompt_json(vm, args, "the `args` of an `ai.CacheDelimiter`")?;
-            self.parts
-                .push(Arc::new(PromptAstSimple::CacheDelimiter(args)));
-            return Ok(true);
-        }
-        Ok(false)
-    }
-}
-
-struct PromptRole {
-    name: String,
-    metadata: serde_json::Value,
-    // The assembler prepends a synthetic "system" role when a prompt has no
-    // leading marker (see ai internal helpers). Legacy parity: only messages
-    // opened by an AUTHORED marker are edge-trimmed; a role-less prompt keeps
-    // its rendered bytes.
-    synthetic: bool,
-}
-
-/// A `json` value a prompt carries, as the `serde_json` its AST holds. One
-/// that JSON cannot hold (a float that is not finite, a list that contains
-/// itself) panics the prompt that interpolates it: the part is sent to a
-/// model as JSON text, and the prompt's functions declare no error.
-fn prompt_json(vm: &BexVm, value: Value, what: &str) -> Result<serde_json::Value, VmRustFnError> {
-    super::json::json_value_to_serde(vm, value).map_err(|unrepresentable| {
-        VmRustFnError::Panic(VmPanic::UserPanic {
-            message: format!("{what}: {unrepresentable}"),
-        })
-    })
-}
 
 /// The `args` of an `ai.CacheDelimiter` instance, which is what `${cache(args)}`
 /// interpolates. `None` for any other value.
@@ -129,265 +23,110 @@ fn cache_delimiter_args(vm: &BexVm, value: Value) -> Option<Value> {
     Some(instance.load_value(0))
 }
 
-/// Trim leading whitespace off a run of content parts: whitespace-only text
-/// parts are removed and the first part with text is start-trimmed. A cache
-/// delimiter holds no text, so the trim looks past it; media stops it.
-fn trim_leading_text(parts: &mut Vec<Arc<PromptAstSimple>>) {
-    let mut index = 0;
-    while let Some(part) = parts.get(index) {
-        match part.as_ref() {
-            PromptAstSimple::String(text) => {
-                let trimmed = text.trim_start();
-                if trimmed.is_empty() {
-                    parts.remove(index);
-                } else {
-                    if trimmed.len() != text.len() {
-                        parts[index] = Arc::new(PromptAstSimple::String(trimmed.to_string()));
-                    }
-                    break;
-                }
-            }
-            PromptAstSimple::CacheDelimiter(_) => index += 1,
-            PromptAstSimple::Media(_) | PromptAstSimple::Multiple(_) => break,
-        }
-    }
+fn read_instance_field(instance: InstanceRef, name: &str) -> Option<Value> {
+    let slot = instance
+        .class_object()
+        .instance_fields()
+        .iter()
+        .position(|field| field.name == name)?;
+    Some(instance.load_value(slot))
 }
 
-/// The trailing counterpart of [`trim_leading_text`].
-fn trim_trailing_text(parts: &mut Vec<Arc<PromptAstSimple>>) {
-    let mut end = parts.len();
-    while end > 0 {
-        let index = end - 1;
-        match parts[index].as_ref() {
-            PromptAstSimple::String(text) => {
-                let trimmed = text.trim_end();
-                if trimmed.is_empty() {
-                    parts.remove(index);
-                    end = index;
-                } else {
-                    if trimmed.len() != text.len() {
-                        parts[index] = Arc::new(PromptAstSimple::String(trimmed.to_string()));
-                    }
-                    break;
-                }
-            }
-            PromptAstSimple::CacheDelimiter(_) => end = index,
-            PromptAstSimple::Media(_) | PromptAstSimple::Multiple(_) => break,
-        }
-    }
-}
-
-// Legacy renderer parity: each chat message's content is trimmed of leading
-// and trailing whitespace (whitespace-only edge text parts removed, edge text
-// parts trimmed). Media parts at the edges are untouched. Without this, the
-// newline after a `${role(...)}` marker line and the blank line before the
-// next marker leak into every explicit-role message.
-fn trim_message_edges(sink: &mut PromptContentSink) {
-    trim_leading_text(&mut sink.parts);
-    trim_trailing_text(&mut sink.parts);
-}
-
-fn message(role: PromptRole, mut content: PromptContentSink, trim: bool) -> Arc<PromptAst> {
-    if trim {
-        trim_message_edges(&mut content);
-    }
-    Arc::new(PromptAst::Message {
-        role: role.name,
-        content: content.into_content(),
-        metadata: role.metadata,
-    })
-}
-
-/// The `name` and `metadata` of an `ai.Role` instance, which opens a message.
-/// `None` for any other value.
-fn role_fields(vm: &BexVm, value: Value) -> Option<(String, Value)> {
-    let instance = vm.get_instance(value.as_object_ptr()?)?;
-    let class = instance.class_object();
-    if !vm
-        .stdlib_heads()
-        .is_class(StdlibClass::PromptRole, class.type_tag)
-    {
-        return None;
-    }
-    let field = |name: &str| {
-        class
+/// Allocate a plain `ai.Prompt` instance from a portable [`PromptAst`].
+pub fn alloc_prompt(vm: &mut BexVm, prompt: &PromptAst) -> Value {
+    let messages = prompt.to_structured_messages();
+    let prompt_class = vm.lang_object(crate::lang_items::AI_PROMPT);
+    let message_class = vm.lang_object(crate::lang_items::AI_PROMPT_MESSAGE);
+    let part_ty = match vm.get_object(message_class) {
+        Object::Class(cls) => cls
             .instance_fields()
             .iter()
-            .position(|field| field.name == name)
-    };
-    let name = vm.as_string(&instance.load_value(field("name")?)).ok()?;
-    Some((
-        name.as_str().to_string(),
-        instance.load_value(field("metadata")?),
-    ))
-}
-
-/// The role `value` opens a message with, if it is an `ai.Role`.
-fn prompt_role(vm: &BexVm, value: Value) -> Result<Option<PromptRole>, VmRustFnError> {
-    let Some((name, metadata)) = role_fields(vm, value) else {
-        return Ok(None);
-    };
-    let mut metadata = prompt_json(vm, metadata, &format!("the `metadata` of role `{name}`"))?;
-    let mut synthetic = false;
-    if let serde_json::Value::Object(entries) = &mut metadata {
-        synthetic = entries.remove("__baml_synthetic_role").is_some();
-    }
-    Ok(Some(PromptRole {
-        name,
-        metadata,
-        synthetic,
-    }))
-}
-
-struct PromptAssembly {
-    parts: Vec<Value>,
-    values: Vec<Value>,
-    pending: Vec<HeapPtr>,
-    results: Vec<String>,
-}
-
-impl PromptAssembly {
-    fn finish(self, vm: &mut BexVm) -> NativeCallResult {
-        let mut render_state = StringRenderState::with_overrides(&self.pending, &self.results);
-        let mut pending_messages: Vec<(PromptRole, PromptContentSink)> = Vec::new();
-        let mut current_role: Option<PromptRole> = None;
-        let mut content = PromptContentSink::default();
-
-        for (index, value) in self.values.iter().copied().enumerate() {
-            if let Some(part) = self.parts.get(index)
-                && let Ok(part) = vm.as_string(part)
-            {
-                content.push_text(part.as_str());
-            }
-
-            let role = match prompt_role(vm, value) {
-                Ok(role) => role,
-                Err(error) => return NativeCallResult::Error(error),
-            };
-            if let Some(role) = role {
-                if let Some(previous_role) = current_role.replace(role) {
-                    pending_messages.push((previous_role, std::mem::take(&mut content)));
-                }
-            } else if let Err(error) =
-                render_to_sink(vm, value, false, 0, &mut render_state, &mut content)
-            {
-                return NativeCallResult::Error(error);
-            }
-        }
-
-        if let Some(part) = self.parts.get(self.values.len())
-            && let Ok(part) = vm.as_string(part)
-        {
-            content.push_text(part.as_str());
-        }
-
-        let ast = match current_role {
-            Some(role) => {
-                pending_messages.push((role, content));
-                // Legacy renderer parity: when the prompt carries ANY authored
-                // role marker, every message's content is edge-trimmed —
-                // including the leading implicit system chunk. A prompt with
-                // no authored markers (only the assembler's synthetic system
-                // role) keeps its rendered bytes untouched.
-                let trim = pending_messages.iter().any(|(role, _)| !role.synthetic);
-                let mut messages: Vec<Arc<PromptAst>> = pending_messages
-                    .into_iter()
-                    .map(|(role, content)| message(role, content, trim))
-                    .collect();
-                if messages.len() == 1 {
-                    messages.pop().unwrap()
-                } else {
-                    Arc::new(PromptAst::Vec(messages))
-                }
-            }
-            None => Arc::new(PromptAst::Simple(content.into_content())),
-        }
-        .merge_adjacent();
-
-        NativeCallResult::Done(vm.alloc_prompt(ast))
-    }
-
-    fn dispatch_next(self, vm: &mut BexVm) -> NativeCallResult {
-        let Some(&next_ptr) = self.pending.get(self.results.len()) else {
-            return self.finish(vm);
-        };
-        let callee = match make_to_string_callee(vm, Value::object(next_ptr)) {
-            Err(e) => return NativeCallResult::Error(e.into()),
-            Ok(Some(callee)) => callee,
-            // `pending` was collected by the override pre-order pass; a
-            // dispatch-pass miss is a skew between the two, not a fallback.
-            Ok(None) => {
-                return NativeCallResult::Error(
-                    crate::errors::VmInternalError::OverrideWalkSkew {
-                        interface: "ToString",
-                    }
-                    .into(),
-                );
-            }
-        };
-        NativeCallResult::YieldToCall {
-            callee,
-            args: vec![],
-            type_args: vec![],
-            continuation: Box::new(self),
-        }
-    }
-}
-
-impl RootHaver for PromptAssembly {
-    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
-        let Self {
-            parts,
-            values,
-            pending,
-            results: _,
-        } = self;
-        parts.visit_roots(visitor);
-        values.visit_roots(visitor);
-        pending.visit_roots(visitor);
-    }
-}
-
-impl Continuation for PromptAssembly {
-    fn call(mut self: Box<Self>, vm: &mut BexVm, value: Value) -> NativeCallResult {
-        self.results.push(
-            vm.as_string(&value)
-                .map(|result| result.as_str().to_string())
-                .unwrap_or_default(),
-        );
-        self.dispatch_next(vm)
-    }
-}
-
-impl BamlClassPrompt for PackageAiImpl {
-    fn text(prompt: &ai_view::Prompt<'_>) -> bex_str::BexStr {
-        bex_str::BexStr::from(prompt.payload().render_text())
-    }
-
-    fn messages(vm: &mut BexVm, prompt: &Value) -> Vec<Value> {
-        let messages = {
-            let instance = vm
-                .as_rust_instance(prompt)
-                .expect("ai.Prompt.messages receiver must be an ai.Prompt instance");
-            ai_view::Prompt { instance }
-                .payload()
-                .to_structured_messages()
-        };
-        let message_class = vm.lang_object(crate::lang_items::AI_PROMPT_MESSAGE);
-        messages
-            .into_iter()
-            .map(|(role, content, metadata)| {
-                let role = Value::object(vm.alloc_string(role));
-                let readable = Value::object(vm.alloc_string(content.to_text()));
-                let parts = prompt_content_values(vm, content.as_ref());
-                let parts =
-                    Value::object(vm.alloc_array(bex_vm_types::RealizedTy::unknown(), parts));
-                let metadata = prompt_metadata_value(vm, metadata);
-                Value::object(
-                    vm.alloc_instance(message_class, vec![role, readable, parts, metadata]),
-                )
+            .find(|field| field.name == "parts")
+            .and_then(|field| RealizedTy::try_from(&field.field_type).ok())
+            .and_then(|ty| match ty {
+                RealizedTy::List(elem) => Some(*elem),
+                _ => None,
             })
-            .collect()
+            .unwrap_or_else(RealizedTy::unknown),
+        _ => RealizedTy::unknown(),
+    };
+    let msg_values: Vec<Value> = messages
+        .into_iter()
+        .map(|(role, content, metadata)| {
+            let role = Value::object(vm.alloc_string(role));
+            let readable = Value::object(vm.alloc_string(content.to_text()));
+            let parts = prompt_content_values(vm, content.as_ref());
+            let parts = Value::object(vm.alloc_array(part_ty.clone(), parts));
+            let metadata = prompt_metadata_value(vm, metadata);
+            Value::object(vm.alloc_instance(message_class, vec![role, readable, parts, metadata]))
+        })
+        .collect();
+    let msg_ty = vm
+        .lang_head(crate::lang_items::AI_PROMPT_MESSAGE)
+        .map_or_else(RealizedTy::unknown, |head| {
+            RealizedTy::Class(head, Box::new([]))
+        });
+    let messages_array = Value::object(vm.alloc_array(msg_ty, msg_values));
+    Value::object(vm.alloc_instance(prompt_class, vec![messages_array]))
+}
+
+/// Reconstruct a portable [`PromptAst`] from a plain `ai.Prompt` instance.
+pub fn read_prompt(vm: &BexVm, instance: InstanceRef) -> Option<Arc<PromptAst>> {
+    let messages_val = read_instance_field(instance, "_messages")?;
+    let messages = match vm.get_object(messages_val.as_object_ptr()?) {
+        Object::Array(values) => values.to_vec(),
+        _ => return None,
+    };
+
+    let mut nodes: Vec<Arc<PromptAst>> = Vec::with_capacity(messages.len());
+    for msg_val in messages {
+        let msg = vm.get_instance(msg_val.as_object_ptr()?)?;
+        let role_val = read_instance_field(msg, "role")?;
+        let role = vm.as_string(&role_val).ok()?.as_str().to_string();
+        let parts_val = read_instance_field(msg, "parts")?;
+        let parts_raw = match vm.get_object(parts_val.as_object_ptr()?) {
+            Object::Array(values) => values.to_vec(),
+            _ => return None,
+        };
+        let mut parts: Vec<Arc<PromptAstSimple>> = Vec::with_capacity(parts_raw.len());
+        for part_val in parts_raw {
+            if let Ok(text) = vm.as_string(&part_val) {
+                parts.push(Arc::new(PromptAstSimple::String(text.as_str().to_string())));
+            } else if let Some(media) = super::json::read_media_value(vm, part_val) {
+                parts.push(Arc::new(PromptAstSimple::Media(media)));
+            } else {
+                let args_val = cache_delimiter_args(vm, part_val)?;
+                let args = super::json::json_value_to_serde(vm, args_val).ok()?;
+                parts.push(Arc::new(PromptAstSimple::CacheDelimiter(args)));
+            }
+        }
+        let content = match parts.len() {
+            0 => Arc::new(PromptAstSimple::String(String::new())),
+            1 => parts.pop().expect("checked length == 1"),
+            _ => Arc::new(PromptAstSimple::Multiple(parts)),
+        };
+        let metadata_val = read_instance_field(msg, "metadata")?;
+        let metadata = super::json::json_value_to_serde(vm, metadata_val).ok()?;
+        let is_empty_metadata = match &metadata {
+            serde_json::Value::Null => true,
+            serde_json::Value::Object(map) => map.is_empty(),
+            _ => false,
+        };
+        if role.is_empty() && is_empty_metadata {
+            nodes.push(Arc::new(PromptAst::Simple(content)));
+        } else {
+            nodes.push(Arc::new(PromptAst::Message {
+                role,
+                content,
+                metadata,
+            }));
+        }
+    }
+
+    if nodes.len() == 1 {
+        Some(nodes.pop().expect("checked length == 1"))
+    } else {
+        Some(Arc::new(PromptAst::Vec(nodes)))
     }
 }
 
@@ -406,7 +145,7 @@ fn prompt_metadata_value(vm: &mut BexVm, metadata: serde_json::Value) -> Value {
 fn prompt_content_values(vm: &mut BexVm, content: &PromptAstSimple) -> Vec<Value> {
     match content {
         PromptAstSimple::String(text) => vec![Value::object(vm.alloc_string(text.clone()))],
-        PromptAstSimple::Media(media) => vec![vm.alloc_media(media.clone())],
+        PromptAstSimple::Media(media) => vec![vm.alloc_media(media)],
         PromptAstSimple::CacheDelimiter(args) => {
             let class = vm.lang_object(crate::lang_items::AI_CACHE_DELIMITER);
             let args = super::json::serde_to_value(vm, args);
@@ -419,65 +158,11 @@ fn prompt_content_values(vm: &mut BexVm, content: &PromptAstSimple) -> Vec<Value
     }
 }
 
-/// `ai.internal._describe_unreadable_credential_file`, by the classification
-/// `GOOGLE_APPLICATION_CREDENTIALS` errors use.
-#[cfg(not(target_arch = "wasm32"))]
-fn describe_unreadable_credential_file(
-    setting: &str,
-    value: &str,
-    read_error: &str,
-    document_option: &str,
-) -> String {
-    use google_cloud_auth::PathSetting;
-    let held = PathSetting::classify(value);
-    let described = held.describe_unreadable(setting);
-    match held {
-        PathSetting::Path(_) => format!("{described}: {read_error}"),
-        PathSetting::Document { .. } => {
-            format!("{described}; pass the document through {document_option} instead")
-        }
-        PathSetting::Empty
-        | PathSetting::QuotedPath(_)
-        | PathSetting::PaddedPath(_)
-        | PathSetting::Unrecognized { .. } => described,
-    }
-}
-
-/// `ai.internal._describe_unreadable_credential_file` where the classifier is
-/// not built: Google auth is native-only, so a credential file can name
-/// nothing usable here, and the value is described by its length alone.
-#[cfg(target_arch = "wasm32")]
-fn describe_unreadable_credential_file(
-    setting: &str,
-    value: &str,
-    _read_error: &str,
-    _document_option: &str,
-) -> String {
-    format!(
-        "{setting} names no readable file (the value, {} characters, is not shown)",
-        value.chars().count()
-    )
-}
-
 impl BamlNamespaceInternal for PackageAiImpl {
     fn _sanitize_text(text: &BexStr) -> BexStr {
         BexStr::from(btel_settings::network::sanitize_text(
             text.as_str(),
             btel_settings::network::Scrub::Log,
-        ))
-    }
-
-    fn _describe_unreadable_credential_file(
-        setting: &BexStr,
-        value: &BexStr,
-        read_error: &BexStr,
-        document_option: &BexStr,
-    ) -> BexStr {
-        BexStr::from(describe_unreadable_credential_file(
-            setting.as_str(),
-            value.as_str(),
-            read_error.as_str(),
-            document_option.as_str(),
         ))
     }
 
@@ -487,25 +172,6 @@ impl BamlNamespaceInternal for PackageAiImpl {
             value.as_str(),
             btel_settings::network::Scrub::Log,
         ))
-    }
-
-    fn assemble_prompt(vm: &mut BexVm, parts: &[Value], values: &[Value]) -> NativeCallResult {
-        let mut pending = Vec::new();
-        for value in values.iter().copied() {
-            if role_fields(vm, value).is_none()
-                && let Err(e) = collect_to_string_overrides(vm, value, &mut pending)
-            {
-                return NativeCallResult::Error(e.into());
-            }
-        }
-
-        PromptAssembly {
-            parts: parts.to_vec(),
-            values: values.to_vec(),
-            pending,
-            results: Vec::new(),
-        }
-        .dispatch_next(vm)
     }
 }
 

@@ -1,5 +1,5 @@
 /// An arbitrary-precision signed integer, like Python's `int` or JavaScript's
-/// `BigInt`. Where `int` panics on overflow, `bigint` grows.
+/// `BigInt`. Where `int` wraps on overflow, `bigint` grows.
 ///
 /// Literals carry a trailing `n` and may be decimal (`42n`), hex (`0xFFn`),
 /// octal (`0o755n`), or binary (`0b1010n`), with `_` digit separators allowed
@@ -35,7 +35,11 @@ class Bigint {
     /// (3n).abs()          // 3n
     /// ```
     function abs(self) -> bigint throws never {
-        $rust_function
+        if (self < 0n) {
+            -self
+        } else {
+            self
+        }
     }
 
     // `min` / `max` / `clamp` are NOT declared here. They come from
@@ -70,9 +74,7 @@ class Bigint {
     /// (16n).isqrt()   // 4n
     /// (-1n).isqrt()   // throws
     /// ```
-    function isqrt(self) -> bigint throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust "std_core" function isqrt(self) -> bigint throws root.errors.InvalidArgument
 
     /// Returns `self ** exp`.
     ///
@@ -96,10 +98,8 @@ class Bigint {
     /// (-2n).pow(3n)      // -8n
     /// (10n).pow(100n)    // a very large number
     /// ```
-    //baml:fallible
-    function pow(self, exp: bigint) -> bigint throws never {
-        $rust_function
-    }
+    //rust:allow_object_writes
+    rust "std_core" function pow(self, exp: bigint) -> bigint throws never
 
     /// Returns the largest `n` such that `base ** n <= self`: the logarithm of
     /// `self` in `base`, rounded down.
@@ -117,9 +117,7 @@ class Bigint {
     /// (0n).ilog(10n)      // throws
     /// (10n).ilog(1n)      // throws
     /// ```
-    function ilog(self, base: bigint) -> bigint throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust "std_core" function ilog(self, base: bigint) -> bigint throws root.errors.InvalidArgument
 
     // ─── Conversions ──────────────────────────────────────────────────────────
 
@@ -128,21 +126,19 @@ class Bigint {
     /// # Throws
     ///
     /// - `baml.errors.InvalidArgument` if `self` falls outside `int`'s range.
-    ///   BAML integers are 63-bit signed, so `int.min_value()` through
-    ///   `int.max_value()` is narrower than a machine 64-bit integer.
+    ///   BAML integers are 64-bit signed, from `int.min_value()` through
+    ///   `int.max_value()`.
     ///
     /// # Examples
     ///
     /// ```baml
     /// (42n).to_int()                          // 42
     /// (-7n).to_int()                          // -7
-    /// (4611686018427387903n).to_int()         // int.max_value()
-    /// (4611686018427387904n).to_int()         // throws — one past int.max_value()
+    /// (9223372036854775807n).to_int()         // int.max_value()
+    /// (9223372036854775808n).to_int()         // throws — one past int.max_value()
     /// (10n).pow(30n).to_int()                 // throws
     /// ```
-    function to_int(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust "std_core" function to_int(self) -> int throws root.errors.InvalidArgument
 
     // ─── Parsing ──────────────────────────────────────────────────────────────
 
@@ -171,9 +167,7 @@ class Bigint {
     /// bigint.parse(" 5 ")      // throws — whitespace; trim first
     /// bigint.parse("99999999999999999999")  // 99999999999999999999n
     /// ```
-    function parse(text: string) -> bigint throws root.errors.ParseError {
-        $rust_function
-    }
+    rust "std_core" function parse(text: string) -> bigint throws root.errors.ParseError
 
     /// Returns a uniformly distributed random integer in the half-open range
     /// `[lower, upper)`, drawn from `rng`.
@@ -224,15 +218,13 @@ class Bigint {
     }
 
     /// (internal) Number of bytes needed for one draw over `[lower, upper)`.
-    function _random_byte_count(lower: bigint, upper: bigint) -> int throws never {
-        $rust_function
-    }
+    rust "std_core" function _random_byte_count(lower: bigint, upper: bigint) -> int throws never
 
     /// (internal) Maps one draw onto `[lower, upper)`, returning `upper` when
     /// the draw must be rejected.
-    function _random_in_range(draw: uint8array, lower: bigint, upper: bigint) -> bigint
-        throws never
-    {
-        $rust_function
-    }
+    rust "std_core" function _random_in_range(
+        draw: uint8array,
+        lower: bigint,
+        upper: bigint,
+    ) -> bigint throws never
 }

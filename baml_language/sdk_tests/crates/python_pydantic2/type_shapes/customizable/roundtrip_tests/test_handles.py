@@ -32,7 +32,6 @@ PNG_B64 = (
 def test_handles_image_from_base64_roundtrips_payload():
     img = Image.from_base64(PNG_B64, "image/png")
     assert img.mime_type() == "image/png"
-    assert img.base64() == PNG_B64
 
 
 # --- baml.http.Response ---------------------------------------------------

@@ -53,7 +53,6 @@ fn make_function(
         telemetry_registration: bex_vm_types::FunctionRegistration::default(),
         telemetry_policy_id: bex_vm_types::TelemetryPolicyId::none(),
         hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
-        compiled_body: None,
         local_names: vec![],
         debug_locals: vec![],
         span: baml_type::Span::fake(),
@@ -340,7 +339,9 @@ fn done(result: NativeCallResult) -> Value {
     match result {
         NativeCallResult::Done(value) => value,
         NativeCallResult::Error(e) => panic!("errored: {e:?}"),
-        NativeCallResult::YieldToCall { .. } => panic!("unexpectedly yielded"),
+        NativeCallResult::YieldToCall { .. } | NativeCallResult::Park { .. } => {
+            panic!("unexpectedly yielded")
+        }
     }
 }
 
@@ -383,6 +384,22 @@ fn deep_copy_preserves_the_cycle_through_a_tuple_child() {
             RealizedTy::int()
         ]
     );
+}
+
+/// The compiler emits no `Copy`, so no BAML program runs its handler.
+#[test]
+fn copy_pushes_the_value_at_its_depth() {
+    let (result, _) = run(
+        vec![
+            Instruction::LoadConst(0),
+            Instruction::LoadConst(1),
+            Instruction::Copy(1),
+            Instruction::Return,
+        ],
+        vec![ConstValue::Int(1), ConstValue::Int(2)],
+        Vec::new(),
+    );
+    assert_eq!(result, Ok(Value::int(1)));
 }
 
 #[test]

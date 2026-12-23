@@ -290,7 +290,14 @@ impl RecordingBuilder {
                         btel_core::recording::minor::PROCESS_PLATFORM
                     } else {
                         0
-                    }),
+                    })
+                    .max(
+                        if defines(&ready.definitions, |metadata| metadata.build_id.is_some()) {
+                            btel_core::recording::minor::FUNCTION_BUILD
+                        } else {
+                            0
+                        },
+                    ),
                 recording_id: self.id.as_bytes().to_vec(),
                 source_snapshot_id: self.source_snapshot_id.map(|id| id.to_vec()),
                 process_id: self.process.as_ref().map(|p| p.info.process_id.to_vec()),

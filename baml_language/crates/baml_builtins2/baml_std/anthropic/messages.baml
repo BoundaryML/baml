@@ -2,7 +2,7 @@
 // URLs resolve from the environment at request time, never in `new()`.
 //
 // The wire model (typed request / response / SSE-event classes) lives in
-// `ns_internal/messages.baml`; this file is the user-facing option surface.
+// `internal/messages.baml`; this file is the user-facing option surface.
 
 /// Extended-thinking configuration (`thinking` on the Messages request).
 ///

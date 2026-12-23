@@ -1,5 +1,5 @@
 // docs:start ask-image
-client Vision = openai.ResponsesClient.new(
+const Vision = openai.ResponsesClient.new(
     model = "gpt-4.1-mini",
     api_key = env.OPENAI_API_KEY,
 );
@@ -235,7 +235,7 @@ function compare_models() -> ModelReceipt[] {
 // docs:end compare-models
 
 // docs:start custom-provider
-client CustomVision = openai.GenericClient.new(
+const CustomVision = openai.GenericClient.new(
     model = "your-vision-model-id",
     base_url = env.VISION_BASE_URL,
     api_key = env.VISION_API_KEY,

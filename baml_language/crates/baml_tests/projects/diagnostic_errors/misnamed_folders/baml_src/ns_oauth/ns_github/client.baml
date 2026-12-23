@@ -1,0 +1,3 @@
+class Client {
+    id: string,
+}

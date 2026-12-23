@@ -6,6 +6,7 @@
 # Release documentation
 CHANGELOG.md
 RELEASING.md
+docs/native-toolchain.md
 
 # Environment variable reference
 ENV_VARS.md
@@ -32,6 +33,7 @@ ARCHITECTURE_MINI.md
 ARCHITECTURE.md
 FUNCTION_SPEC_STREAMING_DESIGN.md
 architecture/test-profiles.md
+crates/baml_builtins2/STDLIB_RUBRIC.md
 
 # Type System Documentation
 TYPE_SYSTEM.md
@@ -68,3 +70,6 @@ sdks/csharp/DEVELOPMENT.md
 # Type-system quiz ledgers
 tools/type_quiz/SPEC_GAPS.md
 tools/type_quiz/COMPILER_DIVERGENCE.md
+
+# Vendored crate patch logs
+vendor/cranelift-codegen/PATCHES.md

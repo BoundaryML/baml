@@ -1,40 +1,16 @@
-use baml_base::LangPackage;
+use baml_base::{LangPackage, VENDOR_SEGMENT};
 
 use crate::Name;
 
-/// The segment every dependency outside the SDK root lives under.
-const VENDOR_SEGMENT: &str = "vendor";
-
-/// Whether a stdlib package lives at the SDK root rather than under
-/// [`VENDOR_SEGMENT`]. This is SDK layout policy: the core language packages
-/// live at the root, every other dependency under `vendor`.
-const fn at_sdk_root(package: LangPackage) -> bool {
-    match package {
-        LangPackage::Baml | LangPackage::Reflect | LangPackage::Ai => true,
-        LangPackage::Log
-        | LangPackage::Trace
-        | LangPackage::Testing
-        | LangPackage::Assert
-        | LangPackage::Openai
-        | LangPackage::Anthropic
-        | LangPackage::Typesafeai
-        | LangPackage::Google
-        | LangPackage::Aws
-        | LangPackage::Vercel
-        | LangPackage::ClaudeCode => false,
-    }
-}
-
 /// Package and namespace segments before target-language identifier escaping.
 /// Core language packages live at the SDK root; other dependencies live under vendor.
-// BUG: not injective. A local namespace spelled like a dependency root
-// (`baml`, `ai`, `reflect`, `vendor`) gets the same segments as the
-// dependency, so the SDKs merge the two into one module.
+/// The segments name one package each: a local namespace directly in the
+/// package cannot be called like one of [`baml_base::dependency_root_segments`].
 pub fn namespace_segments(name: &Name) -> Vec<String> {
     let mut segments = Vec::new();
     if !name.is_local() {
         let package = name.package().as_str();
-        if !LangPackage::from_manifest_name(package).is_some_and(at_sdk_root) {
+        if !LangPackage::from_manifest_name(package).is_some_and(LangPackage::is_at_sdk_root) {
             segments.push(VENDOR_SEGMENT.to_owned());
         }
         segments.push(package.to_owned());
@@ -43,19 +19,11 @@ pub fn namespace_segments(name: &Name) -> Vec<String> {
     segments
 }
 
-/// The first segment [`namespace_segments`] gives every name outside the
-/// local package: the root modules dependencies live in.
-pub fn dependency_root_segments() -> impl Iterator<Item = &'static str> {
-    LangPackage::ALL
-        .into_iter()
-        .filter(|package| at_sdk_root(*package))
-        .map(LangPackage::manifest_name)
-        .chain([VENDOR_SEGMENT])
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+
+    use baml_base::dependency_root_segments;
 
     use super::*;
     #[test]

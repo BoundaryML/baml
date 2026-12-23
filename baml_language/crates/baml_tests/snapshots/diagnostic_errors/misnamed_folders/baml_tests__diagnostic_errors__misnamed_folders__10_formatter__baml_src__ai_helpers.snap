@@ -1,0 +1,7 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+// `_ai/` is not a namespace: this is `root.helper`.
+function helper() -> int {
+    1
+}

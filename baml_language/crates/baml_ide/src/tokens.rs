@@ -28,11 +28,11 @@ use baml_syntax::{
     index::TreeIndex,
     nodes::{
         AnyObjectCtor, Arg, AssocTypeBinding, AssocTypeDecl, AssocTypeDef, Attribute,
-        BindingPattern, BlockAttr, CatchClause, ClassDef, ClientField, ClientValueDef, DottedName,
-        EnumDef, EnumVariant, Field, FileTree, FunctionDef, GenericApplyExpr, GenericParam,
-        ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, MethodSig,
-        Name as NameNode, ObjectField, ObjectLiteral, Param, PathExpr, PathType, PromptField,
-        QualifiedPath, RemovedItem, ToolsField, TypeAliasDef, TypeBindingStmt,
+        BindingPattern, BlockAttr, CatchClause, ClassDef, ClientField, DottedName, EnumDef,
+        EnumVariant, Field, FileTree, FunctionDef, GenericApplyExpr, GenericParam, ImplementsBlock,
+        ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, MethodSig, Name as NameNode,
+        ObjectField, ObjectLiteral, Param, PathExpr, PathType, PromptField, QualifiedPath,
+        RemovedItem, ToolsField, TypeAliasDef, TypeBindingStmt,
     },
     ops::{AnyOperator, OpTok, Operator as _},
     token::{TokenIdx, TokenKind, TokenSet as _, sets::CommentToken},
@@ -625,12 +625,12 @@ impl Walk<'_> {
             return 0;
         }
         if kind.is_keyword() {
-            // A keyword the grammar accepted as a name (`client = …` as a
-            // named argument, `x.client`, a field called `client`) is that
-            // name; the LLM body's `client:` key declares a property.
-            let as_name = self.index.token_owner(idx).is_some_and(|owner| {
-                owner.cast::<NameNode>().is_some() || owner.cast::<ClientField>().is_some()
-            });
+            // A reserved keyword accepted in a name position is highlighted
+            // according to that name's role.
+            let as_name = self
+                .index
+                .token_owner(idx)
+                .is_some_and(|owner| owner.cast::<NameNode>().is_some());
             if as_name {
                 if let Some(class) = self.word(idx) {
                     emit(range, class, out);
@@ -729,9 +729,7 @@ impl Walk<'_> {
             // A named argument `name = value` at a call site: the name
             // refers to the callee's parameter.
             Some(plain(SemanticTokenType::Parameter))
-        } else if parent.cast::<ClientValueDef>().is_some()
-            || parent.cast::<RemovedItem>().is_some()
-        {
+        } else if parent.cast::<RemovedItem>().is_some() {
             Some(decl(SemanticTokenType::Struct))
         } else if let Some(link) = parent.cast::<InterfaceFieldLink>() {
             self.interface_field_link(link, name, idx)

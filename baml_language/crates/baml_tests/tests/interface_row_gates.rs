@@ -15,10 +15,42 @@ const GATED: [&str; 4] = [
 ];
 
 /// Paths under `crates/` allowed to name a gated symbol, and why.
-const ALLOWED: [(&str, &str); 6] = [
+const ALLOWED: [(&str, &str); 14] = [
+    (
+        "baml_bcu/src/meta.rs",
+        "the wire schema: defines ExportedType and PackageInterface",
+    ),
+    (
+        "baml_bcu/src/text.rs",
+        "renders and parses PackageInterface rows in text format",
+    ),
     (
         "baml_compiler2_hir_ty/src/",
         "the owner: rows become extern locs and layout queries here",
+    ),
+    (
+        "baml_compiler2_mir/src/bcu/resolve.rs",
+        "resolves BcuModule imported types against mounted package interfaces",
+    ),
+    (
+        "baml_mir_linker/src/dynamic.rs",
+        "synthesizes LocalTypeDecl stubs from mounted PackageInterface rows for single-package dynamic linking",
+    ),
+    (
+        "baml_rust_workspace/src/std_crates/plan.rs",
+        "writes the Rust types of package `reflect`, which are its exported rows",
+    ),
+    (
+        "baml_rust_workspace/src/package/plan.rs",
+        "plans the Rust traits of a package, whose functions are its exported rows",
+    ),
+    (
+        "baml_rust_workspace/src/package/types.rs",
+        "writes the Rust types of a package, which are its exported rows",
+    ),
+    (
+        "baml_cli/src/rust/package.rs",
+        "hands the rows of a package to the Rust generator",
     ),
     ("baml_ide/src/describe.rs", "renders rows on purpose"),
     ("baml_ide/src/info.rs", "renders rows on purpose"),

@@ -42,11 +42,11 @@ pub(crate) enum StatementRef {
 
 /// Where a local is defined.
 #[derive(Clone, Debug)]
-pub(crate) struct DefLocation<'db> {
+pub(crate) struct DefLocation {
     pub block: BlockId,
     pub statement_ref: StatementRef,
     /// The rvalue that produces this local's value (for inlining).
-    pub rvalue: Rvalue<'db>,
+    pub rvalue: Rvalue,
 }
 
 /// Where a local is used.
@@ -58,9 +58,9 @@ pub(crate) struct UseLocation {
 
 /// Def-use information for a single local.
 #[derive(Clone, Debug)]
-pub(crate) struct LocalDefUse<'db> {
+pub(crate) struct LocalDefUse {
     /// Definition site (None for parameters, which are defined at entry).
-    pub def: Option<DefLocation<'db>>,
+    pub def: Option<DefLocation>,
     /// All use sites.
     pub uses: Vec<UseLocation>,
     /// All definition sites as `(block, statement_ref)` pairs.
@@ -85,7 +85,7 @@ pub(crate) enum LocalClassification {
     /// At def sites: emit rvalue but NOT store (leave on stack).
     /// At Return: don't emit `LoadVar` for _0 (value already on stack).
     ReturnPhi,
-    /// Call result immediate: defined by Call/VirtualCall/Await/SysOp, used exactly once
+    /// Call result immediate: defined by Call/VirtualCall/Await, used exactly once
     /// immediately in the continuation block.
     /// At def site (after Call): don't emit Store (leave on stack).
     /// At use site: don't emit `LoadVar` (value already on stack from Call).
@@ -138,11 +138,11 @@ impl Dominators {
 
 /// Complete analysis result for a function.
 #[derive(Debug)]
-pub(crate) struct AnalysisResult<'db> {
+pub(crate) struct AnalysisResult {
     /// Classification for each local.
     pub classifications: HashMap<Local, LocalClassification>,
     /// Def-use information for each local.
-    pub def_use: HashMap<Local, LocalDefUse<'db>>,
+    pub def_use: HashMap<Local, LocalDefUse>,
     /// Reverse postorder of blocks (for iteration).
     pub rpo: Vec<BlockId>,
     /// Jump threading: maps empty goto-only blocks to their final target.
@@ -157,9 +157,9 @@ pub(crate) struct AnalysisResult<'db> {
 // Analysis Entry Point
 // ============================================================================
 
-impl<'db> AnalysisResult<'db> {
+impl AnalysisResult {
     /// Analyze a MIR function and produce classification results.
-    pub(crate) fn analyze(body: &MirFunctionBody<'db>, arity: usize, opt: OptLevel) -> Self {
+    pub(crate) fn analyze(body: &MirFunctionBody, arity: usize, opt: OptLevel) -> Self {
         // Step 1: Build predecessor map
         let predecessors = build_predecessors(body);
         let trap_cfg = TrapCfg::new(body);
@@ -252,7 +252,7 @@ impl<'db> AnalysisResult<'db> {
 // ============================================================================
 
 /// Build predecessor map for all blocks over the terminator edges.
-fn build_predecessors(body: &MirFunctionBody<'_>) -> HashMap<BlockId, Vec<BlockId>> {
+fn build_predecessors(body: &MirFunctionBody) -> HashMap<BlockId, Vec<BlockId>> {
     build_predecessors_with(body, &|block| successors_of(body, block))
 }
 
@@ -262,7 +262,7 @@ fn build_predecessors(body: &MirFunctionBody<'_>) -> HashMap<BlockId, Vec<BlockI
 /// edge, but a call-free trap (division, indexing) reaches it through the
 /// exception table with no CFG edge at all. Any walk that must see every
 /// path a value can take from a definition to a use has to add these edges.
-fn catch_handlers_of(body: &MirFunctionBody<'_>) -> HashMap<BlockId, Vec<BlockId>> {
+fn catch_handlers_of(body: &MirFunctionBody) -> HashMap<BlockId, Vec<BlockId>> {
     body.blocks
         .iter()
         .filter_map(|block| block.unwind.map(|handler| (block.id, vec![handler])))
@@ -272,7 +272,7 @@ fn catch_handlers_of(body: &MirFunctionBody<'_>) -> HashMap<BlockId, Vec<BlockId
 /// The terminator successors of `block` plus the handlers a trap inside it
 /// can land in (see [`catch_handlers_of`]).
 fn successors_with_handlers(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     handlers_of: &HashMap<BlockId, Vec<BlockId>>,
     block: BlockId,
 ) -> Vec<BlockId> {
@@ -295,7 +295,7 @@ struct TrapCfg {
 }
 
 impl TrapCfg {
-    fn new(body: &MirFunctionBody<'_>) -> Self {
+    fn new(body: &MirFunctionBody) -> Self {
         let handlers_of = catch_handlers_of(body);
         let predecessors = build_predecessors_with(body, &|block| {
             successors_with_handlers(body, &handlers_of, block)
@@ -312,7 +312,7 @@ impl TrapCfg {
         self.unwind_of[a.0] == self.unwind_of[b.0]
     }
 
-    fn successors(&self, body: &MirFunctionBody<'_>, block: BlockId) -> Vec<BlockId> {
+    fn successors(&self, body: &MirFunctionBody, block: BlockId) -> Vec<BlockId> {
         successors_with_handlers(body, &self.handlers_of, block)
     }
 
@@ -323,7 +323,7 @@ impl TrapCfg {
 
 /// Build predecessor map for all blocks over the edges `successors` yields.
 fn build_predecessors_with(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     successors: &impl Fn(BlockId) -> Vec<BlockId>,
 ) -> HashMap<BlockId, Vec<BlockId>> {
     let mut preds: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
@@ -364,13 +364,13 @@ fn rpo_dfs(
 
 /// Compute reverse postorder (depth-first, postorder reversed) over the
 /// terminator edges.
-fn compute_rpo(body: &MirFunctionBody<'_>) -> Vec<BlockId> {
+fn compute_rpo(body: &MirFunctionBody) -> Vec<BlockId> {
     compute_rpo_with(body, &|block| successors_of(body, block))
 }
 
 /// Compute reverse postorder over the edges `successors` yields.
 fn compute_rpo_with(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     successors: &impl Fn(BlockId) -> Vec<BlockId>,
 ) -> Vec<BlockId> {
     let mut visited = HashSet::new();
@@ -417,7 +417,7 @@ pub(crate) fn is_dead_unreachable_block(block: &baml_compiler2_mir::BasicBlock) 
 ///
 /// Identifies empty blocks that only contain a Goto terminator and maps them
 /// to their final destination. This allows emission to skip intermediate jumps.
-fn build_redirect_targets(body: &MirFunctionBody<'_>) -> HashMap<BlockId, BlockId> {
+fn build_redirect_targets(body: &MirFunctionBody) -> HashMap<BlockId, BlockId> {
     // First pass: identify empty goto-only blocks
     let mut goto_targets: HashMap<BlockId, BlockId> = HashMap::new();
 
@@ -467,7 +467,7 @@ fn resolve_redirect_chain(start: BlockId, goto_targets: &HashMap<BlockId, BlockI
 /// assignments produce no bytecode during emission, making the block
 /// effectively empty.
 fn build_redirect_targets_with_classifications(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     classifications: &HashMap<Local, LocalClassification>,
 ) -> HashMap<BlockId, BlockId> {
     let mut goto_targets: HashMap<BlockId, BlockId> = HashMap::new();
@@ -530,7 +530,7 @@ pub(crate) fn threadable_goto_target(
 /// This is a simple, efficient iterative algorithm that computes immediate
 /// dominators by repeatedly intersecting dominator sets until convergence.
 fn compute_dominators(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     rpo: &[BlockId],
     preds: &HashMap<BlockId, Vec<BlockId>>,
 ) -> Dominators {
@@ -603,8 +603,8 @@ fn intersect(
 // ============================================================================
 
 /// Collect def-use information for all locals.
-fn collect_def_use<'db>(body: &MirFunctionBody<'db>) -> HashMap<Local, LocalDefUse<'db>> {
-    let mut def_use: HashMap<Local, LocalDefUse<'db>> = HashMap::new();
+fn collect_def_use(body: &MirFunctionBody) -> HashMap<Local, LocalDefUse> {
+    let mut def_use: HashMap<Local, LocalDefUse> = HashMap::new();
 
     // Initialize for all locals
     for (idx, _) in body.locals.iter().enumerate() {
@@ -672,6 +672,9 @@ fn collect_def_use<'db>(body: &MirFunctionBody<'db>) -> HashMap<Local, LocalDefU
                     collect_uses_in_operand(receiver, block.id, stmt_ref, &mut def_use);
                     collect_uses_in_operand(value, block.id, stmt_ref, &mut def_use);
                 }
+                StatementKind::StoreGlobal { value, .. } => {
+                    collect_uses_in_operand(value, block.id, stmt_ref, &mut def_use);
+                }
                 StatementKind::Drop(place) => {
                     collect_uses_in_place(place, block.id, stmt_ref, &mut def_use);
                 }
@@ -733,12 +736,12 @@ fn walk_place_locals(place: &Place, f: &mut impl FnMut(Local)) {
 }
 
 /// Walk all locals referenced by an operand, calling `f` for each.
-fn walk_operand_locals(operand: &Operand<'_>, f: &mut impl FnMut(Local)) {
+fn walk_operand_locals(operand: &Operand, f: &mut impl FnMut(Local)) {
     memory::walk_operand_places(operand, &mut |place| walk_place_locals(place, f));
 }
 
 /// Walk all locals referenced by an rvalue, calling `f` for each.
-fn walk_rvalue_locals(rvalue: &Rvalue<'_>, f: &mut impl FnMut(Local)) {
+fn walk_rvalue_locals(rvalue: &Rvalue, f: &mut impl FnMut(Local)) {
     memory::walk_rvalue_places(rvalue, &mut |place| walk_place_locals(place, f));
 }
 
@@ -755,12 +758,12 @@ fn walk_rvalue_locals(rvalue: &Rvalue<'_>, f: &mut impl FnMut(Local)) {
 /// over that CFG plus one edge from every protected block to its handler. A
 /// block reachable neither way never runs, and its reads are vacuous.
 #[cfg(debug_assertions)]
-fn assert_rebound_slots_dominate_their_reads(body: &MirFunctionBody<'_>) {
+fn assert_rebound_slots_dominate_their_reads(body: &MirFunctionBody) {
     let mut writers: HashMap<u32, Vec<(BlockId, usize)>> = HashMap::new();
     for block in &body.blocks {
         for (idx, stmt) in block.statements.iter().enumerate() {
             if let StatementKind::Intrinsic {
-                op: IntrinsicOp::BindType(slot),
+                op: IntrinsicOp::BindType { slot, .. },
                 ..
             } = &stmt.kind
             {
@@ -814,7 +817,7 @@ fn assert_rebound_slots_dominate_their_reads(body: &MirFunctionBody<'_>) {
 
 /// Record a use of every local referenced by an rvalue.
 fn collect_uses_in_rvalue(
-    rvalue: &Rvalue<'_>,
+    rvalue: &Rvalue,
     block: BlockId,
     stmt_ref: StatementRef,
     def_use: &mut HashMap<Local, LocalDefUse>,
@@ -831,7 +834,7 @@ fn collect_uses_in_rvalue(
 
 /// Record a use of every local referenced by an operand.
 fn collect_uses_in_operand(
-    operand: &Operand<'_>,
+    operand: &Operand,
     block: BlockId,
     stmt_ref: StatementRef,
     def_use: &mut HashMap<Local, LocalDefUse>,
@@ -864,10 +867,10 @@ fn collect_uses_in_place(
 }
 
 /// Collect uses (and defs for Call/Await) in a terminator.
-fn collect_uses_in_terminator<'db>(
-    term: &Terminator<'db>,
+fn collect_uses_in_terminator(
+    term: &Terminator,
     block: BlockId,
-    def_use: &mut HashMap<Local, LocalDefUse<'db>>,
+    def_use: &mut HashMap<Local, LocalDefUse>,
 ) {
     match term {
         Terminator::Goto { .. } | Terminator::Unreachable => {}
@@ -903,6 +906,12 @@ fn collect_uses_in_terminator<'db>(
             collect_uses_in_operand(discriminant, block, StatementRef::Terminator, def_use);
         }
         Terminator::Call {
+            callee,
+            args,
+            destination,
+            ..
+        }
+        | Terminator::CallValue {
             callee,
             args,
             destination,
@@ -948,29 +957,6 @@ fn collect_uses_in_terminator<'db>(
                 }
             }
         }
-        Terminator::SysOp {
-            callee,
-            args,
-            destination,
-            ..
-        } => {
-            collect_uses_in_operand(callee, block, StatementRef::Terminator, def_use);
-            for arg in args {
-                collect_uses_in_operand(arg, block, StatementRef::Terminator, def_use);
-            }
-
-            // Record the def for the destination place
-            if let Place::Local(local) = destination {
-                if let Some(du) = def_use.get_mut(local) {
-                    du.def = Some(DefLocation {
-                        block,
-                        statement_ref: StatementRef::Terminator,
-                        rvalue: Rvalue::Use(Operand::Constant(Constant::Null)),
-                    });
-                    du.all_defs.push((block, StatementRef::Terminator));
-                }
-            }
-        }
         Terminator::Spawn { plan, future, .. } => {
             collect_uses_in_operand(plan, block, StatementRef::Terminator, def_use);
             if let Place::Local(local) = future {
@@ -1002,24 +988,6 @@ fn collect_uses_in_terminator<'db>(
                 }
             }
         }
-        Terminator::AwaitAny {
-            futures,
-            destination,
-            ..
-        } => {
-            collect_uses_in_operand(futures, block, StatementRef::Terminator, def_use);
-            // Record the def for the destination (the winning index)
-            if let Place::Local(local) = destination {
-                if let Some(du) = def_use.get_mut(local) {
-                    du.def = Some(DefLocation {
-                        block,
-                        statement_ref: StatementRef::Terminator,
-                        rvalue: Rvalue::Use(Operand::Constant(Constant::Null)),
-                    });
-                    du.all_defs.push((block, StatementRef::Terminator));
-                }
-            }
-        }
         Terminator::Throw { value } => {
             collect_uses_in_operand(value, block, StatementRef::Terminator, def_use);
         }
@@ -1027,13 +995,18 @@ fn collect_uses_in_terminator<'db>(
             collect_uses_in_operand(value, block, StatementRef::Terminator, def_use);
             collect_uses_in_operand(context, block, StatementRef::Terminator, def_use);
         }
-        Terminator::ShortCircuit {
-            operand,
+        Terminator::HeapCall {
+            type_args,
+            args,
             destination,
             ..
         } => {
-            collect_uses_in_operand(operand, block, StatementRef::Terminator, def_use);
-            // Record the def for the destination
+            for arg in type_args {
+                collect_uses_in_operand(arg, block, StatementRef::Terminator, def_use);
+            }
+            for arg in args {
+                collect_uses_in_operand(arg, block, StatementRef::Terminator, def_use);
+            }
             if let Place::Local(local) = destination {
                 if let Some(du) = def_use.get_mut(local) {
                     du.def = Some(DefLocation {
@@ -1053,10 +1026,10 @@ fn collect_uses_in_terminator<'db>(
 // ============================================================================
 
 /// Everything classification reads, computed once per body.
-struct ClassifyCx<'a, 'db> {
-    body: &'a MirFunctionBody<'db>,
+struct ClassifyCx<'a> {
+    body: &'a MirFunctionBody,
     arity: usize,
-    def_use: &'a HashMap<Local, LocalDefUse<'db>>,
+    def_use: &'a HashMap<Local, LocalDefUse>,
     dominators: &'a Dominators,
     /// Predecessors over the terminator edges.
     predecessors: &'a HashMap<BlockId, Vec<BlockId>>,
@@ -1070,13 +1043,13 @@ struct ClassifyCx<'a, 'db> {
 }
 
 /// Whether any `BindType` rebinds a frame type-arg slot in this body.
-fn body_rebinds_type_slots(body: &MirFunctionBody<'_>) -> bool {
+fn body_rebinds_type_slots(body: &MirFunctionBody) -> bool {
     body.blocks.iter().any(|block| {
         block.statements.iter().any(|stmt| {
             matches!(
                 stmt.kind,
                 StatementKind::Intrinsic {
-                    op: IntrinsicOp::BindType(_),
+                    op: IntrinsicOp::BindType { .. },
                     ..
                 }
             )
@@ -1101,7 +1074,7 @@ struct Clobbers {
 }
 
 impl Clobbers {
-    fn new(body: &MirFunctionBody<'_>) -> Self {
+    fn new(body: &MirFunctionBody) -> Self {
         let model = memory::ClobberModel::for_body(body);
         let blocks = body
             .blocks
@@ -1111,7 +1084,7 @@ impl Clobbers {
                 let statements: Vec<Resources> = block
                     .statements
                     .iter()
-                    .map(|stmt| memory::statement_clobbers(body, model, &stmt.kind))
+                    .map(|stmt| memory::statement_clobbers(model, &stmt.kind))
                     .collect();
                 let terminator = block
                     .terminator
@@ -1162,10 +1135,10 @@ impl Clobbers {
 /// unclobbered from here to the use for everything the chain reads. A local
 /// with several definitions, or defined by a terminator, is a slot the sunk
 /// evaluation loads, so it stays a leaf and the path walk finds its writes.
-fn transitive_evaluation(cx: &ClassifyCx<'_, '_>, def: &DefLocation<'_>) -> (Resources, bool) {
-    let mut reads = memory::rvalue_reads(cx.body, &def.rvalue, cx.track_type_slots);
+fn transitive_evaluation(cx: &ClassifyCx<'_>, def: &DefLocation) -> (Resources, bool) {
+    let mut reads = memory::rvalue_reads(&def.rvalue, cx.track_type_slots);
     let mut once = matches!(
-        repeatability(cx.body, &def.rvalue),
+        repeatability(&def.rvalue),
         Repeatability::Movable { once: true }
     );
     let mut worklist: Vec<Local> = reads.locals.iter().copied().collect();
@@ -1185,10 +1158,10 @@ fn transitive_evaluation(cx: &ClassifyCx<'_, '_>, def: &DefLocation<'_>) -> (Res
             continue;
         }
         once |= matches!(
-            repeatability(cx.body, &inner.rvalue),
+            repeatability(&inner.rvalue),
             Repeatability::Movable { once: true }
         );
-        let inner_reads = memory::rvalue_reads(cx.body, &inner.rvalue, cx.track_type_slots);
+        let inner_reads = memory::rvalue_reads(&inner.rvalue, cx.track_type_slots);
         worklist.extend(inner_reads.locals.iter().copied());
         reads.extend(&inner_reads);
     }
@@ -1208,7 +1181,7 @@ fn transitive_evaluation(cx: &ClassifyCx<'_, '_>, def: &DefLocation<'_>) -> (Res
 /// would observe counts too; the definition block's tail and terminator and the
 /// use block's entry and head are scanned exactly.
 fn clobbered_between(
-    cx: &ClassifyCx<'_, '_>,
+    cx: &ClassifyCx<'_>,
     def_block: BlockId,
     def_idx: usize,
     use_loc: &UseLocation,
@@ -1265,13 +1238,17 @@ enum Repeatability {
     Movable { once: bool },
 }
 
-fn repeatability(body: &MirFunctionBody<'_>, rvalue: &Rvalue<'_>) -> Repeatability {
-    if matches!(rvalue, Rvalue::Use(Operand::Constant(_))) {
+fn repeatability(rvalue: &Rvalue) -> Repeatability {
+    if matches!(
+        rvalue,
+        Rvalue::Use(Operand::Constant(_))
+            | Rvalue::Narrow(Operand::Constant(_))
+            | Rvalue::Widen(Operand::Constant(_))
+    ) {
         Repeatability::Constant
     } else {
         Repeatability::Movable {
-            once: memory::rvalue_allocates_identity(rvalue)
-                || memory::rvalue_can_trap(body, rvalue),
+            once: memory::rvalue_allocates_identity(rvalue) || memory::rvalue_can_trap(rvalue),
         }
     }
 }
@@ -1280,7 +1257,7 @@ fn repeatability(body: &MirFunctionBody<'_>, rvalue: &Rvalue<'_>) -> Repeatabili
 /// evaluation from outside a loop into its header repeats it every iteration:
 /// a cost policy, not a soundness rule, since the path walk sees the body's
 /// writes.
-fn sinks_into_loop_header(cx: &ClassifyCx<'_, '_>, block: BlockId) -> bool {
+fn sinks_into_loop_header(cx: &ClassifyCx<'_>, block: BlockId) -> bool {
     cx.predecessors
         .get(&block)
         .map_or(&[][..], Vec::as_slice)
@@ -1291,7 +1268,7 @@ fn sinks_into_loop_header(cx: &ClassifyCx<'_, '_>, block: BlockId) -> bool {
 /// Whether `use_block` can execute again without `def_block` executing first:
 /// the shape `header -> body(use) -> header` for a definition before the loop.
 fn use_repeats_without_definition(
-    cx: &ClassifyCx<'_, '_>,
+    cx: &ClassifyCx<'_>,
     def_block: BlockId,
     use_block: BlockId,
 ) -> bool {
@@ -1306,7 +1283,7 @@ fn use_repeats_without_definition(
 /// Whether the local's single definition may be evaluated at its use instead
 /// of where it is written, and the local dropped: the judgment behind
 /// `Virtual`.
-fn rematerializable(cx: &ClassifyCx<'_, '_>, du: &LocalDefUse<'_>) -> bool {
+fn rematerializable(cx: &ClassifyCx<'_>, du: &LocalDefUse) -> bool {
     let Some(def) = &du.def else {
         return false;
     };
@@ -1318,7 +1295,7 @@ fn rematerializable(cx: &ClassifyCx<'_, '_>, du: &LocalDefUse<'_>) -> bool {
     if du.all_defs.len() != 1 {
         return false;
     }
-    match repeatability(cx.body, &def.rvalue) {
+    match repeatability(&def.rvalue) {
         Repeatability::Constant => return !du.uses.is_empty(),
         Repeatability::Movable { .. } => {}
     }
@@ -1364,15 +1341,19 @@ fn rematerializable(cx: &ClassifyCx<'_, '_>, du: &LocalDefUse<'_>) -> bool {
 ///
 /// Only a parameter qualifies as the source. Its slot exists before every use
 /// whatever the source's own classification; another local's might not.
-fn copy_source(cx: &ClassifyCx<'_, '_>, du: &LocalDefUse<'_>) -> Option<Local> {
+fn copy_source(cx: &ClassifyCx<'_>, du: &LocalDefUse) -> Option<Local> {
     let def = du.def.as_ref()?;
     if def.statement_ref == StatementRef::Terminator || du.all_defs.len() != 1 {
         return None;
     }
     let source = match &def.rvalue {
-        Rvalue::Use(Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source))) => {
-            *source
-        }
+        Rvalue::Use(Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)))
+        | Rvalue::Narrow(
+            Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
+        )
+        | Rvalue::Widen(
+            Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
+        ) => *source,
         _ => return None,
     };
     if source.0 == 0 || source.0 > cx.arity {
@@ -1381,7 +1362,7 @@ fn copy_source(cx: &ClassifyCx<'_, '_>, du: &LocalDefUse<'_>) -> Option<Local> {
     let StatementRef::Statement(def_idx) = def.statement_ref else {
         unreachable!("terminator definitions were rejected above");
     };
-    let reads = memory::rvalue_reads(cx.body, &def.rvalue, cx.track_type_slots);
+    let reads = memory::rvalue_reads(&def.rvalue, cx.track_type_slots);
     du.uses
         .iter()
         .all(|use_loc| !clobbered_between(cx, def.block, def_idx, use_loc, &reads))
@@ -1392,7 +1373,7 @@ fn copy_source(cx: &ClassifyCx<'_, '_>, du: &LocalDefUse<'_>) -> Option<Local> {
 ///
 /// Returns both the classifications and the `copy_sources` map for copy propagation.
 fn classify_locals(
-    cx: &ClassifyCx<'_, '_>,
+    cx: &ClassifyCx<'_>,
     redirect_targets: &HashMap<BlockId, BlockId>,
 ) -> (HashMap<Local, LocalClassification>, HashMap<Local, Local>) {
     let ClassifyCx {
@@ -1539,18 +1520,10 @@ fn classify_locals(
 ///    [`predecessors_cover_block`].
 /// 4. Every definition of the local was recorded while proving (3); any other
 ///    definition is a stray push.
-///
-/// Checking only that a `ShortCircuit` terminator's `join` equals `U` is not a
-/// substitute for (3): `merge_passthrough_blocks` in `baml_compiler2_mir`
-/// rewrites a `ShortCircuit`'s `join` when the original join block is an empty
-/// passthrough, and can retarget it onto a block that has unrelated incoming
-/// edges. `let x = false; if (c) { x = a && b } x` ends up with the `if` join as
-/// both the `ShortCircuit` join and the use block, while its other predecessor
-/// is the `Branch` false edge, which pushes nothing.
 fn is_stack_covered_phi(
     local: Local,
     du: &LocalDefUse,
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     predecessors: &HashMap<BlockId, Vec<BlockId>>,
 ) -> bool {
     if du.uses.len() != 1 || du.all_defs.is_empty() {
@@ -1592,15 +1565,12 @@ fn is_stack_covered_phi(
 /// a. End in `Goto { target: block }` with its last statement assigning the
 ///    local — under `PhiLike` the emitter emits the rvalue and skips the store,
 ///    so the value is left on the stack.
-/// b. End in `ShortCircuit { destination: local, join: block, .. }` — the
-///    `JumpIfFalse` peek leaves the LHS on the stack on the short-circuit edge.
-/// c. Be a statement-free block ending in `Goto { target: block }` whose own
-///    predecessors all cover it. The intermediate joins of a chain such as
-///    `a && b && c` have this shape.
-/// d. End in a call terminator that defines the local and returns into `block`
-///    — see [`call_result_carried_into`]. `a || b.starts_with(c)` lowers the rhs
-///    this way, so without this arm every short circuit over a call keeps its
-///    destination in a slot.
+/// b. Be a statement-free block ending in `Goto { target: block }` whose own
+///    predecessors all cover it.
+/// c. End in a call terminator that defines the local and returns into `block`
+///    — see [`call_result_carried_into`]. `a || b.starts_with(c)` does not reach
+///    this arm: its right side's call writes a temporary, and a block of kind a
+///    copies that into the result on its way to the join.
 ///
 /// `visited` rejects back-edges: a block reachable from itself would need a push
 /// per trip to stay balanced, which this shape cannot prove.
@@ -1610,7 +1580,7 @@ fn is_stack_covered_phi(
 fn predecessors_cover_block(
     local: Local,
     block: BlockId,
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     predecessors: &HashMap<BlockId, Vec<BlockId>>,
     visited: &mut HashSet<BlockId>,
     covered_defs: &mut HashSet<(BlockId, StatementRef)>,
@@ -1627,7 +1597,7 @@ fn predecessors_cover_block(
     //   complete for it if the entry block is also a loop header.
     // - a handler block, when the VM unwinds into it. A call's
     //   `unwind` target is a `successors` edge, but a same-frame panic — an
-    //   overflowing `add_int`, a division by zero — reaches the handler from
+    //   division by zero or an out-of-bounds index — reaches the handler from
     //   the middle of a block, with no edge at all. `compute_rpo` has to seed
     //   those handlers separately for exactly this reason, and `collect_def_use`
     //   records the VM's write of the error local there as an implicit use.
@@ -1645,18 +1615,6 @@ fn predecessors_cover_block(
 
     for &pred_id in preds {
         let pred = body.block(pred_id);
-
-        if let Some(Terminator::ShortCircuit {
-            destination: Place::Local(destination),
-            join,
-            ..
-        }) = &pred.terminator
-            && *destination == local
-            && *join == block
-        {
-            covered_defs.insert((pred_id, StatementRef::Terminator));
-            continue;
-        }
 
         if call_result_carried_into(pred.terminator.as_ref(), block) == Some(local) {
             covered_defs.insert((pred_id, StatementRef::Terminator));
@@ -1704,11 +1662,9 @@ fn predecessors_cover_block(
 ///
 /// The other call-shaped terminators are deliberately not here:
 ///
-/// - `Await` and `AwaitAny` suspend the engine, and the note on
-///   `is_call_result_immediate` records that their opcodes rewind and
-///   re-execute across that suspend.
-/// - `SysOp` also suspends, and its dispatch asserts that the arguments are the
-///   whole of the frame's operand stack.
+/// - `Await` suspends the engine, and the note on
+///   `is_call_result_immediate` records that its opcode rewinds and
+///   re-executes across that suspend.
 /// - `Spawn` defines the spawned future rather than a call result, and
 ///   continues at `resume`.
 ///
@@ -1720,14 +1676,26 @@ fn predecessors_cover_block(
 /// stack simulation has to recognize the *defining* terminator to know which
 /// block to start simulating from, and its match has no `VirtualCall` arm. The
 /// `PhiLike` simulation starts at the use block and never looks at the def.
-fn call_result_carried_into(terminator: Option<&Terminator<'_>>, block: BlockId) -> Option<Local> {
+fn call_result_carried_into(terminator: Option<&Terminator>, block: BlockId) -> Option<Local> {
     let (Terminator::Call {
         destination,
         target,
         unwind,
         ..
     }
+    | Terminator::CallValue {
+        destination,
+        target,
+        unwind,
+        ..
+    }
     | Terminator::VirtualCall {
+        destination,
+        target,
+        unwind,
+        ..
+    }
+    | Terminator::HeapCall {
         destination,
         target,
         unwind,
@@ -1755,7 +1723,7 @@ fn call_result_carried_into(terminator: Option<&Terminator<'_>>, block: BlockId)
 /// Stack-neutral statements can safely execute while a value meant for return sits on
 /// the stack, enabling optimizations like `ReturnPhi` even when there are statements
 /// between the assignment to `_0` and the `Return` terminator.
-fn is_stack_neutral_statement(kind: &StatementKind<'_>) -> bool {
+fn is_stack_neutral_statement(kind: &StatementKind) -> bool {
     match kind {
         // Replaces a captured cell in place - doesn't touch the stack
         StatementKind::FreshCell { .. } => true,
@@ -1770,6 +1738,9 @@ fn is_stack_neutral_statement(kind: &StatementKind<'_>) -> bool {
         // three — net neutral, but it touches the stack in between, so a value
         // parked there for `Return` would be buried.
         StatementKind::VirtualFieldStore { .. } => false,
+        // Pushes the value, then the opcode pops it: net neutral, but a
+        // value parked for `Return` would be buried meanwhile.
+        StatementKind::StoreGlobal { .. } => false,
     }
 }
 
@@ -1784,7 +1755,7 @@ fn is_stack_neutral_statement(kind: &StatementKind<'_>) -> bool {
 /// This eliminates the redundant `StoreVar("_0"); LoadVar("_0"); Return` pattern.
 fn is_return_phi(
     local: Local,
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     def_use: &HashMap<Local, LocalDefUse>,
     redirect_targets: &HashMap<BlockId, BlockId>,
 ) -> bool {
@@ -1845,10 +1816,10 @@ fn is_return_phi(
             StatementRef::Terminator => {
                 // For terminator definitions, check if the continuation leads to return safely
                 let continuation = match &block.terminator {
-                    Some(Terminator::Call { target, .. }) => Some(*target),
-                    Some(Terminator::SysOp { target, .. }) => Some(*target),
+                    Some(
+                        Terminator::Call { target, .. } | Terminator::CallValue { target, .. },
+                    ) => Some(*target),
                     Some(Terminator::Await { target, .. }) => Some(*target),
-                    Some(Terminator::AwaitAny { target, .. }) => Some(*target),
                     _ => None,
                 };
                 let valid = continuation.is_some_and(leads_to_return_safely);
@@ -1886,7 +1857,7 @@ fn is_return_phi(
     true
 }
 
-fn successors_of(body: &MirFunctionBody<'_>, block: BlockId) -> Vec<BlockId> {
+fn successors_of(body: &MirFunctionBody, block: BlockId) -> Vec<BlockId> {
     body.block(block)
         .terminator
         .as_ref()
@@ -1915,7 +1886,7 @@ fn reachable_avoiding(
 /// used exactly once in the continuation block.
 ///
 /// Call result immediate applies when:
-/// 1. The local has exactly one definition, from Call/VirtualCall/Await/SysOp
+/// 1. The local has exactly one definition, from Call/VirtualCall/Await
 /// 2. It has exactly one use
 /// 3. The use is in the continuation block (target of the Call)
 ///
@@ -1924,7 +1895,7 @@ fn reachable_avoiding(
 /// - At use site: don't emit `LoadVar` (value already on stack from Call)
 ///
 /// This eliminates the redundant `StoreVar("_X"); LoadVar("_X")` pattern for call results.
-fn is_call_result_immediate(local: Local, du: &LocalDefUse, body: &MirFunctionBody<'_>) -> bool {
+fn is_call_result_immediate(local: Local, du: &LocalDefUse, body: &MirFunctionBody) -> bool {
     // Must have exactly one use
     if du.uses.len() != 1 || du.all_defs.len() != 1 {
         return false;
@@ -1970,20 +1941,14 @@ fn is_call_result_immediate(local: Local, du: &LocalDefUse, body: &MirFunctionBo
     let def_block = body.block(def.block);
     match &def_block.terminator {
         Some(
-            Terminator::Call { destination, .. } | Terminator::VirtualCall { destination, .. },
+            Terminator::Call { destination, .. }
+            | Terminator::CallValue { destination, .. }
+            | Terminator::VirtualCall { destination, .. }
+            | Terminator::HeapCall { destination, .. },
         ) => {
             matches!(destination, Place::Local(l) if *l == local)
         }
         Some(Terminator::Await { destination, .. }) => {
-            matches!(destination, Place::Local(l) if *l == local)
-        }
-        // NOTE: `AwaitAny` is intentionally NOT treated as a call-result
-        // immediate. Its opcode rewinds + re-executes across the engine
-        // suspend (like `Await`), but its result also commonly feeds straight
-        // into an indexed `await futures[i]`; carrying the result on the stack
-        // across that combination misaligns the stack. Always store it to a
-        // local instead (correct, marginally less optimal).
-        Some(Terminator::SysOp { destination, .. }) => {
             matches!(destination, Place::Local(l) if *l == local)
         }
         _ => false,
@@ -1997,7 +1962,7 @@ fn is_call_result_immediate(local: Local, du: &LocalDefUse, body: &MirFunctionBo
 fn is_call_result_aggregate_operand(
     local: Local,
     du: &LocalDefUse,
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     def_use: &HashMap<Local, LocalDefUse>,
 ) -> bool {
     if !is_call_like_result_local(local, du, body) {
@@ -2040,10 +2005,10 @@ fn is_call_result_aggregate_operand(
     found_local
 }
 
-pub(crate) fn stack_prefix_operands<'a, 'db>(
-    body: &'a MirFunctionBody<'db>,
+pub(crate) fn stack_prefix_operands<'a>(
+    body: &'a MirFunctionBody,
     use_loc: &UseLocation,
-) -> Option<Vec<&'a Operand<'db>>> {
+) -> Option<Vec<&'a Operand>> {
     let block = body.block(use_loc.block);
     match use_loc.statement_ref {
         StatementRef::Statement(index) => match &block.statements.get(index)?.kind {
@@ -2051,17 +2016,16 @@ pub(crate) fn stack_prefix_operands<'a, 'db>(
             _ => None,
         },
         StatementRef::Terminator => match block.terminator.as_ref()? {
-            Terminator::Call { args, .. } | Terminator::VirtualCall { args, .. } => {
-                Some(args.iter().collect())
-            }
+            Terminator::Call { args, .. }
+            | Terminator::CallValue { args, .. }
+            | Terminator::VirtualCall { args, .. }
+            | Terminator::HeapCall { args, .. } => Some(args.iter().collect()),
             _ => None,
         },
     }
 }
 
-fn aggregate_stack_prefix_operands<'a, 'db>(
-    rvalue: &'a Rvalue<'db>,
-) -> Option<Vec<&'a Operand<'db>>> {
+fn aggregate_stack_prefix_operands(rvalue: &Rvalue) -> Option<Vec<&Operand>> {
     match rvalue {
         Rvalue::BinaryOp { left, right, .. } => Some(vec![left, right]),
         Rvalue::Array(_, elements) | Rvalue::ConcatStrings(elements) => {
@@ -2091,7 +2055,7 @@ fn aggregate_stack_prefix_operands<'a, 'db>(
     }
 }
 
-fn is_class_field_copy_operand(operand: &Operand<'_>) -> bool {
+fn is_class_field_copy_operand(operand: &Operand) -> bool {
     let place = match operand {
         Operand::Copy(place) | Operand::Move(place) => place,
         Operand::Constant(_) => return false,
@@ -2099,14 +2063,14 @@ fn is_class_field_copy_operand(operand: &Operand<'_>) -> bool {
     matches!(place, Place::Field { .. })
 }
 
-fn operand_local(operand: &Operand<'_>) -> Option<Local> {
+fn operand_local(operand: &Operand) -> Option<Local> {
     match operand {
         Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => Some(*local),
         _ => None,
     }
 }
 
-fn is_call_like_result_local(local: Local, du: &LocalDefUse, body: &MirFunctionBody<'_>) -> bool {
+fn is_call_like_result_local(local: Local, du: &LocalDefUse, body: &MirFunctionBody) -> bool {
     if du.uses.len() != 1 || du.all_defs.len() != 1 {
         return false;
     }
@@ -2124,6 +2088,12 @@ fn is_call_like_result_local(local: Local, du: &LocalDefUse, body: &MirFunctionB
                         | Constant::Float(_)
                         | Constant::String(_)
                         | Constant::Null
+                )) | Rvalue::Widen(Operand::Constant(
+                    Constant::Int(_)
+                        | Constant::Bool(_)
+                        | Constant::Float(_)
+                        | Constant::String(_)
+                        | Constant::Null
                 ))
             );
     }
@@ -2132,11 +2102,10 @@ fn is_call_like_result_local(local: Local, du: &LocalDefUse, body: &MirFunctionB
     match &def_block.terminator {
         Some(
             Terminator::Call { destination, .. }
+            | Terminator::CallValue { destination, .. }
             | Terminator::VirtualCall { destination, .. }
-            | Terminator::Await { destination, .. }
-            // `AwaitAny` deliberately excluded — see the note in the sibling
-            // call-result-immediate check above.
-            | Terminator::SysOp { destination, .. },
+            | Terminator::HeapCall { destination, .. }
+            | Terminator::Await { destination, .. },
         ) => {
             matches!(destination, Place::Local(l) if *l == local)
         }
@@ -2192,7 +2161,6 @@ mod tests {
                     id: BlockId(0),
                     statements: vec![],
                     terminator: Some(Terminator::Call {
-                        argument_layout: None,
                         callee: Operand::Constant(Constant::Null),
                         args: vec![],
                         ntypeargs: 0,
@@ -2207,6 +2175,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -2232,9 +2201,11 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![],
         };
         let du = LocalDefUse {
@@ -2260,15 +2231,12 @@ mod tests {
     fn call_result_immediate_rejects_incremental_class_spread_init() {
         let result = Local(1);
         let spread_base = Local(2);
-        let mut db = crate::tests::TestDb::default();
-        let file = db.add_file("t.baml", crate::tests::CLASSES_FOR_TESTS);
         let body = MirFunctionBody {
             blocks: vec![
                 BasicBlock {
                     id: BlockId(0),
                     statements: vec![],
                     terminator: Some(Terminator::Call {
-                        argument_layout: None,
                         callee: Operand::Constant(Constant::Null),
                         args: vec![],
                         ntypeargs: 0,
@@ -2283,6 +2251,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -2291,7 +2260,8 @@ mod tests {
                             destination: Place::Local(Local(0)),
                             value: Rvalue::Aggregate {
                                 kind: baml_compiler2_mir::AggregateKind::Class {
-                                    class: crate::tests::class_ref(&db, file, "GuideHooks"),
+                                    class: baml_compiler2_mir::TypeDefId::new(0),
+                                    finalizable: false,
                                     type_arg_templates: vec![],
                                 },
                                 fields: vec![
@@ -2312,9 +2282,11 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![],
         };
         let du = LocalDefUse {
@@ -2341,6 +2313,8 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
         }
     }
 
@@ -2351,80 +2325,9 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
         }
-    }
-
-    /// `a && b && c`: two chained `ShortCircuit` terminators whose inner join
-    /// (bb3) is an empty passthrough into the outer join (bb4).
-    fn nested_short_circuit_body(
-        name: Option<&str>,
-        with_prior_definition: bool,
-    ) -> MirFunctionBody<'static> {
-        let destination = Local(1);
-        let prior_definition = with_prior_definition.then(|| assign_bool(destination, false));
-
-        bool_body(
-            vec![
-                BasicBlock {
-                    id: BlockId(0),
-                    statements: prior_definition.into_iter().collect(),
-                    terminator: Some(Terminator::ShortCircuit {
-                        operand: Operand::Constant(Constant::Bool(true)),
-                        kind: baml_compiler2_mir::ShortCircuitKind::And,
-                        destination: Place::Local(destination),
-                        eval_rhs: BlockId(1),
-                        join: BlockId(4),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                BasicBlock {
-                    id: BlockId(1),
-                    statements: vec![],
-                    terminator: Some(Terminator::ShortCircuit {
-                        operand: Operand::Constant(Constant::Bool(true)),
-                        kind: baml_compiler2_mir::ShortCircuitKind::And,
-                        destination: Place::Local(destination),
-                        eval_rhs: BlockId(2),
-                        join: BlockId(3),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                BasicBlock {
-                    id: BlockId(2),
-                    statements: vec![assign_bool(destination, true)],
-                    terminator: Some(Terminator::Goto { target: BlockId(3) }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                BasicBlock {
-                    id: BlockId(3),
-                    statements: vec![],
-                    terminator: Some(Terminator::Goto { target: BlockId(4) }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                return_local_block(BlockId(4), destination),
-            ],
-            name,
-        )
     }
 
     fn bool_local_decl(name: Option<&str>) -> LocalDecl {
@@ -2434,10 +2337,12 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
         }
     }
 
-    fn assign_bool(destination: Local, value: bool) -> Statement<'static> {
+    fn assign_bool(destination: Local, value: bool) -> Statement {
         Statement {
             kind: StatementKind::Assign {
                 destination: Place::Local(destination),
@@ -2448,7 +2353,7 @@ mod tests {
     }
 
     /// `_0 = copy destination; return` — the single use of the carried local.
-    fn return_local_block(id: BlockId, destination: Local) -> BasicBlock<'static> {
+    fn return_local_block(id: BlockId, destination: Local) -> BasicBlock {
         BasicBlock {
             id,
             statements: vec![Statement {
@@ -2465,33 +2370,31 @@ mod tests {
             handling: None,
             landing: None,
             shielded: false,
+            inline: None,
         }
     }
 
-    fn bool_body(blocks: Vec<BasicBlock<'static>>, name: Option<&str>) -> MirFunctionBody<'static> {
+    fn bool_body(blocks: Vec<BasicBlock>, name: Option<&str>) -> MirFunctionBody {
         MirFunctionBody {
             blocks,
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![bool_local_decl(None), bool_local_decl(name)],
         }
     }
 
-    fn is_stack_covered(body: &MirFunctionBody<'_>, local: Local) -> bool {
+    fn is_stack_covered(body: &MirFunctionBody, local: Local) -> bool {
         let def_use = collect_def_use(body);
         let predecessors = build_predecessors(body);
 
         is_stack_covered_phi(local, &def_use[&local], body, &predecessors)
     }
 
-    fn analyzed_classification(body: &MirFunctionBody<'_>, local: Local) -> LocalClassification {
+    fn analyzed_classification(body: &MirFunctionBody, local: Local) -> LocalClassification {
         AnalysisResult::analyze(body, 0, OptLevel::One).classifications[&local]
     }
 
-    fn block(
-        id: usize,
-        statements: Vec<Statement<'static>>,
-        terminator: Terminator<'static>,
-    ) -> BasicBlock<'static> {
+    fn block(id: usize, statements: Vec<Statement>, terminator: Terminator) -> BasicBlock {
         BasicBlock {
             id: BlockId(id),
             statements,
@@ -2502,16 +2405,17 @@ mod tests {
             handling: None,
             landing: None,
             shielded: false,
+            inline: None,
         }
     }
 
-    fn goto(target: usize) -> Terminator<'static> {
+    fn goto(target: usize) -> Terminator {
         Terminator::Goto {
             target: BlockId(target),
         }
     }
 
-    fn branch(then_block: usize, else_block: usize) -> Terminator<'static> {
+    fn branch(then_block: usize, else_block: usize) -> Terminator {
         Terminator::Branch {
             condition: Operand::Constant(Constant::Bool(true)),
             then_block: BlockId(then_block),
@@ -2520,10 +2424,10 @@ mod tests {
     }
 
     /// `let type T = …` on frame slot `slot`; the operand is immaterial here.
-    fn bind_type(slot: u32) -> Statement<'static> {
+    fn bind_type(slot: u32) -> Statement {
         Statement {
             kind: StatementKind::Intrinsic {
-                op: IntrinsicOp::BindType(slot),
+                op: IntrinsicOp::BindType { slot, param: slot },
                 args: vec![Operand::Constant(Constant::Null)],
             },
             span: None,
@@ -2531,17 +2435,20 @@ mod tests {
     }
 
     /// `reflect.Type.of<T>()` for the `T` bound on frame slot `slot`.
-    fn load_type_slot(destination: Local, slot: u32) -> Statement<'static> {
+    fn load_type_slot(destination: Local, slot: u32) -> Statement {
         Statement {
             kind: StatementKind::Assign {
                 destination: Place::Local(destination),
-                value: Rvalue::LoadType(baml_compiler2_mir::TyTemplate::TypeArgRef(slot)),
+                value: Rvalue::LoadType {
+                    template: baml_compiler2_mir::TyTemplate::TypeArgRef(slot),
+                    scoped_ty: None,
+                },
             },
             span: None,
         }
     }
 
-    fn copy_into(destination: Local, source: Local) -> Statement<'static> {
+    fn copy_into(destination: Local, source: Local) -> Statement {
         Statement {
             kind: StatementKind::Assign {
                 destination: Place::Local(destination),
@@ -2552,7 +2459,7 @@ mod tests {
     }
 
     /// `destination = *cell`: read the value behind a captured local's cell.
-    fn copy_cell_into(destination: Local, cell: Local) -> Statement<'static> {
+    fn copy_cell_into(destination: Local, cell: Local) -> Statement {
         Statement {
             kind: StatementKind::Assign {
                 destination: Place::Local(destination),
@@ -2564,7 +2471,7 @@ mod tests {
 
     /// Two sequential binding blocks reuse one frame slot; the descriptor
     /// computed under the first is consumed after the second has rebound it.
-    fn sibling_rebinding_body(rebinds_between: bool) -> MirFunctionBody<'static> {
+    fn sibling_rebinding_body(rebinds_between: bool) -> MirFunctionBody {
         let between = if rebinds_between {
             vec![bind_type(0)]
         } else {
@@ -2577,6 +2484,7 @@ mod tests {
                 block(2, vec![copy_into(Local(0), Local(1))], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![int_local_decl(None), int_local_decl(None)],
         }
     }
@@ -2613,6 +2521,7 @@ mod tests {
                 block(4, vec![], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(None),
@@ -2642,6 +2551,7 @@ mod tests {
                 block(3, vec![], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(None),
@@ -2667,6 +2577,7 @@ mod tests {
                 block(3, vec![bind_type(0)], goto(2)),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(None),
@@ -2685,14 +2596,14 @@ mod tests {
     fn captured_int_local_decl(name: Option<&str>) -> LocalDecl {
         LocalDecl {
             is_captured: true,
+            maybe_omitted: false,
             ..int_local_decl(name)
         }
     }
 
-    fn call_into_dest(destination: Local, target: usize) -> Terminator<'static> {
+    fn call_into_dest(destination: Local, target: usize) -> Terminator {
         Terminator::Call {
             has_trace: false,
-            argument_layout: None,
             callee: Operand::Constant(Constant::Null),
             args: vec![],
             ntypeargs: 0,
@@ -2702,7 +2613,7 @@ mod tests {
         }
     }
 
-    fn assign_int(destination: Place, value: i64) -> Statement<'static> {
+    fn assign_int(destination: Place, value: i64) -> Statement {
         Statement {
             kind: StatementKind::Assign {
                 destination,
@@ -2714,13 +2625,14 @@ mod tests {
 
     /// `_1 = x` snapshotted in one block and consumed in the next, with `x` a
     /// cell (`is_captured`); the terminator between them is the parameter.
-    fn captured_read_across_blocks(between: Terminator<'static>) -> MirFunctionBody<'static> {
+    fn captured_read_across_blocks(between: Terminator) -> MirFunctionBody {
         MirFunctionBody {
             blocks: vec![
                 block(0, vec![copy_cell_into(Local(1), Local(2))], between),
                 block(1, vec![copy_into(Local(0), Local(1))], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(None),
@@ -2768,6 +2680,7 @@ mod tests {
                 block(1, vec![copy_into(Local(0), Local(1))], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(None),
@@ -2804,6 +2717,7 @@ mod tests {
                 ),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![int_local_decl(None), int_local_decl(None)],
         };
         assert_eq!(
@@ -2826,6 +2740,7 @@ mod tests {
                 block(1, vec![copy_into(Local(0), Local(2))], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 captured_int_local_decl(Some("x")),
@@ -2839,7 +2754,7 @@ mod tests {
     }
 
     /// `_2 = _1.field` then a store to a field of some object, then the use.
-    fn field_read_then_store(stored_field: usize) -> MirFunctionBody<'static> {
+    fn field_read_then_store(stored_field: usize) -> MirFunctionBody {
         let read_field = Statement {
             kind: StatementKind::Assign {
                 destination: Place::Local(Local(2)),
@@ -2864,6 +2779,7 @@ mod tests {
                 Terminator::Return,
             )],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(Some("obj")),
@@ -2895,12 +2811,13 @@ mod tests {
 
     /// `_1 = _2 / _3` inside a protected block, used in `use_block`; whether
     /// that block is protected by the same handler is the parameter.
-    fn trapping_read_across_regions(use_protected: bool) -> MirFunctionBody<'static> {
+    fn trapping_read_across_regions(use_protected: bool) -> MirFunctionBody {
         let divide = Statement {
             kind: StatementKind::Assign {
                 destination: Place::Local(Local(1)),
                 value: Rvalue::BinaryOp {
                     op: baml_compiler2_mir::BinOp::Div,
+                    kind: baml_compiler2_mir::OperandKind::Int,
                     left: Operand::copy_local(Local(2)),
                     right: Operand::copy_local(Local(3)),
                 },
@@ -2915,6 +2832,7 @@ mod tests {
                 block(3, vec![], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_local_decl(None),
@@ -2933,7 +2851,7 @@ mod tests {
     /// Make `bb{handler}` a handler landing the error in `error_local` (and
     /// its context in a fresh local), and `bb{protected}` unwind to it.
     fn unwinds_to(
-        body: &mut MirFunctionBody<'_>,
+        body: &mut MirFunctionBody,
         protected: usize,
         handler: usize,
         error_local: Local,
@@ -2945,6 +2863,8 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
         });
         body.blocks[handler].landing = Some(Landing {
             error_local,
@@ -2984,6 +2904,7 @@ mod tests {
             destination: Place::Local(Local(0)),
             value: Rvalue::BinaryOp {
                 op: baml_compiler2_mir::BinOp::Eq,
+                kind: baml_compiler2_mir::OperandKind::Bool,
                 left: Operand::copy_local(Local(1)),
                 right: Operand::Constant(Constant::Bool(true)),
             },
@@ -2999,236 +2920,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn nested_short_circuit_definitions_are_stack_carried() {
-        let body = nested_short_circuit_body(None, false);
-
-        assert!(is_stack_covered(&body, Local(1)));
-        assert_eq!(
-            analyzed_classification(&body, Local(1)),
-            LocalClassification::PhiLike
-        );
-    }
-
-    /// A user-named local is not special: what matters is that every edge into
-    /// the use block pushes its value, and that nothing else defines it.
-    #[test]
-    fn named_short_circuit_local_is_stack_carried() {
-        let body = nested_short_circuit_body(Some("result"), false);
-
-        assert!(is_stack_covered(&body, Local(1)));
-        assert_eq!(
-            analyzed_classification(&body, Local(1)),
-            LocalClassification::PhiLike
-        );
-    }
-
-    #[test]
-    fn reassigned_named_short_circuit_local_is_materialized() {
-        let body = nested_short_circuit_body(Some("result"), true);
-
-        assert!(!is_stack_covered(&body, Local(1)));
-        assert_eq!(
-            analyzed_classification(&body, Local(1)),
-            LocalClassification::Real
-        );
-    }
-
-    /// The stray initializer is just as unbalanced when the local is a compiler
-    /// temp, so the name plays no part in rejecting it.
-    #[test]
-    fn reassigned_unnamed_short_circuit_local_is_materialized() {
-        let body = nested_short_circuit_body(None, true);
-
-        assert!(!is_stack_covered(&body, Local(1)));
-        assert_eq!(
-            analyzed_classification(&body, Local(1)),
-            LocalClassification::Real
-        );
-    }
-
-    /// `let x = false; if (c) { x = a && b } x` — MIR merges the short circuit's
-    /// own join into the `if` join, so the `ShortCircuit`'s `join` really is the
-    /// use block. The `Branch` false edge still reaches that block without
-    /// pushing anything, so the local has to stay in its slot.
-    fn merged_join_body(name: Option<&str>) -> MirFunctionBody<'static> {
-        let destination = Local(1);
-
-        bool_body(
-            vec![
-                BasicBlock {
-                    id: BlockId(0),
-                    statements: vec![],
-                    terminator: Some(Terminator::Branch {
-                        condition: Operand::Constant(Constant::Bool(true)),
-                        then_block: BlockId(1),
-                        else_block: BlockId(3),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                BasicBlock {
-                    id: BlockId(1),
-                    statements: vec![],
-                    terminator: Some(Terminator::ShortCircuit {
-                        operand: Operand::Constant(Constant::Bool(true)),
-                        kind: baml_compiler2_mir::ShortCircuitKind::And,
-                        destination: Place::Local(destination),
-                        eval_rhs: BlockId(2),
-                        join: BlockId(3),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                BasicBlock {
-                    id: BlockId(2),
-                    statements: vec![assign_bool(destination, true)],
-                    terminator: Some(Terminator::Goto { target: BlockId(3) }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                return_local_block(BlockId(3), destination),
-            ],
-            name,
-        )
-    }
-
-    #[test]
-    fn short_circuit_join_shared_with_a_branch_edge_is_materialized() {
-        assert!(!is_stack_covered(&merged_join_body(Some("x")), Local(1)));
-        assert!(!is_stack_covered(&merged_join_body(None), Local(1)));
-    }
-
-    /// One predecessor short-circuits into the join, the other assigns and
-    /// falls through. Neither of the two predicates this replaced accepted the
-    /// mix on its own.
-    #[test]
-    fn mixed_short_circuit_and_assignment_predecessors_are_stack_carried() {
-        let destination = Local(1);
-        let body = bool_body(
-            vec![
-                BasicBlock {
-                    id: BlockId(0),
-                    statements: vec![],
-                    terminator: Some(Terminator::Branch {
-                        condition: Operand::Constant(Constant::Bool(true)),
-                        then_block: BlockId(1),
-                        else_block: BlockId(3),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                BasicBlock {
-                    id: BlockId(1),
-                    statements: vec![],
-                    terminator: Some(Terminator::ShortCircuit {
-                        operand: Operand::Constant(Constant::Bool(true)),
-                        kind: baml_compiler2_mir::ShortCircuitKind::And,
-                        destination: Place::Local(destination),
-                        eval_rhs: BlockId(2),
-                        join: BlockId(4),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                BasicBlock {
-                    id: BlockId(2),
-                    statements: vec![assign_bool(destination, true)],
-                    terminator: Some(Terminator::Goto { target: BlockId(4) }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                BasicBlock {
-                    id: BlockId(3),
-                    statements: vec![assign_bool(destination, false)],
-                    terminator: Some(Terminator::Goto { target: BlockId(4) }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                return_local_block(BlockId(4), destination),
-            ],
-            Some("x"),
-        );
-
-        assert!(is_stack_covered(&body, Local(1)));
-    }
-
-    /// `a && f(b)`: the short circuit joins at bb2, and the rhs block reaches
-    /// that same join through `rhs`, a terminator that defines the destination.
-    fn short_circuit_over_call_body(
-        name: Option<&str>,
-        rhs: Terminator<'static>,
-    ) -> MirFunctionBody<'static> {
-        let destination = Local(1);
-
-        bool_body(
-            vec![
-                BasicBlock {
-                    id: BlockId(0),
-                    statements: vec![],
-                    terminator: Some(Terminator::ShortCircuit {
-                        operand: Operand::Constant(Constant::Bool(true)),
-                        kind: baml_compiler2_mir::ShortCircuitKind::And,
-                        destination: Place::Local(destination),
-                        eval_rhs: BlockId(1),
-                        join: BlockId(2),
-                    }),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                BasicBlock {
-                    id: BlockId(1),
-                    statements: vec![],
-                    terminator: Some(rhs),
-                    span: None,
-                    terminator_span: None,
-                    unwind: None,
-                    handling: None,
-                    landing: None,
-                    shielded: false,
-                },
-                return_local_block(BlockId(2), destination),
-            ],
-            name,
-        )
-    }
-
-    fn call_into(target: BlockId, unwind: Option<BlockId>) -> Terminator<'static> {
+    fn call_into(target: BlockId, unwind: Option<BlockId>) -> Terminator {
         Terminator::Call {
             has_trace: false,
-            argument_layout: None,
             callee: Operand::Constant(Constant::Null),
             args: vec![],
             ntypeargs: 0,
@@ -3239,26 +2933,19 @@ mod tests {
     }
 
     /// An interface constraint for a test terminator. The analysis never
-    /// reads a head, so any root identifies the declaration.
+    /// reads a head, so any ID identifies the declaration.
     fn equals_interface() -> baml_compiler2_mir::TyTemplateInterface {
-        use baml_compiler2_hir::Db as _;
-        let db = crate::tests::TestDb::default();
-        let root = db.source_roots().roots(&db)[0];
         baml_compiler2_mir::TyTemplateInterface {
-            name: baml_type::DeclName::in_root(
-                root,
-                vec![baml_base::Name::new("ops")],
-                baml_base::Name::new("Equals"),
-            ),
+            name: baml_compiler2_mir::TypeDefId::new(0),
             generics: Box::new([]),
             associated_types: Box::new([]),
         }
     }
 
-    fn virtual_call_into(target: BlockId) -> Terminator<'static> {
+    fn virtual_call_into(target: BlockId) -> Terminator {
         Terminator::VirtualCall {
             has_trace: false,
-            argument_layout: None,
+            layout: baml_type::CallLayout::default(),
             iface: equals_interface(),
             method: "eq".to_string(),
             args: vec![],
@@ -3315,48 +3002,6 @@ mod tests {
         }
     }
 
-    /// `a && f(b)` and `a && (b == c)`: the call opcode leaves its result on the
-    /// stack and jumps to the join, exactly like an assignment that falls
-    /// through. Both are common enough that materializing them would cost the
-    /// stdlib's comparison operators a store/load pair.
-    #[test]
-    fn short_circuit_joining_a_call_result_is_stack_carried() {
-        for name in [None, Some("ok")] {
-            let call = short_circuit_over_call_body(name, call_into(BlockId(2), None));
-            assert!(is_stack_covered(&call, Local(1)));
-
-            let virtual_call = short_circuit_over_call_body(name, virtual_call_into(BlockId(2)));
-            assert!(is_stack_covered(&virtual_call, Local(1)));
-        }
-    }
-
-    /// The throwing edge reaches the join without the call ever pushing a
-    /// result, so the join cannot assume anything is on the stack.
-    #[test]
-    fn call_that_unwinds_into_the_join_is_materialized() {
-        let body = short_circuit_over_call_body(None, call_into(BlockId(2), Some(BlockId(2))));
-
-        assert!(!is_stack_covered(&body, Local(1)));
-    }
-
-    /// `Await` suspends the engine and its opcode re-executes across the
-    /// suspend, so its result is not carried even though it lands on the stack
-    /// the same way a call's does.
-    #[test]
-    fn awaited_result_in_the_join_is_materialized() {
-        let body = short_circuit_over_call_body(
-            None,
-            Terminator::Await {
-                future: Place::Local(Local(0)),
-                destination: Place::Local(Local(1)),
-                target: BlockId(2),
-                unwind: None,
-            },
-        );
-
-        assert!(!is_stack_covered(&body, Local(1)));
-    }
-
     /// The entry block is entered on every call without traversing an edge, so
     /// a predecessor set that looks complete is not. Contrived — a real MIR
     /// entry block is never a loop header — but it is the shape the guard
@@ -3386,6 +3031,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -3397,6 +3043,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -3408,6 +3055,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
             ],
             Some("x"),
@@ -3416,25 +3064,8 @@ mod tests {
         assert!(!is_stack_covered(&body, Local(1)));
     }
 
-    /// The VM enters a handler on unwind rather than over an edge, so a block
-    /// the walk would otherwise pass through as an empty passthrough cannot be
-    /// proven covered once it is one.
-    #[test]
-    fn catch_handler_inside_the_coverage_walk_is_materialized() {
-        let mut body = nested_short_circuit_body(None, false);
-
-        // bb3 is the chain's inner join, the empty passthrough arm (c) recurses
-        // through. Everything below is unchanged except that it is now a
-        // handler, so the region is the only reason the answer flips.
-        assert!(is_stack_covered(&body, Local(1)));
-
-        unwinds_to(&mut body, 0, 3, Local(0));
-
-        assert!(!is_stack_covered(&body, Local(1)));
-    }
-
     /// The classic phi-like diamond: both arms assign and fall through.
-    fn diamond_body(with_prior_definition: bool) -> MirFunctionBody<'static> {
+    fn diamond_body(with_prior_definition: bool) -> MirFunctionBody {
         let destination = Local(1);
         let prior_definition = with_prior_definition.then(|| assign_bool(destination, false));
 
@@ -3454,6 +3085,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -3465,6 +3097,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -3476,6 +3109,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 return_local_block(BlockId(3), destination),
             ],
@@ -3526,12 +3160,12 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
                     statements: vec![],
                     terminator: Some(Terminator::Call {
-                        argument_layout: None,
                         callee: Operand::Constant(Constant::Null),
                         args: vec![Operand::copy_local(array)],
                         ntypeargs: 0,
@@ -3546,6 +3180,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -3557,9 +3192,11 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_list_local_decl(Some("items")),
@@ -3602,6 +3239,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -3619,9 +3257,11 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_list_local_decl(None),
                 int_list_local_decl(Some("items")),
@@ -3637,7 +3277,7 @@ mod tests {
 
     /// `let n = xs.length()` followed by `n`: a length lives with the elements,
     /// and nothing between the two statements touches them.
-    fn length_read(between: Terminator<'static>) -> MirFunctionBody<'static> {
+    fn length_read(between: Terminator) -> MirFunctionBody {
         let arr = Local(1);
         let len = Local(2);
         MirFunctionBody {
@@ -3665,6 +3305,7 @@ mod tests {
                 block(1, vec![copy_into(Local(0), len)], Terminator::Return),
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![
                 int_local_decl(None),
                 int_list_local_decl(Some("arr")),

@@ -65,7 +65,6 @@ pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
         InferTy::Class(..)
         | InferTy::Enum(..)
         | InferTy::EnumVariant(..)
-        | InferTy::Media(..)
         | InferTy::Function { .. }
         | InferTy::Future(..)
         | InferTy::Type
@@ -95,6 +94,7 @@ pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
         | InferTy::TypeVar(..)
         | InferTy::AssociatedTypeProjection { .. }
         | InferTy::TypeAlias(..)
+        | InferTy::GenericTypeAlias(..)
         | InferTy::Never
         | InferTy::Error
         | InferTy::InferVar { .. } => Truthiness::Runtime,

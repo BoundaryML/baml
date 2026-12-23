@@ -51,7 +51,6 @@ class BamlAudio:
         r"""
         The base name of the file the content was read from, if any.
         """
-    def base64(self) -> builtins.str: ...
     def mime_type(self) -> typing.Optional[builtins.str]: ...
     @classmethod
     def _from_pyhandle(cls, pyhandle: BamlPyHandle) -> BamlAudio:
@@ -93,7 +92,6 @@ class BamlImage:
         r"""
         The base name of the file the content was read from, if any.
         """
-    def base64(self) -> builtins.str: ...
     def mime_type(self) -> typing.Optional[builtins.str]: ...
     @classmethod
     def _from_pyhandle(cls, pyhandle: BamlPyHandle) -> BamlImage:
@@ -135,7 +133,6 @@ class BamlPdf:
         r"""
         The base name of the file the content was read from, if any.
         """
-    def base64(self) -> builtins.str: ...
     def mime_type(self) -> typing.Optional[builtins.str]: ...
     @classmethod
     def _from_pyhandle(cls, pyhandle: BamlPyHandle) -> BamlPdf:
@@ -238,7 +235,6 @@ class BamlVideo:
         r"""
         The base name of the file the content was read from, if any.
         """
-    def base64(self) -> builtins.str: ...
     def mime_type(self) -> typing.Optional[builtins.str]: ...
     @classmethod
     def _from_pyhandle(cls, pyhandle: BamlPyHandle) -> BamlVideo:

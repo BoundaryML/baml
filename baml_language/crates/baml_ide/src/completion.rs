@@ -850,7 +850,7 @@ function f() -> int {
     }
 
     #[test]
-    fn hash_completion_requires_compatible_equality() {
+    fn hash_completion_follows_universal_equals() {
         let structural = CursorTest::new(
             r#"class Key { id int }
 function f(value: Key) -> void {
@@ -860,11 +860,14 @@ function f(value: Key) -> void {
         );
         assert!(labels(&complete(&structural)).contains(&"hash"));
 
+        // `hash` is part of universal `baml.ops.Equals`, so classes with an
+        // explicit `implements baml.ops.Equals` block also offer `hash`.
         let custom_equals = CursorTest::new(
             r#"class Key {
     id int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.id == other.id }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.id.hash(state) }
     }
 }
 function f(value: Key) -> void {
@@ -873,7 +876,8 @@ function f(value: Key) -> void {
 "#,
         );
         let items = complete(&custom_equals);
-        assert!(!labels(&items).contains(&"hash"));
+        assert!(labels(&items).contains(&"hash"));
+        assert!(labels(&items).contains(&"eq"));
         assert!(labels(&items).contains(&"to_string"));
     }
 
@@ -1026,23 +1030,22 @@ function f() -> int {
     /// `reflect.Type`'s class name IS the builtin's canonical spelling
     /// (`TYPE_SYSTEM.md`), not a stand-in for one, so the carrier rule must
     /// not reach it — there is nothing else to write.
-    /// `baml.media` declares nothing BUT carriers — `Image`, `Audio`,
-    /// `Video`, `Pdf` are the classes `image`, `audio`, `video`, `pdf`
-    /// denote — so hiding carriers empties that qualifier entirely. That is
-    /// the rule working, not failing: the alias is what source writes, and
-    /// it is offered in every position where a reader can write one, so
-    /// nothing is stranded behind the empty list.
+    /// `image`, `audio`, `video` and `pdf` name the ordinary classes
+    /// `baml.media.Image` and the rest, so both spellings are offered.
     #[test]
-    fn a_namespace_of_nothing_but_carriers_offers_nothing() {
+    fn media_classes_are_offered_under_their_path_and_their_alias() {
         const ALIASES: [&str; 4] = ["image", "audio", "video", "pdf"];
 
         let carrier_path =
             CursorTest::new("function f() -> int {\n    let a = baml.media.<[CURSOR]\n    0\n}\n");
         let under_media = complete(&carrier_path);
-        assert!(
-            labels(&under_media).is_empty(),
-            "every name under `baml.media` is reached by its alias instead"
-        );
+        let offered = labels(&under_media);
+        for class in ["Image", "Audio", "Video", "Pdf"] {
+            assert!(
+                offered.contains(&class),
+                "`{class}` is a class: {offered:?}"
+            );
+        }
 
         for source in [
             // A type position...

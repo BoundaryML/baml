@@ -1,14 +1,15 @@
-//! Negative-index resolution for sequence operations (`at`, subscript `[]`,
-//! `slice`, `remove_at`, `insert`, and `splice`) on arrays and byte arrays.
+//! Negative-index resolution for sequence operations (`code_point_at`,
+//! subscript `[]`, `slice`, `remove_at`, `insert`, and `splice`) on arrays,
+//! byte arrays, and strings.
 //!
 //! All of them follow the JavaScript/Python convention: a negative index counts
 //! back from the end, so `-1` is the last element. They differ only in how an
 //! index that still falls outside the sequence is handled:
 //!
-//! - [`resolve_index`] (used by `at`, subscript `[]`, and `remove_at`) requires
-//!   an exact in-bounds element offset in `[0, len)`. `at`/`remove_at` map the
-//!   out-of-range `None` to `null`; the subscript operator maps it to an
-//!   `IndexOutOfBounds` panic.
+//! - [`resolve_index`] (used by `code_point_at`, subscript `[]`, and
+//!   `remove_at`) requires an exact in-bounds element offset in `[0, len)`.
+//!   `code_point_at`/`remove_at` map the out-of-range `None` to `null`; the
+//!   subscript operator maps it to an `IndexOutOfBounds` panic.
 //! - [`resolve_insert_index`] (used by `insert` and `splice`'s `start`) accepts
 //!   the *insertion* range `[0, len]` — the end slot is valid because it denotes
 //!   "after the last element". Callers surface the out-of-range `None` as an
@@ -38,14 +39,6 @@ fn count_from_end(index: i64, len: usize) -> Option<i64> {
 /// `None` when it falls outside the sequence even after counting from the end
 /// (e.g. `-len - 1`, or any index `>= len`).
 pub(crate) fn resolve_index(index: i64, len: usize) -> Option<usize> {
-    resolve_index_inline(index, len)
-}
-
-/// [`resolve_index`] for compiled code's array accessors, which inline into
-/// the generated crate and must take this with them. The interpreter keeps
-/// calling the out-of-line [`resolve_index`], so its code does not change.
-#[inline]
-pub(crate) fn resolve_index_inline(index: i64, len: usize) -> Option<usize> {
     // `try_from` rejects the below-start case (`< 0`); the filter rejects the
     // past-end case (`>= len`).
     usize::try_from(count_from_end(index, len)?)

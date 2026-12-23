@@ -37,7 +37,7 @@ pub mod state;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use discovery::NativeFs;
-pub use discovery::{DiscoveredRoot, LoadedRoot, NoFs, ProjectFs};
+pub use discovery::{DiscoveredRoot, Discovery, LoadedRoot, NoFs, ProjectFs};
 pub use dispatch::{
     MIN_SUPPORTED_CLIENT_PLAYGROUND_PROTOCOL, OPEN_PANEL_COMMAND, OpenPanelArgs, OpenPanelRequest,
     PLAYGROUND_PROTOCOL, initialize_result, server_capabilities,

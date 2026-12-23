@@ -17,7 +17,7 @@ impl TelemetryState {
     ) {
         assert!(self.is_root_thread() && !self.thread.started && !self.thread.completed);
         let call_path = allocate_call_path_id(&LAST_CALL_PATH_ID);
-        self.write_span(SpanRecord::HostFunctionDefined(Box::new(metadata.clone())));
+        self.write_span(SpanRecord::FunctionDefined(Box::new(metadata.clone())));
         self.write_span(SpanRecord::CallPathDefined {
             call_path,
             parent_call_path: btel_types::CallPathId::ROOT,
@@ -68,7 +68,7 @@ impl TelemetryState {
         let saved_call_path = self.thread.active_call_path;
         let saved_parent_id = self.thread.active_id;
         let call_path = allocate_call_path_id(&LAST_CALL_PATH_ID);
-        self.write_span(SpanRecord::HostFunctionDefined(Box::new(metadata.clone())));
+        self.write_span(SpanRecord::FunctionDefined(Box::new(metadata.clone())));
         self.write_span(SpanRecord::CallPathDefined {
             call_path,
             parent_call_path: saved_call_path,

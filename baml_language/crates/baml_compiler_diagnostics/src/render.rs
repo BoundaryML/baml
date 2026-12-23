@@ -67,6 +67,9 @@ pub struct RenderConfig {
     pub color: bool,
     /// Whether to show error codes.
     pub show_error_codes: bool,
+    /// Show files below this folder by their path from it, instead of by the
+    /// shortest path that tells them apart.
+    pub paths_from: Option<PathBuf>,
 }
 
 impl Default for RenderConfig {
@@ -75,6 +78,7 @@ impl Default for RenderConfig {
             format: DiagnosticFormat::Human,
             color: true,
             show_error_codes: true,
+            paths_from: None,
         }
     }
 }
@@ -86,6 +90,7 @@ impl RenderConfig {
             format: DiagnosticFormat::Human,
             color: true,
             show_error_codes: true,
+            paths_from: None,
         }
     }
 
@@ -95,6 +100,7 @@ impl RenderConfig {
             format: DiagnosticFormat::Agent,
             color: false,
             show_error_codes: true,
+            paths_from: None,
         }
     }
 
@@ -104,6 +110,7 @@ impl RenderConfig {
             format: DiagnosticFormat::Human,
             color: false,
             show_error_codes: true,
+            paths_from: None,
         }
     }
 
@@ -113,6 +120,7 @@ impl RenderConfig {
             format: DiagnosticFormat::Concise,
             color: false,
             show_error_codes: true,
+            paths_from: None,
         }
     }
 }
@@ -127,6 +135,7 @@ pub fn render_diagnostic(
     file_paths: &HashMap<FileId, PathBuf>,
     config: &RenderConfig,
 ) -> String {
+    let file_paths = FilePaths::new(file_paths, config);
     match config.format {
         DiagnosticFormat::Human => render_miette(
             diagnostic,
@@ -188,6 +197,7 @@ pub fn render_diagnostics_with_highlighters(
     message_highlighter: Option<&dyn DiagnosticMessageHighlighter>,
     config: &RenderConfig,
 ) -> String {
+    let file_paths = FilePaths::new(file_paths, config);
     let mut path_cache = HashMap::new();
     let highlighter = (config.format == DiagnosticFormat::Human && config.color)
         .then(|| DiagnosticHighlighter::new(source_highlights, file_paths));
@@ -288,7 +298,7 @@ impl MietteDiagnosticTrait for RenderedDiagnostic {
 fn render_miette(
     diagnostic: &Diagnostic,
     sources: &HashMap<FileId, String>,
-    file_paths: &HashMap<FileId, PathBuf>,
+    file_paths: FilePaths<'_>,
     highlights: &SourceHighlights,
     color: bool,
     show_error_codes: bool,
@@ -339,7 +349,7 @@ fn miette_handler(
 fn render_miette_with_handler(
     diagnostic: &Diagnostic,
     sources: &HashMap<FileId, String>,
-    file_paths: &HashMap<FileId, PathBuf>,
+    file_paths: FilePaths<'_>,
     handler: &GraphicalReportHandler,
     color: bool,
     show_error_codes: bool,
@@ -367,7 +377,7 @@ fn render_miette_with_handler(
 fn build_rendered_diagnostic(
     diagnostic: &Diagnostic,
     sources: &HashMap<FileId, String>,
-    file_paths: &HashMap<FileId, PathBuf>,
+    file_paths: FilePaths<'_>,
     color: bool,
     show_error_codes: bool,
     message_highlighter: Option<&dyn DiagnosticMessageHighlighter>,
@@ -835,11 +845,11 @@ fn sgr_resets_style(sequence: &str) -> bool {
 fn named_source(
     file_id: FileId,
     sources: &HashMap<FileId, String>,
-    file_paths: &HashMap<FileId, PathBuf>,
+    file_paths: FilePaths<'_>,
 ) -> Option<NamedSource<FullLineSource>> {
     sources.get(&file_id).map(|source| {
         NamedSource::new(
-            shortest_unique_path(file_id, file_paths),
+            file_paths.name(file_id),
             FullLineSource::new(source.clone()),
         )
         .with_language("baml")
@@ -962,13 +972,13 @@ struct DiagnosticHighlighter {
 }
 
 impl DiagnosticHighlighter {
-    fn new(highlights: &SourceHighlights, file_paths: &HashMap<FileId, PathBuf>) -> Self {
+    fn new(highlights: &SourceHighlights, file_paths: FilePaths<'_>) -> Self {
         let by_name = highlights
             .iter()
             .map(|(file_id, spans)| {
                 let mut spans = spans.clone();
                 spans.sort_by_key(|span| span.range.start());
-                (shortest_unique_path(*file_id, file_paths), spans)
+                (file_paths.name(*file_id), spans)
             })
             .collect();
         Self {
@@ -1086,7 +1096,7 @@ fn owo_style(style: HighlightStyle) -> OwoStyle {
 fn render_agent(
     diagnostic: &Diagnostic,
     sources: &HashMap<FileId, String>,
-    file_paths: &HashMap<FileId, PathBuf>,
+    file_paths: FilePaths<'_>,
     path_cache: &mut HashMap<FileId, String>,
     color: bool,
     show_error_codes: bool,
@@ -1183,12 +1193,12 @@ fn severity_style(severity: Severity) -> OwoStyle {
 fn format_span(
     span: Span,
     sources: &HashMap<FileId, String>,
-    file_paths: &HashMap<FileId, PathBuf>,
+    file_paths: FilePaths<'_>,
     path_cache: &mut HashMap<FileId, String>,
 ) -> String {
     let path = path_cache
         .entry(span.file_id)
-        .or_insert_with(|| shortest_unique_path(span.file_id, file_paths));
+        .or_insert_with(|| file_paths.name(span.file_id));
     format_span_with_path(span, path, sources)
 }
 
@@ -1221,6 +1231,32 @@ fn line_column(source: &str, byte_offset: usize) -> (usize, usize) {
     let line_start = prefix.rfind('\n').map_or(0, |position| position + 1);
     let column = source[line_start..offset].chars().count() + 1;
     (line, column)
+}
+
+/// The files of a render batch, and how to show them.
+#[derive(Clone, Copy)]
+struct FilePaths<'a> {
+    paths: &'a HashMap<FileId, PathBuf>,
+    from: Option<&'a Path>,
+}
+
+impl<'a> FilePaths<'a> {
+    fn new(paths: &'a HashMap<FileId, PathBuf>, config: &'a RenderConfig) -> Self {
+        Self {
+            paths,
+            from: config.paths_from.as_deref(),
+        }
+    }
+
+    fn name(self, file_id: FileId) -> String {
+        let from_folder = self
+            .from
+            .and_then(|from| self.paths.get(&file_id)?.strip_prefix(from).ok());
+        from_folder.map_or_else(
+            || shortest_unique_path(file_id, self.paths),
+            display_agent_path,
+        )
+    }
 }
 
 /// Use the shortest path suffix that uniquely identifies this file in the
@@ -1258,7 +1294,7 @@ fn display_agent_path(path: &Path) -> String {
 fn render_concise(
     diagnostic: &Diagnostic,
     sources: &HashMap<FileId, String>,
-    file_paths: &HashMap<FileId, PathBuf>,
+    file_paths: FilePaths<'_>,
 ) -> String {
     let span = diagnostic.primary_span();
 
@@ -1276,14 +1312,7 @@ fn render_concise(
             let col: usize = span.range.start().into();
             let col = col - line_start + 1;
 
-            // Use filename if available
-            let filename = file_paths
-                .get(&span.file_id)
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| format!("{}", span.file_id));
-
-            format!("{filename}:{line}:{col}:")
+            format!("{}:{line}:{col}:", file_paths.name(span.file_id))
         } else {
             String::new()
         }

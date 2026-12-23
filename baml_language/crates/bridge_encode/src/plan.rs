@@ -131,7 +131,7 @@ impl<V> Node<'_, V> {
             }
             Node::Leaf { kind, .. } => match kind {
                 LeafKind::Handle => opaque(),
-                LeafKind::Media(kind) => SlotTy::Media((*kind).into()),
+                LeafKind::Media(kind) => media_slot(*kind),
                 LeafKind::Prompt => SlotTy::PromptAst,
                 LeafKind::TypeValue => SlotTy::Type,
             },
@@ -469,8 +469,7 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
             }
             SlotTy::Function { .. } => Self::callable(tree, slot),
             // Only a leaf inhabits these, and leaves were handled above.
-            SlotTy::Media(_)
-            | SlotTy::PromptAst
+            SlotTy::PromptAst
             | SlotTy::Type
             | SlotTy::Resource
             | SlotTy::Future(..)
@@ -911,8 +910,9 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
             (Shape::Callable, SlotTy::Function { .. }) => Some(Rank::Natural),
             (Shape::Callable, _) => None,
             (Shape::Leaf(LeafKind::Handle), _) => Some(Rank::Open),
-            (Shape::Leaf(LeafKind::Media(kind)), SlotTy::Media(declared))
-                if declared.admits(*kind) =>
+            // Media of any kind fits the interface every media class implements.
+            (Shape::Leaf(LeafKind::Media(_)), SlotTy::Interface(WireHead::Static(name), ..))
+                if name.render_dotted(false) == baml_type::MediaKind::INTERFACE_NAME =>
             {
                 Some(Rank::Identity)
             }
@@ -983,7 +983,7 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
             Answer::No => return Err(mismatch(tree, slot)),
         };
         let equal = match (literal, &scalar) {
-            (Literal::Int(expected), Scalar::Int(found)) => *expected == found.get(),
+            (Literal::Int(expected), Scalar::Int(found)) => expected == found,
             (Literal::Bigint(expected), Scalar::BigInt(found)) => expected == found,
             (Literal::Bool(expected), Scalar::Bool(found)) => expected == found,
             (Literal::String(expected), Scalar::String) => {
@@ -1551,7 +1551,6 @@ impl Solution {
             | SlotTy::Bool
             | SlotTy::Null
             | SlotTy::Uint8Array
-            | SlotTy::Media(_)
             | SlotTy::Literal(..)
             | SlotTy::Enum(_)
             | SlotTy::EnumVariant(..)
@@ -1969,4 +1968,14 @@ pub(crate) fn callable_signature(slot: &SlotTy) -> SlotTy {
         },
         other => other.clone(),
     }
+}
+
+/// The type of a host media value of `kind`: its `baml.media` class.
+fn media_slot(kind: baml_type::ConcreteMediaKind) -> SlotTy {
+    SlotTy::Class(
+        WireHead::Static(baml_type::TypeName::from_dotted_path(
+            kind.wrapper_class_name(),
+        )),
+        Box::new([]),
+    )
 }
