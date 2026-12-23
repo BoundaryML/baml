@@ -1295,9 +1295,10 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             _ => {
                 // Direct integer value switch (`switch copy _1 { 92 => bb1, 34 => bb1, ... }`):
                 // each arm proves the switched operand equals its singleton integer literal,
-                // and `otherwise` excludes all matched integer literals.
+                // and `otherwise` excludes all matched integer literals. A constant that was
+                // propagated into the switch has no holder, but reaches only its own arm.
                 let (holders, possible) = self.operand_value(known, discriminant);
-                if holders.is_empty()
+                if (holders.is_empty() && read(discriminant).is_some())
                     || !arms.iter().all(|(key, _)| matches!(key, SwitchKey::Int(_)))
                 {
                     return to_every_target();
