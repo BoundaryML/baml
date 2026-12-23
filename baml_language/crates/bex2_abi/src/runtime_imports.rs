@@ -193,6 +193,7 @@ macro_rules! with_runtime_imports {
 
             InitStaticMetadata / init_static_metadata : Leaf "baml_rt_init_static_metadata" (Ptr, Ptr, Usize, Ptr, Usize, Ptr) -> () [Void], NONE, Always;
             RegisterFnSymbols / register_fn_symbols : Leaf "baml_rt_register_fn_symbols" (Ptr, Usize) -> () [Void], NONE, Always;
+            RegisterDebugInfo / register_debug_info : Leaf "baml_rt_register_debug_info" (Ptr, Usize, Ptr, Usize) -> () [Void], NONE, Always;
             Alloc / alloc : Anchored "baml_rt_alloc" (Ptr, Usize) -> (Ptr) [Int], GC, Always;
             AllocInstance / alloc_instance : Anchored "baml_rt_alloc_instance" (Ptr, Ptr, Ptr) -> () [Out], GC, Always;
             AllocString / alloc_string : Anchored "baml_rt_alloc_string" (Ptr, Ptr, Usize, Ptr) -> () [Out], GC, Always;
@@ -232,8 +233,8 @@ macro_rules! with_runtime_imports {
             ArrayGet / array_get : Anchored "baml_rt_array_get" (Ptr, Value, I64, Ptr) -> () [Out], GC_THROW, Always;
             ArraySet / array_set : Anchored "baml_rt_array_set" (Ptr, Value, I64, Value) -> () [Void], GC_THROW, Always;
             ArrayPush / array_push : Anchored "baml_rt_array_push" (Ptr, Value, Value) -> (I64) [Int], GC, Always;
-            TaskReport / task_report : Anchored "baml_rt_task_report" (Ptr) -> () [Void], GC_THROW, Always;
-            TaskStack / task_stack : Anchored "baml_rt_task_stack" (Ptr) -> () [Void], GC_THROW, Always;
+            TaskReport / task_report : Anchored "baml_rt_task_report" (Ptr, I64, Ptr) -> () [Out], GC_THROW, Always;
+            TaskStack / task_stack : Anchored "baml_rt_task_stack" (Ptr, I64, Ptr) -> () [Out], GC_THROW, Always;
             ArrayPop / array_pop : Anchored "baml_rt_array_pop" (Ptr, Value, Ptr) -> () [Out], GC, Always;
             ArrayClear / array_clear : Anchored "baml_rt_array_clear" (Ptr, Value) -> () [Void], GC, Always;
             ArraySlice / array_slice : Anchored "baml_rt_array_slice" (Ptr, Value, I64, I64, Ptr) -> () [Out], GC, Always;
@@ -272,6 +273,7 @@ macro_rules! with_runtime_imports {
             CurrentPackage / current_package : Anchored "baml_rt_current_package" (Ptr, Usize, Ptr) -> () [Out], GC_THROW, Always;
             CallAnyPrepare / call_any_prepare : Anchored "baml_rt_call_any_prepare" (Ptr, Value, Value, Ptr) -> (Ptr) [Prepared], GC_THROW, Always;
             CallValuePrepare / call_value_prepare : Anchored "baml_rt_call_value_prepare" (Ptr, Value, Ptr, Usize, Ptr, Usize, Ptr) -> (Ptr) [Prepared], GC_THROW, Always;
+            VirtualCallPrepare / virtual_call_prepare : Anchored "baml_rt_virtual_call_prepare" (Ptr, Ptr, Ptr, Usize, I32, Usize, Ptr, Usize, Ptr, Usize, Ptr, Usize, Ptr) -> (Ptr) [Prepared], GC_THROW, Always;
             CallAnyCheckRet / call_any_check_ret : Anchored "baml_rt_call_any_check_ret" (Ptr, Value, Value) -> () [Void], GC_THROW, Always;
             AllocRealizedFunc / alloc_realized_func : Anchored "baml_rt_alloc_realized_func" (Ptr, Ptr, Ptr, Usize, Ptr) -> () [Out], GC, Always;
             CallableTypeArgs / callable_type_args : Leaf "baml_rt_callable_type_args" (Ptr, Value, Ptr) -> (Ptr) [Int], NONE, Always;
@@ -346,6 +348,12 @@ macro_rules! with_runtime_imports {
             TaskIdEq / task_id_eq : Leaf "baml_rt_task_id_eq" (Value, Value) -> (I8) [Bool], NONE, Always;
             TaskIdHash / task_id_hash : Anchored "baml_rt_task_id_hash" (Ptr, Value, Ptr) -> () [Out], GC, Always;
             TaskIdToString / task_id_to_string : Anchored "baml_rt_task_id_to_string" (Ptr, Value, Ptr) -> () [Out], GC, Always;
+
+            OsThreadSpawn / os_thread_spawn : Anchored "baml_rt_os_thread_baml_spawn" (Ptr, Ptr, Value, Value, Ptr) -> () [Out], GC_THROW, Always;
+            OsThreadMain / os_thread_main : Anchored "baml_rt_os_thread_baml_main" (Ptr, Ptr, Ptr) -> () [Out], GC_THROW, Always;
+            OsThreadIsCurrent / os_thread_is_current : Leaf "baml_rt_os_thread_baml_is_current" (Value) -> (I8) [Bool], NONE, Always;
+            OsThreadEq / os_thread_eq : Leaf "baml_rt_os_thread_baml_eq" (Value, Value) -> (I8) [Bool], NONE, Always;
+            OsThreadHash / os_thread_hash : Anchored "baml_rt_os_thread_baml_hash" (Ptr, Value, Ptr) -> () [Out], GC, Always;
 
             RtMain / rt_main : Anchored "baml_rt_main" (I32, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Usize) -> (I32) [Int], ENTRY, PackMain;
         }

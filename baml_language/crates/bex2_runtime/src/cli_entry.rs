@@ -1995,6 +1995,17 @@ mod crash_handler_tests {
     }
 }
 
+struct MainCliPayload {
+    export_table: *const ExportTable,
+    pack_dispatch: *const PackDispatch,
+    stack_maps: *const usize,
+    unwind_table: *const UnwindTable,
+    init_fn: Option<ProgramInitFn>,
+    global_count: usize,
+}
+// SAFETY: Program metadata tables emitted by Cranelift are immutable `'static` globals.
+unsafe impl Send for MainCliPayload {}
+
 /// C-ABI entrypoint invoked by linked packed executables (`main` -> `baml_rt_main`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_main(
@@ -2032,24 +2043,77 @@ pub unsafe extern "C" fn baml_rt_main(
         }
     }
 
-    // Pass unlocked `Stdout`/`Stderr` handles (each write locks briefly and
-    // releases) rather than holding `StdoutLock`/`StderrLock` on the main
-    // thread across `Scheduler::run_root_task`, which would deadlock any
-    // worker thread writing to stdout/stderr (e.g. `baml_rt_eprintln` or
-    // `BAML_GC_STATS=1`).
-    let mut stdout = std::io::stdout();
-    let mut stderr = std::io::stderr();
-    unsafe {
-        run_packed_cli(
-            &args,
-            export_table,
-            pack_dispatch,
-            stack_maps,
-            unwind_table,
-            init_fn,
-            global_count,
-            &mut stdout,
-            &mut stderr,
-        )
-    }
+    // Invert OS Thread 0: reserve Thread 0 for `OsThread::main()`'s mailbox
+    // (0% idle CPU, zero macOS WindowServer/AppKit touch until user code asks for it)
+    // and run `run_packed_cli` + `BexScheduler` Worker 0 on a background OS thread
+    // so all `N` CPU cores remain available to BAML tasks.
+    let main_thread = bex2_scheduler::os_thread::init_main_thread();
+
+    let payload = MainCliPayload {
+        export_table,
+        pack_dispatch,
+        stack_maps,
+        unwind_table,
+        init_fn,
+        global_count,
+    };
+
+    let exit_code = Arc::new(std::sync::atomic::AtomicI32::new(1));
+    let exit_code_bg = Arc::clone(&exit_code);
+    let main_thread_bg = Arc::clone(&main_thread);
+
+    let worker0_handle = std::thread::Builder::new()
+        .name("bex2-os-worker-0".to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            struct ShutdownOnExit {
+                main_thread: Arc<bex2_scheduler::os_thread::OsThreadHandle>,
+                exit_code: Arc<std::sync::atomic::AtomicI32>,
+            }
+            impl Drop for ShutdownOnExit {
+                fn drop(&mut self) {
+                    let code = self.exit_code.load(std::sync::atomic::Ordering::Acquire);
+                    // Atomically set `shutdown_requested` and inspect `in_loop` under
+                    // the mailbox lock so a concurrent `enter_loop_async` cannot slip in.
+                    if self.main_thread.request_shutdown() {
+                        std::process::exit(code);
+                    }
+                }
+            }
+
+            #[cfg(unix)]
+            let _alt_stack = bex2_scheduler::os_thread::install_thread_alt_stack();
+            let payload = payload;
+            let _shutdown_guard = ShutdownOnExit {
+                main_thread: main_thread_bg,
+                exit_code: Arc::clone(&exit_code_bg),
+            };
+            // Pass unlocked `Stdout`/`Stderr` handles (each write locks briefly and
+            // releases) rather than holding `StdoutLock`/`StderrLock` across
+            // `Scheduler::run_root_task`, which would deadlock any worker thread
+            // writing to stdout/stderr.
+            let mut stdout = std::io::stdout();
+            let mut stderr = std::io::stderr();
+            let code = unsafe {
+                run_packed_cli(
+                    &args,
+                    payload.export_table,
+                    payload.pack_dispatch,
+                    payload.stack_maps,
+                    payload.unwind_table,
+                    payload.init_fn,
+                    payload.global_count,
+                    &mut stdout,
+                    &mut stderr,
+                )
+            };
+            let _ = stdout.flush();
+            let _ = stderr.flush();
+            exit_code_bg.store(code, std::sync::atomic::Ordering::Release);
+        })
+        .expect("spawn bex2-os-worker-0 thread");
+
+    main_thread.pump_until_shutdown();
+    let _ = worker0_handle.join();
+    exit_code.load(std::sync::atomic::Ordering::Acquire)
 }

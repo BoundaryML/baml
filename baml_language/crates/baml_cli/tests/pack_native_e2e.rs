@@ -1769,7 +1769,11 @@ test "pure math" {
     std::fs::write(&dummy_archive, b"v1").unwrap();
     let count_fallback_entries = || {
         std::fs::read_dir(fallback_cache.path())
-            .map(Iterator::count)
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
             .unwrap_or(0)
     };
     let run_with_fallback = || {
@@ -1895,5 +1899,592 @@ test "reads env" {
     assert!(
         !impure_bad.status.success(),
         "impure test must re-execute and fail when env changes to bad"
+    );
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn test_native_workspace_unified_single_binary_and_cache() {
+    let built = ensure_native_built();
+    let ws = tempfile::tempdir().unwrap();
+    common::install_matching_skill(ws.path());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| {
+        let p = ws.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+
+    write(
+        "baml.workspace.toml",
+        "[dependencies]\nidentity = { path = \"packages/auth\" }\n",
+    );
+    write(
+        "apps/desk/baml.toml",
+        "[package]\nname = \"desk\"\n\n[dependencies]\nidentity = { workspace = true }\n",
+    );
+    write(
+        "apps/desk/baml_src/main.baml",
+        "function main() -> string {\n    identity.oauth.greet(\"ada\")\n}\n\n\
+         test \"desk greets\" {\n    assert.equal(main(), \"hi ada\")\n}\n",
+    );
+    write("packages/auth/baml.toml", "[package]\nname = \"auth\"\n");
+    write(
+        "packages/auth/baml_src/oauth/greet.baml",
+        "function greet(name: string) -> string {\n    \"hi \" + name\n}\n\n\
+         test \"auth works\" {\n    assert.equal(greet(\"bob\"), \"hi bob\")\n}\n",
+    );
+    write(
+        "packages/search/baml.toml",
+        "[package]\nname = \"search\"\n",
+    );
+    write(
+        "packages/search/baml_src/index.baml",
+        "function find() -> int {\n    42\n}\n\n\
+         test \"search finds\" {\n    assert.equal(find(), 42)\n}\n",
+    );
+
+    let run_ws = |extra_args: &[&str]| {
+        let mut args = vec!["test", "--native", "--all", "--workspace"];
+        args.extend_from_slice(extra_args);
+        baml_cli_cmd(&built.baml_cli, &args)
+            .current_dir(ws.path())
+            .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+            .env_remove("BAML_NO_CACHE")
+            .env_remove("BAML_GC_STRESS")
+            .env_remove("BAML_MIGRATE_STRESS")
+            .output()
+            .expect("run baml test --native --workspace")
+    };
+    let count_cache = || {
+        fs::read_dir(cache_dir.path())
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+
+    // 1. Cold unified single-binary run across all 3 workspace packages.
+    let out1 = run_ws(&["--output-format", "json"]);
+    assert!(
+        out1.status.success(),
+        "cold unified workspace native test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let report1: serde_json::Value =
+        serde_json::from_slice(&out1.stdout).expect("parse workspace JSON report");
+    assert_eq!(report1["summary"]["passed"], 3, "{report1}");
+    assert_eq!(report1["summary"]["failed"], 0, "{report1}");
+    let mut pkgs: Vec<&str> = report1["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["package"].as_str().unwrap())
+        .collect();
+    pkgs.sort_unstable();
+    assert_eq!(pkgs, ["auth", "desk", "search"]);
+    assert_eq!(
+        count_cache(),
+        3,
+        "all 3 pure workspace packages should populate per-package cache entries"
+    );
+
+    // 2. Warm re-run hits all 3 per-package cache entries (0 new entries), and
+    //    standalone `-p desk` reuses the exact same cache key as `--workspace`.
+    let out2 = run_ws(&["--output-format", "json"]);
+    assert!(out2.status.success());
+    let report2: serde_json::Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(report2["summary"]["passed"], 3, "{report2}");
+    assert_eq!(count_cache(), 3);
+
+    let out_desk_alone = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "-p",
+            "desk",
+            "--output-format",
+            "json",
+        ],
+    )
+    .current_dir(ws.path())
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .env_remove("BAML_NO_CACHE")
+    .env_remove("BAML_GC_STRESS")
+    .env_remove("BAML_MIGRATE_STRESS")
+    .output()
+    .expect("run standalone -p desk");
+    assert!(out_desk_alone.status.success());
+    assert_eq!(
+        count_cache(),
+        3,
+        "standalone `-p desk` must reuse the exact cache key populated by `--workspace`"
+    );
+
+    // 2b. Reverse order on a fresh cache: standalone `-p desk` populates 1 entry,
+    //     then `--workspace` reuses `desk`'s cached result (total 3 entries, and
+    //     `desk` reports cached empty timing while `auth` and `search` execute).
+    let cache_dir_rev = tempfile::tempdir().expect("fresh reverse cache dir");
+    let count_cache_rev = || {
+        fs::read_dir(cache_dir_rev.path())
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let out_rev_desk = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "-p",
+            "desk",
+            "--output-format",
+            "json",
+        ],
+    )
+    .current_dir(ws.path())
+    .env("BAML_TEST_CACHE_DIR", cache_dir_rev.path())
+    .env_remove("BAML_NO_CACHE")
+    .env_remove("BAML_GC_STRESS")
+    .env_remove("BAML_MIGRATE_STRESS")
+    .output()
+    .expect("run fresh -p desk");
+    assert!(
+        out_rev_desk.status.success(),
+        "fresh `-p desk` failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_rev_desk.stdout),
+        String::from_utf8_lossy(&out_rev_desk.stderr)
+    );
+    assert_eq!(count_cache_rev(), 1);
+    let desk_cache_entry = fs::read_dir(cache_dir_rev.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "json"))
+        .expect("desk Tier-1 json cache entry");
+    let desk_mtime_before = fs::metadata(&desk_cache_entry).unwrap().modified().unwrap();
+
+    let out_rev_ws = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--workspace",
+            "--output-format",
+            "json",
+        ],
+    )
+    .current_dir(ws.path())
+    .env("BAML_TEST_CACHE_DIR", cache_dir_rev.path())
+    .env_remove("BAML_NO_CACHE")
+    .env_remove("BAML_GC_STRESS")
+    .env_remove("BAML_MIGRATE_STRESS")
+    .output()
+    .expect("run --workspace after -p desk");
+    assert!(
+        out_rev_ws.status.success(),
+        "reverse `--workspace` failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_rev_ws.stdout),
+        String::from_utf8_lossy(&out_rev_ws.stderr)
+    );
+    let report_rev_ws: serde_json::Value =
+        serde_json::from_slice(&out_rev_ws.stdout).expect("parse reverse workspace JSON report");
+    assert_eq!(report_rev_ws["summary"]["passed"], 3, "{report_rev_ws}");
+    assert_eq!(
+        count_cache_rev(),
+        3,
+        "`--workspace` must reuse the exact cache key populated by `-p desk`"
+    );
+    assert_eq!(
+        fs::metadata(&desk_cache_entry).unwrap().modified().unwrap(),
+        desk_mtime_before,
+        "`desk` cache file should be read (not rewritten) by `--workspace`"
+    );
+
+    // 3. `--list` works through the unified native harness without touching cache.
+    let out_list = run_ws(&["--list"]);
+    assert!(
+        out_list.status.success(),
+        "unified --list failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_list.stdout),
+        String::from_utf8_lossy(&out_list.stderr)
+    );
+    let list_stdout = String::from_utf8_lossy(&out_list.stdout);
+    assert!(list_stdout.contains("auth"), "{list_stdout}");
+    assert!(list_stdout.contains("desk"), "{list_stdout}");
+    assert!(list_stdout.contains("search"), "{list_stdout}");
+
+    // 4. Editing one package (`search`) to fail invalidates only `search`;
+    //    `auth` and `desk` remain cached and pass while the overall run fails.
+    write(
+        "packages/search/baml_src/index.baml",
+        "function find() -> int {\n    99\n}\n\n\
+         test \"search finds\" {\n    assert.equal(find(), 42)\n}\n",
+    );
+    let out_fail = run_ws(&["--output-format", "json"]);
+    assert!(
+        !out_fail.status.success(),
+        "failing search package must fail workspace run"
+    );
+    let report_fail: serde_json::Value =
+        serde_json::from_slice(&out_fail.stdout).unwrap_or_else(|e| {
+            panic!(
+                "failed to parse step 4 JSON ({e}):\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out_fail.stdout),
+                String::from_utf8_lossy(&out_fail.stderr)
+            )
+        });
+    assert_eq!(report_fail["summary"]["passed"], 2, "{report_fail}");
+    assert_eq!(report_fail["summary"]["failed"], 1, "{report_fail}");
+
+    // 5. `--fail-fast=immediate` on a failing first package skips later packages
+    //    and reports `skipped_unknown = true`.
+    let out_ff = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--no-cache",
+            "--fail-fast=immediate",
+            "-p",
+            "search",
+            "-p",
+            "desk",
+            "--output-format",
+            "json",
+        ],
+    )
+    .current_dir(ws.path())
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .env_remove("BAML_NO_CACHE")
+    .env_remove("BAML_GC_STRESS")
+    .env_remove("BAML_MIGRATE_STRESS")
+    .output()
+    .expect("run fail-fast immediate");
+    assert!(!out_ff.status.success());
+    let report_ff: serde_json::Value = serde_json::from_slice(&out_ff.stdout).unwrap_or_else(|e| {
+        panic!(
+            "failed to parse fail-fast JSON ({e}):\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out_ff.stdout),
+            String::from_utf8_lossy(&out_ff.stderr)
+        )
+    });
+    assert_eq!(report_ff["summary"]["failed"], 1, "{report_ff}");
+    assert_eq!(report_ff["summary"]["total"], 1, "{report_ff}");
+    assert_eq!(report_ff["summary"]["skipped_unknown"], true, "{report_ff}");
+
+    // 6. Compile error in one package (`search`) still tests the other packages
+    //    and names `search` in the failure summary.
+    write(
+        "packages/search/baml_src/index.baml",
+        "function find() -> int {\n    \"not an int\"\n}\n",
+    );
+    let out_err = run_ws(&["--no-cache", "--output-format", "json"]);
+    assert!(!out_err.status.success());
+    let report_err: serde_json::Value =
+        serde_json::from_slice(&out_err.stdout).unwrap_or_else(|e| {
+            panic!(
+                "failed to parse step 6 JSON ({e}):\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out_err.stdout),
+                String::from_utf8_lossy(&out_err.stderr)
+            )
+        });
+    assert_eq!(report_err["summary"]["passed"], 2, "{report_err}");
+    assert!(
+        report_err["summary"]["messages"]
+            .to_string()
+            .contains("`search`"),
+        "{report_err}"
+    );
+
+    // 7. Isolated package with a throwing top-level initializer runs isolated
+    //    without breaking the two healthy batched packages (`auth` and `desk`).
+    write(
+        "packages/search/baml_src/index.baml",
+        "function boom() -> int {\n    throw \"init boom\"\n}\n\n\
+         let bad: int = boom();\n\n\
+         test \"search init boom\" {\n    assert.equal(bad, 1)\n}\n",
+    );
+    let cache_dir_iso = tempfile::tempdir().expect("fresh isolated-mix cache dir");
+    let out_iso = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--workspace",
+            "--output-format",
+            "json",
+        ],
+    )
+    .current_dir(ws.path())
+    .env("BAML_TEST_CACHE_DIR", cache_dir_iso.path())
+    .env_remove("BAML_NO_CACHE")
+    .env_remove("BAML_GC_STRESS")
+    .env_remove("BAML_MIGRATE_STRESS")
+    .output()
+    .expect("run workspace with two healthy + one isolated throwing-init package");
+    assert!(
+        !out_iso.status.success(),
+        "throwing-init package must fail the workspace run"
+    );
+    let report_iso: serde_json::Value =
+        serde_json::from_slice(&out_iso.stdout).unwrap_or_else(|e| {
+            panic!(
+                "failed to parse step 7 JSON ({e}):\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out_iso.stdout),
+                String::from_utf8_lossy(&out_iso.stderr)
+            )
+        });
+    assert_eq!(report_iso["summary"]["passed"], 2, "{report_iso}");
+    let iso_cache_count = fs::read_dir(cache_dir_iso.path())
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(
+        iso_cache_count, 2,
+        "the two healthy batched packages should pass and populate cache entries despite the isolated package failing"
+    );
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn test_native_tier2_per_test_scc_cache_and_mixed_purity() {
+    let built = ensure_native_built();
+    let ws = tempfile::tempdir().expect("create temp workspace");
+    common::install_matching_skill(ws.path());
+    let cache_dir = tempfile::tempdir().expect("create temp cache dir");
+
+    let write = |rel: &str, body: &str| {
+        let p = ws.path().join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, body).unwrap();
+    };
+    let count_tier1 = || {
+        fs::read_dir(cache_dir.path())
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let count_tier2 = || {
+        fs::read_dir(cache_dir.path().join("by_test"))
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let run_test = |project: &Path, env_val: Option<&str>| {
+        let mut cmd = baml_cli_cmd(
+            &built.baml_cli,
+            &[
+                "test",
+                "--native",
+                "--all",
+                "--project-dir",
+                project.to_str().unwrap(),
+                "--output-format",
+                "json",
+            ],
+        );
+        cmd.env("BAML_TEST_CACHE_DIR", cache_dir.path())
+            .env_remove("BAML_NO_CACHE")
+            .env_remove("BAML_GC_STRESS")
+            .env_remove("BAML_MIGRATE_STRESS");
+        if let Some(v) = env_val {
+            cmd.env("BAML_TIER2_E2E_ENV", v);
+        }
+        cmd.output().expect("run baml test --native")
+    };
+
+    // Part A: Pure package with two tests in the same file.
+    let pure_dir = ws.path().join("pure_pkg");
+    write("pure_pkg/baml.toml", "[package]\nname = \"pure_pkg\"\n");
+    write(
+        "pure_pkg/baml_src/main.baml",
+        "function helper_a() -> int { 10 }\n\
+         function helper_b() -> int { 20 }\n\
+         function unused() -> int { 1 }\n\n\
+         test \"test_a\" {\n    assert.equal(helper_a(), 10)\n}\n\n\
+         test \"test_b\" {\n    assert.equal(helper_b(), 20)\n}\n",
+    );
+
+    let out1 = run_test(&pure_dir, None);
+    assert!(
+        out1.status.success(),
+        "cold pure run failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert_eq!(count_tier1(), 1);
+    assert_eq!(count_tier2(), 2, "both pure tests populate Tier-2 entries");
+
+    // Comment + unused helper edit misses Tier-1, hits 100% Tier-2 (no new by_test entries,
+    // and cached leaves report `duration_ms: null`).
+    write(
+        "pure_pkg/baml_src/main.baml",
+        "// edited comment\n\
+         function helper_a() -> int { 10 }\n\
+         function helper_b() -> int { 20 }\n\
+         function unused() -> int { 999 }\n\n\
+         test \"test_a\" {\n    assert.equal(helper_a(), 10)\n}\n\n\
+         test \"test_b\" {\n    assert.equal(helper_b(), 20)\n}\n",
+    );
+    let out2 = run_test(&pure_dir, None);
+    assert!(
+        out2.status.success(),
+        "comment-edited pure run failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let r2: serde_json::Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(r2["summary"]["passed"], 2, "{r2}");
+    assert_eq!(
+        count_tier2(),
+        2,
+        "comment/unused-helper edit must reuse both existing Tier-2 entries"
+    );
+    for t in r2["tests"].as_array().unwrap() {
+        assert!(
+            t["duration_ms"].is_null(),
+            "100% Tier-2 cache hit should omit execution timing: {t}"
+        );
+    }
+
+    // Editing `helper_a` invalidates ONLY `test_a`; `test_b` stays cached (`duration_ms: null`)
+    // while `test_a` re-executes and picks up the failure.
+    write(
+        "pure_pkg/baml_src/main.baml",
+        "function helper_a() -> int { 11 }\n\
+         function helper_b() -> int { 20 }\n\
+         function unused() -> int { 999 }\n\n\
+         test \"test_a\" {\n    assert.equal(helper_a(), 10)\n}\n\n\
+         test \"test_b\" {\n    assert.equal(helper_b(), 20)\n}\n",
+    );
+    let out3 = run_test(&pure_dir, None);
+    assert!(!out3.status.success(), "edited helper_a must fail test_a");
+    let r3: serde_json::Value = serde_json::from_slice(&out3.stdout).unwrap();
+    assert_eq!(r3["summary"]["passed"], 1, "{r3}");
+    assert_eq!(r3["summary"]["failed"], 1, "{r3}");
+    let test_b = r3["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "root::test_b")
+        .expect("root::test_b in report");
+    assert_eq!(test_b["status"], "pass");
+    assert!(
+        test_b["duration_ms"].is_null(),
+        "unchanged test_b in the same file must come from Tier-2 cache: {test_b}"
+    );
+    assert_eq!(
+        count_tier2(),
+        2,
+        "failing test_a must not overwrite or create a Tier-2 cache entry"
+    );
+
+    // Part B: Mixed package with an unused I/O helper + one pure test + one impure env test.
+    let mixed_cache = tempfile::tempdir().expect("mixed cache dir");
+    let mixed_dir = ws.path().join("mixed_pkg");
+    write("mixed_pkg/baml.toml", "[package]\nname = \"mixed_pkg\"\n");
+    write(
+        "mixed_pkg/baml_src/main.baml",
+        "function unused_io() -> string? {\n    baml.env.get(\"UNUSED\")\n}\n\n\
+         function add(a: int, b: int) -> int { a + b }\n\n\
+         test \"pure_math\" {\n    assert.equal(add(3, 4), 7)\n}\n\n\
+         test \"impure_env\" {\n    assert.equal(baml.env.get(\"BAML_TIER2_E2E_ENV\"), \"ok\")\n}\n",
+    );
+    let run_mixed = |env_val: &str| {
+        baml_cli_cmd(
+            &built.baml_cli,
+            &[
+                "test",
+                "--native",
+                "--all",
+                "--project-dir",
+                mixed_dir.to_str().unwrap(),
+                "--output-format",
+                "json",
+            ],
+        )
+        .env("BAML_TEST_CACHE_DIR", mixed_cache.path())
+        .env("BAML_TIER2_E2E_ENV", env_val)
+        .env_remove("BAML_NO_CACHE")
+        .env_remove("BAML_GC_STRESS")
+        .env_remove("BAML_MIGRATE_STRESS")
+        .output()
+        .expect("run mixed native test")
+    };
+
+    let m1 = run_mixed("ok");
+    assert!(
+        m1.status.success(),
+        "cold mixed run failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&m1.stdout),
+        String::from_utf8_lossy(&m1.stderr)
+    );
+    let mixed_tier1 = fs::read_dir(mixed_cache.path())
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                .count()
+        })
+        .unwrap_or(0);
+    let mixed_tier2 = fs::read_dir(mixed_cache.path().join("by_test"))
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(
+        mixed_tier1, 0,
+        "impure package must never write Tier-1 entry"
+    );
+    assert_eq!(
+        mixed_tier2, 1,
+        "only the pure test inside the mixed package should populate Tier-2"
+    );
+
+    // Re-running with a changed env var MUST still execute `impure_env` (and fail it),
+    // while `pure_math` is replayed from Tier-2 cache (`duration_ms: null`).
+    let m2 = run_mixed("changed");
+    assert!(
+        !m2.status.success(),
+        "impure_env must observe updated env var"
+    );
+    let mr2: serde_json::Value = serde_json::from_slice(&m2.stdout).unwrap();
+    assert_eq!(mr2["summary"]["passed"], 1, "{mr2}");
+    assert_eq!(mr2["summary"]["failed"], 1, "{mr2}");
+    let pure_math = mr2["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "root::pure_math")
+        .expect("root::pure_math in report");
+    assert_eq!(pure_math["status"], "pass");
+    assert!(
+        pure_math["duration_ms"].is_null(),
+        "pure_math in mixed package should replay from Tier-2 cache: {pure_math}"
     );
 }

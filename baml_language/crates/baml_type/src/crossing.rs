@@ -140,11 +140,18 @@ pub enum BoundaryClass {
     FunctionSpec,
     /// `reflect.Package`.
     Package,
+    /// `ai.Prompt`.
+    Prompt,
 }
 
 impl BoundaryClass {
     /// Every class with a rule of its own.
-    pub const ALL: [Self; 3] = [Self::Stream, Self::FunctionSpec, Self::Package];
+    pub const ALL: [Self; 4] = [
+        Self::Stream,
+        Self::FunctionSpec,
+        Self::Package,
+        Self::Prompt,
+    ];
 
     /// The class, by identity.
     pub const fn item(self) -> LangItem {
@@ -152,6 +159,7 @@ impl BoundaryClass {
             Self::Stream => lang_item!(Ai: stream.Stream),
             Self::FunctionSpec => lang_item!(Ai: FunctionSpec),
             Self::Package => lang_item!(Reflect: Package),
+            Self::Prompt => lang_item!(Ai: Prompt),
         }
     }
 
@@ -161,6 +169,7 @@ impl BoundaryClass {
             Self::Stream => ClassCrossing::Stream,
             Self::FunctionSpec => ClassCrossing::FunctionSpec,
             Self::Package => ClassCrossing::Opaque,
+            Self::Prompt => ClassCrossing::Prompt,
         }
     }
 }

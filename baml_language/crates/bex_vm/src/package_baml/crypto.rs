@@ -32,7 +32,7 @@
 //! `spawn` fibers must be serialized rather than racing on the compression
 //! state.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use aes_gcm_siv::aead::{
     Aead, AeadCore, KeyInit, Payload,
@@ -45,8 +45,8 @@ use sha2::Digest;
 
 use super::{
     BamlClassCryptoAes128GcmSiv, BamlClassCryptoAes256GcmSiv, BamlClassCryptoChaCha20Poly1305,
-    BamlClassCryptoSha256, BamlClassCryptoXChaCha20Poly1305, BamlNamespaceCrypto, PackageBamlImpl,
-    copy, view,
+    BamlClassCryptoHmacSha256, BamlClassCryptoRsaSha256, BamlClassCryptoSha256,
+    BamlClassCryptoXChaCha20Poly1305, BamlNamespaceCrypto, PackageBamlImpl, copy, view,
 };
 use crate::{
     BexVm,
@@ -55,6 +55,14 @@ use crate::{
 
 /// Fully-qualified name of the class thrown when a ciphertext is rejected.
 const DECRYPTION_FAILURE: baml_base::LangItem = crate::lang_items::BAML_CRYPTO_DECRYPTION_FAILURE;
+
+/// Fully-qualified name of the class thrown when key material cannot be parsed or validated.
+const INVALID_KEY: baml_base::LangItem = crate::lang_items::BAML_CRYPTO_INVALID_KEY;
+
+/// Minimum RSA modulus size in bytes for RSASSA-PKCS1-v1_5 with SHA-256:
+/// 11 bytes of minimum PKCS#1 v1.5 padding + 19 bytes SHA-256 `DigestInfo` prefix
+/// + 32 bytes SHA-256 digest = 62 bytes.
+const RSA_SHA256_MIN_MODULUS_BYTES: usize = 62;
 
 /// The per-algorithm facts the shared seal and open paths report on.
 ///
@@ -370,6 +378,139 @@ impl BamlClassCryptoSha256 for PackageBamlImpl {
         // `finish` leaves the hasher ready for a new message. `finalize` would
         // need to consume the hasher, which the instance cannot give up.
         Ok(hasher.payload().lock().finalize_reset().to_vec())
+    }
+}
+
+// =========================================================================
+// HmacSha256
+// =========================================================================
+
+struct HmacSha256State(Mutex<hmac::Hmac<sha2::Sha256>>);
+
+impl bex_vm_types::BexRustData for HmacSha256State {
+    fn measure(&self, _meter: &mut bex_vm_types::Meter) {
+        // `Hmac<Sha256>` is entirely inline; `Meter::shared` already counts
+        // the `Arc<HmacSha256State>` allocation itself.
+    }
+}
+
+fn build_hmac_sha256(key: &[u8]) -> hmac::Hmac<sha2::Sha256> {
+    <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(key)
+        .expect("HMAC-SHA256 accepts keys of any length")
+}
+
+impl BamlClassCryptoHmacSha256 for PackageBamlImpl {
+    fn new(vm: &mut BexVm, key: &[u8]) -> Result<Value, VmRustFnError> {
+        let payload: Arc<dyn bex_vm_types::BexRustData> =
+            Arc::new(HmacSha256State(Mutex::new(build_hmac_sha256(key))));
+        Ok(copy::crypto::HmacSha256 { payload }.to_value(vm))
+    }
+
+    fn _update(vm: &mut BexVm, hasher: &Value, data: &[u8]) -> Result<(), VmRustFnError> {
+        let hasher = view::crypto::HmacSha256 {
+            instance: vm.as_rust_instance(hasher)?,
+        };
+        let state = hasher.payload::<HmacSha256State>();
+        let mut guard = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+        hmac::Mac::update(&mut *guard, data);
+        Ok(())
+    }
+
+    fn _finish(vm: &mut BexVm, hasher: &Value) -> Result<Vec<u8>, VmRustFnError> {
+        let hasher = view::crypto::HmacSha256 {
+            instance: vm.as_rust_instance(hasher)?,
+        };
+        let state = hasher.payload::<HmacSha256State>();
+        let mut guard = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(hmac::Mac::finalize_reset(&mut *guard).into_bytes().to_vec())
+    }
+}
+
+// =========================================================================
+// RsaSha256
+// =========================================================================
+
+struct RsaSha256State {
+    key: rsa::pkcs1v15::SigningKey<sha2::Sha256>,
+    /// Heap bytes retained by the RSA private key integers and `DigestInfo`
+    /// prefix beyond the `Arc<RsaSha256State>` allocation itself.
+    retained_bytes: usize,
+}
+
+impl bex_vm_types::BexRustData for RsaSha256State {
+    fn measure(&self, meter: &mut bex_vm_types::Meter) {
+        meter.bytes(self.retained_bytes);
+    }
+}
+
+/// Retained heap footprint of `private_key` plus the 19-byte SHA-256
+/// `DigestInfo` prefix owned by `rsa::pkcs1v15::SigningKey<sha2::Sha256>`.
+fn rsa_key_retained_bytes(private_key: &rsa::RsaPrivateKey) -> usize {
+    use rsa::traits::{PrivateKeyParts, PublicKeyParts};
+
+    let mut total = 19usize; // SHA-256 DigestInfo OID prefix
+    total = total.saturating_add(private_key.n().bits().div_ceil(8));
+    total = total.saturating_add(private_key.e().bits().div_ceil(8));
+    total = total.saturating_add(private_key.d().bits().div_ceil(8));
+    for prime in private_key.primes() {
+        total = total.saturating_add(prime.bits().div_ceil(8));
+    }
+    if let Some(dp) = private_key.dp() {
+        total = total.saturating_add(dp.bits().div_ceil(8));
+    }
+    if let Some(dq) = private_key.dq() {
+        total = total.saturating_add(dq.bits().div_ceil(8));
+    }
+    if let Some(qinv) = private_key.qinv() {
+        total = total.saturating_add(qinv.bits().div_ceil(8));
+    }
+    total
+}
+
+fn parse_rsa_pkcs8_pem(pem: &str) -> Result<RsaSha256State, String> {
+    let private_key = <rsa::RsaPrivateKey as rsa::pkcs8::DecodePrivateKey>::from_pkcs8_pem(pem)
+        .map_err(|e| format!("RSA-SHA256: invalid PKCS#8 PEM private key: {e}"))?;
+    private_key
+        .validate()
+        .map_err(|e| format!("RSA-SHA256: invalid RSA private key: {e}"))?;
+    let modulus_bytes = rsa::traits::PublicKeyParts::size(&private_key);
+    if modulus_bytes < RSA_SHA256_MIN_MODULUS_BYTES {
+        return Err(format!(
+            "RSA-SHA256: RSA modulus too small ({modulus_bytes} bytes, need at least \
+             {RSA_SHA256_MIN_MODULUS_BYTES} bytes)"
+        ));
+    }
+    let retained_bytes = rsa_key_retained_bytes(&private_key);
+    let key = rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new(private_key);
+    Ok(RsaSha256State {
+        key,
+        retained_bytes,
+    })
+}
+
+fn invalid_key(vm: &mut BexVm, message: String) -> VmRustFnError {
+    let class_ptr = vm.lang_object(INVALID_KEY);
+    let message = Value::object(vm.alloc_string(message));
+    VmRustFnError::thrown_fresh(Value::object(vm.alloc_instance(class_ptr, vec![message])))
+}
+
+impl BamlClassCryptoRsaSha256 for PackageBamlImpl {
+    fn from_pkcs8_pem(vm: &mut BexVm, pem: &bex_str::BexStr) -> Result<Value, VmRustFnError> {
+        let state = match parse_rsa_pkcs8_pem(pem.as_str()) {
+            Ok(state) => state,
+            Err(message) => return Err(invalid_key(vm, message)),
+        };
+        let payload: Arc<dyn bex_vm_types::BexRustData> = Arc::new(state);
+        Ok(copy::crypto::RsaSha256 { payload }.to_value(vm))
+    }
+
+    fn sign(vm: &mut BexVm, signer: &Value, data: &[u8]) -> Result<Vec<u8>, VmRustFnError> {
+        let signer = view::crypto::RsaSha256 {
+            instance: vm.as_rust_instance(signer)?,
+        };
+        let state = signer.payload::<RsaSha256State>();
+        let sig: rsa::pkcs1v15::Signature = rsa::signature::Signer::sign(&state.key, data);
+        Ok(rsa::signature::SignatureEncoding::to_bytes(&sig).into_vec())
     }
 }
 

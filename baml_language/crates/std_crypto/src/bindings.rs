@@ -26,7 +26,7 @@ pub mod archive {
     pub use ::std_common_bindings::archive::Format;
 }
 pub mod crypto {
-    pub use ::std_common_bindings::crypto::DecryptionFailure;
+    pub use ::std_common_bindings::crypto::{DecryptionFailure, InvalidKey};
     pub mod Aes128GcmSiv {
         pub use ::std_common_bindings::crypto::Aes128GcmSiv::*;
         #[derive(Debug)]
@@ -375,6 +375,57 @@ pub mod crypto {
             >;
         }
     }
+    pub mod HmacSha256 {
+        pub use ::std_common_bindings::crypto::HmacSha256::*;
+        pub trait Rust:
+            ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
+        {
+            fn new<'s>(
+                gc: &mut crate::bindings::__rt::Gc<'s>,
+                key: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
+            ) -> ::core::result::Result<
+                crate::bindings::__rt::Root<'s, crate::bindings::crypto::HmacSha256::Instance>,
+                crate::bindings::Panic<'s>,
+            >;
+            fn _update<'s>(
+                &self,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
+                data: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
+            ) -> ::core::result::Result<(), crate::bindings::Panic<'s>>;
+            fn _finish<'s>(
+                &self,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
+            ) -> ::core::result::Result<
+                crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
+                crate::bindings::Panic<'s>,
+            >;
+        }
+    }
+    pub mod RsaSha256 {
+        pub use ::std_common_bindings::crypto::RsaSha256::*;
+        pub trait Rust:
+            ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
+        {
+            fn from_pkcs8_pem<'s>(
+                gc: &mut crate::bindings::__rt::Gc<'s>,
+                pem: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            ) -> ::core::result::Result<
+                crate::bindings::__rt::Root<'s, crate::bindings::crypto::RsaSha256::Instance>,
+                crate::bindings::GcThrow<
+                    's,
+                    crate::bindings::__rt::Root<'s, crate::bindings::crypto::InvalidKey::Instance>,
+                >,
+            >;
+            fn sign<'s>(
+                &self,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
+                data: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
+            ) -> ::core::result::Result<
+                crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
+                crate::bindings::Panic<'s>,
+            >;
+        }
+    }
     pub mod Sha256 {
         pub use ::std_common_bindings::crypto::Sha256::*;
         pub trait Rust:
@@ -631,8 +682,8 @@ pub mod sync {
 }
 pub mod sys {
     pub use ::std_common_bindings::sys::{
-        _ProcessOptions, _SubprocessState, HostInfo, ProcessExit, ProcessOutput, ReadPipe,
-        ReadPipeLines, Stdin, Subprocess, WritePipe,
+        _ProcessOptions, _SubprocessState, HostInfo, OsThread, ProcessExit, ProcessOutput,
+        ReadPipe, ReadPipeLines, Stdin, Subprocess, WritePipe,
     };
 }
 pub mod time {

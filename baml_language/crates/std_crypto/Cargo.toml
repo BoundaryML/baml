@@ -20,6 +20,8 @@ baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
 aes-gcm-siv = { workspace = true, default-features = false, features = [ "aes", "alloc", "zeroize" ] }
 chacha20poly1305 = { workspace = true, default-features = false, features = [ "alloc", "zeroize" ] }
+hmac = { workspace = true, features = [ "reset" ] }
+rsa = { workspace = true, features = [ "sha2" ] }
 sha2 = { workspace = true }
 
 [dev-dependencies]

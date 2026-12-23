@@ -195,6 +195,7 @@ pub(crate) struct ModCx<'a> {
     pub(crate) reloc: IdRelocation,
     pub(crate) target: &'a Target,
     pub(crate) scion: Option<RefCell<ScionLowerState<'a>>>,
+    pub(crate) debug: baml_native_plan::debug_info::DebugTableBuilder,
 }
 
 impl ModCx<'_> {
@@ -405,6 +406,7 @@ pub fn compile_dynamic_scion(
         reloc: IdRelocation::default(),
         target: &target,
         scion: None,
+        debug: baml_native_plan::debug_info::DebugTableBuilder::new(),
     };
 
     let stubs = stubs::declare_stubs_scion(&mut cx);
@@ -489,6 +491,7 @@ pub fn compile_dynamic_scion(
             offset: u64::from(slot),
         }),
         interface_meta,
+        diagnostics: Vec::new(),
         code: ScionCode::Wasm {
             wasm_bytes: out.wasm_bytes,
             table_len: out.table_len,
@@ -623,6 +626,7 @@ fn compile_impl(
         reloc: target.reloc().cloned().unwrap_or_default(),
         target,
         scion: None,
+        debug: baml_native_plan::debug_info::DebugTableBuilder::new(),
     };
 
     let stubs = stubs::declare_stubs(&mut cx);
@@ -813,6 +817,28 @@ fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), C
     let want_type_algebra = !want_full_codec && needs_type_algebra(cx);
     let want_rt_compile = matches!(cx.target, Target::StaticWithImage(_));
 
+    let debug_info_hook = if !cx.debug.is_empty() && !cx.mb.site_debug_chains().is_empty() {
+        let site_chains = cx.mb.site_debug_chains().to_vec();
+        let info = std::mem::take(&mut cx.debug).into_wasm(site_chains);
+        let bytes = borsh::to_vec(&info).expect("failed to Borsh-serialize WasmDebugInfo");
+        let len = i32_of(bytes.len());
+        let seg = cx.mb.add_data_segment(
+            ".rodata.__baml_debug_info",
+            4,
+            bytes,
+            Vec::new(),
+            Vec::new(),
+        );
+        let reg_fn = cx.import_named(
+            "baml_wasm_register_debug_info",
+            &[ValType::I32, ValType::I32, ValType::I32],
+            &[],
+        );
+        Some((reg_fn, seg, len))
+    } else {
+        None
+    };
+
     let full_codec_fn =
         want_full_codec.then(|| cx.import_named("baml_wasm_enable_full_embed_codec", &[], &[]));
     let type_algebra_fn =
@@ -839,6 +865,18 @@ fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), C
     );
     let desc_param = f.param(0)[0];
     let b0 = f.entry();
+    if let Some((reg_dbg, dbg_seg, dbg_len)) = debug_info_hook {
+        f.push(b0, Inst::local_get(desc_param));
+        f.push(
+            b0,
+            Inst::DataAddr {
+                segment: dbg_seg,
+                offset: 0,
+            },
+        );
+        f.push(b0, Inst::i32_const(dbg_len));
+        f.push(b0, Inst::Call(reg_dbg));
+    }
     if let Some(enable_codec) = full_codec_fn {
         f.push(b0, Inst::Call(enable_codec));
     }

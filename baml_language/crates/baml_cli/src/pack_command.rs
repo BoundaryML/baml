@@ -159,6 +159,21 @@ pub(crate) fn load_linked_mir(
     })
 }
 
+/// Load and link a standalone `--file` or project to an unoptimized (`O0`)
+/// [`LinkedMirProgram`], so the caller can determine [`baml_cranelift::CompileRoots`]
+/// and optimize only the reachable closure via [`crate::native_build::optimize_for_roots`].
+pub(crate) fn load_linked_mir_unoptimized(
+    file: Option<&Path>,
+    project_dir: Option<&Path>,
+    error_context: &str,
+) -> Result<(ProjectDatabase, SourceRoot, LinkedMirProgram, bool)> {
+    load_checked_world(file, project_dir, error_context, |world| {
+        world
+            .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+            .map_err(|e| anyhow!("compilation failed: {e}"))
+    })
+}
+
 /// Compile a temporary host-native executable (`Dev` profile) for `run --native`
 /// or `test --native`.
 #[allow(clippy::too_many_arguments)]
@@ -668,7 +683,7 @@ impl PackArgs {
     /// link `.o` + the Rust of its packages + `libbex2_runtime.a` ->
     /// standalone executable.
     fn run_native(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
-        let (db, package, linked, needs_format_hint) = load_linked_mir(
+        let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
             self.file.as_deref(),
             self.project_dir.as_deref(),
             "cannot pack: compilation errors found",
@@ -727,6 +742,11 @@ impl PackArgs {
                 output_path,
             )
         };
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
 
         reporter.spin("Packaging", &label);
 
@@ -769,7 +789,7 @@ impl PackArgs {
     /// -> `baml-lld -flavor wasm --gc-sections` (+ optional BEP-092 user crate
     /// umbrella on `wasm32-unknown-unknown`) -> `.wasm` + `.mjs` + `.d.mts`.
     fn run_wasm(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
-        let (db, package, linked, needs_format_hint) = load_linked_mir(
+        let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
             self.file.as_deref(),
             self.project_dir.as_deref(),
             "cannot pack: compilation errors found",
@@ -791,6 +811,11 @@ impl PackArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
 
         reporter.spin("Packaging", format!("{label} (wasm)"));
         let crate::wasm_build::WasmPackOutcome {
@@ -859,7 +884,7 @@ impl PackArgs {
     /// Raw WebAssembly binary pipeline (`baml build --target wasm32-unknown-unknown`):
     /// emits only the linked `.wasm` binary with no JS loader or `.d.mts`.
     fn run_wasm_raw(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
-        let (db, package, linked, needs_format_hint) = load_linked_mir(
+        let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
             self.file.as_deref(),
             self.project_dir.as_deref(),
             "cannot build: compilation errors found",
@@ -881,6 +906,11 @@ impl PackArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
 
         reporter.spin("Building", format!("{label} (wasm32-unknown-unknown)"));
         let crate::wasm_build::RawWasmPackOutcome {
@@ -916,7 +946,7 @@ impl PackArgs {
         recipe: crate::recipe::Recipe,
         reporter: &Reporter,
     ) -> Result<Outcome<PackReport>> {
-        let (db, package, linked, needs_format_hint) = load_linked_mir(
+        let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
             self.file.as_deref(),
             self.project_dir.as_deref(),
             "cannot build: compilation errors found",
@@ -932,6 +962,11 @@ impl PackArgs {
             self.target.as_deref(),
             &self.functions,
         )?;
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
         let dest_dir = self
             .output
             .clone()
@@ -1186,7 +1221,7 @@ impl PackArgs {
         }
         if self.functions.is_empty() {
             use crate::run_command::ENTRY_POINT;
-            if !engine.function_exists(ENTRY_POINT) {
+            if engine.find_user_function(ENTRY_POINT).is_none() {
                 crate::usage_bail!(
                     "no target specified and there is no `{ENTRY_POINT}` to default to. Pass a \
                      positional `<TARGET>` to pack one function as the binary's only entry \
@@ -1358,7 +1393,7 @@ fn function_not_found_error(func: &str, suggestions: &[String]) -> anyhow::Error
 /// Resolve a single function-name string against the engine; returns
 /// canonical qualified/display/subcommand-name triple.
 fn resolve_one(engine: &BexEngine, func: &str) -> Result<ResolvedPackTarget> {
-    if !engine.function_exists(func) {
+    if engine.find_user_function(func).is_none() {
         return Err(function_not_found_error(
             func,
             &function_suggestions(engine, func),

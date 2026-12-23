@@ -36,7 +36,9 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKin
             PureHeapOp::ChannelIsClosed
             | PureHeapOp::ChannelLen
             | PureHeapOp::ChannelCapacity
-            | PureHeapOp::TaskIdEq => return None,
+            | PureHeapOp::TaskIdEq
+            | PureHeapOp::OsThreadIsCurrent
+            | PureHeapOp::OsThreadEq => return None,
         },
         InlineHeapOp::Alloc(sub) => match sub {
             AllocHeapOp::StringChars => (BuiltinKind::Vm, "baml.String.chars"),
@@ -58,7 +60,8 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKin
             AllocHeapOp::ChannelNew
             | AllocHeapOp::TaskIdCurrent
             | AllocHeapOp::TaskIdHash
-            | AllocHeapOp::TaskIdToString => return None,
+            | AllocHeapOp::TaskIdToString
+            | AllocHeapOp::OsThreadHash => return None,
         },
         InlineHeapOp::InPlaceMut(sub) => match sub {
             InPlaceMutHeapOp::ArrayPop => (BuiltinKind::Vm, "baml.Array.pop"),
@@ -94,7 +97,9 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKin
 pub const fn call_op_legacy_vm_builtin(op: CallHeapOp) -> Option<(BuiltinKind, &'static str)> {
     Some(match op {
         CallHeapOp::Fallible(sub) => match sub {
-            FallibleHeapOp::ChannelTryRecv => return None,
+            FallibleHeapOp::ChannelTryRecv
+            | FallibleHeapOp::OsThreadSpawn
+            | FallibleHeapOp::OsThreadMain => return None,
             FallibleHeapOp::StringFromUtf8 => (BuiltinKind::Vm, "baml.String.from_utf8"),
             FallibleHeapOp::ArrayInsert => (BuiltinKind::Vm, "baml.Array.insert"),
             FallibleHeapOp::ArraySplice => (BuiltinKind::Vm, "baml.Array.splice"),

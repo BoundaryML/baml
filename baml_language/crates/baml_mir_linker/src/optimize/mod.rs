@@ -74,6 +74,23 @@ pub fn optimize(program: &mut LinkedMirProgram, opt: OptLevel) {
 /// never inlined into callers so hot-swap redirects installed on user functions
 /// remain observable on every call.
 pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hotswap: bool) {
+    optimize_with_active(program, opt, hotswap, None);
+}
+
+/// Optimize `program` in place according to `opt`, optionally restricting O1/O2
+/// devirtualization, inlining, and intra-function optimization to functions
+/// where `active_funcs[fi]` is `true`.
+///
+/// Callers with known `CompileRoots` can compute reachability first, call
+/// [`prune_inactive_function_bodies`] to release dead MIR bodies, and pass
+/// `Some(&mask)` here so O2 work scales with reachable code rather than the
+/// entire linked workspace.
+pub fn optimize_with_active(
+    program: &mut LinkedMirProgram,
+    opt: OptLevel,
+    hotswap: bool,
+    active_funcs: Option<&[bool]>,
+) {
     if opt == OptLevel::Zero {
         return;
     }
@@ -104,10 +121,10 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
     } = program;
     let impl_index = devirtualize::ImplIndex::new(impl_rules, type_defs, func_layouts);
 
-    devirtualize::devirtualize_funcs(&impl_index, funcs, None);
+    devirtualize::devirtualize_funcs(&impl_index, funcs, active_funcs);
 
     let o2 = (opt >= OptLevel::Two).then(|| {
-        let inlined = inline::inline_funcs(packages, &impl_index, funcs, hotswap);
+        let inlined = inline::inline_funcs(packages, &impl_index, funcs, hotswap, active_funcs);
         // Second devirtualization pass only revisits functions where inlining
         // actually spliced a callee body and could have exposed concrete receivers.
         if inlined.iter().any(|&changed| changed) {
@@ -126,7 +143,10 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
                 .env(type_defs),
         }
     });
-    funcs.par_iter_mut().for_each(|(_, lf)| {
+    funcs.par_iter_mut().enumerate().for_each(|(idx, (_, lf))| {
+        if active_funcs.is_some_and(|mask| !mask.get(idx).copied().unwrap_or(false)) {
+            return;
+        }
         if !matches!(lf.key, FuncKey::PackageInit) {
             optimize_function(type_defs, o2.as_ref(), &mut lf.body);
         }
@@ -137,6 +157,33 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
     {
         panic!("LinkedMirProgram invariant violated after optimize({opt:?}): {err}");
     }
+}
+
+/// Release MIR bytecode bodies (`blocks`, `locals`, `captures`, `inline_scopes`,
+/// and `lambdas`) of every non-init bytecode function whose index `fi` has
+/// `active_funcs[fi] == false`, keeping `FuncId` indices, signatures, and call
+/// layouts intact. Returns the number of function bodies pruned.
+pub fn prune_inactive_function_bodies(
+    program: &mut LinkedMirProgram,
+    active_funcs: &[bool],
+) -> usize {
+    let mut pruned = 0usize;
+    for (fi, (_, lf)) in program.funcs.iter_mut().enumerate() {
+        if fi < active_funcs.len()
+            && !active_funcs[fi]
+            && !matches!(lf.key, FuncKey::PackageInit)
+            && let MirFunctionKind::Bytecode(body) = &mut lf.body.kind
+            && (!body.blocks.is_empty() || !body.locals.is_empty() || !lf.body.lambdas.is_empty())
+        {
+            body.blocks.clear();
+            body.locals.clear();
+            body.captures.clear();
+            lf.body.inline_scopes.clear();
+            lf.body.lambdas.clear();
+            pruned += 1;
+        }
+    }
+    pruned
 }
 
 /// Reconcile pre-link conservative `AggregateKind::Class::finalizable` flags

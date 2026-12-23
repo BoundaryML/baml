@@ -72,6 +72,26 @@ pub(crate) extern "C" fn baml_wasm_enable_type_algebra() {
     bex2_runtime::ops::install_type_algebra_hooks();
 }
 
+/// Link-time hook called by `program.o`'s `baml_wasm_register_hooks` to
+/// register the Borsh-encoded per-site source-location & inline-scope table
+/// emitted by `baml_wasm`.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn baml_wasm_register_debug_info(
+    descriptor: *const u32,
+    ptr: *const u8,
+    len: usize,
+) {
+    if descriptor.is_null() || ptr.is_null() || len == 0 {
+        return;
+    }
+    // SAFETY: `baml_wasm_register_program` already validated `PROGRAM_DESCRIPTOR_WORDS`.
+    let w = unsafe { std::slice::from_raw_parts(descriptor, PROGRAM_DESCRIPTOR_WORDS) };
+    let site_base = w[PD_SITE_BASE];
+    // SAFETY: `ptr..ptr+len` is a static `.rodata` segment valid for the wasm instance lifetime.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    bex2_abi::register_wasm_debug_info(site_base, bytes);
+}
+
 /// Returns the linear memory address of [`embed::BAML_WASM_WORKER`] so the JS
 /// loader can synthesize the immutable `env.BAML_WASM_WORKER` `i32` global
 /// imported by dynamically compiled packages (`reflect.Package.compile`).
@@ -131,17 +151,9 @@ unsafe extern "C" {
 }
 
 fn sidecar_err(code: &str, message: impl Into<String>) -> bex2_abi::ScionCompileResponse {
-    bex2_abi::ScionCompileResponse::Err(vec![bex2_abi::ScionCompileDiagnostic {
-        code: code.to_owned(),
-        message: message.into(),
-        title: None,
-        phase: None,
-        primary_label: None,
-        file: None,
-        start: None,
-        end: None,
-        is_error: true,
-    }])
+    bex2_abi::ScionCompileResponse::Err(vec![bex2_abi::ScionCompileDiagnostic::error(
+        code, message,
+    )])
 }
 
 fn wasm_sidecar_compile(req: &bex2_abi::ScionCompileRequest) -> bex2_abi::ScionCompileResponse {

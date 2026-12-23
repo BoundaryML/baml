@@ -641,12 +641,20 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
                 )
             }
             BexExternalValue::Adt(BexExternalAdt::PromptAst(prompt)) => {
-                let class = self
+                if self.vm().lang_head(bex_vm::lang_items::AI_PROMPT).is_none() {
+                    return Err(self.malformed("the program declares no `ai.Prompt`"));
+                }
+                if self
                     .vm()
-                    .lang_head(bex_vm::lang_items::AI_PROMPT)
-                    .ok_or_else(|| self.malformed("the program declares no `ai.Prompt`"))?
-                    .ptr();
-                self.rust_instance(class, bex_vm_types::RustPayload::Prompt(prompt.clone()))
+                    .lang_head(bex_vm::lang_items::AI_PROMPT_MESSAGE)
+                    .is_none()
+                {
+                    return Err(self.malformed("the program declares no `ai.PromptMessage`"));
+                }
+                if let Err(reason) = validate_prompt_json_numbers(prompt, self.path.len()) {
+                    return Err(self.malformed(reason));
+                }
+                self.holder.holder_mut().vm.alloc_prompt(prompt)
             }
             BexExternalValue::Adt(BexExternalAdt::Type(reflected)) => {
                 // A reflected type names its declarations; an anonymous one has
@@ -1200,5 +1208,340 @@ impl BexEngine {
                     }),
             }),
         }
+    }
+}
+
+/// Returns true iff `n` is a decimal integral JSON token that fits within
+/// BAML's `bigint` bit limit (matching `serde_to_value` in `bex_vm`).
+fn is_representable_json_bigint(n: &serde_json::Number) -> bool {
+    let text = n.to_string();
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text.as_str()),
+    };
+    if digits.is_empty()
+        || digits.len() > baml_type::MAX_BIGINT_DECIMAL_DIGITS
+        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let Some(magnitude) = num_bigint::BigInt::parse_bytes(digits.as_bytes(), 10) else {
+        return false;
+    };
+    let value = if negative { -magnitude } else { magnitude };
+    value.bits() <= baml_type::MAX_BIGINT_BITS
+}
+
+/// Maximum total expanded nodes visited when hydrating a host `PromptAst`
+/// (bounds shared-`Arc` DAG expansion in `PromptAst::Vec`, `PromptAstSimple::Multiple`,
+/// and nested JSON metadata before `alloc_prompt` materializes them).
+const MAX_PROMPT_EXPANDED_NODES: usize = 65_536;
+
+/// Maximum total expanded payload bytes visited when hydrating a host `PromptAst`
+/// (bounds repeated string and JSON payloads across shared `Arc` references
+/// before `alloc_prompt` eagerly clones them).
+const MAX_PROMPT_EXPANDED_BYTES: usize = 64 * 1024 * 1024;
+
+struct PromptBudget {
+    nodes: usize,
+    bytes: usize,
+}
+
+impl PromptBudget {
+    fn new() -> Self {
+        Self {
+            nodes: MAX_PROMPT_EXPANDED_NODES,
+            bytes: MAX_PROMPT_EXPANDED_BYTES,
+        }
+    }
+
+    fn consume_node(&mut self) -> Result<(), String> {
+        if self.nodes == 0 {
+            return Err("prompt expands to too many nodes to hydrate".to_string());
+        }
+        self.nodes -= 1;
+        Ok(())
+    }
+
+    fn consume_bytes(&mut self, len: usize) -> Result<(), String> {
+        self.bytes = self
+            .bytes
+            .checked_sub(len)
+            .ok_or_else(|| "prompt expands to too many bytes to hydrate".to_string())?;
+        Ok(())
+    }
+}
+
+/// Validates that every JSON number carried by a portable [`bex_vm_types::PromptAst`]
+/// (message metadata and `CacheDelimiter` arguments) fits in an `i64`, a
+/// representable BAML `bigint`, or a finite `f64`, rejecting unrepresentable
+/// `arbitrary_precision` numbers (e.g. `1e400`), excessive nesting (`MAX_DEPTH`),
+/// and exponential shared-`Arc` node/byte expansion during hydration before
+/// `alloc_prompt` / `serde_to_value` runs.
+fn validate_json_numbers(
+    value: &serde_json::Value,
+    depth: usize,
+    budget: &mut PromptBudget,
+) -> Result<(), String> {
+    if depth >= MAX_DEPTH {
+        return Err("the value is nested too deeply to build".to_string());
+    }
+    budget.consume_node()?;
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) => Ok(()),
+        serde_json::Value::String(s) => budget.consume_bytes(s.len()),
+        serde_json::Value::Number(n) => {
+            budget.consume_bytes(n.to_string().len())?;
+            if n.as_i64().is_some()
+                || is_representable_json_bigint(n)
+                || n.as_f64().is_some_and(f64::is_finite)
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "prompt JSON metadata contains a number not representable as a bigint or finite float: {n}"
+                ))
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                validate_json_numbers(item, depth + 1, budget)?;
+            }
+            Ok(())
+        }
+        serde_json::Value::Object(map) => {
+            for (k, val) in map {
+                budget.consume_bytes(k.len())?;
+                validate_json_numbers(val, depth + 1, budget)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn validate_prompt_simple_json_numbers(
+    simple: &bex_vm_types::PromptAstSimple,
+    depth: usize,
+    budget: &mut PromptBudget,
+) -> Result<(), String> {
+    if depth >= MAX_DEPTH {
+        return Err("the value is nested too deeply to build".to_string());
+    }
+    budget.consume_node()?;
+    match simple {
+        bex_vm_types::PromptAstSimple::String(s) => budget.consume_bytes(s.len()),
+        bex_vm_types::PromptAstSimple::Media(media) => {
+            // `media_fields` copies URL, name, and MIME type per expanded leaf;
+            // base64 data is shared via `BexStr` and not copied per leaf.
+            let mime_len = media.mime_type().as_deref().map_or(0, str::len);
+            let copied = media.read_content(|content| match content {
+                bex_vm_types::MediaContent::Url { url, .. } => url.len(),
+                bex_vm_types::MediaContent::Base64 { name, .. } => {
+                    name.as_deref().map_or(0, str::len)
+                }
+            });
+            budget.consume_bytes(copied + mime_len)
+        }
+        bex_vm_types::PromptAstSimple::CacheDelimiter(args) => {
+            validate_json_numbers(args, depth + 1, budget)
+        }
+        bex_vm_types::PromptAstSimple::Multiple(parts) => {
+            for part in parts {
+                validate_prompt_simple_json_numbers(part, depth + 1, budget)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn validate_prompt_json_numbers_budgeted(
+    prompt: &bex_vm_types::PromptAst,
+    depth: usize,
+    budget: &mut PromptBudget,
+) -> Result<(), String> {
+    if depth >= MAX_DEPTH {
+        return Err("the value is nested too deeply to build".to_string());
+    }
+    budget.consume_node()?;
+    match prompt {
+        bex_vm_types::PromptAst::Simple(content) => {
+            validate_prompt_simple_json_numbers(content, depth + 1, budget)
+        }
+        bex_vm_types::PromptAst::Message {
+            role,
+            content,
+            metadata,
+        } => {
+            if !matches!(
+                metadata,
+                serde_json::Value::Null | serde_json::Value::Object(_)
+            ) {
+                return Err("prompt message metadata must be a JSON object or null".to_string());
+            }
+            budget.consume_bytes(role.len())?;
+            validate_prompt_simple_json_numbers(content, depth + 1, budget)?;
+            validate_json_numbers(metadata, depth + 1, budget)
+        }
+        bex_vm_types::PromptAst::Vec(nodes) => {
+            for node in nodes {
+                validate_prompt_json_numbers_budgeted(node, depth + 1, budget)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn validate_prompt_json_numbers(
+    prompt: &bex_vm_types::PromptAst,
+    depth: usize,
+) -> Result<(), String> {
+    let mut budget = PromptBudget::new();
+    validate_prompt_json_numbers_budgeted(prompt, depth, &mut budget)
+}
+
+#[cfg(test)]
+mod prompt_hydrate_tests {
+    use std::sync::Arc;
+
+    use bex_vm_types::{PromptAst, PromptAstSimple};
+
+    use super::{MAX_DEPTH, validate_prompt_json_numbers};
+
+    #[test]
+    fn rejects_non_finite_arbitrary_precision_prompt_metadata() {
+        let metadata: serde_json::Value =
+            serde_json::from_str(r#"{"overflow": 1e400}"#).expect("valid arbitrary_precision JSON");
+        let prompt = PromptAst::Message {
+            role: "user".to_string(),
+            content: Arc::new(PromptAstSimple::String("hi".to_string())),
+            metadata,
+        };
+        let err = validate_prompt_json_numbers(&prompt, 0).expect_err("1e400 must be rejected");
+        assert!(
+            err.contains("not representable as a bigint or finite float"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn accepts_representable_bigint_prompt_metadata() {
+        let big = format!(r#"{{"big": 1{}}}"#, "0".repeat(400));
+        let metadata: serde_json::Value =
+            serde_json::from_str(&big).expect("valid arbitrary_precision JSON");
+        let prompt = PromptAst::Message {
+            role: "user".to_string(),
+            content: Arc::new(PromptAstSimple::String("hi".to_string())),
+            metadata,
+        };
+        validate_prompt_json_numbers(&prompt, 0).expect("representable bigint must pass");
+    }
+
+    #[test]
+    fn accepts_finite_prompt_metadata_and_cache_args() {
+        let metadata: serde_json::Value =
+            serde_json::from_str(r#"{"temp": 0.5, "n": 42}"#).expect("valid JSON");
+        let args: serde_json::Value = serde_json::from_str(r#"{"ttl": 300}"#).expect("valid JSON");
+        let prompt = PromptAst::Message {
+            role: "user".to_string(),
+            content: Arc::new(PromptAstSimple::CacheDelimiter(args)),
+            metadata,
+        };
+        validate_prompt_json_numbers(&prompt, 0).expect("finite metadata must pass");
+    }
+
+    #[test]
+    fn rejects_non_object_prompt_message_metadata_but_allows_cache_delimiter_arrays() {
+        let bad_meta: serde_json::Value = serde_json::from_str("[1]").expect("valid JSON");
+        let bad_prompt = PromptAst::Message {
+            role: "user".to_string(),
+            content: Arc::new(PromptAstSimple::String("hi".to_string())),
+            metadata: bad_meta,
+        };
+        let err = validate_prompt_json_numbers(&bad_prompt, 0)
+            .expect_err("array message metadata must be rejected");
+        assert!(err.contains("JSON object or null"), "{err}");
+
+        let cache_array: serde_json::Value = serde_json::from_str("[1, 2]").expect("valid JSON");
+        let ok_prompt = PromptAst::Message {
+            role: "user".to_string(),
+            content: Arc::new(PromptAstSimple::CacheDelimiter(cache_array)),
+            metadata: serde_json::Value::Null,
+        };
+        validate_prompt_json_numbers(&ok_prompt, 0)
+            .expect("CacheDelimiter array args with null message metadata must pass");
+    }
+
+    #[test]
+    fn rejects_deeply_nested_prompt_metadata() {
+        let mut nested = serde_json::Value::Null;
+        for _ in 0..=MAX_DEPTH {
+            nested = serde_json::Value::Array(vec![nested]);
+        }
+        let mut map = serde_json::Map::new();
+        map.insert("nested".to_string(), nested);
+        let prompt = PromptAst::Message {
+            role: "user".to_string(),
+            content: Arc::new(PromptAstSimple::String("hi".to_string())),
+            metadata: serde_json::Value::Object(map),
+        };
+        let err = validate_prompt_json_numbers(&prompt, 0).expect_err("excessive depth must fail");
+        assert!(err.contains("nested too deeply"), "{err}");
+    }
+
+    #[test]
+    fn rejects_exponentially_shared_prompt_dag() {
+        let mut node = Arc::new(PromptAst::Simple(Arc::new(PromptAstSimple::String(
+            String::new(),
+        ))));
+        for _ in 0..30 {
+            node = Arc::new(PromptAst::Vec(vec![Arc::clone(&node), Arc::clone(&node)]));
+        }
+        let err = validate_prompt_json_numbers(&node, 0)
+            .expect_err("exponential shared PromptAst DAG must be rejected");
+        assert!(err.contains("too many nodes"), "{err}");
+
+        let mut simple = Arc::new(PromptAstSimple::String(String::new()));
+        for _ in 0..30 {
+            simple = Arc::new(PromptAstSimple::Multiple(vec![
+                Arc::clone(&simple),
+                Arc::clone(&simple),
+            ]));
+        }
+        let simple_prompt = PromptAst::Simple(simple);
+        let err2 = validate_prompt_json_numbers(&simple_prompt, 0)
+            .expect_err("exponential shared PromptAstSimple DAG must be rejected");
+        assert!(err2.contains("too many nodes"), "{err2}");
+    }
+
+    #[test]
+    fn rejects_expanded_byte_bomb_prompt_dag() {
+        let one_mib = "x".repeat(1024 * 1024);
+        let mut node = Arc::new(PromptAst::Simple(Arc::new(PromptAstSimple::String(
+            one_mib,
+        ))));
+        for _ in 0..8 {
+            node = Arc::new(PromptAst::Vec(vec![Arc::clone(&node), Arc::clone(&node)]));
+        }
+        let err = validate_prompt_json_numbers(&node, 0)
+            .expect_err("256 MiB expanded shared DAG must be rejected");
+        assert!(err.contains("too many bytes"), "{err}");
+
+        // Shared URL media copies its URL per leaf and must also hit the byte budget.
+        let big_url = format!("https://example.com/{}", "a".repeat(1024 * 1024));
+        let url_media =
+            bex_vm_types::MediaValue::from_url(baml_type::ConcreteMediaKind::Image, &big_url, None);
+        let mut media_node = Arc::new(PromptAst::Simple(Arc::new(PromptAstSimple::Media(
+            url_media,
+        ))));
+        for _ in 0..8 {
+            media_node = Arc::new(PromptAst::Vec(vec![
+                Arc::clone(&media_node),
+                Arc::clone(&media_node),
+            ]));
+        }
+        let err_media = validate_prompt_json_numbers(&media_node, 0)
+            .expect_err("256 MiB expanded shared URL media DAG must be rejected");
+        assert!(err_media.contains("too many bytes"), "{err_media}");
     }
 }

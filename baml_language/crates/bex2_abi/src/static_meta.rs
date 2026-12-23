@@ -139,10 +139,12 @@ well_known_classes! {
         ["message", "path", "reason"];
     // ── 1 `baml.hash.*` class ────────────────────────────────────────────
     DefaultHasher = 23 => ("hash", "DefaultHasher"), [];
+    // ── 1 `baml.sys.*` class ─────────────────────────────────────────────
+    OsThread = 24 => ("sys", "OsThread"), [];
 }
 
 impl WellKnownClass {
-    pub const COUNT: usize = 24;
+    pub const COUNT: usize = 25;
 
     /// The 20 core panic, error, and catch-context classes unconditionally
     /// enqueued whenever `LangPackage::Baml` is linked.
@@ -160,7 +162,7 @@ impl WellKnownClass {
 
     #[inline]
     pub const fn is_rust(self) -> bool {
-        matches!(self, Self::DefaultHasher)
+        matches!(self, Self::DefaultHasher | Self::OsThread)
     }
 }
 

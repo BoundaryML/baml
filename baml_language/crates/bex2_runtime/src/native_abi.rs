@@ -15,8 +15,8 @@ use baml_type::{CallLayout, Freshness, Literal, RealizedTy};
 use bex2_abi::{
     CompiledFnSymbol, FUTURE_PENDING, OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables,
     TAG_OBJ_TYPE, WellKnownClass, array_storage_data_ptr, instance_slots_ptr,
-    register_async_op_root_visitor, register_compiled_fn_symbols, rust_instance_to_value,
-    value_as_raw_ptr,
+    register_async_op_root_visitor, register_compiled_fn_symbols, register_native_debug_info,
+    rust_instance_to_value, value_as_raw_ptr,
 };
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
@@ -146,6 +146,24 @@ pub unsafe extern "C" fn baml_rt_register_fn_symbols(
     // records whose `name_ptr` slices live in static `.rodata` for `'static`.
     let slice = unsafe { std::slice::from_raw_parts(entries, count) };
     unsafe { register_compiled_fn_symbols(slice) };
+}
+
+/// Registers the static `.rodata.__baml_debug_info` Borsh payload emitted by
+/// `baml_cranelift` alongside `__baml_fn_symtab` for accurate source-file,
+/// line-number, and inline-scope `baml.errors.StackTrace` capture.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_register_debug_info(
+    entries: *const CompiledFnSymbol,
+    count: usize,
+    debug_ptr: *const u8,
+    debug_len: usize,
+) {
+    if entries.is_null() || count == 0 || debug_ptr.is_null() || debug_len == 0 {
+        return;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(entries, count) };
+    let bytes = unsafe { std::slice::from_raw_parts(debug_ptr, debug_len) };
+    register_native_debug_info(slice, bytes);
 }
 
 // ============================================================================
@@ -2211,5 +2229,228 @@ pub unsafe extern "C" fn baml_rt_unimplemented_native_stdlib(
     }
     if !out.is_null() {
         unsafe { *out = Value::NULL };
+    }
+}
+
+// ============================================================================
+// OsThread C-ABI Bridge (Shared Process-Wide Across All Staticlibs)
+// ============================================================================
+
+/// Spawns a dedicated OS thread with optional UTF-8 `name_ptr[..name_len]` and
+/// `stack_size` (0 = default). Returns an owned `Arc<OsThreadHandle>` raw pointer,
+/// or null if OS thread creation failed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_spawn(
+    name_ptr: *const u8,
+    name_len: usize,
+    stack_size: usize,
+) -> *const c_void {
+    let name = if name_ptr.is_null() || name_len == 0 {
+        None
+    } else {
+        let bytes = unsafe { std::slice::from_raw_parts(name_ptr, name_len) };
+        std::str::from_utf8(bytes).ok()
+    };
+    let stack = (stack_size > 0).then_some(stack_size);
+    match bex2_scheduler::os_thread::spawn_os_thread(name, stack) {
+        Ok(handle) => Arc::into_raw(handle).cast::<c_void>(),
+        Err(_) => ptr::null(),
+    }
+}
+
+/// Returns an owned `Arc<OsThreadHandle>` raw pointer to OS Thread 0 (`MAIN_THREAD`),
+/// or null if BAML does not own `main()` (embedded/bridge hosts).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_main() -> *const c_void {
+    match bex2_scheduler::os_thread::main_thread() {
+        Some(handle) => Arc::into_raw(handle).cast::<c_void>(),
+        None => ptr::null(),
+    }
+}
+
+/// Increments the strong count on an `OsThreadHandle` raw pointer and returns it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_clone(handle: *const c_void) -> *const c_void {
+    if handle.is_null() {
+        return ptr::null();
+    }
+    let ptr = handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>();
+    // SAFETY: Caller holds a live `Arc<OsThreadHandle>` ref.
+    unsafe { Arc::increment_strong_count(ptr) };
+    handle
+}
+
+/// Decrements the strong count on an `OsThreadHandle` raw pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_drop(handle: *const c_void) {
+    if handle.is_null() {
+        return;
+    }
+    let ptr = handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>();
+    // SAFETY: Caller transfers one owned `Arc<OsThreadHandle>` ref.
+    drop(unsafe { Arc::from_raw(ptr) });
+}
+
+/// Returns `1` if the calling OS thread IS `handle`, `0` otherwise.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_is_current(handle: *const c_void) -> u8 {
+    if handle.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller holds a live ref.
+    let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
+    u8::from(h.is_current())
+}
+
+/// Posts a callback onto `handle`'s FIFO mailbox. Returns `1` if enqueued (ownership
+/// of `data` transferred), or `0` if the thread has stopped (caller retains `data`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_post(
+    handle: *const c_void,
+    run_fn: bex2_scheduler::os_thread::OsThreadCallbackFn,
+    drop_fn: bex2_scheduler::os_thread::OsThreadDropFn,
+    data: *mut c_void,
+) -> u8 {
+    if handle.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller holds a live ref and transfers valid `run_fn`/`drop_fn`/`data` ownership.
+    let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
+    u8::from(unsafe { h.inner().post_callback(run_fn, drop_fn, data) })
+}
+
+/// Atomically claims the active event-loop slot on `handle`.
+/// Returns `0` (`Ok`), `1` (`AlreadyInLoop`), or `2` (`ShutDown`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_claim_loop(handle: *const c_void) -> u8 {
+    if handle.is_null() {
+        return bex2_scheduler::os_thread::CLAIM_LOOP_SHUT_DOWN;
+    }
+    // SAFETY: Caller holds a live ref.
+    let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
+    h.inner().claim_loop()
+}
+
+/// Installs the active event loop wake target on `handle`.
+/// Returns `1` if the loop is now active, or `0` if shutdown was requested before entry.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_set_active_loop_wake(
+    handle: *const c_void,
+    wake_fn: Option<bex2_scheduler::os_thread::OsThreadCallbackFn>,
+    drop_fn: Option<bex2_scheduler::os_thread::OsThreadDropFn>,
+    data: *mut c_void,
+) -> u8 {
+    if handle.is_null() {
+        if let Some(df) = drop_fn {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                df(data);
+            }));
+        }
+        return 0;
+    }
+    // SAFETY: Caller holds a live ref and transfers valid `wake_fn`/`drop_fn`/`data` ownership.
+    let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
+    u8::from(unsafe { h.inner().set_active_loop_wake(wake_fn, drop_fn, data) })
+}
+
+/// Restores `handle` from active event-loop mode back to idle mode.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_finish_loop(handle: *const c_void) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Caller holds a live ref.
+    let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
+    h.inner().finish_loop();
+}
+
+/// Drains all pending callbacks and ready BAML task slices queued on `handle`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_drain(handle: *const c_void) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: Caller holds a live ref.
+    let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
+    h.inner().drain_pending();
+}
+
+/// Extracts an owned `Arc<OsThreadHandle>` raw pointer from a BAML `baml.sys.OsThread` `Value`.
+/// Returns null if `val` is null or not a `baml.sys.OsThread` instance.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_from_raw(val: *const Value) -> *const c_void {
+    if val.is_null() {
+        return ptr::null();
+    }
+    let v = unsafe { *val };
+    match bex2_scheduler::extract_rust_handle_arc::<bex2_scheduler::os_thread::OsThreadHandle>(v) {
+        Some(arc) => Arc::into_raw(arc).cast::<c_void>(),
+        None => ptr::null(),
+    }
+}
+
+/// Allocates a BAML `baml.sys.OsThread` `Value` wrapping a clone of `handle`.
+/// If `handle` is null (e.g. `wasm32` single-threaded handle), wraps the runtime's
+/// main/fallback `OsThreadHandle`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_to_raw(
+    worker: *mut OSWorker,
+    handle: *const c_void,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let arc = if !handle.is_null() {
+        let ptr = handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>();
+        // SAFETY: Caller holds a live `Arc<OsThreadHandle>` ref; increment so we clone without consuming.
+        unsafe {
+            Arc::increment_strong_count(ptr);
+            Some(Arc::from_raw(ptr))
+        }
+    } else {
+        bex2_scheduler::os_thread::main_thread()
+            .or_else(|| bex2_scheduler::os_thread::spawn_os_thread(None, None).ok())
+    };
+    let val = match arc {
+        Some(arc) => {
+            let cls = Some(
+                w.runtime()
+                    .resolve_or_synth_well_known(WellKnownClass::OsThread),
+            );
+            w.alloc_rust_arc(cls, arc)
+        }
+        None => Value::NULL,
+    };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+/// Returns `1` if `val` is a `baml.sys.OsThread` `RustInstanceObject`, `0` otherwise.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_matches(val: *const Value) -> u8 {
+    if val.is_null() {
+        return 0;
+    }
+    let v = unsafe { *val };
+    u8::from(
+        bex2_scheduler::extract_rust_handle_arc::<bex2_scheduler::os_thread::OsThreadHandle>(v)
+            .is_some(),
+    )
+}
+
+/// Writes the runtime `TypeObject` for `baml.sys.OsThread` to `out`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_type_object(
+    worker: *mut OSWorker,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let cls = w
+        .runtime()
+        .resolve_or_synth_well_known(WellKnownClass::OsThread);
+    let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+    let val = crate::reflect::alloc_type_val(w, RealizedTy::Class(head, Box::new([])));
+    if !out.is_null() {
+        unsafe { *out = val };
     }
 }

@@ -4074,3 +4074,271 @@ function main_test() -> string throws never {{
         "unexpected fetch result: {out}"
     );
 }
+
+#[test]
+fn e2e_generic_arg_union_match_jump_table() {
+    let src = r#"
+class Id<T> { raw int }
+class Pair<A, B> { first int }
+class N0 {}
+class N1 {}
+class N2 {}
+class N3 {}
+class N4 {}
+class N5 {}
+
+type DenseId = Id<N0> | Id<N1> | Id<N2> | Id<N3> | Id<N4> | Id<N5> | Id<int[]> | string
+type AnyId = Id<N0> | Id<N1> | Id<N2> | Id<N3> | Id<N4> | Id<N5> | Id<int> | Id<int[]> | string
+type AnyPair = Pair<N0, N1> | Pair<N0, N2> | Pair<N0, N3> | Pair<N0, int> | Pair<N1, N1>
+
+function dispatch_dense(x: DenseId) -> int {
+    match (x) {
+        let i: Id<N0> => i.raw + 10,
+        let i: Id<N1> => i.raw + 20,
+        let i: Id<N2> => i.raw + 30,
+        let i: Id<N3> => i.raw + 40,
+        let i: Id<N4> => i.raw + 50,
+        let i: Id<N5> => i.raw + 60,
+        let i: Id<int[]> => i.raw + 80,
+        let s: string => 900,
+    }
+}
+
+function dispatch_id(x: AnyId) -> int {
+    match (x) {
+        let i: Id<N0> => i.raw + 10,
+        let i: Id<N1> => i.raw + 20,
+        let i: Id<N2> => i.raw + 30,
+        let i: Id<N3> => i.raw + 40,
+        let i: Id<N4> => i.raw + 50,
+        let i: Id<N5> => i.raw + 60,
+        let i: Id<int> => i.raw + 70,
+        let i: Id<int[]> => i.raw + 80,
+        let s: string => 900,
+    }
+}
+
+function dispatch_pair(p: AnyPair) -> int {
+    match (p) {
+        let x: Pair<N0, N1> => x.first + 1,
+        let x: Pair<N0, N2> => x.first + 2,
+        let x: Pair<N0, N3> => x.first + 3,
+        let x: Pair<N0, int> => x.first + 4,
+        let x: Pair<N1, N1> => x.first + 5,
+    }
+}
+
+class Box<T> { val int }
+type AnyBox = Box<int> | Box<string> | Box<bool> | Box<int | 1> | Box<true | false> | string
+
+function dispatch_box_chain(b: AnyBox) -> int {
+    match (b) {
+        let x: Box<int> => x.val + 100,
+        let x: Box<string> => x.val + 200,
+        let x: Box<bool> => x.val + 300,
+        _ => 999,
+    }
+}
+
+function is_int_box_inline(b: AnyBox) -> int {
+    match (b) {
+        let x: Box<int> => 1,
+        _ => 0,
+    }
+}
+
+function main_test() -> int {
+    let dense: DenseId[] = [
+        Id<N0> { raw: 1 },
+        Id<N1> { raw: 2 },
+        Id<N2> { raw: 3 },
+        Id<N3> { raw: 4 },
+        Id<N4> { raw: 5 },
+        Id<N5> { raw: 6 },
+        Id<int[]> { raw: 8 },
+        "fallback",
+    ];
+    let total = 0;
+    for (let item in dense) {
+        total += dispatch_dense(item);
+    }
+    let ids: AnyId[] = [
+        Id<N0> { raw: 1 },
+        Id<N1> { raw: 2 },
+        Id<N2> { raw: 3 },
+        Id<N3> { raw: 4 },
+        Id<N4> { raw: 5 },
+        Id<N5> { raw: 6 },
+        Id<int> { raw: 7 },
+        Id<int[]> { raw: 8 },
+        "fallback",
+    ];
+    for (let item in ids) {
+        total += dispatch_id(item);
+    }
+    let pairs: AnyPair[] = [
+        Pair<N0, N1> { first: 10 },
+        Pair<N0, N2> { first: 20 },
+        Pair<N0, N3> { first: 30 },
+        Pair<N0, int> { first: 40 },
+        Pair<N1, N1> { first: 50 },
+    ];
+    for (let p in pairs) {
+        total += dispatch_pair(p);
+    }
+    let b_int_union: AnyBox = Box<int | 1> { val: 7 };
+    let b_bool_union: AnyBox = Box<true | false> { val: 9 };
+    // Equivalent unnormalized unions (`int | 1` == `int`, `true | false` == `bool`)
+    // have `canonical_id == 0` and must fall back to `baml_rt_is_type`:
+    // dispatch_box_chain: 107 + 309 = 416; inline instanceof: 1 + 0 = 1.
+    total += dispatch_box_chain(b_int_union) + dispatch_box_chain(b_bool_union);
+    total += is_int_box_inline(b_int_union) + is_int_box_inline(b_bool_union);
+    total
+}
+"#;
+    let options = CompileOptions {
+        emit_clif: true,
+        ..CompileOptions::default()
+    };
+    let prog = link_single_package(src, options.opt_level);
+    let obj = compile_root(
+        &prog,
+        Some(&single(&prog, "main_test", "main_test")),
+        &options,
+    );
+    let clif = obj.clif.as_deref().expect("emit_clif populates obj.clif");
+    assert!(
+        clif.contains("br_table"),
+        "expected dense generic-arg union match to emit Cranelift br_table:\n{clif}"
+    );
+    let out = Exe::link("generic_arg_union_match_jump_table", &obj).run_ok(&[], &[]);
+    // dense: (11+22+33+44+55+66+88+900) = 1219
+    // ids:   (11+22+33+44+55+66+77+88+900) = 1296
+    // pairs: (11+22+33+44+55) = 165
+    // boxes: (107+309+1+0) = 417
+    assert_eq!(out, "3097");
+}
+
+#[test]
+fn e2e_terminator_unreachable_unwinds_and_runs_defers() {
+    use baml_bcu::mir::{MirFunctionKind, Terminator};
+
+    let src = r#"
+//baml:trust_me_bro
+function unreachable_leaf() -> int throws never {
+    `
+    bb0: {
+        unreachable;
+    }
+    `
+}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+function color_code(c: Color) -> int throws never {
+    match (c) {
+        Color.Red => 1,
+        Color.Green => 2,
+        Color.Blue => 3,
+    }
+}
+
+function inner_with_defer(log: string[], hit: bool) -> int throws never {
+    defer {
+        log.push("inner_defer");
+    }
+    if (hit) {
+        let _ = unreachable_leaf();
+    }
+    10
+}
+
+function run_case(hit: bool) -> string throws never {
+    let log: string[] = [];
+    let outcome = {
+        defer {
+            log.push("outer_defer");
+        }
+        let v = inner_with_defer(log, hit);
+        `ok:${v}`
+    } catch_all_panics (e) {
+        baml.panics.Unreachable => `caught:${e.message}`,
+        _ => "caught_other",
+    };
+    `${outcome}|${log.join(",")}`
+}
+
+function main_test() -> string throws never {
+    let hit_res = run_case(true);
+    let ok_res = run_case(false);
+    let colors: Color[] = [Color.Red, Color.Green, Color.Blue];
+    let total = 0;
+    for (let c in colors) {
+        total += color_code(c);
+    }
+    `${hit_res}||${ok_res}||${total}`
+}
+
+function uncaught_unreachable() -> int throws never {
+    unreachable_leaf()
+}
+"#;
+
+    let expected = "caught:unreachable code executed|inner_defer,outer_defer||ok:10|inner_defer,outer_defer||6";
+
+    // Test at O0 (non-inlined leaf: exercises `can_throw` propagation across the
+    // call boundary from a `block_unwind = None` leaf) and O2 (inlined directly
+    // into `inner_with_defer`: exercises `block_unwind = Some(defer_pad)`).
+    for opt in [OptLevel::Zero, OptLevel::Two] {
+        let program = link_single_package(src, opt);
+
+        let f_leaf = find_root_func(&program, "unreachable_leaf");
+        let (_, leaf_lf) = program.func(f_leaf);
+        let MirFunctionKind::Bytecode(leaf_body) = &leaf_lf.body.kind else {
+            panic!("unreachable_leaf should be a Bytecode MIR function");
+        };
+        assert!(
+            leaf_body
+                .blocks
+                .iter()
+                .any(|bb| matches!(bb.terminator, Some(Terminator::Unreachable))),
+            "expected Terminator::Unreachable in unreachable_leaf at opt={opt:?}"
+        );
+
+        let pack = subcommands(
+            &program,
+            &[("main_test", "main"), ("uncaught_unreachable", "uncaught")],
+        );
+        let opts = CompileOptions {
+            opt_level: opt,
+            profile: RuntimeProfile::Release,
+            ..CompileOptions::default()
+        };
+        let obj = compile_root(&program, Some(&pack), &opts);
+        let exe = Exe::link(&format!("unreachable_unwind_{opt:?}"), &obj);
+
+        let out = exe.run_ok(&["main"], &[]);
+        assert_eq!(out, expected, "unexpected output at opt={opt:?}");
+
+        let uncaught = exe.run(&["uncaught"], &[]);
+        assert!(
+            !uncaught.status.success(),
+            "uncaught Terminator::Unreachable must exit non-zero at opt={opt:?}"
+        );
+        assert!(
+            uncaught.status.code().is_some(),
+            "uncaught Terminator::Unreachable must exit cleanly via panic, not crash with signal ({:?}) at opt={opt:?}\nstderr: {}",
+            uncaught.status,
+            String::from_utf8_lossy(&uncaught.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&uncaught.stderr);
+        assert!(
+            stderr.contains("Unreachable") && stderr.contains("unreachable code executed"),
+            "expected baml.panics.Unreachable message in stderr at opt={opt:?}, got: {stderr}"
+        );
+    }
+}

@@ -27,7 +27,8 @@ pub mod archive {
 }
 pub mod crypto {
     pub use ::std_common_bindings::crypto::{
-        Aes128GcmSiv, Aes256GcmSiv, ChaCha20Poly1305, DecryptionFailure, Sha256, XChaCha20Poly1305,
+        Aes128GcmSiv, Aes256GcmSiv, ChaCha20Poly1305, DecryptionFailure, HmacSha256, InvalidKey,
+        RsaSha256, Sha256, XChaCha20Poly1305,
     };
 }
 pub mod csv {
@@ -229,8 +230,8 @@ pub mod sync {
 }
 pub mod sys {
     pub use ::std_common_bindings::sys::{
-        _ProcessOptions, _SubprocessState, HostInfo, ProcessExit, ProcessOutput, ReadPipe,
-        ReadPipeLines, Stdin, Subprocess, WritePipe,
+        _ProcessOptions, _SubprocessState, HostInfo, OsThread, ProcessExit, ProcessOutput,
+        ReadPipe, ReadPipeLines, Stdin, Subprocess, WritePipe,
     };
 }
 pub mod time {

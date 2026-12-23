@@ -30,9 +30,12 @@ class            baml.crypto.Aes128GcmSiv         <builtin>/baml/crypto/aes_gcm_
 class            baml.crypto.ChaCha20Poly1305     <builtin>/baml/crypto/chacha20poly1305.baml:38
 class            baml.crypto.XChaCha20Poly1305    <builtin>/baml/crypto/chacha20poly1305.baml:149
 class            baml.crypto.DecryptionFailure    <builtin>/baml/crypto/errors.baml:10
+class            baml.crypto.InvalidKey           <builtin>/baml/crypto/errors.baml:22
+class            baml.crypto.HmacSha256           <builtin>/baml/crypto/hmac.baml:33
 interface        baml.crypto.Hasher               <builtin>/baml/crypto/interfaces.baml:2
 interface        baml.crypto.Aead                 <builtin>/baml/crypto/interfaces.baml:35
 interface        baml.crypto.GenerateKey          <builtin>/baml/crypto/interfaces.baml:85
+class            baml.crypto.RsaSha256            <builtin>/baml/crypto/rsa.baml:18
 class            baml.crypto.Sha256               <builtin>/baml/crypto/sha2.baml:25
 enum             baml.csv.ErrorKind               <builtin>/baml/csv/csv.baml:20
 class            baml.csv.Error                   <builtin>/baml/csv/csv.baml:54
@@ -241,8 +244,8 @@ function         baml.sap.coerce                  <builtin>/baml/sap/sap.baml:11
 class            baml.spawn.CancelToken           <builtin>/baml/spawn/spawn.baml:23
 interface        baml.spawn.Modifier              <builtin>/baml/spawn/spawn.baml:78
 class            baml.spawn.Plan                  <builtin>/baml/spawn/spawn.baml:96
-class            baml.spawn.Root                  <builtin>/baml/spawn/spawn.baml:159
-class            baml.spawn.TaskId                <builtin>/baml/spawn/spawn.baml:197
+class            baml.spawn.Root                  <builtin>/baml/spawn/spawn.baml:164
+class            baml.spawn.TaskId                <builtin>/baml/spawn/spawn.baml:202
 function         baml.sync.atomic                 <builtin>/baml/sync/sync.baml:76
 class            baml.sync.Ticket                 <builtin>/baml/sync/sync.baml:130
 class            baml.sync.Semaphore              <builtin>/baml/sync/sync.baml:167
@@ -275,6 +278,7 @@ function         baml.sys.platform                <builtin>/baml/sys/sys.baml:46
 function         baml.sys.host_target             <builtin>/baml/sys/sys.baml:467
 class            baml.sys.HostInfo                <builtin>/baml/sys/sys.baml:470
 function         baml.sys.host_info               <builtin>/baml/sys/sys.baml:479
+class            baml.sys.OsThread                <builtin>/baml/sys/sys.baml:487
 class            baml.time.Duration               <builtin>/baml/time/duration.baml:22
 class            baml.time.Instant                <builtin>/baml/time/instant.baml:24
 class            baml.time.PlainDate              <builtin>/baml/time/plaindate.baml:16

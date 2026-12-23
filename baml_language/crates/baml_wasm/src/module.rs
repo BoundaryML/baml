@@ -160,6 +160,7 @@ pub struct ModuleBuilder {
     exported_data_globals: Vec<(String, DataSegId)>,
     segments: Vec<DataSegment>,
     sites: Vec<SiteEntry>,
+    site_debug_chains: Vec<u32>,
     next_site_id: u32,
     table_slots: FxHashMap<FuncId, u32>,
     table_funcs: Vec<FuncId>,
@@ -210,6 +211,7 @@ impl ModuleBuilder {
             exported_data_globals: Vec::new(),
             segments: Vec::new(),
             sites: Vec::new(),
+            site_debug_chains: Vec::new(),
             next_site_id,
             table_slots: FxHashMap::default(),
             table_funcs: Vec::new(),
@@ -556,6 +558,7 @@ impl ModuleBuilder {
 
         self.next_site_id = new_next_site_id;
         self.sites.extend(pf.sites);
+        self.site_debug_chains.extend(pf.site_debug_chains);
 
         if let FuncEntry::Defined { body: slot, .. } = &mut self.funcs[id.index() as usize] {
             *slot = Some((extra_locals, body));
@@ -575,6 +578,11 @@ impl ModuleBuilder {
         }
 
         Ok(())
+    }
+
+    /// Returns the accumulated per-site debug frame-chain indices parallel to `sites`.
+    pub(crate) fn site_debug_chains(&self) -> &[u32] {
+        &self.site_debug_chains
     }
 
     /// Encodes the accumulated site table into a new data segment and returns its [`DataSegId`].

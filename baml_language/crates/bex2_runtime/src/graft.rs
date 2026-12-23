@@ -36,6 +36,7 @@ use bex2_heap_types::{
 
 use crate::{
     dynamic::RegisterScionParams,
+    runtime_compile::CompileDiagnostic,
     runtime_symbols::runtime_symbol_address,
     static_materialize::{MaterializedProgram, parse_decimal_bigint_lean},
 };
@@ -162,6 +163,7 @@ pub struct PreparedScion {
     templates: Box<[Option<TyTemplate<TypeHead>>]>,
     interface_assoc_names: HashMap<usize, Box<[Name]>>,
     interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>>,
+    diagnostics: Box<[CompileDiagnostic]>,
     pub ro_base: u64,
     pub text_base: u64,
     pub data_base: u64,
@@ -662,6 +664,13 @@ pub unsafe fn prepare_scion(
         .map(Some)
         .collect::<Vec<_>>()
         .into_boxed_slice();
+    let diagnostics: Box<[CompileDiagnostic]> = scion
+        .diagnostics
+        .iter()
+        .cloned()
+        .map(CompileDiagnostic::from)
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
     reservations_guard.active = false;
     Ok(PreparedScion {
         package_id,
@@ -679,6 +688,7 @@ pub unsafe fn prepare_scion(
         templates: stored_templates,
         interface_assoc_names,
         interface_requires,
+        diagnostics,
         ro_base: bases.read_only,
         text_base: bases.text,
         data_base: bases.data,
@@ -764,6 +774,7 @@ pub unsafe fn commit_prepared_scion(
     let templates = std::mem::replace(&mut prepared.templates, Box::new([]));
     let interface_assoc_names = std::mem::take(&mut prepared.interface_assoc_names);
     let interface_requires = std::mem::take(&mut prepared.interface_requires);
+    let diagnostics = std::mem::replace(&mut prepared.diagnostics, Box::new([]));
     let wasm_resource = prepared.wasm_resource.take();
 
     host.dynamic_packages().register_scion(
@@ -781,6 +792,7 @@ pub unsafe fn commit_prepared_scion(
             type_templates: templates,
             interface_assoc_names,
             interface_requires,
+            diagnostics,
             resources: wasm_resource,
             staged,
         },

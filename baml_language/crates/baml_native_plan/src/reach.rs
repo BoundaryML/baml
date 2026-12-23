@@ -137,6 +137,7 @@ pub struct CompiledFuncSpec {
     pub param_abis: Vec<CallValAbi>,
     pub ret_abi: CallValAbi,
     pub can_throw: bool,
+    pub is_stdlib: bool,
     pub block_count: usize,
     pub stmt_count: usize,
 }
@@ -297,6 +298,7 @@ named_types! {
     FutureState = ["future"] "State",
     CancelToken = ["spawn"] "CancelToken",
     TaskId = ["spawn"] "TaskId",
+    OsThread = ["sys"] "OsThread",
     Semaphore = ["sync"] "Semaphore",
     Permit = ["sync"] "Permit",
     Channel = ["sync"] "Channel",
@@ -349,6 +351,7 @@ const WELL_KNOWN_COUNT: usize = WellKnownType::OrderingEnum as usize + 1;
 const _: () = assert!(WellKnownClass::COUNT == WellKnownType::OrderingEnum as usize);
 const _: () = assert!(
     WellKnownClass::DefaultHasher.index() == WellKnownType::DefaultHasher as usize
+        && WellKnownClass::OsThread.index() == WellKnownType::OsThread as usize
         && WellKnownClass::JsonParseError.index() == WellKnownType::JsonParseError as usize
 );
 
@@ -753,6 +756,40 @@ impl ReachableSet {
             .iter()
             .any(|c| ASYNC_IO_STD_CRATES.contains(&c.as_str()))
     }
+
+    /// Builds a dense `FuncId`-indexed mask (`len == total_funcs`) marking every
+    /// top-level function referenced anywhere in this reachable closure (compiled
+    /// bytecode functions, lambda roots, Rust value wrappers, builtins, `$init`
+    /// functions, raw function values, and structural hasher helpers).
+    pub fn active_func_mask(&self, total_funcs: usize) -> Vec<bool> {
+        let mut mask = vec![false; total_funcs];
+        let mut mark = |fid: FuncId| {
+            let idx = fid.as_usize();
+            if idx < mask.len() {
+                mask[idx] = true;
+            }
+        };
+        for spec in &self.funcs {
+            match &spec.key {
+                CompiledFuncKey::TopLevel(fid)
+                | CompiledFuncKey::Lambda { root: fid, .. }
+                | CompiledFuncKey::RustValue(fid) => mark(*fid),
+            }
+        }
+        for &fid in self.builtins.keys() {
+            mark(fid);
+        }
+        for &fid in &self.init_funcs {
+            mark(fid);
+        }
+        for &fid in &self.raw_func_values {
+            mark(fid);
+        }
+        for fid in self.lang.hasher_fns.into_iter().flatten() {
+            mark(fid);
+        }
+        mask
+    }
 }
 
 /// Options controlling [`analyze_with`].
@@ -835,7 +872,8 @@ pub fn analyze_with(
     roots: &CompileRoots,
     options: ReachOptions,
 ) -> ReachableSet {
-    let mut state = ReachState::new(program, options);
+    let impl_rule_index = ImplRuleIndex::new(&program.impl_rules);
+    let mut state = ReachState::new(program, options, &impl_rule_index);
 
     // Always include `Unknown` so structural fallback rules and untyped containers have a descriptor.
     state.register_type_key(&TypeKey::Unknown);
@@ -872,8 +910,9 @@ pub fn analyze_with(
     //     inherited default method never encounters a missing slot.
     if options.open_world {
         let init_pkgs: FxHashSet<PackageIdx> = program.init_order.iter().copied().collect();
-        for (rule_idx, (owner, rule)) in program.impl_rules.iter().enumerate() {
-            if init_pkgs.contains(owner) {
+        for &pkg_idx in &program.init_order {
+            for &rule_idx in impl_rule_index.for_package(pkg_idx) {
+                let (_, rule) = &program.impl_rules[rule_idx];
                 state.types.push(rule.interface);
                 state.visit_impl_rule(rule.interface, rule_idx);
                 let (iface_pkg, td) = program.type_def(rule.interface);
@@ -1286,9 +1325,50 @@ impl<T: Ord + Clone> Worklist<T> {
     }
 }
 
+/// O(1) lookup index over `LinkedMirProgram::impl_rules`, avoiding O(T * R)
+/// linear rescans across every visited type, interface, and package.
+struct ImplRuleIndex {
+    interfaces: FxHashMap<TypeDefId, Vec<usize>>,
+    implementors: FxHashMap<TypeDefId, Vec<usize>>,
+    packages: FxHashMap<PackageIdx, Vec<usize>>,
+}
+
+impl ImplRuleIndex {
+    fn new(impl_rules: &[(PackageIdx, baml_bcu::mir::ImplRule)]) -> Self {
+        let mut interfaces: FxHashMap<TypeDefId, Vec<usize>> = FxHashMap::default();
+        let mut implementors: FxHashMap<TypeDefId, Vec<usize>> = FxHashMap::default();
+        let mut packages: FxHashMap<PackageIdx, Vec<usize>> = FxHashMap::default();
+        for (idx, (owner, rule)) in impl_rules.iter().enumerate() {
+            interfaces.entry(rule.interface).or_default().push(idx);
+            if let TyTemplate::Class(cid, _) | TyTemplate::Enum(cid) = &rule.for_ty_pattern {
+                implementors.entry(*cid).or_default().push(idx);
+            }
+            packages.entry(*owner).or_default().push(idx);
+        }
+        Self {
+            interfaces,
+            implementors,
+            packages,
+        }
+    }
+
+    fn for_interface(&self, iface: TypeDefId) -> &[usize] {
+        self.interfaces.get(&iface).map_or(&[], Vec::as_slice)
+    }
+
+    fn for_implementor(&self, tid: TypeDefId) -> &[usize] {
+        self.implementors.get(&tid).map_or(&[], Vec::as_slice)
+    }
+
+    fn for_package(&self, pkg: PackageIdx) -> &[usize] {
+        self.packages.get(&pkg).map_or(&[], Vec::as_slice)
+    }
+}
+
 struct ReachState<'a> {
     program: &'a LinkedMirProgram,
     options: ReachOptions,
+    impl_rules: &'a ImplRuleIndex,
     lang: LangDecls<Declared>,
     funcs: Worklist<CompiledFuncKey>,
     types: Worklist<TypeDefId>,
@@ -1312,10 +1392,15 @@ struct ReachState<'a> {
 }
 
 impl<'a> ReachState<'a> {
-    fn new(program: &'a LinkedMirProgram, options: ReachOptions) -> Self {
+    fn new(
+        program: &'a LinkedMirProgram,
+        options: ReachOptions,
+        impl_rules: &'a ImplRuleIndex,
+    ) -> Self {
         Self {
             program,
             options,
+            impl_rules,
             lang: LangDecls::discover(program),
             funcs: Worklist::default(),
             types: Worklist::default(),
@@ -1508,11 +1593,10 @@ impl<'a> ReachState<'a> {
             }
         }
         if self.options.open_world {
-            for (rule_idx, (owner, rule)) in program.impl_rules.iter().enumerate() {
-                if *owner == pkg_idx {
-                    self.types.push(rule.interface);
-                    self.visit_impl_rule(rule.interface, rule_idx);
-                }
+            for &rule_idx in self.impl_rules.for_package(pkg_idx) {
+                let (_, rule) = &program.impl_rules[rule_idx];
+                self.types.push(rule.interface);
+                self.visit_impl_rule(rule.interface, rule_idx);
             }
         }
         for gid in pkg.global_range.clone().map(GlobalId::new) {
@@ -1788,16 +1872,21 @@ impl<'a> ReachState<'a> {
             }
         }
         // Impl rules apply once their interface and nominal implementor, if
-        // any, are both reachable.
-        for (idx, (_, rule)) in program.impl_rules.iter().enumerate() {
+        // any, are both reachable. Consult the O(1) index for rules mentioning
+        // `tid` as interface or nominal implementor.
+        for &idx in self.impl_rules.for_interface(tid) {
+            let (_, rule) = &program.impl_rules[idx];
             let implementor = match &rule.for_ty_pattern {
                 TyTemplate::Class(cid, _) | TyTemplate::Enum(cid) => Some(*cid),
                 _ => None,
             };
-            if (rule.interface == tid || implementor == Some(tid))
-                && self.types.seen.contains(&rule.interface)
-                && implementor.is_none_or(|cid| self.types.seen.contains(&cid))
-            {
+            if implementor.is_none_or(|cid| self.types.seen.contains(&cid)) {
+                self.visit_impl_rule(rule.interface, idx);
+            }
+        }
+        for &idx in self.impl_rules.for_implementor(tid) {
+            let (_, rule) = &program.impl_rules[idx];
+            if self.types.seen.contains(&rule.interface) {
                 self.visit_impl_rule(rule.interface, idx);
             }
         }
@@ -1871,14 +1960,8 @@ impl<'a> ReachState<'a> {
         // performs type-aware dispatch for matching instances even when nested inside
         // containers or class fields, while non-matching instances fall back to
         // structural behavior.
-        for (rule_idx, (_, rule)) in program.impl_rules.iter().enumerate() {
-            let matches_tid = match &rule.for_ty_pattern {
-                TyTemplate::Enum(c) | TyTemplate::Class(c, _) => *c == tid,
-                _ => false,
-            };
-            if !matches_tid {
-                continue;
-            }
+        for &rule_idx in self.impl_rules.for_implementor(tid) {
+            let (_, rule) = &program.impl_rules[rule_idx];
             let Some(kind) = structural_interface_kind(program, rule.interface) else {
                 continue;
             };
@@ -2174,6 +2257,10 @@ impl<'a> ReachState<'a> {
                     };
                     let (type_arity, required_incoming_type_args, body_required_type_args) =
                         type_slots(func, body);
+                    let is_stdlib = matches!(
+                        program.package(program.func(key.root()).0).kind,
+                        PackageKind::Language(_)
+                    );
                     CompiledFuncSpec {
                         id: CompiledFuncId::new(idx),
                         key,
@@ -2185,6 +2272,7 @@ impl<'a> ReachState<'a> {
                         param_abis,
                         ret_abi,
                         can_throw,
+                        is_stdlib,
                         block_count: body.blocks.len(),
                         stmt_count: body.blocks.iter().map(|b| b.statements.len()).sum(),
                     }
@@ -2358,7 +2446,17 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
             Terminator::CallValue { layout, .. } if layout.0.iter().any(Option::is_some) => {
                 self.st.register_raw_bytes(&encode_call_layout(layout));
             }
-            Terminator::VirtualCall { iface, method, .. } => self.call_iface(iface, method),
+            Terminator::VirtualCall {
+                layout,
+                iface,
+                method,
+                ..
+            } => {
+                if layout.0.iter().any(Option::is_some) {
+                    self.st.register_raw_bytes(&encode_call_layout(layout));
+                }
+                self.call_iface(iface, method);
+            }
             Terminator::Spawn { .. } => {
                 self.st.enqueue_types(self.st.lang.named(NamedType::Plan));
             }
@@ -2560,6 +2658,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
         match term {
             Terminator::Throw { .. }
             | Terminator::Rethrow { .. }
+            | Terminator::Unreachable
             | Terminator::CallValue { .. }
             | Terminator::VirtualCall { .. }
             | Terminator::Spawn { .. }
@@ -3257,6 +3356,40 @@ mod tests {
         assert_eq!(
             format_baml_fn_qualified_name("app", "app.$init", true),
             "app::$init"
+        );
+    }
+
+    #[test]
+    fn active_func_mask_marks_only_reachable_functions() {
+        let leaf = |name: &str| {
+            let mut f = test_caller_func(name, FuncId::new(0), RuntimeTy::Int);
+            if let MirFunctionKind::Bytecode(body) = &mut f.body.kind {
+                body.blocks.truncate(1);
+                body.blocks[0].terminator = Some(Terminator::Return);
+            }
+            f
+        };
+        let program = test_program(
+            vec![test_pkg(0, "app", PackageKind::Ordinary, 0..0, 0..3)],
+            Vec::new(),
+            vec![
+                (PackageIdx::new(0), leaf("leaf")),
+                (
+                    PackageIdx::new(0),
+                    test_caller_func("main", FuncId::new(0), RuntimeTy::Int),
+                ),
+                (PackageIdx::new(0), leaf("dead")),
+            ],
+        );
+        let roots = CompileRoots {
+            funcs: vec![FuncId::new(1)],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        let reach = analyze(&program, &roots);
+        assert_eq!(
+            reach.active_func_mask(program.funcs.len()),
+            vec![true, true, false]
         );
     }
 }

@@ -273,6 +273,71 @@ fn proxy_tls_config(custom: Option<&Arc<ClientConfig>>) -> Arc<ClientConfig> {
     Arc::new(cfg)
 }
 
+fn is_loopback_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(d)) => d.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip
+            .to_ipv4_mapped()
+            .map_or(ip.is_loopback(), |v4| v4.is_loopback()),
+        None => false,
+    }
+}
+
+/// Returns true for loopback hosts and unspecified addresses (`0.0.0.0`, `[::]`,
+/// `[::ffff:0.0.0.0]`) that can route to local listeners.
+fn is_local_listener_host(url: &url::Url) -> bool {
+    if is_loopback_host(url) {
+        return true;
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip
+            .to_ipv4_mapped()
+            .map_or(ip.is_unspecified(), |v4| v4.is_unspecified()),
+        _ => false,
+    }
+}
+
+fn is_link_local_metadata_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => {
+            let o = ip.octets();
+            o == [169, 254, 169, 254] || o == [169, 254, 170, 2] || o == [169, 254, 170, 23]
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                let o = v4.octets();
+                return o == [169, 254, 169, 254]
+                    || o == [169, 254, 170, 2]
+                    || o == [169, 254, 170, 23];
+            }
+            ip == std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0023)
+                || ip == std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+        }
+        _ => false,
+    }
+}
+
+/// Returns true for headers carrying credentials that must never be forwarded
+/// across origins on redirects (matching the Wasm `loader.mjs` classifier):
+/// `Authorization`, `Cookie`, and any header with a `-`/`_`-delimited segment
+/// equal to `auth`, `token`, `key`, `secret`, or `cookie` (case-insensitive).
+fn is_cross_origin_credential_header(name: &str) -> bool {
+    if name.eq_ignore_ascii_case(AUTHORIZATION.as_str())
+        || name.eq_ignore_ascii_case(COOKIE.as_str())
+    {
+        return true;
+    }
+    name.split(['-', '_']).any(|seg| {
+        seg.eq_ignore_ascii_case("auth")
+            || seg.eq_ignore_ascii_case("token")
+            || seg.eq_ignore_ascii_case("key")
+            || seg.eq_ignore_ascii_case("secret")
+            || seg.eq_ignore_ascii_case("cookie")
+    })
+}
+
 /// The `Referer` of a request `from` redirected to `to`. None from a secure
 /// page to an insecure one (RFC 9110 §10.1.3). Another origin only learns the
 /// origin, since the path and query can hold secrets: browsers' default, where
@@ -285,6 +350,38 @@ fn redirect_referer(from: &url::Url, to: &url::Url) -> Option<String> {
     } else {
         Some(format!("{}/", from.origin().ascii_serialization()))
     }
+}
+
+fn check_redirect_policy(
+    current_url: &url::Url,
+    next_url: &url::Url,
+    shown: &str,
+) -> Result<(), HttpRequestError> {
+    if current_url.scheme() == "https" && next_url.scheme() == "http" {
+        return Err(HttpRequestError::Io(format!(
+            "HTTP request to '{shown}' refused HTTPS-to-HTTP redirect"
+        )));
+    }
+    if current_url.scheme() == "http"
+        && next_url.scheme() == "http"
+        && is_link_local_metadata_host(current_url)
+        && !(is_loopback_host(next_url) || is_link_local_metadata_host(next_url))
+    {
+        return Err(HttpRequestError::Io(format!(
+            "HTTP request to '{shown}' refused redirect from link-local metadata endpoint to non-allowlisted HTTP host"
+        )));
+    }
+    if current_url.scheme() == "http"
+        && next_url.scheme() == "http"
+        && is_local_listener_host(current_url)
+        && origin_key(current_url) != origin_key(next_url)
+        && !is_loopback_host(next_url)
+    {
+        return Err(HttpRequestError::Io(format!(
+            "HTTP request to '{shown}' refused loopback-HTTP redirect to non-loopback HTTP host"
+        )));
+    }
+    Ok(())
 }
 
 fn apply_redirect_semantics(
@@ -300,9 +397,7 @@ fn apply_redirect_semantics(
     if cross_origin || !same_proxy {
         headers.retain(|(k, _)| {
             if cross_origin
-                && (k.eq_ignore_ascii_case(AUTHORIZATION.as_str())
-                    || k.eq_ignore_ascii_case(COOKIE.as_str())
-                    || k.eq_ignore_ascii_case(HOST.as_str()))
+                && (k.eq_ignore_ascii_case(HOST.as_str()) || is_cross_origin_credential_header(k))
             {
                 return false;
             }
@@ -973,6 +1068,7 @@ async fn execute_http_request_with_options(
                     &next_url,
                     same_proxy,
                 );
+                check_redirect_policy(&current_url, &next_url, shown.as_str())?;
 
                 // The page that redirected, in place of the caller's own.
                 headers.retain(|(k, _)| !k.eq_ignore_ascii_case(REFERER.as_str()));
@@ -3130,5 +3226,33 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 release.store(true, Ordering::Release);
             }
         });
+    }
+
+    #[test]
+    fn redirect_policy_allows_same_origin_unspecified_local_listeners() {
+        for base in [
+            "http://0.0.0.0:8000/start",
+            "http://[::]:8000/start",
+            "http://[::ffff:0.0.0.0]:8000/start",
+        ] {
+            let current = url::Url::parse(base).unwrap();
+            let same_origin = current.join("/final").unwrap();
+            assert!(
+                check_redirect_policy(&current, &same_origin, base).is_ok(),
+                "expected same-origin redirect from {base} to succeed"
+            );
+
+            let loopback = url::Url::parse("http://127.0.0.1:8000/final").unwrap();
+            assert!(
+                check_redirect_policy(&current, &loopback, base).is_ok(),
+                "expected redirect from {base} to loopback to succeed"
+            );
+
+            let external = url::Url::parse("http://example.com/final").unwrap();
+            assert!(
+                check_redirect_policy(&current, &external, base).is_err(),
+                "expected redirect from {base} to external HTTP host to be refused"
+            );
+        }
     }
 }

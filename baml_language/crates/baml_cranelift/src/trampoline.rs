@@ -1034,6 +1034,13 @@ pub(crate) fn build_program_init(
                 let gv = symbols.decls.import_data_in_func(did, func);
                 (fref, gv)
             });
+            let register_debug_ref = symbols.fn_debug_data.map(|did| {
+                let fref = symbols
+                    .decls
+                    .import_func_in_func(symbols.runtime.register_debug_info.call_target(), func);
+                let gv = symbols.decls.import_data_in_func(did, func);
+                (fref, gv)
+            });
             let compiler_init_ref = symbols
                 .native_compiler_init_fn
                 .map(|fid| symbols.decls.import_func_in_func(fid, func));
@@ -1067,6 +1074,7 @@ pub(crate) fn build_program_init(
             (
                 init_meta_ref,
                 register_fn_syms_ref,
+                register_debug_ref,
                 compiler_init_ref,
                 static_meta_gv,
                 static_fn_ptrs_gv,
@@ -1080,6 +1088,7 @@ pub(crate) fn build_program_init(
          (
             init_meta_ref,
             register_fn_syms_ref,
+            register_debug_ref,
             compiler_init_ref,
             static_meta_gv,
             static_fn_ptrs_gv,
@@ -1124,6 +1133,18 @@ pub(crate) fn build_program_init(
                     i64::try_from(reach.funcs.len()).expect("fn symtab count fits i64"),
                 );
                 let _ = builder.ins().call(reg_ref, &[symtab_ptr, symtab_count]);
+                if let Some((reg_dbg_ref, dbg_gv)) = register_debug_ref {
+                    let dbg_blob = builder.ins().symbol_value(types::I64, dbg_gv);
+                    let dbg_len =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::trusted(), dbg_blob, 0);
+                    let dbg_payload = builder.ins().iadd_imm_s(dbg_blob, 8);
+                    let _ = builder.ins().call(
+                        reg_dbg_ref,
+                        &[symtab_ptr, symtab_count, dbg_payload, dbg_len],
+                    );
+                }
             }
 
             // 1b. If this binary reaches `reflect.Package.compile`, register

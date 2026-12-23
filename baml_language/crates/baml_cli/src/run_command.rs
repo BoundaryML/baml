@@ -627,11 +627,12 @@ impl RunArgs {
             return print_help();
         }
 
-        let (db, package, linked, needs_format_hint) = crate::pack_command::load_linked_mir(
-            self.file.as_deref(),
-            self.project_dir.as_deref(),
-            "cannot run: compilation errors found",
-        )?;
+        let (db, package, mut linked, needs_format_hint) =
+            crate::pack_command::load_linked_mir_unoptimized(
+                self.file.as_deref(),
+                self.project_dir.as_deref(),
+                "cannot run: compilation errors found",
+            )?;
         Self::emit_format_hint_if_needed(reporter, needs_format_hint);
 
         let (resolved, effective_args) = if !self.functions.is_empty() {
@@ -684,6 +685,11 @@ impl RunArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
 
         match recipe {
             crate::recipe::Recipe::CloudflareWorkers => {
@@ -774,11 +780,12 @@ impl RunArgs {
             return print_help();
         }
 
-        let (db, package, linked, needs_format_hint) = crate::pack_command::load_linked_mir(
-            self.file.as_deref(),
-            self.project_dir.as_deref(),
-            "cannot run: compilation errors found",
-        )?;
+        let (db, package, mut linked, needs_format_hint) =
+            crate::pack_command::load_linked_mir_unoptimized(
+                self.file.as_deref(),
+                self.project_dir.as_deref(),
+                "cannot run: compilation errors found",
+            )?;
 
         if !self.functions.is_empty() {
             Self::emit_format_hint_if_needed(reporter, needs_format_hint);
@@ -790,6 +797,11 @@ impl RunArgs {
                 types: Vec::new(),
                 globals: Vec::new(),
             };
+            crate::native_build::optimize_for_roots(
+                &mut linked,
+                &roots,
+                crate::project_session::CLI_OPT_LEVEL,
+            );
             let entry_token = self.target_args.first().map(String::as_str).unwrap_or("");
             return self.compile_and_exec_native(
                 &db,
@@ -859,6 +871,11 @@ impl RunArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
         let pack_mode = baml_cranelift::PackMode::Single {
             func: resolved.func_id,
             display_name: resolved.display_name,
@@ -885,7 +902,7 @@ impl RunArgs {
         }
         let ExpressionDb { db, package, .. } =
             expression_db(self.file.as_deref(), self.project_dir.as_deref(), expr_body)?;
-        let linked = {
+        let mut linked = {
             let diagnostics = ProjectDiagnostics::collect(&db);
             let world = crate::check_command::checked_world(
                 &diagnostics,
@@ -893,7 +910,7 @@ impl RunArgs {
                 "cannot evaluate expression: compilation errors",
             )?;
             world
-                .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+                .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
                 .map_err(|e| anyhow!("compilation failed: {e}"))?
         };
         let callables = crate::pack_command::collect_native_callables(&linked);
@@ -904,6 +921,11 @@ impl RunArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
         let pack_mode = baml_cranelift::PackMode::Single {
             func: entry.func_id,
             display_name: entry.display_name,

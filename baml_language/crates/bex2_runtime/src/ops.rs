@@ -5922,24 +5922,53 @@ pub unsafe extern "C" fn baml_rt_array_push(
     }
 }
 
-/// Throws `baml.panics.HostUnavailable` for unsupported native task report introspection (`NB-35`).
+/// Answers `baml.future._task_report(future_id) -> string`: snapshots live tasks
+/// under Stop-The-World and formats the transitive wait graph and deadlock cycles
+/// holding up `future_id`'s task, or `""` when settled / not found.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_task_report(worker: *mut OSWorker) {
+pub unsafe extern "C" fn baml_rt_task_report(
+    worker: *mut OSWorker,
+    future_id: i64,
+    out: *mut Value,
+) {
     let w = unsafe { &mut *worker };
-    w.throw_panic(RtPanic::HostUnavailable {
-        resource: "task_report",
-        message: "task introspection is not yet supported on native backend",
-    });
+    let report = if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(w) {
+        let sched_ptr = ptr::from_ref(sched);
+        // SAFETY: `sched` outlives `worker` while this runtime call executes.
+        unsafe { (*sched_ptr).task_report_for_future(w, future_id) }
+    } else {
+        String::new()
+    };
+    let val = w.alloc_string_val(&report);
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
 }
 
-/// Throws `baml.panics.HostUnavailable` for unsupported native task stack introspection (`NB-35`).
+/// Answers `baml.future._task_stack(future_id) -> baml.errors.StackTrace?`:
+/// snapshots the live task settling `future_id` under Stop-The-World and returns
+/// its user stack frames (outermost-first), or `Value::NULL` when settled / not found.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_task_stack(worker: *mut OSWorker) {
+pub unsafe extern "C" fn baml_rt_task_stack(
+    worker: *mut OSWorker,
+    future_id: i64,
+    out: *mut Value,
+) {
     let w = unsafe { &mut *worker };
-    w.throw_panic(RtPanic::HostUnavailable {
-        resource: "task_stack",
-        message: "task introspection is not yet supported on native backend",
-    });
+    let frames = if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(w) {
+        let sched_ptr = ptr::from_ref(sched);
+        // SAFETY: `sched` outlives `worker` while this runtime call executes.
+        unsafe { (*sched_ptr).task_stack_for_future(w, future_id) }
+    } else {
+        None
+    };
+    let val = match frames {
+        Some(f) => w.alloc_stack_trace_val(&f),
+        None => Value::NULL,
+    };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
 }
 
 /// Pops the last element of an array into `out`.
@@ -6214,6 +6243,9 @@ pub unsafe extern "C" fn baml_rt_trap(worker: *mut OSWorker, trap_code: u8, arg0
             index: arg0,
             length: arg1,
         }),
+        Some(RtTrap::Unreachable) => {
+            w.throw_panic(RtPanic::Unreachable("unreachable code executed"));
+        }
         None => w.throw_panic(RtPanic::Unreachable(&format!(
             "unknown runtime trap code {trap_code}"
         ))),

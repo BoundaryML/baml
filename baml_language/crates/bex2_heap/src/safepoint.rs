@@ -1149,6 +1149,14 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         &self.heap
     }
 
+    /// Returns `true` if this mutator is currently in `SAFEPOINT_IN_NATIVE` or `SAFEPOINT_IDLE`
+    /// (i.e., will not block a STW GC cycle).
+    #[inline]
+    pub fn is_in_native_or_idle(&self) -> bool {
+        let s = self.safepoint_state.load(Ordering::Acquire);
+        s == SAFEPOINT_IN_NATIVE || s == SAFEPOINT_IDLE
+    }
+
     /// Returns the shared [`SafepointCoordinator`].
     #[inline]
     pub fn safepoint(&self) -> &Arc<SafepointCoordinator> {

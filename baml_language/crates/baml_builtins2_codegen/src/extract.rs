@@ -1009,17 +1009,26 @@ mod tests {
         // method, url, headers, body, timeout, connect_timeout
         assert_eq!(request.fields().len(), 6);
 
-        // The structural prompt lives in the ai package.
+        // The structural prompt lives in the ai package as a pure-BAML class,
+        // while `ai.OutputFormat` remains a rust class.
         let (_ai_vm, _ai_io, ai_class_defs) = extract_native_builtins_for("ai").unwrap();
         let prompt = ai_class_defs
             .iter()
             .find(|c| c.name == "Prompt")
             .expect("missing ai.Prompt");
         assert_eq!(prompt.namespace_prefix, "ai");
-        assert!(prompt.fields().is_empty());
+        assert_eq!(prompt.fields().len(), 1);
+        assert_eq!(prompt.fields()[0].name, "_messages");
+
+        let output_format = ai_class_defs
+            .iter()
+            .find(|c| c.name == "OutputFormat")
+            .expect("missing ai.OutputFormat");
+        assert_eq!(output_format.namespace_prefix, "ai");
+        assert!(output_format.fields().is_empty());
         assert!(matches!(
-            prompt.body,
-            crate::types::NativeClassBody::RustType(baml_base::RustPayloadKind::Prompt)
+            output_format.body,
+            crate::types::NativeClassBody::RustType(baml_base::RustPayloadKind::OutputFormat)
         ));
     }
 

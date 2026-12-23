@@ -202,8 +202,10 @@ pub enum WellKnownType {
     JsonSerializationError = 22,
     // ── 1 `baml.hash.*` class ────────────────────────────────────────────
     DefaultHasher = 23,
+    // ── 1 `baml.sys.*` class ─────────────────────────────────────────────
+    OsThread = 24,
     // ── 1 `baml.ops.*` enum ──────────────────────────────────────────────
-    OrderingEnum = 24,
+    OrderingEnum = 25,
 }
 
 impl WellKnownType {
@@ -236,7 +238,7 @@ impl WellKnownType {
             Self::StackFrame => Some(&["file", "line", "function_name"]),
             Self::JsonDecodeError => Some(&["message", "path"]),
             Self::JsonSerializationError => Some(&["message", "path", "reason"]),
-            Self::DefaultHasher => Some(&[]),
+            Self::DefaultHasher | Self::OsThread => Some(&[]),
             Self::OrderingEnum => None,
         }
     }

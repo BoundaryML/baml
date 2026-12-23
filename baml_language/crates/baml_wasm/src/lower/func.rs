@@ -1,9 +1,12 @@
 //! Per-function lowering state, locals, the prologue, statements, and
 //! exception transfer.
 
-use baml_bcu::mir::{
-    BlockId as MirBlockId, CellId, IntrinsicOp, Landing, Local, MirFunctionBody, Place, RuntimeTy,
-    Rvalue, StatementKind, Terminator as MirTerminator,
+use baml_bcu::{
+    BcuSpan,
+    mir::{
+        BlockId as MirBlockId, CellId, InlineScopeId, IntrinsicOp, Landing, Local, MirFunctionBody,
+        Place, RuntimeTy, Rvalue, StatementKind, Terminator as MirTerminator,
+    },
 };
 use baml_native_plan::{
     patterns::{count_all_local_non_drop_mentions, match_plain_spawn_with_counts},
@@ -120,6 +123,8 @@ pub(crate) struct FnCx<'m, 'a> {
     pub(crate) suspends: bool,
     /// Whether the current MIR block is shielded.
     pub(crate) cur_shielded: bool,
+    /// Debug frame-chain index for the current MIR statement/terminator (`u32::MAX` if unset).
+    pub(crate) cur_debug_chain: u32,
 }
 
 /// Offset of the scratch area in the frame (after the 16-byte header).
@@ -128,6 +133,21 @@ pub(crate) const SCRATCH_BASE: u32 = 16;
 impl FnCx<'_, '_> {
     pub(crate) fn is_shielded(&self) -> bool {
         self.cur_shielded
+    }
+
+    pub(crate) fn set_mir_debug_loc(
+        &mut self,
+        inline: Option<InlineScopeId>,
+        span: Option<BcuSpan>,
+    ) {
+        let mir_fn = self.spec.key.resolve(self.m.program);
+        self.cur_debug_chain = self.m.debug.intern_site_chain(
+            self.m.program,
+            self.spec,
+            &mir_fn.inline_scopes,
+            inline,
+            span,
+        );
     }
 
     pub(crate) fn unsupported(&self, construct: &str, detail: impl Into<String>) -> UnsupportedMir {
@@ -691,6 +711,9 @@ impl FnCx<'_, '_> {
         self.br(r[0], yield_b, target);
         self.switch_to(yield_b);
         let yield_f = self.rt_import(RtImport::YieldTask);
+        if self.cur_debug_chain != u32::MAX {
+            self.f.set_block_debug_chain(self.cur, self.cur_debug_chain);
+        }
         self.term(Terminator::Safepoint(Box::new(SafepointCall {
             callee: Callee::Direct(yield_f),
             args: vec![],
@@ -747,6 +770,7 @@ pub(crate) fn lower_function<'a>(
         polls,
         suspends,
         cur_shielded: false,
+        cur_debug_chain: u32::MAX,
     };
     cx.lower_body()?;
     if cx.scratch_hwm > 0 {
@@ -891,6 +915,7 @@ impl FnCx<'_, '_> {
         for bb_idx in 0..self.body.blocks.len() {
             let mir_bb = &self.body.blocks[bb_idx];
             self.switch_to(self.blocks[bb_idx]);
+            self.set_mir_debug_loc(mir_bb.inline, mir_bb.span);
             self.cur_shielded = mir_bb.shielded;
             self.sync_shielded(mir_bb.shielded);
             self.sync_handling(mir_bb.handling);
@@ -914,9 +939,11 @@ impl FnCx<'_, '_> {
                 {
                     continue;
                 }
+                self.set_mir_debug_loc(mir_bb.inline, stmt.span.or(mir_bb.span));
                 self.lower_statement(&stmt.kind)?;
                 self.release_scratch();
             }
+            self.set_mir_debug_loc(mir_bb.inline, mir_bb.terminator_span.or(mir_bb.span));
             match &mir_bb.terminator {
                 Some(MirTerminator::Spawn { future, resume, .. }) if plain_spawn.is_some() => {
                     let ps = plain_spawn.expect("checked");

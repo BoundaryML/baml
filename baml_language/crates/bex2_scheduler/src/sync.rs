@@ -1289,7 +1289,9 @@ impl SemaphoreCoordinator {
 
     /// Attempts atomic multi-semaphore admission for a spawned task (`Plan.semaphores`).
     ///
-    /// Aggregates duplicate semaphores into `(Arc<SemaphoreInner>, needed_count)`.
+    /// Deduplicates repeated semaphores by identity (`(Arc<SemaphoreInner>, 1)`),
+    /// matching VM semantics where applying the same semaphore multiple times
+    /// (directly or through a composite modifier) still acquires one slot.
     /// Returns `Ok(normalized)` if all required slots were acquired immediately,
     /// or `Err((normalized, admitted_flag))` if the task was queued (holding ZERO
     /// slots while waiting).
@@ -1301,9 +1303,7 @@ impl SemaphoreCoordinator {
     ) -> Result<SemaphoreNeedList, (SemaphoreNeedList, Arc<AtomicBool>)> {
         let mut grouped: Vec<(Arc<SemaphoreInner>, usize)> = Vec::with_capacity(raw_sems.len());
         for s in raw_sems {
-            if let Some((_, count)) = grouped.iter_mut().find(|(existing, _)| existing.id == s.id) {
-                *count += 1;
-            } else {
+            if !grouped.iter().any(|(existing, _)| existing.id == s.id) {
                 grouped.push((Arc::clone(s), 1));
             }
         }
@@ -1698,6 +1698,37 @@ impl AtomicLockTable {
                 .push_back(Arc::clone(&ticket));
         }
         Some(ticket)
+    }
+
+    /// Every `(waiting_task, holding_task)` pair right now: a task queued in
+    /// `waiters_by_key` for a key currently held by another task in `locks`.
+    ///
+    /// Deduplicated per `(waiter, owner)` pair.
+    pub fn blocked_by(&self) -> Vec<(BexTaskRef, BexTaskRef)> {
+        let guard = self.inner.lock().unwrap();
+        let mut pairs = Vec::new();
+        for (key_id, queue) in &guard.waiters_by_key {
+            let Some(slot) = guard.locks.get(key_id) else {
+                continue;
+            };
+            let owner = slot.owner;
+            for ticket in queue {
+                if ticket.cancelled.load(Ordering::Acquire)
+                    || ticket.granted.load(Ordering::Acquire)
+                {
+                    continue;
+                }
+                let waiter = BexTaskRef::new(ticket.task, ticket.task_gen);
+                if waiter != owner {
+                    pairs.push((waiter, owner));
+                }
+            }
+        }
+        pairs.sort_unstable_by_key(|(w, o)| {
+            (w.ptr as usize, w.generation, o.ptr as usize, o.generation)
+        });
+        pairs.dedup();
+        pairs
     }
 
     /// Checks whether `ticket` has already been granted (under table lock).

@@ -857,6 +857,13 @@ impl crate::bindings::Uint8Array::Rust for Natives {
     ) -> Result<Vec<u8>, crate::bindings::OwnedThrow<crate::bindings::errors::InvalidArgument::Owned>>
     {
         let trimmed = base64.trim_end_matches('=');
+        let pad_len = base64.len() - trimmed.len();
+        if pad_len > 2 || (pad_len > 0 && !base64.len().is_multiple_of(4)) {
+            return Err(crate::bindings::errors::InvalidArgument::Owned {
+                message: "from_base64: invalid base64 padding".to_string(),
+            }
+            .into());
+        }
         let mut vals = Vec::with_capacity(trimmed.len());
         for b in trimmed.bytes() {
             let v = match b {
@@ -884,6 +891,12 @@ impl crate::bindings::Uint8Array::Rust for Natives {
         for chunk in vals.chunks(4) {
             let v0 = chunk[0];
             let v1 = chunk[1];
+            if (chunk.len() == 2 && v1 & 0x0f != 0) || (chunk.len() == 3 && chunk[2] & 0x03 != 0) {
+                return Err(crate::bindings::errors::InvalidArgument::Owned {
+                    message: "from_base64: invalid trailing bits".to_string(),
+                }
+                .into());
+            }
             bytes.push((v0 << 2) | (v1 >> 4));
             if chunk.len() >= 3 {
                 let v2 = chunk[2];
@@ -1040,6 +1053,15 @@ mod tests {
         );
         assert_eq!(<Natives as BytesRust>::to_base64(b"hi"), "aGk=");
         assert_eq!(<Natives as BytesRust>::from_base64("aGk=").unwrap(), b"hi");
+        assert_eq!(<Natives as BytesRust>::from_base64("aGk").unwrap(), b"hi");
+        assert_eq!(
+            <Natives as BytesRust>::from_base64("-_8").unwrap(),
+            vec![0xfb, 0xff]
+        );
+        assert!(<Natives as BytesRust>::from_base64("aGk==").is_err());
+        assert!(<Natives as BytesRust>::from_base64("aGk===").is_err());
+        assert!(<Natives as BytesRust>::from_base64("Zh==").is_err());
+        assert!(<Natives as BytesRust>::from_base64("aGl=").is_err());
         assert_eq!(<Natives as IntRust>::parse("-42").unwrap(), -42);
         assert!((<Natives as FloatRust>::signum(f64::NAN) - 1.0).abs() < f64::EPSILON);
     }

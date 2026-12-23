@@ -43,6 +43,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
 
         RuntimeFunctionId::InitStaticMetadata => baml_rt_init_static_metadata as *const (),
         RuntimeFunctionId::RegisterFnSymbols => baml_rt_register_fn_symbols as *const (),
+        RuntimeFunctionId::RegisterDebugInfo => baml_rt_register_debug_info as *const (),
         RuntimeFunctionId::Alloc => baml_rt_alloc as *const (),
         RuntimeFunctionId::AllocInstance => baml_rt_alloc_instance as *const (),
         RuntimeFunctionId::AllocString => baml_rt_alloc_string as *const (),
@@ -130,6 +131,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::CurrentPackage => baml_rt_current_package as *const (),
         RuntimeFunctionId::CallAnyPrepare => baml_rt_call_any_prepare as *const (),
         RuntimeFunctionId::CallValuePrepare => baml_rt_call_value_prepare as *const (),
+        RuntimeFunctionId::VirtualCallPrepare => baml_rt_virtual_call_prepare as *const (),
         RuntimeFunctionId::CallAnyCheckRet => baml_rt_call_any_check_ret as *const (),
         RuntimeFunctionId::AllocRealizedFunc => baml_rt_alloc_realized_func as *const (),
         RuntimeFunctionId::CallableTypeArgs => baml_rt_callable_type_args as *const (),
@@ -204,6 +206,12 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::TaskIdEq => baml_rt_task_id_eq as *const (),
         RuntimeFunctionId::TaskIdHash => baml_rt_task_id_hash as *const (),
         RuntimeFunctionId::TaskIdToString => baml_rt_task_id_to_string as *const (),
+
+        RuntimeFunctionId::OsThreadSpawn => baml_rt_os_thread_baml_spawn as *const (),
+        RuntimeFunctionId::OsThreadMain => baml_rt_os_thread_baml_main as *const (),
+        RuntimeFunctionId::OsThreadIsCurrent => baml_rt_os_thread_baml_is_current as *const (),
+        RuntimeFunctionId::OsThreadEq => baml_rt_os_thread_baml_eq as *const (),
+        RuntimeFunctionId::OsThreadHash => baml_rt_os_thread_baml_hash as *const (),
 
         #[cfg(not(stackless))]
         RuntimeFunctionId::RtMain => crate::cli_entry::baml_rt_main as *const (),

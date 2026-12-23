@@ -2950,9 +2950,13 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
         .expect("read bex2_runtime/src/native_abi.rs");
     let native_rt_rs = std::fs::read_to_string(manifest_dir.join("../baml_native_rt/src/lib.rs"))
         .expect("read baml_native_rt/src/lib.rs");
+    let native_rt_os_thread_rs =
+        std::fs::read_to_string(manifest_dir.join("../baml_native_rt/src/api/os_thread.rs"))
+            .expect("read baml_native_rt/src/api/os_thread.rs");
 
     let exported = extract_fn_names(&native_abi_rs, "pub unsafe extern \"C\" fn ");
     let mut expected = extract_fn_names(&native_rt_rs, "fn ");
+    expected.extend(extract_fn_names(&native_rt_os_thread_rs, "fn "));
     // Cranelift's BEP-092 async poll loop calls these two hooks directly.
     expected.insert("baml_native_rt_async_poll".to_owned());
     expected.insert("baml_native_rt_async_drop".to_owned());
@@ -3235,6 +3239,17 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
         .expect("NegativeBitShift trap must throw");
     assert!(nbs_exc.is_panic());
     assert!(!nbs_ctx.is_null());
+
+    unsafe { baml_rt_trap(w.as_mut(), RtTrap::Unreachable as u8, 0, 0) };
+    let (unr_exc, unr_ctx) = w.take_exception().expect("Unreachable trap must throw");
+    assert!(unr_exc.is_panic());
+    assert!(!unr_ctx.is_null());
+    let unr_raw = value_as_raw_ptr(unr_exc);
+    let unr_msg = unsafe { (*instance_slots_ptr(unr_raw).add(0)).get_relaxed() };
+    assert_eq!(
+        unsafe { read_str(unr_msg) },
+        Some("unreachable code executed")
+    );
 
     // 2. Throw inside a catch handler chains `ctx.cause = handling_ctx`, surviving STW GC.
     let e1 = w.alloc_string_val("first error");

@@ -6,6 +6,7 @@
 //! pattern matchers, ID relocation, and shared compilation root/pack types.
 //! Builds cleanly for `wasm32-unknown-unknown` with zero Cranelift dependency.
 
+pub mod debug_info;
 pub mod heap_ops;
 pub mod patterns;
 pub mod reach;

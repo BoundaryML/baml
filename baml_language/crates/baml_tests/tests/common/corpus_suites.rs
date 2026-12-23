@@ -151,8 +151,7 @@ macro_rules! for_each_corpus_suite {
                 root = "baml_src",
                 suite = "type_reflection",
                 files = ["type_reflection/type_reflection.baml"],
-                // These 4 tests call `ai.internal.get_return_type` (LLM package, not `reflect.*`).
-                excludes = ["*eq_type_values_*", "*neq_type_values_*"],
+                excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
@@ -320,12 +319,9 @@ macro_rules! for_each_corpus_suite {
                 root = "baml_src",
                 suite = "unit_type",
                 files = ["unit_type/unit_type.baml"],
-                // 1 dynamic `Package.compile` test (deferred) + 2 explicit `r.cleanup(); r.cleanup()`
-                // tests tracking pre-existing AOT `baml.Cleanup` idempotency bug (runs 3x under GC stress).
+                // Dynamic `Package.compile` test is deferred.
                 excludes = [
                     "*a compiled package's tests are members of their declared type*",
-                    "*cleanup declared with a null return is the finalizer and runs once*",
-                    "*cleanup declared with an alias of the unit type is the finalizer too*",
                 ],
                 cranelift_excludes = [],
                 wasm_excludes = [],
@@ -483,6 +479,47 @@ macro_rules! for_each_corpus_suite {
                 cranelift_envs = [];
 
             // ================================================================
+            // `baml.crypto` (SHA-256, HMAC-SHA256, RSA-SHA256)
+            // ================================================================
+
+            e2e_baml_suite_crypto:
+                root = "baml_src",
+                suite = "crypto",
+                files = [
+                    "crypto/sha2.baml",
+                    "crypto/hmac.baml",
+                    "crypto/rsa.baml",
+                ],
+                // `std_crypto`'s `Sha256` handle has no `clone_fn` in `bex2_runtime` yet.
+                excludes = ["*sha256_deep_copy_is_independent*"],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_aws_auth:
+                root = "baml_src",
+                suite = "aws_auth",
+                files = ["aws_auth/aws_auth.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            // ================================================================
+            // `ai.internal` Google Cloud OAuth2 / ADC Auth & Diagnostics
+            // ================================================================
+
+            e2e_baml_suite_gcp_auth:
+                root = "baml_src",
+                suite = "gcp_auth",
+                files = ["gcp_auth/gcp_auth.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                // Loopback tests bind `baml.http.Server`, which is unavailable on WASM.
+                wasm_excludes = ["*loopback*"],
+                cranelift_envs = [];
+
+            // ================================================================
             // Values, Dispatch, Reflection, and Core Language
             // ================================================================
 
@@ -515,19 +552,20 @@ macro_rules! for_each_corpus_suite {
                     "indirect_calls/indirect_call_many_type_args.baml",
                 ],
                 excludes = [
-                    // BUG: native/wasm and VM disagree on these; AOT fails them.
-                    // - `(42n).to_json()` is not equal to the int `42`.
-                    "*test_bigint_to_json_returns_number*",
-                    // - A cycle through a tuple renders as `<...>`, where the VM renders `…`.
+                    // Intentional native divergence: a cycle through a tuple renders as `<...>`,
+                    // where the VM renders `…` (covered by `native_baml_src/to_string_interface/cyclic_render/`).
                     "*string_rendering_terminates_on_cycles_through_tuples*",
                     "*override_rendering_terminates_on_cycles_through_tuples*",
-                    // - `UnknownError` loses the trace and context of the error it wraps.
-                    "*unknown_error_preserves_origin_trace*",
-                    "*unknown_error_interface_dispatch_preserves_context*",
-                    "*unknown_error_callback_preserves_context*",
-                    "*unknown_error_reflect_preserves_context*",
-                    "*unknown_error_reflect_names_callee*",
                 ],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_virtual_call_layout:
+                root = "baml_src",
+                suite = "virtual_call_layout",
+                files = ["virtual_call_layout/virtual_call_layout.baml"],
+                excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
@@ -630,18 +668,16 @@ macro_rules! for_each_corpus_suite {
                     "*reflection refuses a run-time baml.panics.Panic witness*",
                     "*reflection refuses a run-time witness for a user in_class_only interface*",
                     "*reflection refuses a dynamic class for an interface requiring baml.panics.Panic*",
-                    // BUG: native/wasm and VM disagree on these; AOT fails them.
-                    // - The `Panicked` outcome of `all_settled` loses the panic's original stack trace.
-                    "*panic_and_input_cancellation_are_outcomes_with_context*",
-                    // - `await_any` takes an input that already settled over the caller's cancellation.
-                    "*await_any_delivers_cancellation_even_when_an_input_has_settled*",
-                    // - Intermittently, `all_settled` records its own cancellation as an input outcome.
-                    "*the_collectors_own_cancellation_is_not_an_input_outcome*",
-                    // - A task spawned under a repeated semaphore is queued (`0:1`), not running (`1:0`).
-                    "*a composite modifier applies its parts and a repeated semaphore is one slot*",
-                    // - `with_timeout` reports its own deadline over the caller's cancellation.
-                    "*with_timeout reports its caller's cancellation over its deadline*",
                 ],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [("BAML_WORKERS", "4")];
+
+            e2e_baml_suite_task_report:
+                root = "baml_src",
+                suite = "task_report",
+                files = ["task_report/task_report.baml"],
+                excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [("BAML_WORKERS", "4")];
@@ -660,7 +696,6 @@ macro_rules! for_each_corpus_suite {
                     "interfaces/requires_transitive/requires_transitive.baml",
                     "interfaces/requires_visits_each_once/requires_visits_each_once.baml",
                     "reflect_forged_package/reflect_forged_package.baml",
-                    "task_report_host_unavailable/task_report_host_unavailable.baml",
                     "to_string_default/byte_array_rendering.baml",
                     "to_string_interface/cyclic_render/cyclic_render.baml",
                     "type_kinds/any_function_implements/any_function_implements.baml",
@@ -690,10 +725,14 @@ macro_rules! for_each_corpus_suite {
             e2e_baml_suite_ns_spawn:
                 root = "native_baml_src",
                 suite = "spawn",
-                files = ["spawn/task_id.baml"],
+                files = ["spawn/task_id.baml", "spawn/os_thread.baml"],
                 excludes = [],
                 cranelift_excludes = [],
-                wasm_excludes = [],
+                wasm_excludes = [
+                    "spawn with OsThread preserves thread affinity across sleep and does not inherit into child spawn",
+                    "spawn with two OsThreads overrides to the last OsThread",
+                    "OsThread equality and map keys reflect underlying thread identity",
+                ],
                 cranelift_envs = [];
 
             e2e_baml_suite_ns_rust_functions:
@@ -761,6 +800,46 @@ macro_rules! for_each_corpus_suite {
                 root = "native_baml_src",
                 suite = "dynamic_package_deps",
                 files = ["dynamic_package_deps/dynamic_package_deps.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_reflect_package_diagnostics:
+                root = "native_baml_src",
+                suite = "reflect_package_diagnostics",
+                files = ["reflect_package_diagnostics/reflect_package_diagnostics.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            // ================================================================
+            // `ai.Prompt` Assembly, Accessors, and Tagged Templates
+            // ================================================================
+            // Note: `promptast_accessors/promptast_accessors.baml` and
+            // `prompt_tag_runtime/prompt_tag_runtime.baml` still construct
+            // `ai.Context` via `ai.internal.build_output_format(...)`, which
+            // remains unimplemented on native/wasm until `ai.OutputFormat` is
+            // ported. `ai_prompt_assemble` mirrors all prompt-assembly and
+            // accessor coverage without calling `build_output_format`.
+
+            e2e_baml_suite_ai_prompt_assemble:
+                root = "baml_src",
+                suite = "ai_prompt_assemble",
+                files = ["ai_prompt_assemble/ai_prompt_assemble.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_tagged_template_runtime:
+                root = "baml_src",
+                suite = "tagged_template_runtime",
+                files = [
+                    "tagged_template_runtime/tagged_template_runtime.baml",
+                    "prompt_parameter/prompt_parameter.baml",
+                ],
                 excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],

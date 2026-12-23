@@ -623,6 +623,7 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
         own_globals: 1,
         init_fn: None,
         interface_meta: Vec::new(),
+        diagnostics: Vec::new(),
         code,
     }
 }

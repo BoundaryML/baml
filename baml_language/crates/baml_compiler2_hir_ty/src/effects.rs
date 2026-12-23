@@ -622,6 +622,27 @@ fn ty_is_deeply_immutable<N: baml_type::Head>(ty: &baml_type::Ty<N>) -> bool {
     }
 }
 
+/// Returns `true` iff any function in source-served package `root` has a
+/// `FunctionBody::Builtin` (e.g. a user `rust function` whose native code lives
+/// outside `.baml` and is therefore not fingerprinted by `.baml` source/AST
+/// hashes).
+pub fn source_package_has_user_rust_functions(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> bool {
+    for &file in root.files(db) {
+        for &func in baml_compiler2_hir::item_data::file_functions(db, file) {
+            if matches!(
+                baml_compiler2_hir::body::function_body(db, func).as_ref(),
+                baml_compiler2_hir::body::FunctionBody::Builtin(_)
+            ) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Returns `true` iff every function and top-level `let` in source-served
 /// package `root` is proven pure for closed-world test caching: no user
 /// `rust function` / builtin bodies, no BEP-91 effect tags, no `Hole::Top`,
@@ -640,6 +661,9 @@ pub fn source_package_is_pure(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
 ) -> bool {
+    if source_package_has_user_rust_functions(db, root) {
+        return false;
+    }
     let effects_strictly_pure = |eff: &Effects<'_>| {
         eff.tags.is_empty()
             && !eff
@@ -652,12 +676,6 @@ pub fn source_package_is_pure(
 
     for &file in root.files(db) {
         for &func in baml_compiler2_hir::item_data::file_functions(db, file) {
-            if matches!(
-                baml_compiler2_hir::body::function_body(db, func).as_ref(),
-                baml_compiler2_hir::body::FunctionBody::Builtin(_)
-            ) {
-                return false;
-            }
             let name = baml_compiler2_hir::item_data::function_data(db, func)
                 .name
                 .as_str();
@@ -744,6 +762,257 @@ pub fn mounted_package_is_pure(
             match ty {
                 ExportedType::Class { methods, .. } => {
                     if !methods.iter().all(fn_is_pure) {
+                        return false;
+                    }
+                }
+                ExportedType::Interface {
+                    default_methods, ..
+                } => {
+                    if !default_methods.iter().all(fn_is_pure) {
+                        return false;
+                    }
+                }
+                ExportedType::Enum { .. } | ExportedType::TypeAlias { .. } => {}
+            }
+        }
+    }
+    for imp in &iface.impls {
+        if !imp.methods.iter().all(fn_is_pure) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The effects of calling `func` with unknown arguments (used when `func` is
+/// referenced as a first-class function value across a package boundary).
+pub fn function_ref_value_effects<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    func: FunctionRef<'db>,
+) -> Effects<'db> {
+    match func {
+        DeclRef::Source(src) => function_effects(db, src).clone().without_params(),
+        DeclRef::External(ext) => {
+            if is_runtime_compile(db, func) {
+                Effects::hole(Hole::Top)
+            } else {
+                effects_from_exported(&extern_function_row(db, ext).effects.call).without_params()
+            }
+        }
+    }
+}
+
+/// Returns `true` iff source-served dependency package `root` is safe for
+/// per-test caching in a downstream consumer:
+/// - zero user `rust function`s,
+/// - every top-level `let` binding (excluding `$tests*`) is deeply immutable
+///   and strictly pure (so `$init` has no side effects and exposes no mutable
+///   shared state),
+/// - every `impl` block method and `interface` default method has strictly pure
+///   `all_code`, `returns`, `mutates`, and `defaults` (so virtual dispatch into
+///   `root` cannot reach impure code or smuggle impure callables), and
+/// - no non-test function in `root` can smuggle an impure callable to a caller
+///   via `returns`, `mutates`, `defaults`, or by passing an impure function to
+///   a callback parameter without already incurring effect tags on the call.
+///
+/// Unlike [`source_package_is_pure`], unused impure free functions or tests
+/// inside `root` (such as a CLI/filesystem helper not called by a downstream
+/// test) do not disqualify downstream pure tests — direct calls into `root`
+/// are already attributed per call site by [`body_call_effects`].
+pub fn source_package_has_pure_init_and_impls(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> bool {
+    if source_package_has_user_rust_functions(db, root) {
+        return false;
+    }
+    let effects_strictly_pure = |eff: &Effects<'_>| {
+        eff.tags.is_empty()
+            && !eff
+                .holes
+                .iter()
+                .any(|h| matches!(h, Hole::Top | Hole::Indirect))
+    };
+    let effects_no_tags_or_top =
+        |eff: &Effects<'_>| eff.tags.is_empty() && !eff.holes.contains(&Hole::Top);
+    let effects_has_indirect = |eff: &Effects<'_>| eff.holes.contains(&Hole::Indirect);
+    let resolution_has_impure_fn = |resolution: &crate::infer::MemberResolution<'_>| -> bool {
+        let callee = match resolution {
+            crate::infer::MemberResolution::Free { func } => Some(*func),
+            crate::infer::MemberResolution::Method { callee, .. } => match callee {
+                crate::infer::MethodCallee::Inherent(func)
+                | crate::infer::MethodCallee::Concrete { func, .. } => Some(*func),
+                crate::infer::MethodCallee::Virtual { .. } => None,
+            },
+            _ => None,
+        };
+        callee.is_some_and(|func| {
+            let eff = function_ref_value_effects(db, func);
+            !eff.tags.is_empty() || eff.holes.contains(&Hole::Top)
+        })
+    };
+
+    for &file in root.files(db) {
+        for &binding in baml_compiler2_hir::item_data::file_lets(db, file) {
+            let name = baml_compiler2_hir::item_data::let_data(db, binding)
+                .name
+                .as_str();
+            if name == "$tests" || name.starts_with("$tests_") {
+                continue;
+            }
+            let is_immutable = match baml_compiler2_hir::body::let_body(db, binding).as_ref() {
+                baml_compiler2_hir::body::LetBody::Expr(expr_body) => expr_body
+                    .root_expr
+                    .and_then(|root_expr| {
+                        crate::infer::infer_body(db, BodyOwnerId::Let(binding))
+                            .type_of_expr
+                            .get(&root_expr)
+                    })
+                    .is_some_and(ty_is_deeply_immutable),
+                baml_compiler2_hir::body::LetBody::Missing => false,
+            };
+            let analysis = let_analysis(db, binding);
+            if !is_immutable
+                || !effects_strictly_pure(&analysis.all_code)
+                || !effects_strictly_pure(&analysis.returns)
+            {
+                return false;
+            }
+        }
+        for &block in baml_compiler2_hir::item_data::file_impls(db, file) {
+            for &method in &baml_compiler2_hir::item_data::impl_block_data(db, block).methods {
+                let analysis = function_analysis(db, method);
+                if !effects_strictly_pure(&analysis.all_code)
+                    || !effects_strictly_pure(&analysis.returns)
+                    || !analysis.mutates.values().all(effects_strictly_pure)
+                    || !analysis.defaults.values().all(effects_strictly_pure)
+                {
+                    return false;
+                }
+            }
+        }
+        for &iface in baml_compiler2_hir::item_data::file_interfaces(db, file) {
+            for &method in &baml_compiler2_hir::item_data::interface_data(db, iface).default_methods
+            {
+                let analysis = function_analysis(db, method);
+                if !effects_strictly_pure(&analysis.all_code)
+                    || !effects_strictly_pure(&analysis.returns)
+                    || !analysis.mutates.values().all(effects_strictly_pure)
+                    || !analysis.defaults.values().all(effects_strictly_pure)
+                {
+                    return false;
+                }
+            }
+        }
+        for &func in baml_compiler2_hir::item_data::file_functions(db, file) {
+            let name = baml_compiler2_hir::item_data::function_data(db, func)
+                .name
+                .as_str();
+            if name.starts_with("$init_test_") {
+                continue;
+            }
+            let analysis = function_analysis(db, func);
+            // Any function that directly returns, stores, or defaults to an
+            // impure/opaque callable can hand it to callers.
+            if !effects_no_tags_or_top(&analysis.returns)
+                || !analysis.mutates.values().all(effects_no_tags_or_top)
+                || !analysis.defaults.values().all(effects_no_tags_or_top)
+            {
+                return false;
+            }
+            // If calling `func` incurs no direct effect tags (`analysis.effects.tags`,
+            // NOT `all_code.tags` which includes uncalled lambdas) and `func` invokes a
+            // callback parameter or carries `Hole::Indirect` in its call, returns,
+            // mutates, or defaults (e.g. iterating a generic `P[]`), ensure it has no
+            // `Hole::Top` and its body cannot reference any impure function (otherwise
+            // it could hand that impure function to a callback or return it through an
+            // untraced hole without tainting the caller).
+            let has_untraced_channel = effects_has_indirect(&analysis.returns)
+                || analysis.mutates.values().any(effects_has_indirect)
+                || analysis.defaults.values().any(effects_has_indirect)
+                || analysis
+                    .effects
+                    .holes
+                    .iter()
+                    .chain(&analysis.all_code.holes)
+                    .any(|h| matches!(h, Hole::Param(_) | Hole::Indirect | Hole::Top));
+            if analysis.effects.tags.is_empty() && has_untraced_channel {
+                if analysis.effects.holes.contains(&Hole::Top)
+                    || analysis.all_code.holes.contains(&Hole::Top)
+                {
+                    return false;
+                }
+                let inf = crate::infer::infer_body(db, BodyOwnerId::Function(func));
+                if inf
+                    .member_resolutions
+                    .values()
+                    .any(resolution_has_impure_fn)
+                    || inf.path_resolutions.values().any(|p| {
+                        p.segments
+                            .iter()
+                            .filter_map(|s| s.resolution.as_ref())
+                            .any(resolution_has_impure_fn)
+                    })
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Interface-served counterpart to [`source_package_has_pure_init_and_impls`].
+pub fn mounted_package_has_pure_init_and_impls(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> bool {
+    use crate::package_interface::{
+        ExportedEffectSet, ExportedFunction, ExportedType, package_interface,
+    };
+
+    if mounted_package_is_pure(db, root) {
+        return true;
+    }
+
+    let iface = package_interface(db, root);
+    let set_is_pure = |s: &ExportedEffectSet| s.tags_bits == 0 && !s.opaque && !s.indirect;
+    let fn_is_pure = |f: &ExportedFunction| {
+        f.builtin_kind.is_none()
+            && set_is_pure(&f.effects.call)
+            && set_is_pure(&f.effects.returns)
+            && f.effects.mutates.iter().all(|(_, s)| set_is_pure(s))
+            && f.effects.defaults.iter().all(|(_, s)| set_is_pure(s))
+    };
+    let fn_cannot_smuggle = |f: &ExportedFunction| {
+        f.builtin_kind.is_none()
+            && set_is_pure(&f.effects.returns)
+            && f.effects.mutates.iter().all(|(_, s)| set_is_pure(s))
+            && f.effects.defaults.iter().all(|(_, s)| set_is_pure(s))
+            && !(f.effects.call.tags_bits == 0
+                && (f.effects.call.opaque
+                    || f.effects.call.indirect
+                    || !f.effects.call.params.is_empty()))
+    };
+
+    for ns in iface.functions.values() {
+        if !ns.values().all(fn_cannot_smuggle) {
+            return false;
+        }
+    }
+    for ns in iface.values.values() {
+        for (name, val) in ns {
+            let s = name.as_str();
+            if s != "$tests" && !s.starts_with("$tests_") && !ty_is_deeply_immutable(&val.ty) {
+                return false;
+            }
+        }
+    }
+    for ns in iface.types.values() {
+        for ty in ns.values() {
+            match ty {
+                ExportedType::Class { methods, .. } => {
+                    if !methods.iter().all(fn_cannot_smuggle) {
                         return false;
                     }
                 }
