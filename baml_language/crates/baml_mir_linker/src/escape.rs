@@ -20,13 +20,16 @@
 //! al.). Everything the analysis cannot name is [`EscapeState::Global`], so a
 //! missed case costs performance, never correctness.
 
+use std::{convert::Infallible, ops::ControlFlow};
+
 use baml_base::LangPackage;
 use baml_bcu::{
     FuncId, FuncKey, LocalFunc, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
         AggregateKind, BuiltinEscapeEffect, BuiltinKind, CellId, Constant, HeapEscapeEffect,
-        HeapEscapeReturn, IndexKind, IntrinsicOp, Local, MirFunctionBody, MirFunctionKind, Operand,
-        Place, RuntimeTy, Rvalue, StatementKind, Terminator, builtin_escape_effect,
+        HeapEscapeReturn, IndexKind, IntrinsicOp, Local, MirFunctionBody, MirFunctionKind,
+        MirVisitor, Operand, Place, PlaceUse, RuntimeTy, Rvalue, StatementKind, Terminator,
+        builtin_escape_effect,
     },
 };
 use baml_type::Literal;
@@ -238,6 +241,10 @@ impl ProgramEscape {
             graph.mark(landing.context_local.0, EscapeState::Global);
         }
 
+        // A lookup uses its key whatever becomes of the value it finds, so
+        // this covers every place the body names, not only those whose value
+        // the graph follows.
+        let ControlFlow::Continue(()) = MapKeys(&mut graph).visit_body(body);
         for block in &body.blocks {
             for statement in &block.statements {
                 graph.statement(&statement.kind);
@@ -896,6 +903,16 @@ fn is_primitive(ty: &RuntimeTy) -> bool {
     }
 }
 
+/// Marks every object used as a map key.
+struct MapKeys<'g, 'a>(&'g mut Graph<'a>);
+
+impl<'m> MirVisitor<'m> for MapKeys<'_, '_> {
+    fn visit_place(&mut self, place: &'m Place, _use: PlaceUse) -> ControlFlow<Infallible> {
+        self.0.map_keys(place);
+        ControlFlow::Continue(())
+    }
+}
+
 struct Graph<'a> {
     types: &'a LocalTypes<'a>,
     parent: Vec<usize>,
@@ -986,20 +1003,29 @@ impl<'a> Graph<'a> {
             Place::Local(local) => local.0,
             Place::Field { base, .. } | Place::Index { base, .. } => {
                 let inner = self.read(base);
-                let contents = self.contents_of(Some(inner));
-                if let Place::Index {
-                    index,
-                    kind: IndexKind::Map,
-                    ..
-                } = place
-                {
-                    let key = self.operand(&Operand::Copy(Place::Local(*index)));
-                    self.map_key(contents, key);
-                }
-                contents
+                self.contents_of(Some(inner))
             }
             Place::Capture(_) | Place::Deref(_) => self.shared(),
         }
+    }
+
+    /// Applies [`Self::map_key`] to every map `place` looks a key up in.
+    fn map_keys(&mut self, place: &Place) {
+        let (Place::Field { base, .. } | Place::Index { base, .. }) = place else {
+            return;
+        };
+        if let Place::Index {
+            index,
+            kind: IndexKind::Map,
+            ..
+        } = place
+            && let Some(key) = self.operand(&Operand::Copy(Place::Local(*index)))
+        {
+            let map = self.read(base);
+            let contents = self.contents_of(Some(map));
+            self.map_key(contents, Some(key));
+        }
+        self.map_keys(base);
     }
 
     /// Uses `key` on a map holding `contents`. A key that is an object runs
@@ -1013,9 +1039,8 @@ impl<'a> Graph<'a> {
     }
 
     fn write(&mut self, place: &Place, value: Option<usize>) {
-        // Resolved even for an immutable value: the place may name a map key.
-        let into = self.read(place);
         if !self.types.immutable(place) {
+            let into = self.read(place);
             self.flow(Some(into), value);
         }
     }
@@ -1316,8 +1341,8 @@ mod tests {
     use baml_bcu::{
         FuncId, GlobalId, TypeDefId,
         mir::{
-            BasicBlock, InPlaceMutAllocHeapOp, InlineHeapOp, Local, LocalDecl, Operand, Place,
-            RuntimeTy, Rvalue, StatementKind, Terminator, TyTemplate,
+            BasicBlock, BinOp, InPlaceMutAllocHeapOp, InlineHeapOp, Local, LocalDecl, Operand,
+            Place, RuntimeTy, Rvalue, StatementKind, Terminator, TyTemplate,
         },
     };
 
@@ -2014,11 +2039,20 @@ mod tests {
     }
 
     /// An object key runs its own `hash` and `eq` on the map's keys, so the
-    /// key and everything in the map is shared. A string key runs nothing.
+    /// key and everything in the map is shared, whatever the map's values are.
+    /// A string key runs nothing.
     #[test]
     fn an_object_used_as_a_map_key_is_shared() {
-        for (key_ty, local_before) in [(list(), false), (RuntimeTy::String, true)] {
-            // main() { let m = map; let k = key; let v = m[k]; }
+        let assigned = Rvalue::Use as fn(Operand) -> Rvalue;
+        let added = |found| crate::testing::bin(BinOp::Add, found, int(1));
+        for (key_ty, value_ty, lookup, is_local) in [
+            (list(), list(), assigned, false),
+            (list(), RuntimeTy::Int, assigned, false),
+            (list(), RuntimeTy::Int, added, false),
+            (RuntimeTy::String, list(), assigned, true),
+            (RuntimeTy::String, RuntimeTy::Int, assigned, true),
+        ] {
+            // main() { let m = map; let k = key; let v = lookup(m[k]); }
             let value = Place::Index {
                 base: Box::new(local(1)),
                 index: Local(2),
@@ -2040,11 +2074,11 @@ mod tests {
                                 "m",
                                 RuntimeTy::Map {
                                     key: Box::new(key_ty.clone()),
-                                    value: Box::new(list()),
+                                    value: Box::new(value_ty.clone()),
                                 },
                             ),
-                            named("k", key_ty),
-                            named("v", list()),
+                            named("k", key_ty.clone()),
+                            named("v", value_ty.clone()),
                         ],
                         vec![block(
                             0,
@@ -2054,7 +2088,7 @@ mod tests {
                                     Rvalue::Map(TyTemplate::Int, TyTemplate::Int, Vec::new()),
                                 ),
                                 assign(2, key),
-                                assign(3, Rvalue::Use(Operand::Copy(value))),
+                                assign(3, lookup(Operand::Copy(value))),
                             ],
                             Terminator::Return,
                         )],
@@ -2062,7 +2096,11 @@ mod tests {
                 ),
             );
             let program = linked_program("escape_test", Vec::new(), Vec::new(), vec![main]);
-            assert_eq!(thread_local(&program, 0, &[3]), vec![local_before]);
+            assert_eq!(
+                thread_local(&program, 0, &[2]),
+                vec![is_local],
+                "key {key_ty:?}, value {value_ty:?}"
+            );
         }
     }
 

@@ -569,6 +569,36 @@ function esc_shared_wrapped_global() -> bool {
     mine.length() == 400000
 }
 
+// The items of the last key hashed: hashing a key shares them.
+const EscHashed: EscHolder = EscHolder { items: [] };
+
+class EscKey {
+    id: int,
+    items: int[],
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never { self.id == other.id }
+
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            EscHashed.items = self.items;
+            self.id.hash(state);
+        }
+    }
+}
+
+// Looking a key up runs its `hash`, which keeps the key's array: the array
+// outlives the loop. The map's values are numbers, not objects.
+function esc_map_key_outlives_loop() -> bool {
+    let counts: map<EscKey, int> = {};
+    counts[EscKey { id: 1, items: [] }] = 1;
+    let key = EscKey { id: 1, items: esc_make(esc_n()) };
+    let total = 0;
+    for (let i = 0; i < 3; i += 1) {
+        total += counts[key];
+    }
+    total == 3 && esc_ints_ok(EscHashed.items, esc_n())
+}
+
 test "escape_local_ints" {
     assert.is_true(esc_local_ints())
 }
@@ -655,4 +685,7 @@ test "escape_shared_global" {
 }
 test "escape_shared_wrapped_global" {
     assert.is_true(esc_shared_wrapped_global())
+}
+test "escape_map_key_outlives_loop" {
+    assert.is_true(esc_map_key_outlives_loop());
 }
