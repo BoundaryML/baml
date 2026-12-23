@@ -662,11 +662,11 @@ impl<'c, 'a> Outliner<'c, 'a> {
             let stmts = b.iter().map(|s| syn_span(s.span()));
             (stmts.collect::<Vec<(Loc, Loc)>>(), *around)
         });
-        let spans: Vec<(Vec<(Loc, Loc)>, (Loc, Loc))> = spans.collect();
+        let spans: Vec<BlockSpans> = spans.collect();
         for site in sites {
             // What a block that ends the function does at its end, the
             // function does at its own.
-            let holds = |(stmts, around): &(Vec<(Loc, Loc)>, (Loc, Loc))| {
+            let holds = |(stmts, around): &BlockSpans| {
                 let at = (site.beg.line as usize, site.beg.col as usize);
                 stmts.iter().any(|s| contains(*s, site))
                     || tail
@@ -2339,6 +2339,9 @@ fn inside(d: &SpanData, (file, lo, hi): InFile) -> bool {
 fn contains((lo, hi): (Loc, Loc), d: &SpanData) -> bool {
     inside(d, (d.file_id, lo, hi))
 }
+
+/// Where each statement of a block is, and where the block is.
+type BlockSpans = (Vec<(Loc, Loc)>, (Loc, Loc));
 
 /// The outermost blocks of a statement, outside closures, `async` blocks and
 /// nested items, which run apart from it, each with where it is. The body of
