@@ -1612,6 +1612,11 @@ pub struct InferenceResult<'db, T = baml_type::Ty> {
     /// value moves into after the test with it. A variable `x` in `x += v`
     /// has the type it is read at here, which a test may have narrowed.
     pub present_types: FxHashMap<ExprId, T>,
+    /// Each `==` or `!=` that is a type test of one operand, with that
+    /// operand: the other one is a single value that nothing else equals
+    /// (`x == null`, `c == Color.Red`). MIR lowers it as that test, so what
+    /// the checker narrows by it holds whatever `Equals` is loaded later.
+    pub equality_tests: FxHashMap<ExprId, ExprId>,
     /// The owner's own parameter that every `unknown` in its INFERRED
     /// effect traces to: each contribution carrying `unknown` is a call
     /// of that one parameter, whose written clause is `throws unknown`.
@@ -1645,6 +1650,7 @@ impl<T> InferenceResult<'_, T> {
             type_bindings: FxHashMap::default(),
             expr_adjustments: FxHashMap::default(),
             present_types: FxHashMap::default(),
+            equality_tests: FxHashMap::default(),
             unknown_throws_param: None,
         }
     }
@@ -1772,6 +1778,7 @@ impl<'db, T> InferenceResult<'db, T> {
             type_bindings,
             expr_adjustments,
             present_types,
+            equality_tests,
             unknown_throws_param,
         } = self;
         Ok(InferenceResult {
@@ -1831,6 +1838,7 @@ impl<'db, T> InferenceResult<'db, T> {
                 })
                 .collect::<Result<_, E>>()?,
             present_types: table(present_types, &mut convert)?,
+            equality_tests,
             unknown_throws_param,
         })
     }
@@ -2508,14 +2516,6 @@ enum UnitSiteForm {
     },
     IfWithoutElse,
     BareReturn,
-}
-
-/// A side of an `if` / `if let`: its branch, or its `else` (written, or the
-/// fall-through when there is none).
-#[derive(Debug, Clone, Copy)]
-enum IfSide {
-    Then,
-    Else,
 }
 
 /// What its context makes of an implicit unit. See
@@ -3228,8 +3228,8 @@ impl<'db> InferenceContext<'db> {
         !ty.has_infer() && !ty.has_error() && self.cached_equivalent(&ty, &Ty::null())
     }
 
-    /// The branches of an `if` / `if let`, after its condition. `enter`
-    /// applies what the condition proves on the side it is given.
+    /// The branches of an `if` / `if let`, after its condition, each under
+    /// what the condition proves on its side.
     fn infer_if_branches(
         &mut self,
         body: &ExprBody,
@@ -3237,13 +3237,13 @@ impl<'db> InferenceContext<'db> {
         then_branch: ExprId,
         else_branch: Option<ExprId>,
         expected: &Expectation,
-        enter: impl Fn(&mut Self, IfSide),
+        facts: &CondFacts,
     ) -> Ty {
         let condition_diverges = self.diverges();
         let branch_expectation = expected.adjust_for_branches(&mut self.table);
         let base_flow = self.flow.clone();
 
-        enter(self, IfSide::Then);
+        self.apply_facts(&facts.when_true);
         self.set_diverges(Diverges::Maybe);
         // With no `else`, this is the type of the whole `if`.
         let then_ty = match else_branch {
@@ -3251,14 +3251,13 @@ impl<'db> InferenceContext<'db> {
             None => self.infer_lone_if(body, expr, then_branch, expected),
         };
         let then_diverges = self.diverges();
-        let then_flow = std::mem::replace(&mut self.flow, base_flow.clone());
-        let then_flow = (then_diverges == Diverges::Maybe).then_some(then_flow);
+        let then_flow = self.end_branch(base_flow.clone());
 
         // The else path (written or implicit fall-through) carries the
         // condition's false facts; the divergence-aware merge makes
         // guard-with-early-return narrowing the ordinary rule (B-688), no
         // special case.
-        enter(self, IfSide::Else);
+        self.apply_facts(&facts.when_false);
         let Some(else_branch) = else_branch else {
             let else_flow = std::mem::replace(&mut self.flow, base_flow);
             self.set_diverges(condition_diverges);
@@ -3268,8 +3267,7 @@ impl<'db> InferenceContext<'db> {
         self.set_diverges(Diverges::Maybe);
         let else_ty = self.infer_branch(body, else_branch, &branch_expectation);
         let else_diverges = self.diverges();
-        let else_flow = std::mem::replace(&mut self.flow, base_flow.clone());
-        let else_flow = (else_diverges == Diverges::Maybe).then_some(else_flow);
+        let else_flow = self.end_branch(base_flow.clone());
         self.set_diverges(condition_diverges.or(then_diverges.and(else_diverges)));
         // Both branches diverged: everything after is unreachable; keep entry.
         self.flow = self
@@ -3496,57 +3494,19 @@ impl<'db> InferenceContext<'db> {
                 else_branch,
             } => {
                 let (_, facts) = self.check_condition(body, *condition);
-                self.infer_if_branches(
-                    body,
-                    expr,
-                    *then_branch,
-                    *else_branch,
-                    expected,
-                    |this, side| {
-                        this.apply_facts(match side {
-                            IfSide::Then => &facts.when_true,
-                            IfSide::Else => &facts.when_false,
-                        });
-                    },
-                )
+                self.infer_if_branches(body, expr, *then_branch, *else_branch, expected, &facts)
             }
+            // `if let PAT = scrut`: the pattern types its bindings (the S10
+            // walk), and the branches follow the If arm under what the match
+            // proves.
             Expr::IfLet {
                 pattern,
                 scrutinee,
                 then_branch,
                 else_branch,
             } => {
-                // `if let PAT = scrut`: the pattern types its bindings
-                // (the S10 walk), the then-branch sees the scrutinee
-                // narrowed to the matched type, the else-branch the
-                // RESIDUAL (consumes-gated, B-1069's rule); branch join
-                // and the divergence-aware merge follow the If arm.
-                let scrut_ty = self.infer_expr(body, *scrutinee, &Expectation::None);
-                let scrut = self.scrutinee_demand(&scrut_ty);
-                let outcome = self.lower_pattern(body, *pattern, &scrut);
-                let binding = self.narrowable_binding(body, *scrutinee);
-                self.infer_if_branches(
-                    body,
-                    expr,
-                    *then_branch,
-                    *else_branch,
-                    expected,
-                    |this, side| {
-                        let Some(binding) = binding else {
-                            return;
-                        };
-                        match side {
-                            IfSide::Then => {
-                                this.flow.insert(binding, outcome.matched_ty.clone());
-                            }
-                            IfSide::Else if outcome.consumes_matched => {
-                                let residual = this.subtract_narrow(&scrut, &outcome.matched_ty);
-                                this.flow.insert(binding, residual);
-                            }
-                            IfSide::Else => {}
-                        }
-                    },
-                )
+                let facts = self.infer_pattern_test(body, *scrutinee, *pattern, false);
+                self.infer_if_branches(body, expr, *then_branch, *else_branch, expected, &facts)
             }
             Expr::QualifiedPath { member, .. } => {
                 // A fully-qualified item reference used as a VALUE. Its own
@@ -4199,141 +4159,30 @@ impl<'db> InferenceContext<'db> {
                 after,
                 ..
             } => {
-                // The loop discipline (no fixpoint): drop the facts about
-                // every binding the loop assigns anywhere - condition, body
-                // or update slot - since the second evaluation of each
-                // follows the first's writes; then type each once. The
-                // condition is typed in that flow, the body under the
-                // condition's true facts, and the update slot where the body
-                // completes and where every `continue` lands. The loop's
-                // exits are the condition's false edge and the body's
-                // `break`s (a header holds no jump: E0188); the post-loop
-                // flow is their merge, and the code after the loop is
-                // reachable exactly when some exit is. The false edge leaves
-                // the havoced flow, so a zero-iteration loop keeps no body
-                // narrowing (B-735).
-                let writes = self.assigned_bindings_in(
-                    body,
-                    [BodyNode::Expr(*condition), BodyNode::Expr(*loop_body)]
-                        .into_iter()
-                        .chain(after.map(BodyNode::Stmt)),
-                );
-                for binding in writes {
-                    self.flow.remove(&binding);
-                }
-                self.enter_loop();
-                self.set_loop_header(Some(LoopHeaderSlot::WhileCondition));
-                let (_, facts) = self.check_condition(body, *condition);
-                self.set_loop_header(None);
-                // The false edge exists only where the condition completes:
-                // a header that always returns leaves none.
-                let header_completes = self.diverges() == Diverges::Maybe;
-                let header_flow = self.flow.clone();
-                // The body is entered where the header completes, so under
-                // a header that never does, the body is dead and records no
-                // edge.
-                self.apply_facts(&facts.when_true);
-                self.infer_expr(body, *loop_body, &Expectation::Discarded);
-                if let Some(after) = after {
-                    let mut reaching = self.take_continues();
-                    if self.diverges() == Diverges::Maybe {
-                        reaching.push(self.flow.clone());
-                    }
-                    // Nothing reaching the update slot leaves it dead code.
-                    match self.merge_reaching(reaching) {
-                        Some(flow) => {
-                            self.flow = flow;
-                            self.set_diverges(Diverges::Maybe);
-                        }
-                        None => self.set_diverges(Diverges::Always),
-                    }
-                    self.set_loop_header(Some(LoopHeaderSlot::ForUpdate));
-                    self.infer_stmt(body, *after);
-                    self.set_loop_header(None);
-                }
-                let frame = self.leave_loop();
-                // A statically true condition has no false edge.
-                let mut exits = frame.breaks;
-                if header_completes && !self.condition_is_statically_true(body, *condition) {
-                    let mut false_edge = header_flow.clone();
-                    false_edge.extend(facts.when_false);
-                    exits.push(false_edge);
-                }
-                // An exit is reached exactly when the loop is entered (the
-                // header is typed under the entry divergence, and a dead
-                // body records no edge), so some exit means the entry point
-                // was live.
-                match self.merge_reaching(exits) {
-                    Some(flow) => {
-                        self.flow = flow;
-                        self.set_diverges(Diverges::Maybe);
-                    }
-                    // No exit edge at all: the loop never completes, and
-                    // everything after it is unreachable - unless the exit
-                    // the author wrote was rejected, which is report enough.
-                    None if frame.has_rejected_jump => {
-                        self.flow = header_flow;
-                        self.set_diverges(Diverges::Maybe);
-                    }
-                    None => {
-                        self.loop_verdicts.diverging_loops.insert(stmt);
-                        self.flow = header_flow;
-                        self.set_diverges(Diverges::Always);
-                    }
-                }
+                let roots = [BodyNode::Expr(*condition), BodyNode::Expr(*loop_body)]
+                    .into_iter()
+                    .chain(after.map(BodyNode::Stmt));
+                self.infer_while(body, stmt, roots, *loop_body, *after, |this| {
+                    this.set_loop_header(Some(LoopHeaderSlot::WhileCondition));
+                    let (_, facts) = this.check_condition(body, *condition);
+                    this.set_loop_header(None);
+                    // A statically true condition has no false edge.
+                    let misses = !this.condition_is_statically_true(body, *condition);
+                    (facts, misses)
+                });
             }
             Stmt::WhileLet {
                 pattern,
                 scrutinee,
                 body: loop_body,
             } => {
-                let writes = self.assigned_bindings_in(
-                    body,
-                    [BodyNode::Expr(*scrutinee), BodyNode::Expr(*loop_body)],
-                );
-                for binding in writes {
-                    self.flow.remove(&binding);
-                }
-                self.enter_loop();
-                self.set_loop_header(Some(LoopHeaderSlot::WhileLetScrutinee));
-                let scrut_ty = self.infer_expr(body, *scrutinee, &Expectation::None);
-                self.set_loop_header(None);
-                let scrut = self.scrutinee_demand(&scrut_ty);
-                let outcome = self.lower_pattern(body, *pattern, &scrut);
-                let header_completes = self.diverges() == Diverges::Maybe;
-                let header_flow = self.flow.clone();
-                // The miss edge is the loop's exit. A bare-local scrutinee
-                // keeps the RESIDUAL there (consumes-gated, the `if let`
-                // rule) and has the matched type in the body.
-                let mut miss_edge = header_flow.clone();
-                if let Some(binding) = self.narrowable_binding(body, *scrutinee) {
-                    if outcome.consumes_matched {
-                        let residual = self.subtract_narrow(&scrut, &outcome.matched_ty);
-                        miss_edge.insert(binding, residual);
-                    }
-                    self.flow.insert(binding, outcome.matched_ty);
-                }
-                self.infer_expr(body, *loop_body, &Expectation::Discarded);
-                let frame = self.leave_loop();
-                let mut exits = frame.breaks;
-                if header_completes {
-                    exits.push(miss_edge);
-                }
-                match self.merge_reaching(exits) {
-                    Some(flow) => {
-                        self.flow = flow;
-                        self.set_diverges(Diverges::Maybe);
-                    }
-                    None if frame.has_rejected_jump => {
-                        self.flow = header_flow;
-                        self.set_diverges(Diverges::Maybe);
-                    }
-                    None => {
-                        self.loop_verdicts.diverging_loops.insert(stmt);
-                        self.flow = header_flow;
-                        self.set_diverges(Diverges::Always);
-                    }
-                }
+                let roots = [BodyNode::Expr(*scrutinee), BodyNode::Expr(*loop_body)];
+                self.infer_while(body, stmt, roots, *loop_body, None, |this| {
+                    this.set_loop_header(Some(LoopHeaderSlot::WhileLetScrutinee));
+                    let facts = this.infer_pattern_test(body, *scrutinee, *pattern, false);
+                    this.set_loop_header(None);
+                    (facts, true)
+                });
             }
             Stmt::For {
                 binding,
@@ -4365,7 +4214,6 @@ impl<'db> InferenceContext<'db> {
                         context: crate::diagnostics::IrrefutableContextKind::ForLet,
                     });
                 }
-                let saved = self.diverges();
                 // The exits: zero iterations (the entry flow, where the
                 // collection completes), the end of the last iteration, every
                 // `continue` (the header it returns to may end the loop) and
@@ -4387,15 +4235,9 @@ impl<'db> InferenceContext<'db> {
                     .chain(frame.continues)
                     .chain(frame.breaks)
                     .collect();
-                match self.merge_reaching(exits) {
-                    Some(flow) => {
-                        self.flow = flow;
-                        self.set_diverges(saved);
-                    }
-                    // Only a diverging collection leaves no exit; the code
-                    // after the loop is as unreachable as after it.
-                    None => self.set_diverges(Diverges::Always),
-                }
+                // Only a diverging collection leaves no exit; the code
+                // after the loop is as unreachable as after it.
+                self.continue_from(exits);
             }
             _ => {
                 let mut children = Vec::new();
@@ -4408,6 +4250,73 @@ impl<'db> InferenceContext<'db> {
                         BodyNode::Stmt(child) => self.infer_stmt(body, child),
                     }
                 }
+            }
+        }
+    }
+
+    /// A `while` or `while let` loop. The loop discipline (no fixpoint):
+    /// drop the facts about every binding the loop assigns anywhere (`roots`:
+    /// its header, body and update slot), since each evaluation after the
+    /// first follows the earlier writes; then type each once. `header` types
+    /// the test in that flow and returns its facts, and whether it can miss.
+    /// The body runs under the true facts, the update slot where the body
+    /// completes and where every `continue` lands. The loop's exits are the
+    /// header's miss edge (its false facts) and the body's `break`s (a header
+    /// holds no jump: E0188); the post-loop flow is their merge, and the code
+    /// after the loop is reachable exactly when some exit is. The miss edge
+    /// leaves the havoced flow, so a zero-iteration loop keeps no body
+    /// narrowing (B-735).
+    fn infer_while(
+        &mut self,
+        body: &ExprBody,
+        stmt: StmtId,
+        roots: impl IntoIterator<Item = BodyNode>,
+        loop_body: ExprId,
+        after: Option<StmtId>,
+        header: impl FnOnce(&mut Self) -> (CondFacts, bool),
+    ) {
+        for binding in self.assigned_bindings_in(body, roots) {
+            self.flow.remove(&binding);
+        }
+        self.enter_loop();
+        let (facts, misses) = header(self);
+        // The miss edge exists only where the header completes: a header
+        // that always returns leaves none, and its body is dead code that
+        // records no edge.
+        let header_completes = self.diverges() == Diverges::Maybe;
+        let header_flow = self.flow.clone();
+        self.apply_facts(&facts.when_true);
+        self.infer_expr(body, loop_body, &Expectation::Discarded);
+        if let Some(after) = after {
+            let mut reaching = self.take_continues();
+            if self.diverges() == Diverges::Maybe {
+                reaching.push(self.flow.clone());
+            }
+            // Nothing reaching the update slot leaves it dead code.
+            self.continue_from(reaching);
+            self.set_loop_header(Some(LoopHeaderSlot::ForUpdate));
+            self.infer_stmt(body, after);
+            self.set_loop_header(None);
+        }
+        let frame = self.leave_loop();
+        let mut exits = frame.breaks;
+        if header_completes && misses {
+            let mut miss_edge = header_flow.clone();
+            miss_edge.extend(facts.when_false);
+            exits.push(miss_edge);
+        }
+        // An exit is reached exactly when the loop is entered (the header is
+        // typed under the entry divergence, and a dead body records no edge),
+        // so some exit means the entry point was live.
+        if !self.continue_from(exits) {
+            // No exit edge at all: the loop never completes, and everything
+            // after it is unreachable - unless the exit the author wrote was
+            // rejected, which is report enough.
+            self.flow = header_flow;
+            if frame.has_rejected_jump {
+                self.set_diverges(Diverges::Maybe);
+            } else {
+                self.loop_verdicts.diverging_loops.insert(stmt);
             }
         }
     }
@@ -4468,7 +4377,7 @@ impl<'db> InferenceContext<'db> {
         // The statement checks each bound at run time. A miss runs the
         // `else` block, which must diverge like a `let … else`; a bounded
         // statement without one is reported where it is visited.
-        self.finish_let_else(body, else_branch);
+        self.finish_let_else(body, else_branch, &FxHashMap::default());
         // The parameter's identity is its statement's index in the body:
         // exact (two statements never share an index) and source-derived,
         // so it is stable across runs. A scoped parameter never leaves its
@@ -5034,8 +4943,12 @@ impl<'db> InferenceContext<'db> {
             // narrowing to the matched type; the else arm covers the
             // residual, so the initializer is never CHECKED against the
             // written type.
-            self.infer_let_destructure(body, pattern, initializer, true);
-            return self.finish_let_else(body, else_branch);
+            let outcome = self.infer_let_destructure(body, pattern, initializer, true);
+            let binding = initializer.and_then(|init| self.narrowable_binding(body, init));
+            let facts = self.pattern_facts(binding, &outcome);
+            self.finish_let_else(body, else_branch, &facts.when_false);
+            self.apply_facts(&facts.when_true);
+            return;
         }
         match &body.patterns[pattern] {
             Pattern::Bind { subpat, .. } => {
@@ -5063,14 +4976,12 @@ impl<'db> InferenceContext<'db> {
                     },
                 };
                 self.lower_pattern(body, pattern, &settled);
-                self.finish_let_else(body, else_branch);
             }
             // Destructures: the pattern walk records each binding's type
             // itself; the let-level entry keeps the initializer type for
             // the pattern node (refutability is S17's diagnostic).
             _ => {
-                self.infer_let_destructure(body, pattern, initializer, else_branch.is_some());
-                self.finish_let_else(body, else_branch);
+                self.infer_let_destructure(body, pattern, initializer, false);
             }
         }
     }
@@ -5301,12 +5212,18 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// The `let ... else` tail, shared by the bind and destructure paths.
-    /// Ruling: the else branch must diverge; the check itself is an S17
+    /// The `let ... else` tail: the else branch runs where the pattern
+    /// failed (`when_false`) and must diverge; the check itself is an S17
     /// diagnostic. Its divergence does not leak past the let.
-    fn finish_let_else(&mut self, body: &ExprBody, else_branch: Option<ExprId>) {
+    fn finish_let_else(
+        &mut self,
+        body: &ExprBody,
+        else_branch: Option<ExprId>,
+        when_false: &FxHashMap<BindingId, Ty>,
+    ) {
         if let Some(else_expr) = else_branch {
             let saved_flow = self.flow.clone();
+            self.apply_facts(when_false);
             let saved = self.diverges();
             self.set_diverges(Diverges::Maybe);
             let got = self.infer_expr(body, else_expr, &Expectation::None);
@@ -6060,14 +5977,13 @@ impl<'db> InferenceContext<'db> {
         // literals), and the same non-widening-witness preference
         // `try_solve_bounded_var` applies - one merge policy, two
         // sites.
-        let mut fresh: Vec<Literal> = Vec::new();
-        let mut regular: Vec<Literal> = Vec::new();
+        let mut fresh: Vec<Ty> = Vec::new();
+        let mut regular: Vec<Ty> = Vec::new();
         let mut collect = |ty: &Ty| {
-            if let InferTy::Literal(lit, freshness) = ty.kind() {
-                match freshness {
-                    Freshness::Fresh => fresh.push(lit.clone()),
-                    Freshness::Regular => regular.push(lit.clone()),
-                }
+            if ty.is_fresh_literal() {
+                fresh.push(ty.with_freshness(Freshness::Regular));
+            } else {
+                regular.push(ty.clone());
             }
         };
         for member in members {
@@ -6081,13 +5997,10 @@ impl<'db> InferenceContext<'db> {
             return joined;
         }
         let remark = |ty: &Ty| -> Ty {
-            match ty.kind() {
-                InferTy::Literal(lit, Freshness::Regular)
-                    if fresh.contains(lit) && !regular.contains(lit) =>
-                {
-                    Ty::intern(InferTy::Literal(lit.clone(), Freshness::Fresh))
-                }
-                _ => ty.clone(),
+            if fresh.contains(ty) && !regular.contains(ty) {
+                ty.with_freshness(Freshness::Fresh)
+            } else {
+                ty.clone()
             }
         };
         match joined.kind() {
@@ -6115,21 +6028,16 @@ impl<'db> InferenceContext<'db> {
         self.join(&members)
     }
 
-    /// Fresh literals widen to their base primitive at binding sites and
-    /// joins; a union of fresh literals widens member-wise and
+    /// Fresh literals widen to their base (a primitive, or the enum of a
+    /// variant) at binding sites and joins; a union of fresh literals widens member-wise and
     /// re-canonicalizes (`1 | 2` at a binding is `int`).
     fn widen_fresh(&mut self, ty: &Ty) -> Ty {
         match ty.kind() {
-            InferTy::Literal(_, Freshness::Fresh) => widen_fresh_literal(ty),
-            InferTy::Union(members)
-                if members.iter().any(|member| {
-                    matches!(member.kind(), InferTy::Literal(_, Freshness::Fresh))
-                }) =>
-            {
+            InferTy::Union(members) if members.iter().any(Ty::is_fresh_literal) => {
                 let widened: Vec<Ty> = members.iter().map(widen_fresh_literal).collect();
                 self.union_of(&widened)
             }
-            _ => ty.clone(),
+            _ => widen_fresh_literal(ty),
         }
     }
 
@@ -6168,12 +6076,23 @@ impl<'db> InferenceContext<'db> {
                 // (ruling 2026-08-07), in TIR's layering: the literal
                 // VALUE table first (same-base pairs, floats included),
                 // then the shared algebra's `constant_equality` - false
-                // for provably-DISJOINT operands (under the language's
-                // equality semantics: int/float overlap numerically,
-                // bigint does not; a non-nullable type never equals
-                // `null`), true for equal unoverridable singletons.
+                // for provably-DISJOINT operands (`int`, `float` and
+                // `bigint` share no value; a non-nullable type never
+                // equals `null`), true for equal unoverridable singletons.
+                // A test of one operand for a single value
+                // ([`Self::equals_only_itself`]) is also decided when that
+                // operand's type holds nothing but the value, or lacks it.
                 // Everything else is `bool`.
-                if let Some(folded) = const_fold_binary(op, &lhs_ty, &rhs_ty) {
+                // Aliases only spell a type, so all of this reads through them.
+                let lhs_shape = self.expand_alias_ty(&lhs_ty);
+                let rhs_shape = self.expand_alias_ty(&rhs_ty);
+                let test = [(lhs, &lhs_shape, &rhs_shape), (rhs, &rhs_shape, &lhs_shape)]
+                    .into_iter()
+                    .find(|(_, _, value)| self.equals_only_itself(value));
+                if let Some((tested, ..)) = test {
+                    self.result.equality_tests.insert(expr, tested);
+                }
+                if let Some(folded) = const_fold_binary(op, &lhs_shape, &rhs_shape) {
                     return folded;
                 }
                 if !lhs_ty.has_error()
@@ -6185,6 +6104,7 @@ impl<'db> InferenceContext<'db> {
                         &lhs_closed.to_plain(),
                         &rhs_closed.to_plain(),
                     )
+                    .or_else(|| test.and_then(|(_, scrut, value)| self.decided_test(scrut, value)))
                 {
                     if !equal {
                         // Disjoint operands: the comparison is pointless.
@@ -6809,23 +6729,9 @@ impl<'db> InferenceContext<'db> {
         // Null-peeling is a STRUCTURE demand (r-a resolves before every
         // such match): an aliased nullable answers as its union.
         let resolved = self.structurally_resolve(ty);
-        match resolved.kind() {
-            InferTy::Null => Ty::never(),
-            InferTy::Union(members) => {
-                let non_null: Vec<Ty> = members
-                    .iter()
-                    .filter(|member| !matches!(member.kind(), InferTy::Null))
-                    .cloned()
-                    .collect();
-                // Filtering never REWRITES the survivors (the
-                // `subtract_narrow` rule): the structural constructor
-                // keeps each member's identity - freshness included -
-                // so a fresh literal crossing a null test still widens
-                // at its eventual binding.
-                syntactic_union(&non_null)
-            }
-            _ => resolved,
-        }
+        self.refine_values(&resolved, |_, value| {
+            (!matches!(value.kind(), InferTy::Null)).then(|| value.clone())
+        })
     }
 
     /// `a ?? b`: given the already-unwrapped lhs, the canonical-unwrap fast
@@ -9477,7 +9383,8 @@ impl<'db> InferenceContext<'db> {
         let baml_type::LoweringTy::EnumVariant(qtn, variant) = &lowered else {
             return None;
         };
-        let ty = crate::impls::interned_ty(&crate::lower::reject_holes(&lowered));
+        let ty = crate::impls::interned_ty(&crate::lower::reject_holes(&lowered))
+            .with_freshness(Freshness::Fresh);
         if let Some(record_at) = record_at
             && let Some(baml_compiler2_hir::contributions::Definition::Enum(enum_loc)) =
                 self.facts.definition_of(qtn)
@@ -12934,14 +12841,11 @@ impl<'db> InferenceContext<'db> {
         clause: &baml_compiler2_ast::CatchClause,
         expected: &Expectation,
     ) -> Ty {
-        // An exception can leave the base at any point, and a handler may
-        // assign outer locals (including through a defer at its block exit).
+        // An exception can leave the base at any point (a defer there
+        // included), so an arm knows nothing of what the base writes. Arms
+        // exclude each other, and a throw from one goes past this clause.
         let mut entry_flow = self.flow.clone();
-        let mut writes = self.assigned_bindings(body, base);
-        for &arm in &clause.arms {
-            writes.extend(self.assigned_bindings(body, body.catch_arms[arm].body));
-        }
-        for binding in writes {
+        for binding in self.assigned_bindings(body, base) {
             entry_flow.remove(&binding);
         }
         let branch_expectation = expected.adjust_for_branches(&mut self.table);
@@ -12987,7 +12891,13 @@ impl<'db> InferenceContext<'db> {
                 self.unknown_throws_params.remove(&base);
             }
         }
-        self.flow = entry_flow;
+        // Like a `match`, the code after the catch has the facts every path
+        // that completes agrees on: the base's, and each arm's.
+        let mut exit_flows = Vec::new();
+        let base_flow = std::mem::replace(&mut self.flow, entry_flow);
+        if base_diverges == Diverges::Maybe {
+            exit_flows.push(base_flow);
+        }
         // catch discharges a SET of throw FACTS, never a value of a
         // union type (match scrutinizes values; catch removes facts):
         // each contribution finalizes and top-level unions split into
@@ -13089,20 +12999,28 @@ impl<'db> InferenceContext<'db> {
             // _`) is decided from its syntax: a list pattern's claim on
             // `unknown` is `unknown` too, and takes only the lists.
             let takes_everything = pat::takes_every_value(body, arm.pattern);
-            // Fact-by-fact matching: a fact INSIDE a total claim is
-            // definitely handled (and subtracts); otherwise a claim
-            // overlapping a fact MAY receive it (narrowing view, no
-            // subtraction).
+            // Fact-by-fact matching: a claim MAY receive every fact it
+            // shares values with, and a total claim takes those values from
+            // it: all of a fact inside the claim, else the shared ones
+            // (`Color.Red | Oops` takes `Color.Red` from `Color`).
             let mut may: Vec<Ty> = Vec::new();
-            let mut definite: Vec<Ty> = Vec::new();
+            let mut left: Vec<Ty> = Vec::new();
             for fact in &facts {
                 if self.provable_subtype(fact, &claim) {
                     may.push(fact.clone());
-                    if claim_is_total {
-                        definite.push(fact.clone());
+                    if !claim_is_total {
+                        left.push(fact.clone());
                     }
-                } else if self.provable_subtype(&claim, fact) {
+                    continue;
+                }
+                let rest = self.narrow_minus(fact, &claim);
+                if rest != *fact || self.provable_subtype(&claim, fact) {
                     may.push(fact.clone());
+                }
+                if !claim_is_total {
+                    left.push(fact.clone());
+                } else if !matches!(rest.kind(), InferTy::Never) {
+                    left.push(rest);
                 }
             }
             // The panic side-rule: a claim naming panic types (classes
@@ -13174,19 +13092,25 @@ impl<'db> InferenceContext<'db> {
             // inside the arm body - the match-arm discipline applied
             // to `e` (`Boom => e.m` sees `Boom`, not the whole set).
             let entry_flow = self.flow.clone();
-            if let Some(binding) = self.binding_for_pattern(clause.binding) {
+            if let Some(binding) = self
+                .binding_for_pattern(clause.binding)
+                .and_then(|binding| self.narrowable(binding))
+            {
                 self.flow.insert(binding, outcome.matched_ty);
             }
             self.set_diverges(Diverges::Maybe);
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
             all_arms_diverge = all_arms_diverge.and(self.diverges());
-            self.flow = entry_flow;
+            exit_flows.extend(self.end_branch(entry_flow));
             arm_tys.push(arm_ty);
-            // Definitely-handled facts leave the set; the survivors
-            // are the next arm's world and, at the end, the rethrow.
-            facts.retain(|fact| !definite.contains(fact));
+            // What is left of the facts is the next arm's world and, at
+            // the end, the rethrow.
+            facts = left;
         }
         self.set_diverges(entry_diverges.or(base_diverges.and(all_arms_diverge)));
+        if let Some(flow) = self.merge_reaching(exit_flows) {
+            self.flow = flow;
+        }
         if clause.kind.requires_error_coverage() {
             self.judge_catch_coverage(
                 catch_expr,
@@ -16931,7 +16855,7 @@ impl<'db> InferenceContext<'db> {
                         &resolved,
                         |arm| self.cached_equivalent(arm, ty).then(|| arm.clone()),
                         |a, b| match (a.kind(), b.kind()) {
-                            (InferTy::Literal(..), InferTy::Literal(..)) => a == b,
+                            _ if a.literal_base().is_some() && b.literal_base().is_some() => a == b,
                             (
                                 InferTy::Function { params: a, .. },
                                 InferTy::Function { params: b, .. },
@@ -17816,6 +17740,7 @@ fn may_become_unit(ty: &Ty) -> bool {
         | InferTy::Interface(..)
         | InferTy::Enum(..)
         | InferTy::EnumVariant(..)
+        | InferTy::FreshEnumVariant(..)
         | InferTy::List(..)
         | InferTy::Tuple(..)
         | InferTy::Map { .. }
@@ -18009,13 +17934,14 @@ fn infer_to_diagnostic_unknown(ty: &Ty) -> Ty {
     Ty::intern(ty.kind().map_children(infer_to_diagnostic_unknown))
 }
 
-/// A fresh literal widens to its base primitive at binding sites (the spec's
+/// A fresh literal widens to its base at binding sites (the spec's
 /// TypeScript-style widening); everything else passes through. Top-level
 /// only - container-element widening arrives with the join machinery.
 fn widen_fresh_literal(ty: &Ty) -> Ty {
-    match ty.kind() {
-        InferTy::Literal(literal, Freshness::Fresh) => Ty::intern(literal_base(literal)),
-        _ => ty.clone(),
+    if ty.is_fresh_literal() {
+        ty.widen_literal()
+    } else {
+        ty.clone()
     }
 }
 
@@ -18033,24 +17959,13 @@ fn call_bound_purpose(param: &baml_type::ParamTy, own_start: usize) -> obligatio
     }
 }
 
-/// The base primitive a literal type belongs to.
-pub(crate) fn literal_base(literal: &Literal) -> InferTy {
-    match literal {
-        Literal::Int(_) => InferTy::Int,
-        Literal::Bigint(_) => InferTy::Bigint,
-        Literal::Float(_) => InferTy::Float,
-        Literal::String(_) => InferTy::String,
-        Literal::Bool(_) => InferTy::Bool,
-    }
-}
-
 /// An operand's union alternatives for operator dispatch, literals widened
 /// to their bases regardless of freshness (dispatch is by base type; every
 /// alternative must support the operator).
 pub fn operand_members(lang: baml_base::LangRoots, ty: &Ty) -> Vec<Ty> {
     fn widen(lang: baml_base::LangRoots, ty: &Ty) -> Ty {
         match ty.kind() {
-            InferTy::Literal(literal, _) => Ty::intern(literal_base(literal)),
+            InferTy::Literal(..) => ty.widen_literal(),
             // A builtin primitive-companion class receiver (`self` inside
             // `class Float`) IS its primitive for dispatch - the single
             // collapse rule (`baml_type::DeclName::builtin_primitive`).
