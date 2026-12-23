@@ -2434,7 +2434,7 @@ impl TestArgs {
                                     || tier2_guards_fresh(&item.tier2_guards)
                             });
                             if !all_guards_fresh {
-                                reporter.warning(STALE_TIER2_FALLBACK_WARNING);
+                                reporter.warning(STALE_TIER2_RECOMPUTE_WARNING);
                                 return Ok(None);
                             }
                             let any_list =
@@ -3741,6 +3741,8 @@ const STALE_TIER2_FALLBACK_REASON: &str =
     "Rust sources or build configuration changed after discovery";
 const STALE_TIER2_FALLBACK_WARNING: &str =
     "Rust inputs changed after discovery; running every test";
+const STALE_TIER2_RECOMPUTE_WARNING: &str =
+    "Rust inputs changed after discovery; recomputing test selection in fresh package sessions";
 
 fn replace_why_with_stale_fallback(why: &mut [WhyPackage]) {
     for entry in why {
@@ -4088,16 +4090,25 @@ fn test_selector_matches(subject: &str, pattern: &str) -> bool {
 
 fn decl_canonical_id(decl: &str) -> Option<String> {
     let (rel, rest) = decl.split_once("::test:")?;
-    let raw = rest
-        .rsplit_once('#')
-        .filter(|(_, suffix)| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
-        .map_or(rest, |(head, _)| head)
-        .trim();
+    // The analyzer numbers same-file duplicates from `#1`; the runtime registry
+    // numbers them from `#2` (`name`, `name#2`, `name#3`, ...).
+    let (raw, runtime_n) = match rest.rsplit_once('#') {
+        Some((head, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
+            (head, n.parse::<usize>().ok()?.checked_add(1)?)
+        }
+        _ => (rest, 1),
+    };
+    let raw = raw.trim();
     let name: String = serde_json::from_str(raw).ok()?;
     let owner = baml_db::namespace::namespace_path(std::path::Path::new(rel))
         .iter()
         .fold("root".to_string(), |owner, seg| format!("{owner}.{seg}"));
-    Some(format!("{owner}::{name}"))
+    let id = format!("{owner}::{name}");
+    Some(if runtime_n == 1 {
+        id
+    } else {
+        format!("{id}#{runtime_n}")
+    })
 }
 
 fn decl_layer_matches(id: &str, is_testset: bool, include: &[String], exclude: &[String]) -> bool {
@@ -5465,5 +5476,54 @@ args = ["--color", "never", "--log", "warn"]
         );
         assert!(why_ns.selected.is_empty());
         assert!(why_ns.blockers.is_empty());
+
+        // Same-file duplicate declarations (`#1` in analyzer) map to runtime `#2` IDs.
+        assert_eq!(
+            decl_canonical_id("main.baml::test:\"same\"").as_deref(),
+            Some("root::same")
+        );
+        assert_eq!(
+            decl_canonical_id("main.baml::test:\"same\"#1").as_deref(),
+            Some("root::same#2")
+        );
+        assert_eq!(
+            decl_canonical_id("oauth/login.baml::test:\"same\"#2").as_deref(),
+            Some("root.oauth::same#3")
+        );
+        let mut dup_reasons = std::collections::BTreeMap::new();
+        dup_reasons.insert(
+            "main.baml::test:\"same\"".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        dup_reasons.insert(
+            "main.baml::test:\"same\"#1".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        let dup_selected = baml_test_impact::SelectedTests {
+            sites: vec!["s1".to_string(), "s2".to_string()],
+            total: 2,
+            known: None,
+            testsets: std::collections::BTreeSet::new(),
+            reasons: dup_reasons,
+        };
+        inv.cli_include.clear();
+        inv.cli_exclude = vec!["root::same#2".to_string()];
+        let why_dup = build_why_package(
+            None,
+            "HEAD",
+            &dup_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why_dup.selected.len(), 1);
+        assert_eq!(why_dup.selected[0].declaration, "main.baml::test:\"same\"");
+        assert_eq!(why_dup.blockers.len(), 1);
+        assert_eq!(why_dup.blockers[0].tests, 1);
     }
 }

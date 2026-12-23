@@ -25,7 +25,7 @@ use super::{
     libraries::Members,
     output::{self, Compiled},
     outside::{Home, OutsidePackage},
-    project::{RUST_LOCK_HOME_ENV, RustPackage, complete, lock_with_status},
+    project::{RustPackage, complete, lock},
     read, relative, slashes, write, write_inside,
 };
 use crate::{
@@ -121,14 +121,18 @@ fn build_program_inner(
     let manifest = complete(project)?;
     let home = &*project.dir;
     let triple = config.target_triple;
-    // Hold the exclusive home lock (`.baml/rust/lock`) continuously across
-    // program preparation, Cargo execution, archive capture, linked-library
-    // fingerprinting, and pre/post input verification so no concurrent BAML
-    // invocation can regenerate `.baml/rust/generated/`, rewrite program
-    // manifests, or overwrite `.baml/rust/target/` artifacts before this build
-    // certifies them. On lock-less network drives (`!files_locked`), proceed
-    // normally but skip archive certification and Tier 2 narrowing.
-    let (files_lock, files_locked) = lock_with_status(home)?;
+    // Hold the exclusive workspace build lock (`.baml/rust/target/.baml-build.lock`)
+    // across program preparation, Cargo execution, archive capture,
+    // linked-library fingerprinting, and pre/post input verification so no
+    // concurrent Cargo build can overwrite `program.dir` or `.baml/rust/target/`
+    // artifacts before this build certifies them. Preparation-only commands
+    // (`baml check`, `sync`, `complete`) only acquire `.baml/rust/lock`, so they
+    // remain unblocked during Cargo (and any concurrent edit to
+    // `.baml/rust/generated/` is detected via `generated_digest` + write stamps).
+    let (build_lock, build_locked) = lock_workspace_build(home)?;
+    // Two builds of one program write the same crate and lockfiles. Cargo locks
+    // only what it compiles. Strict lock order: `build_lock` -> `.baml/rust/lock`.
+    let files = lock(home)?;
     let versions = project_lockfile(&cargo, home, &manifest, config.rust.locked)?;
     // The Cargo workspace that has the libraries of every package.
     let every = if manifest.generated.is_empty() {
@@ -153,6 +157,7 @@ fn build_program_inner(
         is_discovery,
     )?;
     lock_program(&cargo, home, &versions, &program.dir, config.rust.locked)?;
+    drop(files);
 
     let is_cross = triple != native_link::host_target_triple();
     if is_cross {
@@ -167,7 +172,10 @@ fn build_program_inner(
         triple != native_link::WASM_TARGET_TRIPLE && Cargo::can_share_features(&program.dir);
     let command = |share_features: bool| {
         let mut command = cargo.command(&program.dir);
-        command.env(RUST_LOCK_HOME_ENV, home);
+        command.env(
+            RUST_BUILD_LOCK_HOMES_ENV,
+            extended_build_lock_homes_env(home),
+        );
         command.args(["rustc", "--lib", "--message-format=json-render-diagnostics"]);
         shared_args(&mut command, home, profile, triple, &program.profiles);
         if share_features {
@@ -206,12 +214,19 @@ fn build_program_inner(
     // BEFORE Cargo runs so post-build verification (both ordinary HEAD
     // recording and Tier 2 discovery) can reject any concurrent source or
     // watched-file edit made while Cargo was compiling.
-    let pre_snapshot = if files_locked
+    let pre_snapshot = if build_locked
         && shared_features
         && output_kind == NativeOutputKind::Executable
         && generated_matches()
     {
-        super::impact::snapshot_pre_build_state(home, all, triple, profile_enum, config.rust)
+        super::impact::snapshot_pre_build_state(
+            home,
+            all,
+            &program.dir,
+            triple,
+            profile_enum,
+            config.rust,
+        )
     } else {
         None
     };
@@ -237,12 +252,12 @@ fn build_program_inner(
     }
     let compiled = Compiled::read(&output, &program.name)?;
     // Capture an immutable in-memory copy of the compiled archive while still
-    // holding `files_lock` (and BEFORE post-build cleanliness verification)
+    // holding `build_lock` (and BEFORE post-build cleanliness verification)
     // so a concurrent build replacing the archive path afterwards cannot
     // tamper with either Tier 2 discovery or HEAD snapshot recording.
     let target_dir = RustDirs::of(home).target();
     let (candidate_archive_bytes, candidate_link_fingerprint, candidate_runtime_prefixes) =
-        if files_locked
+        if build_locked
             && pre_snapshot.is_some()
             && shared_features
             && output_kind == NativeOutputKind::Executable
@@ -289,6 +304,8 @@ fn build_program_inner(
             let guards = super::impact::verify_discovery_build_inputs(
                 home,
                 packages,
+                all,
+                &program.dir,
                 triple,
                 profile_enum,
                 config.rust,
@@ -302,6 +319,7 @@ fn build_program_inner(
             let head = super::impact::record_verified_tier1_inputs(
                 home,
                 all,
+                &program.dir,
                 triple,
                 profile_enum,
                 config.rust,
@@ -315,7 +333,7 @@ fn build_program_inner(
     } else {
         (None, std::collections::BTreeMap::new())
     };
-    drop(files_lock);
+    drop(build_lock);
     let (archive_bytes, link_fingerprint, runtime_member_prefixes) =
         if (!discovery_guards.is_empty()) || verified_head.is_some() {
             (
@@ -347,6 +365,85 @@ fn build_program_inner(
         runtime_member_prefixes,
         discovery_guards,
     })
+}
+
+/// Env marker exported to child Cargo processes while `build_program_inner`
+/// holds `.baml/rust/target/.baml-build.lock`, storing every ancestor home as
+/// an OS path list so both direct (`A -> A`) and cross-home (`A -> B -> A`)
+/// recursive Cargo builds fail fast instead of deadlocking.
+const RUST_BUILD_LOCK_HOMES_ENV: &str = "BAML_RUST_LOCK_HOME";
+
+fn parse_build_lock_homes(raw: &std::ffi::OsStr) -> Vec<PathBuf> {
+    std::env::split_paths(raw)
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| super::real_path(&p))
+        .collect()
+}
+
+fn ancestor_build_lock_homes() -> Vec<PathBuf> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "detects recursive baml Cargo builds from an ancestor Cargo build script"
+    )]
+    let Some(raw) = std::env::var_os(RUST_BUILD_LOCK_HOMES_ENV) else {
+        return Vec::new();
+    };
+    parse_build_lock_homes(&raw)
+}
+
+fn join_build_lock_homes(mut homes: Vec<PathBuf>, home: &Path) -> std::ffi::OsString {
+    let current = super::real_path(home);
+    if !homes.contains(&current) {
+        homes.push(current.clone());
+    }
+    std::env::join_paths(&homes).unwrap_or_else(|_| current.into_os_string())
+}
+
+fn extended_build_lock_homes_env(home: &Path) -> std::ffi::OsString {
+    join_build_lock_homes(ancestor_build_lock_homes(), home)
+}
+
+/// Acquire the exclusive workspace build lock (`.baml/rust/target/.baml-build.lock`),
+/// returning `(Some(file), true)` when locked, `(None, false)` on lock-less
+/// filesystems (`ErrorKind::Unsupported`), or an error if a recursive Cargo
+/// build (`A -> A` or `A -> B -> A`) would deadlock on an ancestor home's lock.
+fn lock_workspace_build(home: &Path) -> Result<(Option<std::fs::File>, bool)> {
+    let target_dir = RustDirs::of(home).target();
+    std::fs::create_dir_all(&target_dir)
+        .with_context(|| format!("cannot create the folder {}", target_dir.display()))?;
+    let path = target_dir.join(".baml-build.lock");
+    let file = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    let current = super::real_path(home);
+    if ancestor_build_lock_homes().contains(&current) {
+        match file.try_lock() {
+            Ok(()) => return Ok((Some(file), true)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                bail!(
+                    "nested `baml` Cargo build cannot acquire workspace build lock `{}` while an \
+                     ancestor Cargo build already holds it",
+                    path.display()
+                );
+            }
+            Err(std::fs::TryLockError::Error(error))
+                if error.kind() == std::io::ErrorKind::Unsupported =>
+            {
+                return Ok((None, false));
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(error).with_context(|| format!("cannot lock {}", path.display()));
+            }
+        }
+    }
+    match file.lock() {
+        Ok(()) => Ok((Some(file), true)),
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok((None, false)),
+        Err(error) => Err(error).with_context(|| format!("cannot lock {}", path.display())),
+    }
 }
 
 /// Runs `cargo check` on the Rust that the users of `packages` wrote.
@@ -913,6 +1010,31 @@ mod tests {
         assert_eq!(
             cargo_target_env_prefix("aarch64-unknown-linux-gnu"),
             "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU"
+        );
+    }
+
+    #[test]
+    fn build_lock_homes_preserves_every_ancestor_for_cross_home_cycles() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let real_a = super::super::real_path(dir_a.path());
+        let real_b = super::super::real_path(dir_b.path());
+
+        let env_after_a = join_build_lock_homes(Vec::new(), dir_a.path());
+        let parsed_after_a = parse_build_lock_homes(&env_after_a);
+        assert_eq!(parsed_after_a, vec![real_a.clone()]);
+
+        let env_after_b = join_build_lock_homes(parsed_after_a, dir_b.path());
+        let parsed_after_b = parse_build_lock_homes(&env_after_b);
+        assert_eq!(parsed_after_b, vec![real_a.clone(), real_b.clone()]);
+        assert!(parsed_after_b.contains(&real_a));
+        assert!(parsed_after_b.contains(&real_b));
+
+        // Re-adding an ancestor does not duplicate entries.
+        let env_after_a_again = join_build_lock_homes(parsed_after_b, dir_a.path());
+        assert_eq!(
+            parse_build_lock_homes(&env_after_a_again),
+            vec![real_a, real_b]
         );
     }
 }

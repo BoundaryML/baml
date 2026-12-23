@@ -495,7 +495,10 @@ pub(crate) fn record_clean_symbol_hashes(
     let Some(dirty_files) = collect_git_dirty_files(&top, &home.dir, &verified.commit) else {
         return;
     };
-    if dirty_files.contains(&home.dir.join(baml_db::BAML_WORKSPACE_TOML)) {
+    let ws_manifest = home.dir.join(baml_db::BAML_WORKSPACE_TOML);
+    if dirty_files.contains(&ws_manifest)
+        || file_changed_vs_commit(&ws_manifest, &top, &verified.commit).unwrap_or(true)
+    {
         return;
     }
 
@@ -528,7 +531,7 @@ pub(crate) fn record_clean_symbol_hashes(
         // dependencies matches `verified.commit` (no uncommitted `.baml` or
         // `baml.toml` edits, and in-memory `db` files match disk) so connector
         // crates generated from modified BAML are never published under HEAD.
-        if !baml_view_clean_at_commit(db, sr, &top, &dirty_files) {
+        if !baml_view_clean_at_commit(db, sr, &top, &verified.commit, &dirty_files) {
             continue;
         }
         // Only cache clean HEAD hashes.
@@ -574,13 +577,16 @@ pub(crate) fn record_clean_symbol_hashes(
 }
 
 /// Returns `true` iff every non-stdlib package visible from `root` lives inside
-/// `top`, has no dirty `.baml` / `baml.toml` / `baml.workspace.toml` files in
-/// `dirty_files`, and has in-memory `db` file contents identical to disk
-/// (skipping in-memory synthetic test drivers).
+/// `top`, has no hidden index flags or dirty `.baml` / `baml.toml` /
+/// `baml.workspace.toml` files in `dirty_files`, has manifest files byte-for-byte
+/// equal to `commit`, and has every loaded in-memory `db` file byte-for-byte
+/// identical to BOTH disk and the raw git blob at `commit` (immune to git clean
+/// filters; skips non-existent in-memory synthetic test drivers).
 fn baml_view_clean_at_commit(
     db: &ProjectDatabase,
     root: SourceRoot,
     top: &Path,
+    commit: &str,
     dirty_files: &BTreeSet<PathBuf>,
 ) -> bool {
     for &sr in visible_packages(db, root) {
@@ -591,6 +597,14 @@ fn baml_view_clean_at_commit(
             return false;
         };
         if !dir.starts_with(top) {
+            return false;
+        }
+        let Some(rel_dir) = repo_rel_key(top, &dir) else {
+            return false;
+        };
+        if has_hidden_index_flags(top, if rel_dir.is_empty() { "." } else { &rel_dir })
+            .unwrap_or(true)
+        {
             return false;
         }
         let crate_target = dir.join("target");
@@ -606,6 +620,11 @@ fn baml_view_clean_at_commit(
         if has_dirty_baml {
             return false;
         }
+        for manifest_name in [baml_db::BAML_TOML, baml_db::BAML_WORKSPACE_TOML] {
+            if file_changed_vs_commit(&dir.join(manifest_name), top, commit).unwrap_or(true) {
+                return false;
+            }
+        }
         for &file in sr.files(db) {
             let raw = Path::new(file.path(db).as_str());
             let abs = if raw.is_absolute() {
@@ -620,7 +639,20 @@ fn baml_view_clean_at_commit(
             if is_synthetic_driver && !abs.exists() {
                 continue;
             }
-            if std::fs::read_to_string(&abs).ok().as_deref() != Some(file.text(db).as_str()) {
+            let Some(resolved) = canonicalize_or_resolve_missing(&abs, top) else {
+                return false;
+            };
+            if !resolved.starts_with(top) {
+                return false;
+            }
+            let loaded_bytes = file.text(db).as_bytes();
+            if std::fs::read(&resolved).ok().as_deref() != Some(loaded_bytes) {
+                return false;
+            }
+            let Ok(Some(commit_bytes)) = git_blob_single(top, commit, &resolved) else {
+                return false;
+            };
+            if commit_bytes.as_slice() != loaded_bytes {
                 return false;
             }
         }
@@ -1469,15 +1501,16 @@ fn resolve_sdk_crate_dirs(sdk_dir: &Path) -> Option<BTreeSet<PathBuf>> {
 /// symbol-hash baselines.
 fn compute_cargo_config_fingerprint(home_dir: &Path, top: &Path) -> Option<String> {
     let mut hasher = Sha256::new();
-    hasher.update(b"baml-cargo-config-v2\0");
+    hasher.update(b"baml-cargo-config-v3\0");
 
-    // Hash ALL Cargo/Rust build-controlling environment variables (`CARGO_*`,
-    // `RUSTFLAGS`, `RUSTC*`, `RUSTDOC*`, `RUSTUP_TOOLCHAIN`, `BAML_RUST_SDK_DIR`)
-    // so any out-of-repo override invalidates both Tier 1 provenance and Tier 2
-    // symbol-hash baselines.
+    // Hash ALL Cargo/Rust/linker build-controlling environment variables
+    // (`CARGO_*`, `RUSTFLAGS`, `RUSTC*`, `RUSTDOC*`, `RUSTUP_TOOLCHAIN`,
+    // `BAML_RUST_SDK_DIR`, `BAML_CC`, `CC`, `BAML_LLD`, `BAML_SYSROOT`,
+    // `BAML_RUSTC`) so any out-of-repo compiler or final-linker override
+    // invalidates both Tier 1 provenance and Tier 2 symbol-hash baselines.
     #[expect(
         clippy::disallowed_methods,
-        reason = "Cargo reads CARGO_*/RUST* build overrides directly from the process environment"
+        reason = "Cargo and native_link read CARGO_*/RUST*/BAML_CC/CC overrides directly from the process environment"
     )]
     let mut env_overrides: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
         .filter(|(k, _)| {
@@ -1491,7 +1524,12 @@ fn compute_cargo_config_fingerprint(home_dir: &Path, top: &Path) -> Option<Strin
                     || s == "RUSTDOC"
                     || s.starts_with("RUSTDOC_")
                     || s == "RUSTUP_TOOLCHAIN"
-                    || s == "BAML_RUST_SDK_DIR")
+                    || s == "BAML_RUST_SDK_DIR"
+                    || s == "BAML_CC"
+                    || s == "CC"
+                    || s == "BAML_LLD"
+                    || s == "BAML_SYSROOT"
+                    || s == "BAML_RUSTC")
         })
         .collect();
     env_overrides.sort_by(|(a, _), (b, _)| a.cmp(b));
@@ -1875,10 +1913,9 @@ fn build_tier1_input_record(
                 } else {
                     home_dir.join(dep)
                 };
-                let canon = dunce::canonicalize(&abs).ok()?;
-                if !canon.starts_with(&baml_dir)
-                    && !closure.sdk_dirs.iter().any(|dir| canon.starts_with(dir))
-                {
+                let in_baml = canonicalize_or_resolve_missing(&abs, &baml_dir)
+                    .is_some_and(|r| r.starts_with(&baml_dir));
+                if !in_baml && !sdk_dep_is_hashed_and_stamped(&abs, &closure.sdk_dirs) {
                     return None;
                 }
             }
@@ -1902,6 +1939,23 @@ fn build_tier1_input_record(
     Some(Tier1InputRecord {
         watched_paths,
         default_tracked_dirs,
+    })
+}
+
+/// Returns `true` iff `abs` resolves (without symlinks inside the SDK root) to
+/// a regular file inside one of `sdk_dirs` that is actually covered by SDK
+/// content hashing and write-stamp verification (specifically excluding each
+/// SDK crate's `target/` directory, which both `hash_dir_tree` and
+/// `collect_input_stamps` skip).
+fn sdk_dep_is_hashed_and_stamped(abs: &Path, sdk_dirs: &BTreeSet<PathBuf>) -> bool {
+    sdk_dirs.iter().any(|dir| {
+        let Some(resolved) = canonicalize_or_resolve_missing(abs, dir) else {
+            return false;
+        };
+        resolved.starts_with(dir)
+            && !resolved.starts_with(dir.join("target"))
+            && std::fs::symlink_metadata(&resolved)
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
     })
 }
 
@@ -2253,6 +2307,51 @@ pub(super) struct PreBuildTier1Snapshot {
     dirty_files: BTreeSet<PathBuf>,
     fingerprints: BTreeMap<PathBuf, String>,
     input_stamps: BTreeMap<PathBuf, BTreeMap<PathBuf, Option<FileWriteStamp>>>,
+    generated_stamps: BTreeMap<PathBuf, Option<FileWriteStamp>>,
+}
+
+/// Stamp every generated BAML Rust crate (`baml_<pkg>`, `connectors_<pkg>`) and
+/// the program manifest/source (`Cargo.toml`, `src/`) so any concurrent `baml`
+/// process rewriting `.baml/rust/generated/` or `program_dir` during Cargo
+/// (even if reverted before Cargo exits) prevents archive certification and
+/// Tier 2 narrowing.
+fn collect_generated_stamps(
+    packages: &[RustPackage],
+    program_dir: &Path,
+) -> Option<BTreeMap<PathBuf, Option<FileWriteStamp>>> {
+    let mut stamps = BTreeMap::new();
+    let stamp_tree =
+        |stamps: &mut BTreeMap<PathBuf, Option<FileWriteStamp>>, root: PathBuf| -> Option<()> {
+            let mut stack = vec![root];
+            while let Some(dir) = stack.pop() {
+                let entries = std::fs::read_dir(&dir).ok()?;
+                for entry in entries {
+                    let entry = entry.ok()?;
+                    let path = entry.path();
+                    let ft = entry.file_type().ok()?;
+                    if ft.is_symlink() {
+                        return None;
+                    }
+                    if ft.is_dir() {
+                        stack.push(path);
+                    } else if ft.is_file() {
+                        stamps.insert(path.clone(), Some(file_write_stamp(&path)?));
+                    }
+                }
+            }
+            Some(())
+        };
+    for pkg in packages {
+        stamp_tree(&mut stamps, pkg.types())?;
+        stamp_tree(&mut stamps, pkg.connectors())?;
+    }
+    let prog_manifest = program_dir.join(CARGO_TOML);
+    stamps.insert(
+        prog_manifest.clone(),
+        Some(file_write_stamp(&prog_manifest)?),
+    );
+    stamp_tree(&mut stamps, program_dir.join("src"))?;
+    Some(stamps)
 }
 
 impl PreBuildTier1Snapshot {
@@ -2312,6 +2411,7 @@ fn path_overlaps_dirty(path: &Path, dirty_files: &BTreeSet<PathBuf>) -> bool {
 pub(super) fn snapshot_pre_build_state(
     home_dir: &Path,
     packages: &[RustPackage],
+    program_dir: &Path,
     triple: &str,
     profile: baml_db::manifest::RustProfile,
     rust_options: RustOptions,
@@ -2320,6 +2420,7 @@ pub(super) fn snapshot_pre_build_state(
     let (top, head_commit) = resolve_git_head(&home_dir)?;
     let cargo_config_fingerprint = compute_cargo_config_fingerprint(&home_dir, &top)?;
     let dirty_files = collect_git_dirty_files(&top, &home_dir, &head_commit)?;
+    let generated_stamps = collect_generated_stamps(packages, program_dir)?;
     let started_at = SystemTime::now();
     let mut fingerprints = BTreeMap::new();
     let mut input_stamps = BTreeMap::new();
@@ -2360,6 +2461,7 @@ pub(super) fn snapshot_pre_build_state(
         dirty_files,
         fingerprints,
         input_stamps,
+        generated_stamps,
     })
 }
 
@@ -2374,6 +2476,8 @@ pub(super) fn snapshot_pre_build_state(
 pub(super) fn verify_discovery_build_inputs(
     home_dir: &Path,
     packages: &[RustPackage],
+    all_packages: &[RustPackage],
+    program_dir: &Path,
     triple: &str,
     profile: baml_db::manifest::RustProfile,
     rust_options: RustOptions,
@@ -2388,6 +2492,9 @@ pub(super) fn verify_discovery_build_inputs(
         || profile != pre.profile
         || rust_options.strict != pre.strict
     {
+        return verified;
+    }
+    if collect_generated_stamps(all_packages, program_dir).as_ref() != Some(&pre.generated_stamps) {
         return verified;
     }
     let home_dir = real_path(home_dir);
@@ -2496,6 +2603,7 @@ pub(super) fn verify_discovery_build_inputs(
 pub(super) fn record_verified_tier1_inputs(
     home_dir: &Path,
     packages: &[RustPackage],
+    program_dir: &Path,
     triple: &str,
     profile: baml_db::manifest::RustProfile,
     rust_options: RustOptions,
@@ -2509,6 +2617,9 @@ pub(super) fn record_verified_tier1_inputs(
         || profile != pre.profile
         || rust_options.strict != pre.strict
     {
+        return None;
+    }
+    if collect_generated_stamps(packages, program_dir).as_ref() != Some(&pre.generated_stamps) {
         return None;
     }
     let home_dir = real_path(home_dir);
@@ -3876,14 +3987,30 @@ checksum = "bbbb"
             written: Vec::new(),
             generated_digest: None,
         };
+        std::fs::create_dir_all(pkg.types().join("src")).unwrap();
+        std::fs::write(pkg.types().join("src/lib.rs"), "// types\n").unwrap();
+        std::fs::create_dir_all(pkg.connectors().join("src")).unwrap();
+        std::fs::write(pkg.connectors().join("src/lib.rs"), "// connectors\n").unwrap();
+        let prog_dir = RustDirs::of(&dir).program("prog_test");
+        std::fs::create_dir_all(prog_dir.join("src")).unwrap();
+        std::fs::write(prog_dir.join("Cargo.toml"), "[package]\nname = \"prog\"\n").unwrap();
+        std::fs::write(prog_dir.join("src/lib.rs"), "// prog\n").unwrap();
         // Ensure `pre.started_at` is strictly after `lib.rs` was created.
         std::thread::sleep(std::time::Duration::from_millis(20));
-        let pre =
-            snapshot_pre_build_state(&dir, std::slice::from_ref(&pkg), &triple, profile, opts)
-                .expect("pre-build snapshot should succeed");
+        let pre = snapshot_pre_build_state(
+            &dir,
+            std::slice::from_ref(&pkg),
+            &prog_dir,
+            &triple,
+            profile,
+            opts,
+        )
+        .expect("pre-build snapshot should succeed");
         let guards = verify_discovery_build_inputs(
             &dir,
             std::slice::from_ref(&pkg),
+            std::slice::from_ref(&pkg),
+            &prog_dir,
             &triple,
             profile,
             opts,
@@ -3896,6 +4023,28 @@ checksum = "bbbb"
             .get(&pkg_dir)
             .expect("unchanged discovery inputs should produce a guard");
         assert!(guard.still_matches(), "guard must match before edit");
+
+        // Editing a generated crate during Cargo (even with identical length)
+        // must fail post-build `generated_stamps` verification.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(pkg.types().join("src/lib.rs"), "// types\n").unwrap();
+        let rejected = verify_discovery_build_inputs(
+            &dir,
+            std::slice::from_ref(&pkg),
+            std::slice::from_ref(&pkg),
+            &prog_dir,
+            &triple,
+            profile,
+            opts,
+            &pre,
+            &dep_map,
+            &empty,
+            &empty,
+        );
+        assert!(
+            rejected.is_empty(),
+            "rewrite of generated crate during Cargo must reject verification"
+        );
 
         // Editing a Rust source after discovery must invalidate the guard so
         // the runner falls back to running every test instead of pruning.
@@ -4031,5 +4180,25 @@ checksum = "bbbb"
         assert!(resolved.contains(&sdk_rt));
         assert!(resolved.contains(&sdk_sibling));
         assert!(!resolved.contains(&external_user));
+
+        // Verify `sdk_dep_is_hashed_and_stamped` accepts normal SDK source files
+        // while rejecting files under excluded `target/` directories or outside `sdk_dirs`.
+        let sdk_src_file = sdk_rt.join("src/lib.rs");
+        let sdk_target_file = sdk_rt.join("target/data.txt");
+        let outside_file = external_user.join("shared.txt");
+        std::fs::create_dir_all(sdk_src_file.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(sdk_target_file.parent().unwrap()).unwrap();
+        std::fs::write(&sdk_src_file, "pub fn ok() {}\n").unwrap();
+        std::fs::write(&sdk_target_file, "secret").unwrap();
+        std::fs::write(&outside_file, "outside").unwrap();
+        assert!(sdk_dep_is_hashed_and_stamped(&sdk_src_file, &resolved));
+        assert!(
+            !sdk_dep_is_hashed_and_stamped(&sdk_target_file, &resolved),
+            "SDK target/ files are excluded from hashing/stamps and must be rejected"
+        );
+        assert!(
+            !sdk_dep_is_hashed_and_stamped(&outside_file, &resolved),
+            "files outside sdk_dirs must be rejected"
+        );
     }
 }
