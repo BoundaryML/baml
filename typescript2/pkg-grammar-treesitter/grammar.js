@@ -106,8 +106,6 @@ module.exports = grammar({
 
   word: ($) => $.identifier,
 
-  externals: ($) => [$._companion_at],
-
   extras: ($) => [/\s/, $.comment, $.block_comment],
 
   supertypes: ($) => [$._expression, $._type, $._pattern, $._statement],
@@ -937,14 +935,14 @@ module.exports = grammar({
       ),
 
     // `Extract@spec(raw)`, `Extract @parse(reply)`: a function's companion.
-    // Uses src/scanner.c to accept names with spaces but no newline before '@',
-    // just like the real parser.
+    // Unlike the real parser, accepts newline before `@`. Don't match the
+    // whitespace in this token: that leaks it into every other token.
     companion_expression: ($) =>
       prec(
         PREC.MEMBER,
         seq(
           field('function', $._expression),
-          $._companion_at,
+          '@',
           field(
             'companion',
             alias(
