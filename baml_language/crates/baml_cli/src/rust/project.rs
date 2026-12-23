@@ -312,6 +312,11 @@ pub(super) fn lock(home: &Path) -> Result<fs::File> {
     Ok(lock_with_status(home)?.0)
 }
 
+/// Env marker exported to child Cargo processes while `build_program_inner`
+/// holds `.baml/rust/lock` so a build script that recursively invokes `baml`
+/// on the same home fails fast instead of deadlocking on the parent's lock.
+pub(super) const RUST_LOCK_HOME_ENV: &str = "BAML_RUST_LOCK_HOME";
+
 /// Like [`lock`], also returning `true` iff the OS exclusive lock was actually
 /// acquired (as opposed to `ErrorKind::Unsupported` on a lock-less network
 /// drive).
@@ -329,6 +334,32 @@ pub(super) fn lock_with_status(home: &Path) -> Result<(fs::File, bool)> {
         .truncate(false)
         .open(&path)
         .with_context(|| format!("cannot open {}", path.display()))?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "detects recursive baml invocation from a Cargo build script holding this home's lock"
+    )]
+    let nested_same_home = std::env::var_os(RUST_LOCK_HOME_ENV)
+        .is_some_and(|parent| real_path(Path::new(&parent)) == real_path(home));
+    if nested_same_home {
+        match file.try_lock() {
+            Ok(()) => return Ok((file, true)),
+            Err(fs::TryLockError::WouldBlock) => {
+                bail!(
+                    "nested `baml` invocation cannot acquire Rust workspace lock `{}` while a \
+                     parent Cargo build already holds it",
+                    path.display()
+                );
+            }
+            Err(fs::TryLockError::Error(error))
+                if error.kind() == std::io::ErrorKind::Unsupported =>
+            {
+                return Ok((file, false));
+            }
+            Err(fs::TryLockError::Error(error)) => {
+                return Err(error).with_context(|| format!("cannot lock {}", path.display()));
+            }
+        }
+    }
     match file.lock() {
         Ok(()) => Ok((file, true)),
         // Some network drives have no locks.

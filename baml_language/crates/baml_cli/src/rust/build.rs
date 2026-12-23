@@ -25,7 +25,7 @@ use super::{
     libraries::Members,
     output::{self, Compiled},
     outside::{Home, OutsidePackage},
-    project::{RustPackage, complete, lock_with_status},
+    project::{RUST_LOCK_HOME_ENV, RustPackage, complete, lock_with_status},
     read, relative, slashes, write, write_inside,
 };
 use crate::{
@@ -167,6 +167,7 @@ fn build_program_inner(
         triple != native_link::WASM_TARGET_TRIPLE && Cargo::can_share_features(&program.dir);
     let command = |share_features: bool| {
         let mut command = cargo.command(&program.dir);
+        command.env(RUST_LOCK_HOME_ENV, home);
         command.args(["rustc", "--lib", "--message-format=json-render-diagnostics"]);
         shared_args(&mut command, home, profile, triple, &program.profiles);
         if share_features {

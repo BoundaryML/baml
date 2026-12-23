@@ -492,6 +492,12 @@ pub(crate) fn record_clean_symbol_hashes(
     if cargo_config_fingerprint != verified.cargo_config_fingerprint {
         return;
     }
+    let Some(dirty_files) = collect_git_dirty_files(&top, &home.dir, &verified.commit) else {
+        return;
+    };
+    if dirty_files.contains(&home.dir.join(baml_db::BAML_WORKSPACE_TOML)) {
+        return;
+    }
 
     // Index visible SourceRoots by canonical directory.
     let mut root_by_dir: HashMap<PathBuf, SourceRoot> = HashMap::new();
@@ -518,6 +524,13 @@ pub(crate) fn record_clean_symbol_hashes(
         let Some(pkg_key) = repo_rel_key(&top, &pkg_dir) else {
             continue;
         };
+        // Prove the loaded BAML view for `sr` and all of its visible BAML
+        // dependencies matches `verified.commit` (no uncommitted `.baml` or
+        // `baml.toml` edits, and in-memory `db` files match disk) so connector
+        // crates generated from modified BAML are never published under HEAD.
+        if !baml_view_clean_at_commit(db, sr, &top, &dirty_files) {
+            continue;
+        }
         // Only cache clean HEAD hashes.
         if tier1_package_impact(
             db,
@@ -560,6 +573,61 @@ pub(crate) fn record_clean_symbol_hashes(
     );
 }
 
+/// Returns `true` iff every non-stdlib package visible from `root` lives inside
+/// `top`, has no dirty `.baml` / `baml.toml` / `baml.workspace.toml` files in
+/// `dirty_files`, and has in-memory `db` file contents identical to disk
+/// (skipping in-memory synthetic test drivers).
+fn baml_view_clean_at_commit(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+    top: &Path,
+    dirty_files: &BTreeSet<PathBuf>,
+) -> bool {
+    for &sr in visible_packages(db, root) {
+        if sr.kind(db) == SourceRootKind::Stdlib {
+            continue;
+        }
+        let Ok(dir) = dunce::canonicalize(db.root_directory(sr)) else {
+            return false;
+        };
+        if !dir.starts_with(top) {
+            return false;
+        }
+        let crate_target = dir.join("target");
+        let baml_dir = dir.join(".baml");
+        let has_dirty_baml = dirty_files.iter().any(|d| {
+            if !d.starts_with(&dir) || d.starts_with(&crate_target) || d.starts_with(&baml_dir) {
+                return false;
+            }
+            d.extension().is_some_and(|e| e == "baml")
+                || d.file_name()
+                    .is_some_and(|n| n == baml_db::BAML_TOML || n == baml_db::BAML_WORKSPACE_TOML)
+        });
+        if has_dirty_baml {
+            return false;
+        }
+        for &file in sr.files(db) {
+            let raw = Path::new(file.path(db).as_str());
+            let abs = if raw.is_absolute() {
+                raw.to_path_buf()
+            } else {
+                dir.join(raw)
+            };
+            let is_synthetic_driver = abs.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.starts_with("__baml_native_test_driver__")
+                    || n.starts_with("__baml_workspace_test_driver__")
+            });
+            if is_synthetic_driver && !abs.exists() {
+                continue;
+            }
+            if std::fs::read_to_string(&abs).ok().as_deref() != Some(file.text(db).as_str()) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 // ── Cargo metadata & closure helpers ─────────────────────────────────────────
 
 struct CargoClosure {
@@ -571,6 +639,13 @@ struct CargoClosure {
     /// guards so in-place edits to mutable SDK checkouts (`BAML_RUST_SDK_DIR`
     /// or repo checkouts) always invalidate pruning.
     sdk_dirs: BTreeSet<PathBuf>,
+    /// Library / proc-macro crate names of packages in `sdk_dirs`, checked via
+    /// `.d` dep-info so an edited checkout SDK reading out-of-tree files via
+    /// `include_str!` / `include_bytes!` or env vars refuses provenance.
+    sdk_crate_names: BTreeSet<String>,
+    /// Any SDK package in `sdk_dirs` declaring a `custom-build` (`build.rs`)
+    /// target (non-empty refuses provenance conservatively).
+    sdk_build_scripts: Vec<String>,
     local_crate_names: BTreeSet<String>,
     /// Local user crates that declare a `custom-build` (`build.rs`) target:
     /// `(package_name, target_crate_names, canonical_manifest_dir)`.
@@ -674,6 +749,12 @@ fn read_cargo_closure(
             read_cargo_closure_for_platform(manifest_path, home_dir, &host_triple, rust_options)?;
         closure.local_dirs.extend(host_closure.local_dirs);
         closure.sdk_dirs.extend(host_closure.sdk_dirs);
+        closure.sdk_crate_names.extend(host_closure.sdk_crate_names);
+        for bs in host_closure.sdk_build_scripts {
+            if !closure.sdk_build_scripts.contains(&bs) {
+                closure.sdk_build_scripts.push(bs);
+            }
+        }
         closure
             .local_crate_names
             .extend(host_closure.local_crate_names);
@@ -760,6 +841,8 @@ fn read_cargo_closure_for_platform(
     let mut stack: Vec<&str> = vec![root_pkg.id.as_str()];
     let mut local_dirs = BTreeSet::new();
     let mut sdk_dirs = BTreeSet::new();
+    let mut sdk_crate_names = BTreeSet::new();
+    let mut sdk_build_scripts = Vec::new();
     let mut local_crate_names = BTreeSet::new();
     let mut local_build_scripts = Vec::new();
     let mut lockfile_packages = BTreeSet::new();
@@ -796,6 +879,29 @@ fn read_cargo_closure_for_platform(
                     if is_sdk {
                         lockfile_packages.insert(pkg.name.clone());
                         sdk_dirs.insert(canon.clone());
+                        let mut found_lib = false;
+                        for target in &pkg.targets {
+                            if target.kind.iter().any(|k| k == "custom-build") {
+                                sdk_build_scripts.push(pkg.name.clone());
+                            }
+                            if target.kind.iter().any(|k| {
+                                matches!(
+                                    k.as_str(),
+                                    "lib"
+                                        | "rlib"
+                                        | "cdylib"
+                                        | "staticlib"
+                                        | "dylib"
+                                        | "proc-macro"
+                                )
+                            }) {
+                                sdk_crate_names.insert(target.name.replace('-', "_"));
+                                found_lib = true;
+                            }
+                        }
+                        if !found_lib {
+                            sdk_crate_names.insert(pkg.name.replace('-', "_"));
+                        }
                     }
                     if !is_generated && !is_sdk {
                         lockfile_packages.insert(pkg.name.clone());
@@ -852,6 +958,8 @@ fn read_cargo_closure_for_platform(
     Some(CargoClosure {
         local_dirs,
         sdk_dirs,
+        sdk_crate_names,
+        sdk_build_scripts,
         local_crate_names,
         local_build_scripts,
         lockfile_packages,
@@ -1735,6 +1843,43 @@ fn build_tier1_input_record(
                         return None;
                     }
                     watched_set.insert(resolved);
+                }
+            }
+        }
+    }
+
+    // 2b. Verify SDK crates did not read ambient env vars, run custom build
+    //     scripts, or depend on files outside their hashed `sdk_dirs` (e.g.
+    //     `include_str!("../../shared.txt")` added in a mutable SDK checkout).
+    if !closure.sdk_build_scripts.is_empty() {
+        return None;
+    }
+    for krate in &closure.sdk_crate_names {
+        let dep_paths = dep_info_files.get(krate)?;
+        if dep_paths.is_empty() {
+            return None;
+        }
+        for dep_path in dep_paths {
+            let text = std::fs::read_to_string(dep_path).ok()?;
+            for line in text.lines() {
+                if let Some(rest) = line.trim_start().strip_prefix("# env-dep:") {
+                    let key = rest.split_once('=').map_or(rest, |(k, _)| k);
+                    if !is_cargo_synthesized_env_dep(key) {
+                        return None;
+                    }
+                }
+            }
+            for dep in parse_dep_info_paths(&text) {
+                let abs = if dep.is_absolute() {
+                    dep
+                } else {
+                    home_dir.join(dep)
+                };
+                let canon = dunce::canonicalize(&abs).ok()?;
+                if !canon.starts_with(&baml_dir)
+                    && !closure.sdk_dirs.iter().any(|dir| canon.starts_with(dir))
+                {
+                    return None;
                 }
             }
         }
@@ -2908,6 +3053,8 @@ checksum = "bbb"
         let mut closure = CargoClosure {
             local_dirs: BTreeSet::from([pkg_dir.clone()]),
             sdk_dirs: BTreeSet::new(),
+            sdk_crate_names: BTreeSet::new(),
+            sdk_build_scripts: Vec::new(),
             local_crate_names: BTreeSet::from(["my_pkg".to_string()]),
             local_build_scripts: Vec::new(),
             lockfile_packages: BTreeSet::from(["my_pkg".to_string()]),
@@ -3356,6 +3503,8 @@ checksum = "bbb"
         let closure = CargoClosure {
             local_dirs: BTreeSet::from([pkg_dir.clone()]),
             sdk_dirs: BTreeSet::new(),
+            sdk_crate_names: BTreeSet::new(),
+            sdk_build_scripts: Vec::new(),
             local_crate_names: BTreeSet::from(["my_app".to_string()]),
             local_build_scripts: vec![(
                 "my-app".to_string(),
@@ -3579,6 +3728,8 @@ checksum = "bbbb"
         let closure = CargoClosure {
             local_dirs: BTreeSet::from([dir.clone()]),
             sdk_dirs: BTreeSet::new(),
+            sdk_crate_names: BTreeSet::new(),
+            sdk_build_scripts: Vec::new(),
             local_crate_names: BTreeSet::from(["my_pkg".to_string()]),
             local_build_scripts: Vec::new(),
             lockfile_packages: BTreeSet::from(["my_pkg".to_string()]),

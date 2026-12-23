@@ -1436,6 +1436,7 @@ impl TestArgs {
             if !invocation.fail_fast_explicit {
                 fail_fast = FailFast::Off;
             }
+            reporter.warning(STALE_TIER2_FALLBACK_WARNING);
         }
         let mut cache_slot = if !invocation.list
             && invocation.recipe.is_none()
@@ -1524,6 +1525,7 @@ impl TestArgs {
                 if !invocation.fail_fast_explicit {
                     fail_fast = FailFast::Off;
                 }
+                reporter.warning(STALE_TIER2_FALLBACK_WARNING);
             }
             let driver_source = render_native_test_driver(
                 &driver_fn_name,
@@ -2057,6 +2059,7 @@ impl TestArgs {
                         if !invocation.fail_fast_explicit {
                             fail_fast = FailFast::Off;
                         }
+                        reporter.warning(STALE_TIER2_FALLBACK_WARNING);
                     }
 
                     let cache_slot = if can_use_cache {
@@ -2285,6 +2288,7 @@ impl TestArgs {
                             if !item.invocation.fail_fast_explicit {
                                 item.fail_fast = FailFast::Off;
                             }
+                            reporter.warning(STALE_TIER2_FALLBACK_WARNING);
                         }
                     }
 
@@ -2430,6 +2434,7 @@ impl TestArgs {
                                     || tier2_guards_fresh(&item.tier2_guards)
                             });
                             if !all_guards_fresh {
+                                reporter.warning(STALE_TIER2_FALLBACK_WARNING);
                                 return Ok(None);
                             }
                             let any_list =
@@ -2597,6 +2602,7 @@ impl TestArgs {
                                         if !item.invocation.fail_fast_explicit {
                                             item.fail_fast = FailFast::Off;
                                         }
+                                        reporter.warning(STALE_TIER2_FALLBACK_WARNING);
                                     }
                                     let driver_source = render_native_test_driver(
                                         &item.driver_fn_name,
@@ -2683,6 +2689,9 @@ impl TestArgs {
                                         if !item.invocation.fail_fast_explicit {
                                             item.fail_fast = FailFast::Off;
                                         }
+                                        reporter.warning(
+                                            "Rust inputs changed after discovery; rebuilding to run every test",
+                                        );
                                         continue;
                                     }
                                     break exe;
@@ -3730,6 +3739,8 @@ fn tier2_guards_fresh(guards: &[crate::rust::impact::DiscoveryInputGuard]) -> bo
 
 const STALE_TIER2_FALLBACK_REASON: &str =
     "Rust sources or build configuration changed after discovery";
+const STALE_TIER2_FALLBACK_WARNING: &str =
+    "Rust inputs changed after discovery; running every test";
 
 fn replace_why_with_stale_fallback(why: &mut [WhyPackage]) {
     for entry in why {
@@ -3772,6 +3783,17 @@ fn resolve_impact_selection(
         }
         Err(_) => {
             warn_analysis_panicked(reporter, "test impact analysis", "running every test");
+            if let Some(why) = why_out {
+                why.push(WhyPackage {
+                    package: package.map(str::to_owned),
+                    since: invocation.since.clone().unwrap_or_default(),
+                    fallback_reasons: vec![
+                        "test impact analysis panicked; running every test".to_owned(),
+                    ],
+                    selected: Vec::new(),
+                    blockers: Vec::new(),
+                });
+            }
             // The fallback promises every test, so the default cutoff
             // must not skip any.
             if !fail_fast_explicit {
