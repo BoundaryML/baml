@@ -33,7 +33,7 @@ impl Recording {
             {
                 fields.push(("body".into(), HostValue::String(text.into())));
             }
-            let request_value = self.host_value(HostValue::Map(vec![(
+            let request_value = self.host_value(&HostValue::Map(vec![(
                 "request".into(),
                 HostValue::Map(fields),
             )]));
@@ -74,7 +74,7 @@ impl Recording {
                     headers: values,
                 } => (
                     NetworkEventName::Connection,
-                    self.host_value(HostValue::Map(vec![
+                    self.host_value(&HostValue::Map(vec![
                         ("status".into(), HostValue::Int(*status)),
                         ("headers".into(), headers(values, true)),
                     ])),
@@ -91,7 +91,7 @@ impl Recording {
                                         HostValue::String(value.into())
                                     })
                             };
-                            self.host_value(HostValue::Map(vec![
+                            self.host_value(&HostValue::Map(vec![
                                 ("event".into(), text(*event)),
                                 ("data".into(), text(Some(data))),
                                 ("id".into(), text(*id)),
@@ -156,7 +156,7 @@ impl Recording {
             return None;
         }
         if let Ok(text) = std::str::from_utf8(body) {
-            return self.host_value(HostValue::String(text.into()));
+            return self.host_value(&HostValue::String(text.into()));
         }
         let mut builder = self.shared.acquire_snapshot()?;
         let value = builder.bytes(body);
@@ -164,10 +164,10 @@ impl Recording {
         Some(builder.finish(SnapshotValue::Object(id), &mut Shaper::default()))
     }
 
-    fn host_value(&self, value: HostValue) -> Option<Snapshot> {
+    fn host_value(&self, value: &HostValue) -> Option<Snapshot> {
         Some(btel_snapshot::host::capture(
             self.shared.acquire_snapshot()?,
-            &value,
+            value,
         ))
     }
 }

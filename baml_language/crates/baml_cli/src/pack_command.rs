@@ -1149,8 +1149,8 @@ impl PackArgs {
             crate::usage_bail!("`--shared` can only be used with `--native` (default).");
         }
         self.native_flags.validate(!is_vm)?;
-        if self.telemetry.embed_telemetry && !(is_vm || is_native && !self.shared) {
-            crate::usage_bail!("`--embed-telemetry` requires a VM or native executable.");
+        if self.telemetry.embed_telemetry && !(is_vm || is_native) {
+            crate::usage_bail!("`--embed-telemetry` requires a VM executable or native artifact.");
         }
         // `--file` and `--project-dir` both name a source location. Reject the
         // combination up front instead of silently preferring one. Same rule
@@ -2474,8 +2474,7 @@ mod tests {
         args.telemetry.embed_telemetry = true;
         assert_eq!(args.validate_flags().unwrap(), BuildBackend::Native);
         args.shared = true;
-        let message = args.validate_flags().unwrap_err().to_string();
-        assert!(message.contains("--embed-telemetry"), "got: {message}");
+        assert_eq!(args.validate_flags().unwrap(), BuildBackend::Native);
     }
 
     #[test]

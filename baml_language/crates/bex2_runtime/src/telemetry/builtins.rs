@@ -230,7 +230,7 @@ pub(crate) unsafe extern "C" fn baml_rt_trace_builtin_call(
         x if x == TraceBuiltin::HookSettings as u8 || x == TraceBuiltin::HookEnabled as u8 => {
             match worker
                 .runtime()
-                .observe_telemetry(|sink| sink.settings(task))
+                .observe_telemetry(|sink| sink.begin_hook(task))
                 .flatten()
             {
                 Some(options) if x == TraceBuiltin::HookSettings as u8 => {
@@ -241,11 +241,10 @@ pub(crate) unsafe extern "C" fn baml_rt_trace_builtin_call(
             }
         }
         x if x == TraceBuiltin::ApplyHook as u8 => {
-            if let Some(options) = unsafe { payload::<TraceSelection>(first) } {
-                worker
-                    .runtime()
-                    .observe_telemetry(|sink| sink.apply_hook(task, options.clone()));
-            }
+            let options = unsafe { payload::<TraceSelection>(first) }.cloned();
+            worker
+                .runtime()
+                .observe_telemetry(|sink| sink.apply_hook(task, options));
             Value::NULL
         }
         x if x == TraceBuiltin::Options as u8 => alloc(

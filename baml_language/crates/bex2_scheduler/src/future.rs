@@ -474,6 +474,32 @@ pub unsafe fn future_settle_with_release(
     new_status: u64,
     value: Value,
     context: Value,
+    wake_fn: impl FnMut(*mut BexTask, u32),
+    release_fn: impl FnMut(*mut WaiterNode),
+) -> bool {
+    unsafe {
+        future_settle_with_observer(
+            heap,
+            future,
+            new_status,
+            value,
+            context,
+            |_| {},
+            wake_fn,
+            release_fn,
+        )
+    }
+}
+
+/// Runs the observation only for the winning settler, before waking any awaiters.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn future_settle_with_observer(
+    heap: &Heap,
+    future: *mut FutureObject,
+    new_status: u64,
+    value: Value,
+    context: Value,
+    before_publish: impl FnOnce(u64),
     mut wake_fn: impl FnMut(*mut BexTask, u32),
     mut release_fn: impl FnMut(*mut WaiterNode),
 ) -> bool {
@@ -513,6 +539,7 @@ pub unsafe fn future_settle_with_release(
             heap.dirty_card_range(future as usize, size_of::<FutureObject>());
         }
     }
+    before_publish(seq);
 
     // Single compare_exchange loop atomically transitions pending/waiters -> `new_status`
     // and claims the entire Treiber waiter list.

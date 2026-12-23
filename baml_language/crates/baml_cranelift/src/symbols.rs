@@ -723,7 +723,7 @@ impl CompiledSymbols {
         program: &baml_mir_linker::LinkedMirProgram,
         reach: &ReachableSet,
         c_conv: CallConv,
-        emit_c_main: bool,
+        entrypoint: Option<(&str, &str)>,
         can_compile: bool,
     ) -> EmitResult<Self> {
         let triple = module.isa().triple();
@@ -948,11 +948,11 @@ impl CompiledSymbols {
         } else {
             None
         };
-        let c_main_fn = if emit_c_main {
+        let c_main_fn = if let Some((export, runtime)) = entrypoint {
             let rt_sig = rt_main_sig(c_conv);
-            let rt_main_id = module.declare_function("baml_rt_main", Linkage::Import, &rt_sig)?;
+            let rt_main_id = module.declare_function(runtime, Linkage::Import, &rt_sig)?;
             let main_sig = c_main_sig(c_conv);
-            let main_id = module.declare_function("main", Linkage::Export, &main_sig)?;
+            let main_id = module.declare_function(export, Linkage::Export, &main_sig)?;
             Some((main_id, rt_main_id))
         } else {
             None

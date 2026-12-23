@@ -50,7 +50,10 @@ pub trait RuntimeTelemetry: Send + Sync {
     fn current_id(&self, task: usize) -> Option<u64>;
     fn current_context(&self, task: usize) -> TraceContext;
     fn settings(&self, task: usize) -> Option<TraceSelection>;
-    fn apply_hook(&self, _task: usize, _selection: TraceSelection) {}
+    fn begin_hook(&self, _task: usize) -> Option<TraceSelection> {
+        None
+    }
+    fn apply_hook(&self, _task: usize, _selection: Option<TraceSelection>) {}
     fn manual_has_recorded_id(&self) -> bool {
         true
     }
@@ -70,6 +73,10 @@ pub trait RuntimeTelemetry: Send + Sync {
     fn spawn(&self, parent: usize, child: usize);
     fn park(&self, _task: usize) {}
     fn resume(&self, _task: usize) {}
+    /// The winning settlement is about to publish its terminal state.
+    fn future_failed(&self, _task: usize, _settlement: u64) {}
+    /// The scheduler is delivering an exception from a settled future.
+    fn await_failed(&self, _task: usize, _settlement: u64) {}
     fn complete(&self, task: usize, outcome: TraceOutcome);
     fn http_open(
         &self,
@@ -80,7 +87,9 @@ pub trait RuntimeTelemetry: Send + Sync {
     }
     fn http_event(&self, _span: u64, _event: &bex2_heap_types::http_trace::HttpEvent<'_>) {}
     fn gc(&self, _start_ns: u64, _end_ns: u64, _stats: bex2_heap::GcStats) {}
-    fn finish(&self, _outcome: TraceOutcome) {}
+    fn finish(&self, _outcome: Option<TraceOutcome>) -> Option<String> {
+        None
+    }
 }
 
 /// Portable subset of invocation controls. Attached options own Rust values,
@@ -98,6 +107,8 @@ pub struct TraceSelection {
 pub const TRACE_SCOPE: u8 = 8;
 pub const TRACE_DECLARATION_HOOK: u8 = 9;
 pub const TRACE_PASSTHROUGH: u8 = 10;
+/// Modifier for functions whose declaration evaluates a BAML trace hook.
+pub const TRACE_DYNAMIC_HOOK: u8 = 1 << 7;
 
 /// Runtime operations behind the BAML trace package. Numeric codes are part of
 /// the native runtime ABI.

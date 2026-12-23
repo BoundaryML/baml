@@ -41,6 +41,8 @@ pub mod runtime_compile;
 pub mod runtime_symbols;
 pub mod static_materialize;
 mod telemetry;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod telemetry_session;
 
 pub use bex2_abi::{OSWorker, Runtime};
 pub use bex2_heap::{

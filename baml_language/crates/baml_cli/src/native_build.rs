@@ -135,7 +135,6 @@ pub(crate) fn build_native_artifact(
         .as_ref()
         .filter(|policy| {
             cloud_telemetry
-                && output_kind == NativeOutputKind::Executable
                 && (config.build_origin == btel_types::BuildOrigin::Pack
                     || policy.resolve_level().is_some())
         })
@@ -179,7 +178,7 @@ pub(crate) fn build_native_artifact(
 
     let runtime_lib = native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
     let runtime_lib = if config.runtime_lib.is_none()
-        && std::env::var_os("BAML_RUNTIME_LIB")
+        && baml_env::os_var("BAML_RUNTIME_LIB")
             .filter(|value| !value.is_empty())
             .is_none()
         && cloud_telemetry

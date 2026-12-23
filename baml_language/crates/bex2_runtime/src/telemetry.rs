@@ -181,7 +181,7 @@ mod http {
         let trace = unsafe { &*trace };
         let event = unsafe { &*event.cast::<HttpEvent<'_>>() };
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            trace.sink.http_event(trace.span, event)
+            trace.sink.http_event(trace.span, event);
         }));
     }
 
@@ -189,7 +189,7 @@ mod http {
     unsafe extern "C" fn baml_native_rt_http_trace_drop(trace: *mut HttpHandle) {
         let trace = unsafe { Box::from_raw(trace) };
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            trace.sink.http_event(trace.span, &HttpEvent::Drop)
+            trace.sink.http_event(trace.span, &HttpEvent::Drop);
         }));
     }
 }

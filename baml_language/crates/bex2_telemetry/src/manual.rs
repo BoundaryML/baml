@@ -137,7 +137,7 @@ impl Recording {
     pub(super) fn end_manual(
         &self,
         span: TelemetryId,
-        manual: Manual,
+        manual: &Manual,
         outcome: Option<TraceOutcome>,
         value: Value,
     ) {

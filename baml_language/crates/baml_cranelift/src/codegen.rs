@@ -261,7 +261,13 @@ pub(crate) fn compile_program_with_isa_overrides(
         program,
         &reach,
         c_conv,
-        pack.is_some(),
+        if pack.is_some() {
+            Some(("main", "baml_rt_main"))
+        } else if telemetry_payload.is_some() {
+            Some(("baml_library_run", "baml_rt_run_library"))
+        } else {
+            None
+        },
         can_compile,
     )?;
 

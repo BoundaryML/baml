@@ -65,18 +65,25 @@ pub(super) fn start(
     process: ProcessRecording,
 ) -> io::Result<(std::sync::Arc<TelemetryRuntime>, Delivery)> {
     let mut delivery = None;
-    let runtime = TelemetryRuntime::with_publisher_factory(Default::default(), |control| {
-        let sink = BcsDelivery::new(config, move |error| {
-            control.fail_export(btel_processor::RuntimeError(error.to_string()));
-        })
-        .map_err(io::Error::other)?;
-        let publisher =
-            CloudPublisher::new(id, Default::default(), Default::default(), sink.handle())
-                .map_err(io::Error::other)?
-                .with_process(process);
-        delivery = Some(sink);
-        Ok(publisher)
-    })?;
+    let runtime = TelemetryRuntime::with_publisher_factory(
+        btel_settings::transport::ChunkConfig::default(),
+        |control| {
+            let sink = BcsDelivery::new(config, move |error| {
+                control.fail_export(btel_processor::RuntimeError(error.to_string()));
+            })
+            .map_err(io::Error::other)?;
+            let publisher = CloudPublisher::new(
+                id,
+                btel_recorder::RecordingConfig::default(),
+                btel_bcs::CloudPublisherConfig::default(),
+                sink.handle(),
+            )
+            .map_err(io::Error::other)?
+            .with_process(process);
+            delivery = Some(sink);
+            Ok(publisher)
+        },
+    )?;
     Ok((
         runtime,
         Delivery::Cloud(delivery.expect("publisher factory ran")),

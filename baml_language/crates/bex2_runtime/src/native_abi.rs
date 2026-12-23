@@ -106,29 +106,34 @@ pub unsafe extern "C" fn baml_rt_init_static_metadata(
         fn_ptrs as usize,
         tables as usize,
     );
-    if let Ok(inited) = INITIALIZED_STATIC_META.lock()
-        && let Some(&(_, wk, prog_addr)) = inited.iter().find(|(k, _, _)| *k == init_key)
-    {
-        install_well_known(worker, wk, prog_addr);
-        return;
-    }
-    let meta_slice = unsafe { std::slice::from_raw_parts(meta_ptr, meta_len) };
-    let fn_slice = if fn_ptrs.is_null() || fn_ptr_count == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(fn_ptrs, fn_ptr_count) }
+    let (wk, prog_addr) = {
+        // The generated pointer tables are shared by every runtime that loads
+        // this module. Publish exactly one materialization before using them.
+        let mut inited = INITIALIZED_STATIC_META
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(&(_, wk, prog_addr)) = inited.iter().find(|(k, _, _)| *k == init_key) {
+            (wk, prog_addr)
+        } else {
+            let meta_slice = unsafe { std::slice::from_raw_parts(meta_ptr, meta_len) };
+            let fn_slice = if fn_ptrs.is_null() || fn_ptr_count == 0 {
+                &[]
+            } else {
+                unsafe { std::slice::from_raw_parts(fn_ptrs, fn_ptr_count) }
+            };
+            let program =
+                Box::new(unsafe { materialize_static_metadata(meta_slice, fn_slice, &*tables) });
+            let wk = program.well_known();
+            let prog_addr = std::ptr::from_ref::<MaterializedProgram>(&*program) as usize;
+            MATERIALIZED_PROGRAMS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(AnchoredProgram(program));
+            inited.push((init_key, wk, prog_addr));
+            (wk, prog_addr)
+        }
     };
-    let program = Box::new(unsafe { materialize_static_metadata(meta_slice, fn_slice, &*tables) });
-    let wk = program.well_known();
-    let prog_addr = std::ptr::from_ref::<MaterializedProgram>(&*program) as usize;
     install_well_known(worker, wk, prog_addr);
-
-    if let Ok(mut inited) = INITIALIZED_STATIC_META.lock() {
-        inited.push((init_key, wk, prog_addr));
-    }
-    if let Ok(mut programs) = MATERIALIZED_PROGRAMS.lock() {
-        programs.push(AnchoredProgram(program));
-    }
 }
 
 /// Registers the static `.rodata` [`CompiledFnSymbol`] table emitted by

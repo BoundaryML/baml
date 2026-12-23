@@ -1747,7 +1747,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 None,
             );
         }
-        self.emit_telemetry_enter();
+        self.emit_telemetry_enter()?;
 
         // Wrap any captured parameter in a fresh `CellObject` (matching VM preamble semantics).
         let body = self.body;
@@ -2098,6 +2098,13 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     fn telemetry_kind(&self, spec: &CompiledFuncSpec) -> Option<u8> {
+        use baml_bcu::mir::{BuiltinTraceHook, FunctionMeta};
+        use bex2_abi::telemetry::{
+            TRACE_AUTO, TRACE_DECLARATION_HOOK, TRACE_DYNAMIC_HOOK, TRACE_EMPTY, TRACE_HIDDEN,
+            TRACE_MODEL, TRACE_MODEL_INVOKE, TRACE_PASSTHROUGH, TRACE_RICH, TRACE_SCOPE,
+            TRACE_SPAN, TRACE_TIMING,
+        };
+
         let function = spec.key.resolve(self.program);
         let trace_scope = function.trace_passthrough
             && self
@@ -2105,8 +2112,6 @@ impl<'a> FuncLowerer<'a, '_> {
                 .package(self.program.func(spec.key.root()).0)
                 .kind
                 == baml_mir_linker::PackageKind::Language(baml_base::LangPackage::Trace);
-        use baml_bcu::mir::{BuiltinTraceHook, FunctionMeta};
-        use bex2_abi::telemetry::*;
         if trace_scope {
             return Some(TRACE_SCOPE);
         }
@@ -2116,19 +2121,27 @@ impl<'a> FuncLowerer<'a, '_> {
         if spec.is_stdlib && function.body_meta.is_none() {
             return None;
         }
-        let declaration = spec
+        let mut dynamic = false;
+        let mut declaration = None;
+        for statement in spec
             .mir_body(self.program)
             .blocks
             .iter()
             .flat_map(|block| &block.statements)
-            .find_map(|statement| match statement.kind {
+        {
+            match statement.kind {
                 StatementKind::Intrinsic {
                     op: IntrinsicOp::BuiltinTraceHook(mode),
                     ..
-                } => Some(mode),
-                _ => None,
-            });
-        Some(match declaration {
+                } => declaration = Some(mode),
+                StatementKind::Intrinsic {
+                    op: IntrinsicOp::ApplyTraceHook,
+                    ..
+                } => dynamic = true,
+                _ => {}
+            }
+        }
+        let mode = match declaration {
             Some(BuiltinTraceHook::Hidden) => TRACE_HIDDEN,
             Some(BuiltinTraceHook::Timing) => TRACE_TIMING,
             Some(BuiltinTraceHook::Span) => TRACE_SPAN,
@@ -2140,13 +2153,19 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             None if function.has_trace_hook => TRACE_DECLARATION_HOOK,
             None => TRACE_AUTO,
+        };
+        Some(if dynamic {
+            mode | TRACE_DYNAMIC_HOOK
+        } else {
+            mode
         })
     }
 
-    fn emit_telemetry_enter(&mut self) {
+    fn emit_telemetry_enter(&mut self) -> Result<(), UnsupportedMir> {
         let Some(mode) = self.telemetry_kind(self.spec) else {
-            return;
+            return Ok(());
         };
+        let defer_inputs = mode & bex2_abi::telemetry::TRACE_DYNAMIC_HOOK != 0;
         let address = self.own_address();
         let caller = self.builder.ins().get_return_address(types::I64);
         let mode = self.builder.ins().iconst(types::I8, i64::from(mode));
@@ -2160,6 +2179,17 @@ impl<'a> FuncLowerer<'a, '_> {
             ],
         );
         self.telemetry_frame = Some(token);
+        if !defer_inputs {
+            self.emit_telemetry_inputs(token, false)?;
+        }
+        Ok(())
+    }
+
+    fn emit_telemetry_inputs(
+        &mut self,
+        token: ir::Value,
+        cells_initialized: bool,
+    ) -> Result<(), UnsupportedMir> {
         let type_count = self
             .spec
             .required_incoming_type_args
@@ -2176,9 +2206,16 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .brif(wants_inputs, capture, &[], next, &[]);
             self.builder.switch_to_block(capture);
-            let mut args: Vec<_> = (1..=self.spec.arity())
-                .map(|index| self.read_local_boxed(Local(index)))
-                .collect();
+            let mut args = Vec::with_capacity(self.spec.arity() + type_count);
+            for index in 1..=self.spec.arity() {
+                args.push(
+                    if cells_initialized && self.body.local(Local(index)).is_captured {
+                        self.load_cell_value(CellId::Local(Local(index)))?
+                    } else {
+                        self.read_local_boxed(Local(index))
+                    },
+                );
+            }
             let arity = self.builder.ins().iconst(types::I64, imm(args.len()));
             for index in 0..type_count {
                 args.push(self.use_gc_var(self.type_arg_vars[index]));
@@ -2197,6 +2234,7 @@ impl<'a> FuncLowerer<'a, '_> {
             self.builder.ins().jump(next, &[]);
             self.builder.switch_to_block(next);
         }
+        Ok(())
     }
 
     fn emit_telemetry_exit(&mut self, failed: bool, value: Option<GcVal>) {
@@ -2360,12 +2398,11 @@ impl<'a> FuncLowerer<'a, '_> {
             } => {
                 if let Some(first) = args.first() {
                     let val = self.lower_operand(first, unwind)?;
-                    use baml_bcu::mir::LogLevel;
                     let level = match level {
-                        LogLevel::Debug => 0,
-                        LogLevel::Info => 1,
-                        LogLevel::Warn => 2,
-                        LogLevel::Error => 3,
+                        baml_bcu::mir::LogLevel::Debug => 0,
+                        baml_bcu::mir::LogLevel::Info => 1,
+                        baml_bcu::mir::LogLevel::Warn => 2,
+                        baml_bcu::mir::LogLevel::Error => 3,
                     };
                     let address = self.own_address();
                     let level = self.builder.ins().iconst(types::I8, level);
@@ -2417,6 +2454,9 @@ impl<'a> FuncLowerer<'a, '_> {
                     &args,
                     unwind,
                 );
+                if let Some(token) = self.telemetry_frame {
+                    self.emit_telemetry_inputs(token, true)?;
+                }
             }
             StatementKind::Drop(_)
             | StatementKind::Nop
@@ -3013,17 +3053,28 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Rvalue::Take(Place::Local(l)) => return Ok(self.read_local_val(*l)),
             Rvalue::Take(place) => self.read_place(place, unwind)?,
-            // Native backend does not yet run tracing hooks. Returning `null` matches the
-            // exact VM disabled-tracing contract (`baml_compiler2_mir/src/lower.rs`:
-            // `settings = trace_hook_settings(...); if settings == null { goto body }`);
-            // throwing here would crash every traced function (`NB-35`).
             Rvalue::TraceHookSettings { with_settings } => {
+                use bex2_abi::telemetry::TraceBuiltin;
                 let op = if *with_settings {
-                    bex2_abi::telemetry::TraceBuiltin::HookSettings
+                    TraceBuiltin::HookSettings
                 } else {
-                    bex2_abi::telemetry::TraceBuiltin::HookEnabled
+                    TraceBuiltin::HookEnabled
                 };
-                self.call_trace_builtin(op, &[], unwind)
+                let settings = self.call_trace_builtin(op, &[], unwind);
+                if let Some(token) = self.telemetry_frame {
+                    let disabled = self.no_safepoint(|ns| {
+                        let (header, _) = ns.unpack_val(settings);
+                        ns.has_tag(header, TruncatedTypeTag::NULL)
+                    });
+                    let capture = self.builder.create_block();
+                    let resume = self.builder.create_block();
+                    self.builder.ins().brif(disabled, capture, &[], resume, &[]);
+                    self.builder.switch_to_block(capture);
+                    self.emit_telemetry_inputs(token, true)?;
+                    self.builder.ins().jump(resume, &[]);
+                    self.builder.switch_to_block(resume);
+                }
+                settings
             }
             Rvalue::IsOmitted(place) => {
                 let v = self.read_place(place, unwind)?;

@@ -36,8 +36,8 @@ use crate::{
         AwaitAnyGroup, FutureCallbackFn, LOCAL_WAITER_CACHE_CAP, WAITER_KIND_AWAIT_ANY,
         WAITER_KIND_SINGLE, WaiterNode, WaiterPool, discard_unregistered_waiter,
         discard_unregistered_waiter_for_worker, future_mark_observed, future_read_settled,
-        future_register_callback, future_settle_with_release, future_status,
-        future_try_push_waiter, value_as_future,
+        future_register_callback, future_settle_seq, future_settle_with_observer,
+        future_settle_with_release, future_status, future_try_push_waiter, value_as_future,
     },
     park::{TIMER_SLOT_EXTERNAL, TimerEntry, TimerHandle, TimerHeap, TimerTarget},
     pkg_init::PackageInitTable,
@@ -3508,7 +3508,19 @@ impl BexScheduler {
                 };
                 // SAFETY: Valid `FutureObject`.
                 unsafe {
-                    self.settle_future_fast(slot, fut, status, exc, ctx);
+                    future_settle_with_observer(
+                        &self.runtime.heap,
+                        fut,
+                        status,
+                        exc,
+                        ctx,
+                        |seq| {
+                            self.runtime
+                                .observe_telemetry(|sink| sink.future_failed(task.addr(), seq));
+                        },
+                        |w, g| self.wake_task(w, g),
+                        |node| self.release_waiter_fast(slot, node),
+                    );
                 }
             } else {
                 let res = t.boot_out;
@@ -3617,6 +3629,11 @@ impl BexScheduler {
         // SAFETY: Valid settled `FutureObject`.
         unsafe { future_mark_observed(fut) };
         let (status, val, ctx) = unsafe { future_read_settled(fut) };
+        if matches!(status, FUTURE_ERROR | FUTURE_CANCELLED) {
+            self.runtime.observe_telemetry(|sink| {
+                sink.await_failed(task.addr(), unsafe { future_settle_seq(fut) });
+            });
+        }
         match status {
             FUTURE_READY => {
                 let t = unsafe { &mut *task };

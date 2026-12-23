@@ -11,16 +11,19 @@ use std::{
 };
 
 use bex2_abi::telemetry::{
-    RuntimeTelemetry, TRACE_AUTO, TRACE_DECLARATION_HOOK, TRACE_EMPTY, TRACE_HIDDEN, TRACE_MODEL,
-    TRACE_MODEL_INVOKE, TRACE_PASSTHROUGH, TRACE_RICH, TRACE_SCOPE, TRACE_SPAN, TraceOutcome,
-    TraceRaise, TraceSelection,
+    RuntimeTelemetry, TRACE_AUTO, TRACE_DECLARATION_HOOK, TRACE_DYNAMIC_HOOK, TRACE_EMPTY,
+    TRACE_HIDDEN, TRACE_MODEL, TRACE_MODEL_INVOKE, TRACE_PASSTHROUGH, TRACE_RICH, TRACE_SCOPE,
+    TRACE_SPAN, TraceOutcome, TraceRaise, TraceSelection,
 };
 use bex2_heap_types::Value;
 use btel_clock::{ClockEpoch, ClockRuntime};
 use btel_file::{LocalDelivery, LocalPublisher};
 use btel_processor::TelemetryRuntime;
 use btel_recorder::{ProcessRecording, RecordingBuilder, RecordingConfig, RecordingId};
-use btel_records::{LogLevel, SpanRecord, TimingRecord};
+use btel_records::{
+    FutureErrorLink, FutureErrorLookup, LogLevel, OriginEvidence, OriginVia, RaiseOrigin,
+    SpanRecord, TimingRecord, UnresolvedOrigin,
+};
 use btel_settings::{
     artifact::{ArtifactTelemetry, InitialFailureAction},
     mode::AutoTelemetryLevel,
@@ -36,6 +39,7 @@ use btel_types::{
 
 mod context;
 pub use context::{export as export_context, launch_context};
+mod definitions;
 mod http;
 mod manual;
 mod silent;
@@ -45,6 +49,9 @@ mod value;
 
 type Span = SpanRecord<Snapshot, Snapshot>;
 
+static PROCESS: OnceLock<([u8; 16], i64)> = OnceLock::new();
+
+#[allow(clippy::struct_excessive_bools)]
 struct Frame {
     token: TelemetryId,
     function: FunctionId,
@@ -66,6 +73,13 @@ struct Frame {
     activation: Option<TelemetryId>,
     context: Context,
     attached: Option<TraceSelection>,
+    hook: Option<DeclarationHook>,
+}
+
+struct DeclarationHook {
+    path: PathKey,
+    kind: u8,
+    evaluating: bool,
 }
 
 struct Task {
@@ -77,13 +91,28 @@ struct Task {
     running: bool,
     frames: Vec<Frame>,
     captured_error: bool,
-    raise: Option<(TelemetryId, u32)>,
+    raise: Option<ActiveRaise>,
+    awaited_settlement: Option<u64>,
+    inherited_hook_suppression: bool,
     usage: HashMap<TelemetryId, Vec<btel_records::ModelUsage>>,
     selection: Option<TraceSelection>,
     context: Context,
 }
 
+struct ActiveRaise {
+    link: FutureErrorLink,
+    unwound_frames: u32,
+}
+
 impl Task {
+    fn suppresses_hooks(&self) -> bool {
+        self.inherited_hook_suppression
+            || self
+                .frames
+                .iter()
+                .any(|frame| frame.hook.as_ref().is_some_and(|hook| hook.evaluating))
+    }
+
     fn context(&self) -> &Context {
         self.frames
             .last()
@@ -219,7 +248,6 @@ impl Recording {
         let Some(level) = level else {
             return Ok(None);
         };
-        static PROCESS: OnceLock<([u8; 16], i64)> = OnceLock::new();
         let &(process_id, started_at_unix_ns) =
             PROCESS.get_or_init(|| (*btel_types::new_recording_id().as_bytes(), now()));
         let exit = Arc::new(ProcessExitSlot::default());
@@ -350,6 +378,8 @@ impl Recording {
                 frames: Vec::new(),
                 captured_error: false,
                 raise: None,
+                awaited_settlement: None,
+                inherited_hook_suppression: false,
                 usage: HashMap::new(),
                 selection: None,
                 context,
@@ -478,7 +508,7 @@ impl Recording {
     fn end_frame(
         &self,
         thread: TelemetryId,
-        frame: Frame,
+        frame: &Frame,
         outcome: TraceOutcome,
         value: Value,
         capture_error: bool,
@@ -601,22 +631,48 @@ impl Recording {
         }
     }
 
+    fn await_origin(&self, settlement: Option<u64>) -> RaiseOrigin {
+        let unresolved = |reason| RaiseOrigin::Unresolved {
+            reason,
+            via: OriginVia::Await,
+        };
+        let Some(settlement) = settlement.filter(|&sequence| sequence != 0) else {
+            return unresolved(UnresolvedOrigin::NoFuture);
+        };
+        match self.shared.future_error(settlement) {
+            FutureErrorLookup::Found(link) => match link.origin {
+                OriginEvidence::Known(origin) => RaiseOrigin::Proven {
+                    origin,
+                    previous: Some(link.raise),
+                    via: OriginVia::Await,
+                },
+                OriginEvidence::Unresolved(reason) => unresolved(reason),
+                OriginEvidence::Ambiguous(candidates) => RaiseOrigin::Ambiguous {
+                    candidates,
+                    via: OriginVia::Await,
+                },
+            },
+            FutureErrorLookup::Missing => unresolved(UnresolvedOrigin::FutureLinkMissing),
+            FutureErrorLookup::PossiblyEvicted => unresolved(UnresolvedOrigin::FutureLinkEvicted),
+        }
+    }
+
     fn end_task(&self, mut task: Task, outcome: TraceOutcome) {
-        if let Some((raise_id, unwound_frames)) = task.raise.take() {
+        if let Some(raise) = task.raise.take() {
             self.span(
                 task.id,
                 SpanRecord::ErrorUnwindEnded {
-                    raise_id,
+                    raise_id: raise.link.raise,
                     result: btel_records::UnwindResult::Unhandled,
                     handler_function: None,
                     handler_pc: None,
-                    unwound_frames,
+                    unwound_frames: raise.unwound_frames,
                 },
             );
         }
         while let Some(frame) = task.frames.pop() {
             self.emit_usage(&mut task, frame.token);
-            self.end_frame(task.id, frame, outcome, Value::NULL, false);
+            self.end_frame(task.id, &frame, outcome, Value::NULL, false);
         }
         let id = task.id;
         self.emit_usage(&mut task, id);
@@ -642,6 +698,8 @@ impl RuntimeTelemetry for Recording {
         if self.shared.is_disabled() {
             return 0;
         }
+        let dynamic = kind & TRACE_DYNAMIC_HOOK != 0;
+        let kind = kind & !TRACE_DYNAMIC_HOOK;
         self.observe(|state| {
             if !state.tasks.contains_key(&task) {
                 self.create_task(state, task, None, CallPathId::ROOT, self.context.clone());
@@ -684,25 +742,25 @@ impl RuntimeTelemetry for Recording {
             );
             let caller = active.frames.iter().rev().find(|frame| !frame.scope);
             let reentry = caller.is_some_and(|frame| frame.function == function.id);
+            let key = PathKey {
+                parent: active.path(),
+                caller: caller.map(|frame| frame.function),
+                site,
+                caller_pc: caller.and_then(|frame| {
+                    let pc = site.checked_sub(1)?.checked_sub(frame.machine_entry)?;
+                    let pc = u32::try_from(pc).ok()?;
+                    (pc < frame.machine_size).then_some(pc)
+                }),
+                function: function.id,
+                edge: if active.frames.is_empty() && active.parent.is_some() {
+                    CallPathEdge::Spawn
+                } else {
+                    CallPathEdge::Synchronous
+                },
+            };
             let path = if scope || reentry {
                 active.path()
             } else {
-                let key = PathKey {
-                    parent: active.path(),
-                    caller: caller.map(|frame| frame.function),
-                    site,
-                    caller_pc: caller.and_then(|frame| {
-                        let pc = site.checked_sub(1)?.checked_sub(frame.machine_entry)?;
-                        let pc = u32::try_from(pc).ok()?;
-                        (pc < frame.machine_size).then_some(pc)
-                    }),
-                    function: function.id,
-                    edge: if active.frames.is_empty() && active.parent.is_some() {
-                        CallPathEdge::Spawn
-                    } else {
-                        CallPathEdge::Synchronous
-                    },
-                };
                 let Some(path) = self.path(state, thread, key) else {
                     return 0;
                 };
@@ -743,6 +801,11 @@ impl RuntimeTelemetry for Recording {
                 activation: None,
                 context,
                 attached: selection,
+                hook: dynamic.then_some(DeclarationHook {
+                    path: key,
+                    kind,
+                    evaluating: false,
+                }),
             };
             state.tasks.get_mut(&task).unwrap().frames.push(frame);
             token.get()
@@ -767,10 +830,10 @@ impl RuntimeTelemetry for Recording {
             let Some(task) = state.tasks.get_mut(&task) else {
                 return;
             };
-            if !task
+            if task
                 .frames
                 .last()
-                .is_some_and(|frame| frame.token.get() == token)
+                .is_none_or(|frame| frame.token.get() != token)
             {
                 return;
             }
@@ -795,8 +858,8 @@ impl RuntimeTelemetry for Recording {
                 if frame.span {
                     self.emit_usage(task, frame.token);
                 }
-                self.end_frame(task.id, frame, outcome, value, capture_error);
-                if !task.frames.last().is_some_and(|frame| frame.tail) {
+                self.end_frame(task.id, &frame, outcome, value, capture_error);
+                if task.frames.last().is_none_or(|frame| !frame.tail) {
                     break;
                 }
             }
@@ -896,11 +959,21 @@ impl RuntimeTelemetry for Recording {
             let Some(task) = state.tasks.get_mut(&task) else {
                 return;
             };
+            let awaited_settlement = task.awaited_settlement.take();
             if self.shared.wants_error_evidence() {
                 if task.raise.is_none() {
                     let raise_id = allocate_telemetry_id();
                     let frame = task.frames.iter().rev().find(|frame| !frame.scope);
                     let frame_count = u32::try_from(task.frames.len()).unwrap_or(u32::MAX);
+                    let origin = match raise {
+                        TraceRaise::Await | TraceRaise::AwaitCancelled => {
+                            self.await_origin(awaited_settlement)
+                        }
+                        _ => RaiseOrigin::Fresh,
+                    };
+                    if origin != RaiseOrigin::Fresh {
+                        self.span(task.id, SpanRecord::ErrorRaiseOrigin { raise_id, origin });
+                    }
                     self.span(
                         task.id,
                         SpanRecord::ErrorRaised {
@@ -923,23 +996,39 @@ impl RuntimeTelemetry for Recording {
                             frame_count,
                         },
                     );
-                    task.raise = Some((raise_id, 0));
+                    let evidence = match origin {
+                        RaiseOrigin::Fresh => OriginEvidence::Known(raise_id),
+                        RaiseOrigin::Proven { origin, .. } => OriginEvidence::Known(origin),
+                        RaiseOrigin::Ambiguous { candidates, .. } => {
+                            OriginEvidence::Ambiguous(candidates)
+                        }
+                        RaiseOrigin::Unresolved { reason, .. } => {
+                            OriginEvidence::Unresolved(reason)
+                        }
+                    };
+                    task.raise = Some(ActiveRaise {
+                        link: FutureErrorLink {
+                            raise: raise_id,
+                            origin: evidence,
+                        },
+                        unwound_frames: 0,
+                    });
                 }
                 if caught {
-                    if let Some((raise_id, unwound_frames)) = task.raise.take() {
+                    if let Some(raise) = task.raise.take() {
                         self.span(
                             task.id,
                             SpanRecord::ErrorUnwindEnded {
-                                raise_id,
+                                raise_id: raise.link.raise,
                                 result: btel_records::UnwindResult::Caught,
                                 handler_function: task.frames.last().map(|frame| frame.function),
                                 handler_pc: None,
-                                unwound_frames,
+                                unwound_frames: raise.unwound_frames,
                             },
                         );
                     }
-                } else if let Some((_, count)) = task.raise.as_mut() {
-                    *count = count.saturating_add(1);
+                } else if let Some(raise) = task.raise.as_mut() {
+                    raise.unwound_frames = raise.unwound_frames.saturating_add(1);
                 }
             }
             if caught {
@@ -947,6 +1036,26 @@ impl RuntimeTelemetry for Recording {
             }
             task.selection = None;
         });
+    }
+
+    fn future_failed(&self, task: usize, settlement: u64) {
+        if settlement != 0 && self.shared.wants_error_evidence() {
+            self.observe(|state| {
+                if let Some(raise) = state.tasks.get(&task).and_then(|task| task.raise.as_ref()) {
+                    self.shared.link_future_error(settlement, raise.link);
+                }
+            });
+        }
+    }
+
+    fn await_failed(&self, task: usize, settlement: u64) {
+        if self.shared.wants_error_evidence() {
+            self.observe(|state| {
+                if let Some(task) = state.tasks.get_mut(&task) {
+                    task.awaited_settlement = Some(settlement);
+                }
+            });
+        }
     }
 
     fn select(&self, key: usize, selection: Option<TraceSelection>) {
@@ -1004,28 +1113,113 @@ impl RuntimeTelemetry for Recording {
         Some(frame.attached.clone().unwrap_or_default())
     }
 
-    fn apply_hook(&self, task: usize, selection: TraceSelection) {
+    fn begin_hook(&self, task: usize) -> Option<TraceSelection> {
         self.observe(|state| {
-            if let Some(frame) = state
+            let task = state.tasks.get_mut(&task)?;
+            if task.suppresses_hooks() {
+                return None;
+            }
+            let frame = task.frames.last_mut()?;
+            let hook = frame.hook.as_mut()?;
+            hook.evaluating = true;
+            let mut options = frame.attached.clone().unwrap_or_default();
+            let model = hook.kind == TRACE_MODEL;
+            if options.reservation.is_some() {
+                options.mode = Some(TRACE_SPAN);
+            } else if options.mode.is_none() {
+                options.mode = Some(match self.level {
+                    AutoTelemetryLevel::Low => TRACE_HIDDEN,
+                    AutoTelemetryLevel::Medium if !model => bex2_abi::telemetry::TRACE_TIMING,
+                    AutoTelemetryLevel::Medium | AutoTelemetryLevel::High => TRACE_SPAN,
+                });
+            }
+            options
+                .inputs
+                .get_or_insert(model && btel_settings::policy::AI_CAPTURE_INPUTS);
+            options
+                .output
+                .get_or_insert(model && btel_settings::policy::AI_CAPTURE_OUTPUT);
+            options
+                .error
+                .get_or_insert(model && btel_settings::policy::AI_CAPTURE_ERROR);
+            Some(options)
+        })
+    }
+
+    fn apply_hook(&self, task: usize, selection: Option<TraceSelection>) {
+        self.observe(|state| {
+            let Some(active) = state.tasks.get_mut(&task) else {
+                return;
+            };
+            let Some((frame, callers)) = active.frames.split_last_mut() else {
+                return;
+            };
+            let Some(hook) = frame.hook.as_mut() else {
+                return;
+            };
+            hook.evaluating = false;
+            let key = hook.path;
+            let kind = hook.kind;
+            let Some(mut selection) = selection else {
+                return;
+            };
+            let inherited = callers
+                .last()
+                .map_or(&active.context, |caller| &caller.context);
+            let mut effective_context = context::apply(inherited, &selection.context);
+            if let Some(attached) = &frame.attached {
+                if attached.reservation.is_some() {
+                    selection.mode = attached.mode;
+                    let requested =
+                        |first, second| Some(first == Some(true) || second == Some(true));
+                    selection.inputs = requested(selection.inputs, attached.inputs);
+                    selection.output = requested(selection.output, attached.output);
+                    selection.error = requested(selection.error, attached.error);
+                    effective_context = context::apply(&effective_context, &attached.context);
+                } else {
+                    effective_context = context::apply(&frame.context, &selection.context);
+                }
+            }
+            let mode = selection.mode.unwrap_or(kind);
+            let auto = matches!(
+                mode,
+                TRACE_MODEL | TRACE_MODEL_INVOKE | TRACE_DECLARATION_HOOK
+            );
+            let scope = mode == TRACE_HIDDEN || (auto && self.level == AutoTelemetryLevel::Low);
+            let span = !scope
+                && (matches!(mode, TRACE_MODEL | TRACE_SPAN | TRACE_RICH | TRACE_EMPTY)
+                    || (auto && self.level == AutoTelemetryLevel::High));
+            let thread = active.id;
+            let path = if scope || frame.reentry {
+                key.parent
+            } else {
+                let Some(path) = self.path(state, thread, key) else {
+                    return;
+                };
+                path
+            };
+            let frame = state
                 .tasks
                 .get_mut(&task)
-                .and_then(|task| task.frames.last_mut())
-            {
-                if frame
-                    .attached
-                    .as_ref()
-                    .and_then(|attached| attached.mode)
-                    .is_none()
-                    && let Some(mode) = selection.mode
-                {
-                    frame.scope = mode == TRACE_HIDDEN;
-                    frame.span = matches!(mode, TRACE_SPAN | TRACE_RICH | TRACE_EMPTY);
-                }
-                frame.capture_inputs |= selection.inputs == Some(true);
-                frame.capture_output |= selection.output == Some(true);
-                frame.capture_error |= selection.error == Some(true);
-                frame.context = context::apply(&frame.context, &selection.context);
-            }
+                .unwrap()
+                .frames
+                .last_mut()
+                .unwrap();
+            frame.path = path;
+            frame.scope = scope;
+            frame.span = span;
+            let model = kind == TRACE_MODEL;
+            frame.capture_inputs = selection
+                .inputs
+                .unwrap_or(model && btel_settings::policy::AI_CAPTURE_INPUTS);
+            frame.capture_output = selection
+                .output
+                .unwrap_or(model && btel_settings::policy::AI_CAPTURE_OUTPUT);
+            frame.capture_error = selection
+                .error
+                .unwrap_or(model && btel_settings::policy::AI_CAPTURE_ERROR);
+            frame.decline_error = mode == TRACE_EMPTY || selection.error == Some(false);
+            frame.context = effective_context;
         });
     }
 
@@ -1085,7 +1279,7 @@ impl RuntimeTelemetry for Recording {
         if let Some(span) = TelemetryId::from_raw(span) {
             self.observe(|state| {
                 if let Some(manual) = state.manuals.remove(&span) {
-                    self.end_manual(span, manual, outcome, value);
+                    self.end_manual(span, &manual, outcome, value);
                 }
             });
         }
@@ -1093,17 +1287,23 @@ impl RuntimeTelemetry for Recording {
 
     fn spawn(&self, parent: usize, child: usize) {
         self.observe(|state| {
-            let (parent, path, context) = state.tasks.get(&parent).map_or_else(
-                || (None, CallPathId::ROOT, self.context.clone()),
+            let (parent, path, context, suppress_hooks) = state.tasks.get(&parent).map_or_else(
+                || (None, CallPathId::ROOT, self.context.clone(), false),
                 |task| {
                     (
                         Some(task.parent_span()),
                         task.path(),
                         task.context().clone(),
+                        task.suppresses_hooks(),
                     )
                 },
             );
             self.create_task(state, child, parent, path, context);
+            state
+                .tasks
+                .get_mut(&child)
+                .unwrap()
+                .inherited_hook_suppression = suppress_hooks;
         });
     }
 
@@ -1271,24 +1471,25 @@ impl RuntimeTelemetry for Recording {
         });
     }
 
-    fn finish(&self, outcome: TraceOutcome) {
+    fn finish(&self, outcome: Option<TraceOutcome>) -> Option<String> {
         self.observe(|state| {
             for (span, manual) in state.manuals.drain() {
-                self.end_manual(span, manual, None, Value::NULL);
+                self.end_manual(span, &manual, None, Value::NULL);
             }
             for (span, thread) in state.network.drain() {
                 self.network_closed(thread, span, &bex2_heap_types::http_trace::HttpEvent::Drop);
             }
             for (_, task) in state.tasks.drain() {
-                self.end_task(task, outcome);
+                self.end_task(task, outcome.unwrap_or(TraceOutcome::Cancelled));
             }
         });
         self.clock_runtime.validate(&self.clock, true);
         self.exit.set(ProcessExit {
             status: match outcome {
-                TraceOutcome::Return => ProcessStatus::Success,
-                TraceOutcome::Panic => ProcessStatus::Panicked,
-                TraceOutcome::Error | TraceOutcome::Cancelled => ProcessStatus::Error,
+                Some(TraceOutcome::Return) => ProcessStatus::Success,
+                Some(TraceOutcome::Panic) => ProcessStatus::Panicked,
+                Some(TraceOutcome::Error | TraceOutcome::Cancelled) => ProcessStatus::Error,
+                None => ProcessStatus::Unknown,
             },
             at_unix_ns: now(),
         });
@@ -1313,16 +1514,18 @@ impl RuntimeTelemetry for Recording {
                             .warning_message
                             .as_deref()
                             .map_or_else(|| result.unwrap_err().to_string(), str::to_owned);
-                        eprintln!("Warning: telemetry recording failed: {message}");
+                        return Some(message);
                     }
-                    return;
+                    return None;
                 }
                 result.map_err(io::Error::other)
             }
         };
-        if let Err(error) = processing.map_err(io::Error::other).and(delivery) {
-            eprintln!("Warning: telemetry recording failed: {error}");
-        }
+        processing
+            .map_err(io::Error::other)
+            .and(delivery)
+            .err()
+            .map(|error| error.to_string())
     }
 }
 
@@ -1357,32 +1560,35 @@ fn start_delivery(
         None => process,
     };
     let mut delivery = None;
-    let shared = TelemetryRuntime::with_publisher_factory(Default::default(), |control| {
-        let builder = RecordingBuilder::new(id, RecordingConfig::default())
-            .map_err(io::Error::other)?
-            .with_process(process);
-        let (recordings, cas) = if let Some(root) = root {
-            (
-                root.join(btel_settings::local_files::RECORDINGS_DIRECTORY),
-                root.join(btel_settings::local_files::CAS_DIRECTORY),
-            )
-        } else {
-            let root =
-                baml_env::baml_home_from(std::env::var_os("BAML_HOME"), std::env::home_dir())
-                    .join("btel");
-            (root.join("recordings"), root.join("cas"))
-        };
-        let local = LocalDelivery::create_with_cas(
-            &recordings,
-            &cas,
-            id,
-            Default::default(),
-            move |error| control.fail_export(btel_processor::RuntimeError(error.to_string())),
-        )?;
-        let publisher = LocalPublisher::new(builder, local);
-        delivery = publisher.delivery().cloned();
-        Ok(publisher)
-    })?;
+    let shared = TelemetryRuntime::with_publisher_factory(
+        btel_settings::transport::ChunkConfig::default(),
+        |control| {
+            let builder = RecordingBuilder::new(id, RecordingConfig::default())
+                .map_err(io::Error::other)?
+                .with_process(process);
+            let (recordings, cas) = if let Some(root) = root {
+                (
+                    root.join(btel_settings::local_files::RECORDINGS_DIRECTORY),
+                    root.join(btel_settings::local_files::CAS_DIRECTORY),
+                )
+            } else {
+                let root =
+                    baml_env::baml_home_from(std::env::var_os("BAML_HOME"), std::env::home_dir())
+                        .join("btel");
+                (root.join("recordings"), root.join("cas"))
+            };
+            let local = LocalDelivery::create_with_cas(
+                &recordings,
+                &cas,
+                id,
+                btel_file::LocalDeliveryConfig::default(),
+                move |error| control.fail_export(btel_processor::RuntimeError(error.to_string())),
+            )?;
+            let publisher = LocalPublisher::new(builder, local);
+            delivery = publisher.delivery().cloned();
+            Ok(publisher)
+        },
+    )?;
     Ok((
         shared,
         Delivery::Local(delivery.expect("publisher factory ran")),
