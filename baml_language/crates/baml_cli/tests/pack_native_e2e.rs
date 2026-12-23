@@ -1769,7 +1769,11 @@ test "pure math" {
     std::fs::write(&dummy_archive, b"v1").unwrap();
     let count_fallback_entries = || {
         std::fs::read_dir(fallback_cache.path())
-            .map(Iterator::count)
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
             .unwrap_or(0)
     };
     let run_with_fallback = || {

@@ -3460,14 +3460,10 @@ fn parse_native_flat_report_payload(
             }
             Some("X") if fields.len() >= 4 => match fields[1] {
                 "t" => {
-                    site_map
-                        .tests
-                        .insert(fields[2].to_string(), fields[3].to_string());
+                    site_map.insert_test(fields[2].to_string(), fields[3].to_string());
                 }
                 "s" => {
-                    site_map
-                        .testsets
-                        .insert(fields[2].to_string(), fields[3].to_string());
+                    site_map.insert_testset(fields[2].to_string(), fields[3].to_string());
                 }
                 _ => anyhow::bail!("malformed native test site mapping kind"),
             },

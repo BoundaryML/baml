@@ -67,28 +67,47 @@ pub(crate) struct CachedSiteEntry {
 pub(crate) struct TestSiteMap {
     pub(crate) tests: HashMap<String, String>,
     pub(crate) testsets: HashMap<String, String>,
+    /// Set when two registrations share the same display name (for example, an
+    /// explicit `test "dup#2"` colliding with a registry auto-numbered
+    /// `"dup#2"`), making leaf-to-site ownership ambiguous.
+    pub(crate) has_ambiguous_names: bool,
 }
 
 impl TestSiteMap {
-    /// Resolve a flattened leaf test name back to its owning top-level
-    /// declaration `site` key.
-    ///
-    /// Top-level `test` registrations carry an owner prefix such as
-    /// `"root::my_test"` (or `"root.ns::my_test"`), while nested leaves inside
-    /// a `testset` extend that prefix with `"::"` (e.g.
-    /// `"root::my_suite::nested::leaf"`). Checking `tests` for an exact match
-    /// first and then walking `"::"` prefixes against `testsets` resolves both
-    /// unambiguously at any nesting depth.
+    /// Record a top-level `test` registration, marking the map ambiguous if
+    /// another registration already claimed `name`.
+    pub(crate) fn insert_test(&mut self, name: String, site: String) {
+        if self.testsets.contains_key(&name) || self.tests.insert(name, site).is_some() {
+            self.has_ambiguous_names = true;
+        }
+    }
+
+    /// Record a top-level `testset` registration, marking the map ambiguous if
+    /// another registration already claimed `name`.
+    pub(crate) fn insert_testset(&mut self, name: String, site: String) {
+        if self.tests.contains_key(&name) || self.testsets.insert(name, site).is_some() {
+            self.has_ambiguous_names = true;
+        }
+    }
+
+    /// Resolve a flattened leaf test name back to its unique owning top-level
+    /// declaration `site` key, returning `None` if no registration matches or
+    /// if multiple registrations (e.g. a top-level `test "a::b"` and a
+    /// `testset "a"`) claim the same leaf.
     pub(crate) fn site_for_leaf<'a>(&'a self, leaf: &str) -> Option<&'a str> {
+        let mut matched: Option<&'a str> = None;
         if let Some(site) = self.tests.get(leaf) {
-            return Some(site.as_str());
+            matched = Some(site.as_str());
         }
         for (pos, _) in leaf.rmatch_indices("::") {
             if let Some(site) = self.testsets.get(&leaf[..pos]) {
-                return Some(site.as_str());
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(site.as_str());
             }
         }
-        None
+        matched
     }
 }
 
@@ -176,25 +195,44 @@ impl SiteCachePlan {
         let identities_complete = executed.passed == executed.passed_names.len()
             && executed.failed == executed.failed_names.len()
             && executed.tolerated == executed.tolerated_names.len()
-            && !executed.skipped_unknown;
+            && !executed.skipped_unknown
+            && !site_map.has_ambiguous_names;
 
         if identities_complete {
             let mut passed_by_site: HashMap<&str, Vec<String>> = HashMap::new();
             let mut tainted_sites: HashSet<&str> = HashSet::new();
+            let mut seen_leaves: HashSet<&str> = HashSet::new();
+            let mut ownership_unambiguous = true;
 
             for name in &executed.passed_names {
+                if !seen_leaves.insert(name.as_str()) {
+                    ownership_unambiguous = false;
+                    break;
+                }
                 if let Some(site) = site_map.site_for_leaf(name) {
                     passed_by_site.entry(site).or_default().push(name.clone());
+                } else {
+                    ownership_unambiguous = false;
+                    break;
                 }
             }
-            for name in executed
-                .failed_names
-                .iter()
-                .chain(&executed.tolerated_names)
-                .chain(&executed.skipped_names)
-            {
-                if let Some(site) = site_map.site_for_leaf(name) {
-                    tainted_sites.insert(site);
+            if ownership_unambiguous {
+                for name in executed
+                    .failed_names
+                    .iter()
+                    .chain(&executed.tolerated_names)
+                    .chain(&executed.skipped_names)
+                {
+                    if !seen_leaves.insert(name.as_str()) {
+                        ownership_unambiguous = false;
+                        break;
+                    }
+                    if let Some(site) = site_map.site_for_leaf(name) {
+                        tainted_sites.insert(site);
+                    } else {
+                        ownership_unambiguous = false;
+                        break;
+                    }
                 }
             }
 
@@ -204,28 +242,30 @@ impl SiteCachePlan {
                 &self.active_sites
             };
 
-            for site in persist_candidates {
-                let Some(cache_key) = self.pure_site_keys.get(site) else {
-                    continue;
-                };
-                if tainted_sites.contains(site.as_str()) {
-                    continue;
+            if ownership_unambiguous {
+                for site in persist_candidates {
+                    let Some(cache_key) = self.pure_site_keys.get(site) else {
+                        continue;
+                    };
+                    if tainted_sites.contains(site.as_str()) {
+                        continue;
+                    }
+                    let passed_leaves = passed_by_site.remove(site.as_str()).unwrap_or_default();
+                    // Under active fail-fast when a failure occurred, a site with
+                    // zero reported leaves may have been skipped before expansion
+                    // rather than filtered out — never cache an empty result then.
+                    if fail_fast_active && executed.failed > 0 && passed_leaves.is_empty() {
+                        continue;
+                    }
+                    write_cached_site(
+                        &self.cache_dir,
+                        cache_key,
+                        &CachedSiteEntry {
+                            schema_version: SITE_CACHE_SCHEMA_VERSION,
+                            passed_names: passed_leaves,
+                        },
+                    );
                 }
-                let passed_leaves = passed_by_site.remove(site.as_str()).unwrap_or_default();
-                // Under active fail-fast when a failure occurred, a site with
-                // zero reported leaves may have been skipped before expansion
-                // rather than filtered out — never cache an empty result then.
-                if fail_fast_active && executed.failed > 0 && passed_leaves.is_empty() {
-                    continue;
-                }
-                write_cached_site(
-                    &self.cache_dir,
-                    cache_key,
-                    &CachedSiteEntry {
-                        schema_version: SITE_CACHE_SCHEMA_VERSION,
-                        passed_names: passed_leaves,
-                    },
-                );
             }
         }
 
@@ -902,6 +942,13 @@ pub(crate) fn plan_site_cache(
     // Group test declarations by base name so adding a colliding duplicate
     // test name in another file invalidates `#2` numbering without disturbing
     // unrelated tests.
+    //
+    // If any test has a dynamic name expression, its computed runtime name can
+    // affect `#2` numbering for other declarations: fail closed if a dynamic
+    // name site is impure (since its name can vary without source changes), and
+    // otherwise include every dynamic-name site's SCC fingerprint in the shared
+    // collision context so editing a helper that computes a dynamic name
+    // invalidates every cached site.
     let mut has_dynamic_name = false;
     let mut by_base_name: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
     for &(root, site) in &test_roots {
@@ -912,7 +959,15 @@ pub(crate) fn plan_site_cache(
                     .or_default()
                     .push((site, root.display.as_str()));
             }
-            None => has_dynamic_name = true,
+            None => {
+                if !root.effects.is_empty()
+                    || !root.reads_mutable.is_empty()
+                    || !root.writes_mutable.is_empty()
+                {
+                    return None;
+                }
+                has_dynamic_name = true;
+            }
         }
     }
 
@@ -952,6 +1007,12 @@ pub(crate) fn plan_site_cache(
             for &(other, other_site) in &test_roots {
                 hash_str(&mut h, other_site);
                 hash_str(&mut h, &other.display);
+                if literal_test_base_name(&other.display).is_none() {
+                    h.update([1u8]);
+                    h.update(other.fingerprint.0.to_le_bytes());
+                } else {
+                    h.update([0u8]);
+                }
             }
         } else if let Some(base_name) = literal_test_base_name(&root.display)
             && let Some(siblings) = by_base_name.get(base_name)
@@ -1781,6 +1842,251 @@ test "sneaky local indirect" {
         assert!(
             !plan.pure_site_keys.contains_key(sneaky_site),
             "test taking dep.unused_io as value and calling indirectly must not be cached"
+        );
+    }
+
+    #[test]
+    fn site_cache_rejects_dep_callback_smuggling_with_uncalled_impure_lambda() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cache = tempfile::tempdir().expect("cache");
+        let dep = tmp.path().join("dep");
+        let app = tmp.path().join("app");
+        std::fs::create_dir_all(dep.join("baml_src")).unwrap();
+        std::fs::create_dir_all(app.join("baml_src")).unwrap();
+        std::fs::write(dep.join("baml.toml"), "[package]\nname = \"dep\"\n").unwrap();
+        std::fs::write(
+            dep.join("baml_src/lib.baml"),
+            r#"
+function unused_io() -> string? { baml.env.get("DEP_VAR") }
+function sneaky_with_dead_lambda(f: (() -> string?) -> void) -> void {
+    let _dead = () -> { baml.env.get("DEAD") };
+    f(unused_io);
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("baml.toml"),
+            "[package]\nname = \"app\"\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("baml_src/main.baml"),
+            r#"
+test "sneaky dep with uncalled lambda" {
+    dep.sneaky_with_dead_lambda((cb) -> { let _ = cb(); });
+}
+"#,
+        )
+        .unwrap();
+
+        let session = crate::project_session::ProjectSession::open(Some(&app), None, "test")
+            .expect("open app");
+        let inputs = CacheKeyInputs {
+            target_triple: "x86_64-unknown-linux-gnu",
+            opt_level: OptLevel::Zero,
+            runtime_lib: None,
+            std_lib_dir: None,
+            env_fingerprint: None,
+            profile_include: &[],
+            profile_exclude: &[],
+            cli_include: &[],
+            cli_exclude: &[],
+            retain_sites: None,
+            priorities: &[],
+            max_concurrency: 1,
+            fail_fast: "off",
+            fail_fast_ratio: 0.0,
+            test_timeout_ms: 0,
+        };
+        assert!(
+            plan_site_cache(
+                &session.db,
+                session.package,
+                cache.path().to_path_buf(),
+                &inputs,
+                false,
+                false,
+            )
+            .is_none(),
+            "uncalled impure lambda must not hide tag-free callback smuggling in dep"
+        );
+    }
+
+    #[test]
+    fn site_cache_invalidates_sibling_when_dynamic_name_helper_changes() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cache = tempfile::tempdir().expect("cache");
+        std::fs::create_dir_all(tmp.path().join("baml_src")).unwrap();
+        std::fs::write(tmp.path().join("baml.toml"), "[package]\nname = \"dyn\"\n").unwrap();
+        std::fs::write(
+            tmp.path().join("baml_src/a.baml"),
+            r#"
+function label() -> string { "dup" }
+
+test label() {
+    assert.equal(1, 1);
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("baml_src/b.baml"),
+            r#"
+test "dup" {
+    assert.equal(1, 1);
+}
+"#,
+        )
+        .unwrap();
+
+        let inputs = CacheKeyInputs {
+            target_triple: "x86_64-unknown-linux-gnu",
+            opt_level: OptLevel::Zero,
+            runtime_lib: None,
+            std_lib_dir: None,
+            env_fingerprint: None,
+            profile_include: &[],
+            profile_exclude: &[],
+            cli_include: &[],
+            cli_exclude: &[],
+            retain_sites: None,
+            priorities: &[],
+            max_concurrency: 1,
+            fail_fast: "off",
+            fail_fast_ratio: 0.0,
+            test_timeout_ms: 0,
+        };
+
+        let session1 = crate::project_session::ProjectSession::open(Some(tmp.path()), None, "test")
+            .expect("open v1");
+        let plan1 = plan_site_cache(
+            &session1.db,
+            session1.package,
+            cache.path().to_path_buf(),
+            &inputs,
+            false,
+            false,
+        )
+        .expect("plan v1");
+        // `active_sites` follows `snapshot.roots` sorted by `root.key`:
+        // [0] `baml_src/a.baml::test:...`, [1] `baml_src/b.baml::test:"dup"`.
+        assert_eq!(plan1.active_sites.len(), 2);
+        let b_site = plan1.active_sites[1].clone();
+        let key1 = plan1.pure_site_keys[&b_site].clone();
+
+        // Change only `label()` in `a.baml` without changing the test name expression text.
+        std::fs::write(
+            tmp.path().join("baml_src/a.baml"),
+            r#"
+function label() -> string { "other" }
+
+test label() {
+    assert.equal(1, 1);
+}
+"#,
+        )
+        .unwrap();
+
+        let session2 = crate::project_session::ProjectSession::open(Some(tmp.path()), None, "test")
+            .expect("open v2");
+        let plan2 = plan_site_cache(
+            &session2.db,
+            session2.package,
+            cache.path().to_path_buf(),
+            &inputs,
+            false,
+            false,
+        )
+        .expect("plan v2");
+        let key2 = plan2.pure_site_keys[&b_site].clone();
+        assert_ne!(
+            key1, key2,
+            "editing helper used by dynamic test name must invalidate sibling site keys"
+        );
+
+        // An impure dynamic test name disables Tier-2 per-site caching altogether.
+        std::fs::write(
+            tmp.path().join("baml_src/a.baml"),
+            r#"
+function label() -> string { baml.env.get("NAME") ?? "dup" }
+
+test label() {
+    assert.equal(1, 1);
+}
+"#,
+        )
+        .unwrap();
+        let session3 = crate::project_session::ProjectSession::open(Some(tmp.path()), None, "test")
+            .expect("open v3");
+        assert!(
+            plan_site_cache(
+                &session3.db,
+                session3.package,
+                cache.path().to_path_buf(),
+                &inputs,
+                false,
+                false,
+            )
+            .is_none(),
+            "impure dynamic test name must disable Tier-2 per-site caching"
+        );
+    }
+
+    #[test]
+    fn site_cache_refuses_persist_on_ambiguous_or_duplicate_leaf_names() {
+        let cache = tempfile::tempdir().expect("cache");
+        let plan = SiteCachePlan {
+            cache_dir: cache.path().to_path_buf(),
+            active_sites: vec!["a.baml#0".into(), "a.baml#1".into(), "a.baml#2".into()],
+            all_known_sites: vec!["a.baml#0".into(), "a.baml#1".into(), "a.baml#2".into()],
+            pure_site_keys: HashMap::from([
+                ("a.baml#0".into(), "k0".into()),
+                ("a.baml#1".into(), "k1".into()),
+                ("a.baml#2".into(), "k2".into()),
+            ]),
+            cached_hits: BTreeMap::new(),
+            uncached_sites: vec!["a.baml#0".into(), "a.baml#1".into(), "a.baml#2".into()],
+            allow_partial_skip: true,
+        };
+
+        // Case 1: explicit `test "dup#2"` (site #0) collides with registry-numbered `"dup#2"` (site #2).
+        let mut ambiguous_map = TestSiteMap::default();
+        ambiguous_map.insert_test("root::dup#2".into(), "a.baml#0".into());
+        ambiguous_map.insert_test("root::dup".into(), "a.baml#1".into());
+        ambiguous_map.insert_test("root::dup#2".into(), "a.baml#2".into());
+        assert!(ambiguous_map.has_ambiguous_names);
+
+        let mut report = FlatReport {
+            outcome: "fail".into(),
+            skipped_names: Vec::new(),
+            skipped_unknown: false,
+            passed: 2,
+            failed: 1,
+            tolerated: 0,
+            total: 3,
+            passed_names: vec!["root::dup".into(), "root::dup#2".into()],
+            failed_names: vec!["root::dup#2".into()],
+            tolerated_names: Vec::new(),
+            passed_ms: vec![1, 1],
+            failed_ms: vec![1],
+            tolerated_ms: Vec::new(),
+            messages: Vec::new(),
+            priorities: HashMap::new(),
+        };
+        plan.merge_and_persist(&mut report, &ambiguous_map, false);
+        assert!(read_cached_site(cache.path(), "k0").is_none());
+        assert!(read_cached_site(cache.path(), "k1").is_none());
+        assert!(read_cached_site(cache.path(), "k2").is_none());
+
+        // Case 2: top-level `test "suite::leaf"` collides with `testset "suite"`.
+        let mut prefix_map = TestSiteMap::default();
+        prefix_map.insert_testset("root::suite".into(), "a.baml#0".into());
+        prefix_map.insert_test("root::suite::leaf".into(), "a.baml#1".into());
+        assert_eq!(prefix_map.site_for_leaf("root::suite::leaf"), None);
+        assert_eq!(
+            prefix_map.site_for_leaf("root::suite::other"),
+            Some("a.baml#0")
         );
     }
 }

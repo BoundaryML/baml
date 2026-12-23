@@ -920,22 +920,26 @@ pub fn source_package_has_pure_init_and_impls(
             {
                 return false;
             }
-            // If a tag-free function invokes a callback parameter or carries
-            // `Hole::Indirect` in its call/returns/mutates/defaults (e.g.
-            // iterating a generic `P[]`), ensure it has no `Hole::Top` and its
-            // body cannot reference any impure function (otherwise it could
-            // hand that impure function to a callback or return it through an
+            // If calling `func` incurs no direct effect tags (`analysis.effects.tags`,
+            // NOT `all_code.tags` which includes uncalled lambdas) and `func` invokes a
+            // callback parameter or carries `Hole::Indirect` in its call, returns,
+            // mutates, or defaults (e.g. iterating a generic `P[]`), ensure it has no
+            // `Hole::Top` and its body cannot reference any impure function (otherwise
+            // it could hand that impure function to a callback or return it through an
             // untraced hole without tainting the caller).
             let has_untraced_channel = effects_has_indirect(&analysis.returns)
                 || analysis.mutates.values().any(effects_has_indirect)
                 || analysis.defaults.values().any(effects_has_indirect)
                 || analysis
-                    .all_code
+                    .effects
                     .holes
                     .iter()
+                    .chain(&analysis.all_code.holes)
                     .any(|h| matches!(h, Hole::Param(_) | Hole::Indirect | Hole::Top));
-            if analysis.all_code.tags.is_empty() && has_untraced_channel {
-                if analysis.all_code.holes.contains(&Hole::Top) {
+            if analysis.effects.tags.is_empty() && has_untraced_channel {
+                if analysis.effects.holes.contains(&Hole::Top)
+                    || analysis.all_code.holes.contains(&Hole::Top)
+                {
                     return false;
                 }
                 let inf = crate::infer::infer_body(db, BodyOwnerId::Function(func));
