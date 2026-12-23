@@ -4878,6 +4878,7 @@ rwe g0 mounted_package_shapes/mounted_package_shapes.baml::test:"recursive alias
 --- g0 narrowing_values/narrowing_values.baml::test:"conjunction_meets_both_tests"
 --- g0 narrowing_values/narrowing_values.baml::test:"equality_sees_through_aliases"
 --- g0 narrowing_values/narrowing_values.baml::test:"equality_with_a_single_value_is_a_test"
+--- g0 narrowing_values/narrowing_values.baml::test:"let_else_keeps_earlier_facts"
 --- g0 narrowing_values/narrowing_values.baml::test:"let_else_narrows_its_initializer"
 --- g0 narrowing_values/narrowing_values.baml::test:"match_narrows_arms_and_after"
 --- g0 narrowing_values/narrowing_values.baml::test:"tests_see_through_aliases"

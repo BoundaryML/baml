@@ -825,3 +825,33 @@ test "catch_arms_take_the_values_they_share" {
     assert.equal(na_catch_across_errors(NaColor.Red, true), 0);
     assert.equal(na_catch_across_errors(NaColor.Blue, false), 2)
 }
+
+// -- let-else keeps what was known ---------------------------------------------
+
+// The bound copy widens, the tested local does not.
+function na_let_else_keeps_value(b: bool) -> true {
+    b = true;
+    let copy = b else {
+        return true;
+    };
+    b
+}
+
+// `Blue` was ruled out before the test, so its failure leaves only `Green`.
+function na_let_else_rest(c: NaColor) -> int {
+    if (c is NaColor.Blue) {
+        return 3;
+    }
+    let red: NaColor.Red = c else {
+        let green: NaColor.Green = c;
+        return 2;
+    };
+    1
+}
+
+test "let_else_keeps_earlier_facts" {
+    assert.equal(na_let_else_keeps_value(false), true);
+    assert.equal(na_let_else_rest(NaColor.Red), 1);
+    assert.equal(na_let_else_rest(NaColor.Green), 2);
+    assert.equal(na_let_else_rest(NaColor.Blue), 3)
+}

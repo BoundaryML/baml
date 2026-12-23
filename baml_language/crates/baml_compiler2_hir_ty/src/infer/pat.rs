@@ -393,7 +393,7 @@ impl<'db> InferenceContext<'db> {
         pattern: PatId,
         initializer: Option<ExprId>,
         has_else: bool,
-    ) -> (Ty, PatternOutcome) {
+    ) -> PatternOutcome {
         let init_ty = match initializer {
             Some(init) => {
                 // The pattern's informative type INFORMS the initializer
@@ -440,7 +440,7 @@ impl<'db> InferenceContext<'db> {
                 context: crate::diagnostics::IrrefutableContextKind::Let,
             });
         }
-        (resolved, outcome)
+        outcome
     }
 
     /// The informative type a pattern DEMANDS of its scrutinee, when one
