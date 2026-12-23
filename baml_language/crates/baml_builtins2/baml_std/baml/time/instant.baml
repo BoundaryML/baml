@@ -89,7 +89,7 @@ class Instant {
     /// ```baml
     /// let t = baml.time.Instant.parse("2026-05-27T12:00:00Z");
     /// ```
-    //rust:gc
+    //rust:allow_object_writes
     rust "std_time" function parse(s: string) -> Instant throws root.errors.ParseError
 
     implements root.ToString {

@@ -46,13 +46,13 @@
 //! native call runs between safepoints, and the collector moves nothing
 //! until the VM reaches one.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use baml_linker_types::{
-    CompilationUnit, DeclKey, DepSlot, Digest, EmittedPackage, ImportEntry, InitTail, LocalRef,
-    Locator, ProgramImplRuleFrag, import_ordinal,
+    CompilationUnit, DeclKey, DepSlot, EmittedPackage, ImportEntry, InitTail, LocalRef,
+    ProgramImplRuleFrag, import_ordinal,
 };
-use baml_type::typetag::TypeTag;
+use baml_type::{typetag::TypeTag, wire::InterfaceCheck};
 use bex_heap::{Reservation, TlabHolder};
 use bex_vm_types::{
     AtomicValueSlot, BodyKey, ConstValue, DeclPath, FnPath, GlobalIndex, HeapPtr, Object,
@@ -62,8 +62,8 @@ use bex_vm_types::{
     relink::{IndexOperand, visit_object_operands},
     stack_effect::StackContext,
     types::{
-        ExportSurface, LocalName, MethodImpl, Objects, Owner, Package, PackageKind,
-        RuntimeImplRule, Slots, Value,
+        ExportSurface, LocalName, MethodImpl, Objects, Owner, Package, RuntimeImplRule, Slots,
+        Value,
     },
 };
 use indexmap::IndexMap;
@@ -154,7 +154,6 @@ pub(crate) fn load_package(
     package_ptr: HeapPtr,
     target: LoadTarget<'_>,
     emitted: &EmittedPackage,
-    mount_digests: &[(Digest, HeapPtr)],
     commits: &[Commit<'_>],
 ) -> Result<Loaded, LinkError> {
     let unit = &emitted.unit;
@@ -182,7 +181,7 @@ pub(crate) fn load_package(
             entry.key.path
         )));
     }
-    let slots = bind_slots(vm, package_ptr, &unit.dependencies, mount_digests)?;
+    let slots = bind_slots(vm, package_ptr, &unit.dependencies)?;
     let mut image = Image::default();
 
     let reuse = match target {
@@ -255,7 +254,7 @@ pub(crate) fn load_package(
     image.globals.extend(slot_table);
 
     let tail = match &emitted.tail {
-        Some(tail) => load_tail(vm, package_ptr, tail, mount_digests, commits, &mut image)?,
+        Some(tail) => load_tail(vm, package_ptr, tail, commits, &mut image)?,
         None => {
             if let Some(commit) = commits.first() {
                 return Err(link_error(format!(
@@ -292,11 +291,10 @@ fn load_tail(
     vm: &mut BexVm,
     package_ptr: HeapPtr,
     tail: &InitTail,
-    mount_digests: &[(Digest, HeapPtr)],
     commits: &[Commit<'_>],
     image: &mut Image,
 ) -> Result<LoadedTail, LinkError> {
-    let slots = bind_slots(vm, package_ptr, &tail.dependencies, mount_digests)?;
+    let slots = bind_slots(vm, package_ptr, &tail.dependencies)?;
     let Placed {
         locals,
         imports,
@@ -874,195 +872,77 @@ enum Bound {
     Declaration(HeapPtr),
 }
 
-/// Bind a dependency table's slots (slot `k + 1` is `entries[k]`):
-/// - `Prelude(language)` binds the executable's language package by identity.
-/// - `Direct { edge, digest }` locates `edge` in `package_ptr`'s own edge table
-///   and verifies its compiled interface payload against `digest`.
-/// - `Transitive { digest }` binds directly by content digest against the
-///   mounted packages and anonymous declarations reachable from `package_ptr`'s
-///   edges (compiled packages by their live `.bmeta` digest; projected views
-///   and anonymous declarations via `mount_digests` validated against reachable
-///   heap pointers).
+/// Bind a dependency table's slots (slot `k + 1` is `entries[k]`) against the
+/// running program ([`baml_type::wire::bind`]): a language package by
+/// identity, anything else by the table's edges over the mounted packages'.
 fn bind_slots(
     vm: &BexVm,
     package_ptr: HeapPtr,
-    entries: &[Locator],
-    mount_digests: &[(Digest, HeapPtr)],
+    entries: &baml_linker_types::Dependencies,
 ) -> Result<Vec<Bound>, LinkError> {
-    let Object::Package(root_package) = vm.get_object(package_ptr) else {
-        unreachable!("a bound dependency slot is a package")
-    };
-    let mut transitive_by_digest: Option<HashMap<Digest, Option<HeapPtr>>> = None;
-    let mut bound: Vec<Bound> = Vec::with_capacity(entries.len());
-
-    let to_bound = |ptr: HeapPtr| match vm.get_object(ptr) {
-        Object::Package(_) => Bound::Package(ptr),
-        Object::Class(_) | Object::Enum(_) => Bound::Declaration(ptr),
-        other => unreachable!(
-            "a dependency edge targets a package or an anonymous declaration, found {:?}",
-            ObjectType::of(other)
-        ),
-    };
-
-    for (index, locator) in entries.iter().enumerate() {
-        match locator {
-            Locator::Prelude(language) => {
-                let target = vm.packages.lang_package(*language).ok_or_else(|| {
-                    link_error(format!(
-                        "the language package `{}` is not loaded",
-                        language.manifest_name()
-                    ))
-                })?;
-                bound.push(Bound::Package(target));
-            }
-            Locator::Direct { edge, digest } => {
-                let target_edge = root_package.edges.get(edge).ok_or_else(|| {
-                    link_error(format!(
-                        "dependency `{edge}` names no package the compile was given"
-                    ))
-                })?;
-                verify_direct_fingerprint(vm, edge, *digest, target_edge.target)?;
-                bound.push(to_bound(target_edge.target));
-            }
-            Locator::Transitive { digest } => {
-                let by_digest = transitive_by_digest.get_or_insert_with(|| {
-                    index_reachable_by_digest(vm, package_ptr, mount_digests)
-                });
-                match by_digest.get(digest) {
-                    Some(Some(target)) => bound.push(to_bound(*target)),
-                    Some(None) => {
-                        return Err(link_error(format!(
-                            "transitive dependency slot {} with digest {digest:02x?} is ambiguous \
-                             across multiple reachable mounted packages",
-                            index + 1
-                        )));
-                    }
-                    None => {
-                        return Err(link_error(format!(
-                            "transitive dependency slot {} with digest {digest:02x?} names no \
-                             reachable mounted package",
-                            index + 1
-                        )));
-                    }
-                }
-            }
-        }
-    }
-    Ok(bound)
+    let bound = baml_type::wire::bind(&Mounted(vm), package_ptr, entries)
+        .map_err(|error| link_error(error.to_string()))?;
+    Ok(bound
+        .into_iter()
+        .skip(1)
+        .map(|ptr| match vm.get_object(ptr) {
+            Object::Package(_) => Bound::Package(ptr),
+            Object::Class(_) | Object::Enum(_) => Bound::Declaration(ptr),
+            other => unreachable!(
+                "a dependency edge targets a package or an anonymous declaration, found {:?}",
+                ObjectType::of(other)
+            ),
+        })
+        .collect())
 }
 
-/// Walk every mounted package and anonymous declaration reachable from
-/// `package_ptr`'s edges and index them by their `.bmeta` content digest.
-///
-/// Maps each digest to `Some(ptr)` when unique among reachable mounts, or
-/// `None` when two distinct reachable mounts share the same digest.
-fn index_reachable_by_digest(
-    vm: &BexVm,
-    package_ptr: HeapPtr,
-    mount_digests: &[(Digest, HeapPtr)],
-) -> HashMap<Digest, Option<HeapPtr>> {
-    let mut visited: HashSet<HeapPtr> = HashSet::new();
-    let mut queue: VecDeque<HeapPtr> = VecDeque::new();
-    let mut by_digest: HashMap<Digest, Option<HeapPtr>> = HashMap::new();
-    let record =
-        |by_digest: &mut HashMap<Digest, Option<HeapPtr>>, digest: Digest, ptr: HeapPtr| {
-            by_digest
-                .entry(digest)
-                .and_modify(|slot| {
-                    if *slot != Some(ptr) {
-                        *slot = None;
-                    }
-                })
-                .or_insert(Some(ptr));
-        };
+/// The running program's packages, as a dependency table is bound against
+/// them.
+struct Mounted<'a>(&'a BexVm);
 
-    visited.insert(package_ptr);
-    if let Object::Package(root) = vm.get_object(package_ptr) {
-        for edge in root.edges.values() {
-            if visited.insert(edge.target) {
-                queue.push_back(edge.target);
-            }
-        }
+impl baml_type::wire::PackageGraph for Mounted<'_> {
+    type Package = HeapPtr;
+
+    fn language(&self, language: baml_base::LangPackage) -> Option<HeapPtr> {
+        self.0.packages.lang_package(language)
     }
 
-    while let Some(ptr) = queue.pop_front() {
-        if let Object::Package(pkg) = vm.get_object(ptr) {
-            if matches!(pkg.kind, PackageKind::Ordinary)
-                && let ExportSurface::Compiled(blob) = &pkg.surface
-                && let Ok(digest) = baml_artifact::payload_digest(
+    /// An edge of a mounted package or anonymous declaration, to either. A
+    /// language package is bound by identity, never through an edge.
+    fn edge(&self, from: HeapPtr, edge: &baml_base::Name) -> Option<HeapPtr> {
+        let target = match self.0.get_object(from) {
+            Object::Package(package) => package.edges.get(edge)?.target,
+            Object::Class(_) | Object::Enum(_) => {
+                crate::reachable::declaration_edges(self.0, from)
+                    .get(edge)?
+                    .target
+            }
+            other => unreachable!(
+                "a mount is a package or an anonymous declaration, found {:?}",
+                ObjectType::of(other)
+            ),
+        };
+        (!self.0.is_language_package(target)).then_some(target)
+    }
+
+    /// The fingerprint law: a package served from a compiled blob must still
+    /// carry the bytes the artifact was compiled against. A projected surface
+    /// (a `with_types` view, an anonymous declaration) has no payload: the
+    /// compile read the seam's projection of it, so how it is reached is its
+    /// whole identity.
+    fn interface(&self, package: HeapPtr) -> InterfaceCheck {
+        match self.0.get_object(package) {
+            Object::Package(package) => match &package.surface {
+                ExportSurface::Compiled(blob) => baml_artifact::payload_digest(
                     baml_artifact::ArtifactKind::PackageInterface,
                     blob,
                 )
-            {
-                record(&mut by_digest, digest, ptr);
-            }
-            for edge in pkg.edges.values() {
-                if visited.insert(edge.target) {
-                    queue.push_back(edge.target);
-                }
-            }
+                .map_or(InterfaceCheck::Missing, InterfaceCheck::Digest),
+                ExportSurface::Projected { .. } => InterfaceCheck::Unstored,
+            },
+            _ => InterfaceCheck::Unstored,
         }
     }
-
-    // Also bind projected views and anonymous declarations (which carry no
-    // compiled `.bmeta` blob on the heap) strictly against live heap pointers
-    // reachable from `package_ptr`'s edges.
-    for &(digest, ptr) in mount_digests {
-        if ptr != package_ptr && visited.contains(&ptr) {
-            record(&mut by_digest, digest, ptr);
-        }
-    }
-
-    by_digest
-}
-
-/// The static linker's fingerprint law, as a consistency assertion over the
-/// package objects the artifact's pins already bound by identity: a direct
-/// entry carries the digest of the interface payload the compile read, and a
-/// package served from a compiled blob must still carry those bytes. A
-/// projected surface (a `with_types` view, an anonymous declaration) has no
-/// payload — the compile read the seam's projection of it — so the pin is its
-/// whole identity.
-fn verify_direct_fingerprint(
-    vm: &BexVm,
-    edge: &baml_base::Name,
-    expected: Digest,
-    target: HeapPtr,
-) -> Result<(), LinkError> {
-    let target = vm.get_object(target);
-    let is_language = matches!(
-        target,
-        Object::Package(package) if matches!(package.kind, PackageKind::Language(_))
-    );
-    if is_language {
-        return Err(link_error(format!(
-            "dependency `{edge}` is a prelude package but carries an interface fingerprint"
-        )));
-    }
-    let blob = match target {
-        Object::Package(target) => match &target.surface {
-            ExportSurface::Compiled(blob) => blob,
-            ExportSurface::Projected { .. } => return Ok(()),
-        },
-        // An anonymous declaration is mounted as a projected root of one row.
-        Object::Class(_) | Object::Enum(_) => return Ok(()),
-        other => unreachable!(
-            "a dependency edge targets a package or an anonymous declaration, found {:?}",
-            ObjectType::of(other)
-        ),
-    };
-    let found = baml_artifact::payload_digest(baml_artifact::ArtifactKind::PackageInterface, blob)
-        .map_err(|error| {
-            link_error(format!(
-                "dependency `{edge}` carries an interface payload that does not decode: {error}"
-            ))
-        })?;
-    if found != expected {
-        return Err(link_error(format!(
-            "dependency `{edge}` is not the interface the artifact was compiled against"
-        )));
-    }
-    Ok(())
 }
 
 fn slot_binding(package_ptr: HeapPtr, slots: &[Bound], dep: DepSlot) -> Result<Bound, LinkError> {
@@ -1718,7 +1598,7 @@ mod tests {
 
     use baml_base::{LangPackage, Name};
     use baml_linker_types::PackageRecord;
-    use bex_vm_types::types::{Edge, EdgeKind};
+    use bex_vm_types::types::{Edge, EdgeKind, PackageKind};
 
     use super::*;
 
@@ -1839,13 +1719,12 @@ function control() -> int { 1 }
         };
         let emitted = EmittedPackage {
             unit: CompilationUnit {
-                dependencies: vec![
-                    Locator::Direct {
-                        edge: Name::new("host"),
-                        digest: host_digest,
-                    },
-                    Locator::Prelude(LangPackage::Baml),
-                ],
+                dependencies: {
+                    let mut table = baml_linker_types::Dependencies::default();
+                    table.add_direct(Name::new("host"), host_digest);
+                    table.add_language(LangPackage::Baml);
+                    table
+                },
                 global_imports: vec![import(1, &greet), import(1, &control), import(2, &iter)],
                 ..CompilationUnit::default()
             },
@@ -1855,8 +1734,7 @@ function control() -> int { 1 }
             },
             tail: None,
         };
-        if let Err(error) = load_package(&mut vm, runtime, LoadTarget::Package, &emitted, &[], &[])
-        {
+        if let Err(error) = load_package(&mut vm, runtime, LoadTarget::Package, &emitted, &[]) {
             match error {
                 LinkError::Link(message) => panic!("{message}"),
                 LinkError::Internal(error) => panic!("{error:?}"),

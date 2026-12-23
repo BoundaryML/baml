@@ -37,7 +37,7 @@ mod map;
 pub mod media;
 mod ops;
 pub(crate) use ops::{EnumEqualsMemo, equals_without_driver};
-mod prompt;
+pub mod prompt;
 mod random;
 mod regex;
 pub(crate) mod resolve;

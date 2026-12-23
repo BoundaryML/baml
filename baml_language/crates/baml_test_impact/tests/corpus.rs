@@ -97,7 +97,8 @@ fn the_corpus_is_analyzed_completely_and_narrowly() {
         files
             .iter()
             .map(|(path, text)| (path.as_path(), text.as_str())),
-    );
+    )
+    .unwrap();
 
     // Type-check first: the command compiles the head anyway, so what the
     // analysis adds is what it costs on top of a checked database.
@@ -194,7 +195,8 @@ fn executed_functions_are_within_static_reach() {
         files
             .iter()
             .map(|(path, text)| (path.as_path(), text.as_str())),
-    );
+    )
+    .unwrap();
     let graph = ImpactGraph::build(&db, package);
     let snapshot = graph.snapshot();
 
@@ -385,7 +387,8 @@ fn blast_radius() {
         files
             .iter()
             .map(|(path, text)| (path.as_path(), text.as_str())),
-    );
+    )
+    .unwrap();
     assert!(baml_db::CheckedWorld::collect(&db, package).is_ok());
     let graph = ImpactGraph::build(&db, package);
     let base = graph.snapshot();
@@ -580,9 +583,11 @@ fn blast_radius() {
         let (path, text) = &files[file];
         let at = spans[key.as_str()].start as usize;
         let edited = format!("{}/// impact probe\n{}", &text[..at], &text[at..]);
-        db.add_or_update_files_in(package, [(path.as_path(), edited.as_str())]);
+        db.add_or_update_files_in(package, [(path.as_path(), edited.as_str())])
+            .unwrap();
         let head = ImpactGraph::build(&db, package).snapshot();
-        db.add_or_update_files_in(package, [(path.as_path(), text.as_str())]);
+        db.add_or_update_files_in(package, [(path.as_path(), text.as_str())])
+            .unwrap();
         let (count, all) =
             match baml_test_impact::select(&base, &head, &baml_test_impact::Assumptions::default())
             {
@@ -636,7 +641,8 @@ fn root_flags_baseline() {
         files
             .iter()
             .map(|(path, text)| (path.as_path(), text.as_str())),
-    );
+    )
+    .unwrap();
     let snapshot = ImpactGraph::build(&db, package).snapshot();
     let external = "$external-state";
     let lines: Vec<String> = snapshot

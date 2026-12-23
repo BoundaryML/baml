@@ -105,6 +105,10 @@ pub enum LoweringError {
     /// (the design §9 R1 tail edge). Not a compiler fault: callers silently fall
     /// back to a full compile, which is byte-identical.
     ReuseUnsupported(String),
+    /// A package that is not part of baml has Rust functions, which bytecode
+    /// cannot call. Holds the package's name, if it has one: only the project
+    /// being compiled can be without.
+    RustNeedsNative(Option<String>),
 }
 
 impl std::fmt::Display for LoweringError {
@@ -113,6 +117,17 @@ impl std::fmt::Display for LoweringError {
             Self::Internal(msg) => write!(f, "internal lowering error: {msg}"),
             Self::ReuseUnsupported(msg) => {
                 write!(f, "per-file bytecode reuse unsupported: {msg}")
+            }
+            Self::RustNeedsNative(package) => {
+                match package {
+                    Some(name) => write!(f, "`{name}`")?,
+                    None => write!(f, "this package")?,
+                }
+                write!(
+                    f,
+                    " has Rust functions, which only run in compiled programs. Add `--native` \
+                     to the command"
+                )
             }
         }
     }
@@ -127,25 +142,54 @@ pub use bex_vm_types::Program as ProgramAlias;
 /// compiler version change, yields a new hash. Stdlib stubs are excluded —
 /// they are a compiler-build constant already covered by the version input.
 pub fn project_source_content_hash(db: &dyn crate::Db, root: baml_base::SourceRoot) -> [u8; 32] {
-    // The `<builtin>/` path prefix is the wire-contract spelling of "stdlib
-    // stub" (and of runtime mount stubs), the same rule `builtin_count`
-    // keys on — filtering by root KIND here would diverge for databases
-    // that hold both source stdlib and mount-stub roots.
-    let files: Vec<(String, String)> = world_files(db, root)
+    // Each file is named by how the root reaches its package and where it is
+    // in that package, so the hash is the same wherever the project is.
+    let files = world_files(db, root)
         .iter()
-        .filter(|file| !file.path(db).to_string_lossy().starts_with("<builtin>/"))
-        .map(|file| {
+        .map(|&file| (file, file.source_root(db)))
+        .filter(|(_, package)| package.kind(db) != baml_base::SourceRootKind::Stdlib)
+        .map(|(file, package)| {
+            let package = baml_compiler2_hir::package::edge_spelling(db, root, package);
             (
-                file.path(db).to_string_lossy().into_owned(),
-                file.text(db).clone(),
+                content_hash_path(&package, file.path(db)),
+                file.text(db).as_bytes(),
             )
-        })
-        .collect();
-    bex_vm_types::identity::program_content_hash(
-        files
-            .iter()
-            .map(|(path, text)| (path.as_str(), text.as_bytes())),
-    )
+        });
+    bex_vm_types::identity::program_content_hash(files)
+}
+
+/// What tells a file from every other of its program: the number of edges
+/// that lead to its package, each edge's length and name, then its path. An
+/// edge and a file can hold any separator, so joining them with one would let
+/// two files share a name.
+fn content_hash_path(package: &baml_type::wire::EdgePath, path: &baml_base::SourcePath) -> Vec<u8> {
+    let length = |of: usize| u64::try_from(of).unwrap_or(u64::MAX).to_be_bytes();
+    let mut out = length(package.0.len()).to_vec();
+    for edge in &package.0 {
+        out.extend(length(edge.len()));
+        out.extend(edge.as_bytes());
+    }
+    out.extend(path.as_str().as_bytes());
+    out
+}
+
+#[cfg(test)]
+mod content_hash_tests {
+    use baml_base::{Name, SourcePath};
+    use baml_type::wire::EdgePath;
+
+    use super::content_hash_path;
+
+    #[test]
+    fn a_separator_in_a_name_does_not_merge_two_files() {
+        let at = |edges: &[&str], path: &str| {
+            let edges = edges.iter().map(Name::new).collect();
+            content_hash_path(&EdgePath(edges), &SourcePath::new(path).unwrap())
+        };
+        assert_ne!(at(&["a:bb"], "c.baml"), at(&["a"], "bb:c.baml"));
+        assert_ne!(at(&["a.b"], "c.baml"), at(&["a", "b"], "c.baml"));
+        assert_ne!(at(&["root"], "c.baml"), at(&[], "c.baml"));
+    }
 }
 
 /// Stamp signature metadata onto a compiled `Function` — the single writer
@@ -193,31 +237,6 @@ fn apply_signature_metadata<'db>(
         .collect();
     f.display_param_types.clone_from(&sig.display_param_types);
     f.display_return_type.clone_from(&sig.display_return_type);
-}
-
-/// Root-relative display path for `file` (our `-trimpath`).
-///
-/// `Function::source_file` is display/metadata-only (backtraces, event
-/// metadata, reflection locations) — never opened from disk — so stripping
-/// the root keeps the checkout's location out of the unit: a cached or packed
-/// blob reads the same wherever the package lives (a dependency checked out
-/// under two paths is one package), and backtraces are machine-independent.
-/// A `Stdlib` root keeps its path verbatim: it is the virtual
-/// `<builtin>/<package>/…`, location-free already, and the `<builtin>/`
-/// prefix is the wire contract the traceback filter reads
-/// (`bex_vm_types::errors::BUILTIN_SOURCE_PREFIX`).
-fn relative_source_path(db: &dyn baml_compiler2_mir::Db, file: baml_base::SourceFile) -> String {
-    let root = file.source_root(db);
-    match root.kind(db) {
-        baml_base::SourceRootKind::Workspace
-        | baml_base::SourceRootKind::Dependency
-        | baml_base::SourceRootKind::Dynamic => {
-            baml_compiler2_hir::file_package::root_relative_path(db, file)
-                .display()
-                .to_string()
-        }
-        baml_base::SourceRootKind::Stdlib => file.path(db).display().to_string(),
-    }
 }
 
 /// Build a table of byte offsets where each line starts in the source text.
@@ -300,12 +319,12 @@ pub fn package_lowering_error(
                 .iter()
                 .copied()
                 .find(|f| f.file_id(db) == span.file_id)?;
-            let path = relative_source_path(db, file);
+            let path = baml_compiler2_hir::file_package::artifact_source_path(db, file);
             let line_starts = build_line_starts(file.text(db));
             let line = line_starts.partition_point(|&start| start <= u32::from(span.range.start()));
             Some(format!("{path}:{line}"))
         })
-        .unwrap_or_else(|| root.path(db).display().to_string());
+        .unwrap_or_else(|| baml_compiler2_hir::package::package_label(db, root));
     LoweringError::Internal(format!("lowering package ({at}): {error}"))
 }
 
@@ -568,11 +587,10 @@ fn compile_lambdas<'db>(
 mod tests {
     use std::{
         collections::{HashMap, HashSet},
-        path::PathBuf,
         sync::atomic::{AtomicU32, Ordering},
     };
 
-    use baml_base::{FileId, SourceFile, SourceRoot, SourceRootKind, SourceRootTable};
+    use baml_base::{FileId, SourceFile, SourcePath, SourceRoot, SourceRootKind, SourceRootTable};
     use baml_compiler2_ast::parse_string_attr_value;
     use baml_compiler2_hir::file_package::file_package;
     use baml_compiler2_mir::RuntimeLowering;
@@ -599,7 +617,6 @@ mod tests {
             };
             let workspace = SourceRoot::new(
                 &db,
-                PathBuf::from("."),
                 SourceRootKind::Workspace,
                 None,
                 Vec::new(),
@@ -631,12 +648,13 @@ mod tests {
         }
 
         /// Add a workspace file (registered on the workspace root).
-        pub(crate) fn add_file(&mut self, path: impl Into<PathBuf>, content: &str) -> SourceFile {
+        pub(crate) fn add_file(&mut self, path: &str, content: &str) -> SourceFile {
+            let path = SourcePath::new(path).expect("a path within the package");
             let file_id = FileId::new(self.next_file_id.fetch_add(1, Ordering::SeqCst));
             let root = self
                 .workspace
                 .expect("workspace root present from construction");
-            let file = SourceFile::new(self, content.to_string(), path.into(), file_id, root);
+            let file = SourceFile::new(self, content.to_string(), path, file_id, root);
             let mut files = root.files(self).clone();
             files.push(file);
             root.set_files(self).to(files);

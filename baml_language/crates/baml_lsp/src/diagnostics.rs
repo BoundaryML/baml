@@ -110,7 +110,7 @@ pub fn collect_root_candidate(
         .zip(buckets)
         .map(|(file, diagnostics)| CandidateFile {
             file_id: file.file_id(db),
-            path: file.path(db),
+            path: db.file_location(*file).to_path_buf(),
             text: Arc::from(file.text(db).as_str()),
             diagnostics,
         })

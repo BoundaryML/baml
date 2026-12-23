@@ -1,8 +1,7 @@
-//! Collision-free, deterministic symbol mangling for BEP-092 Rust native glue.
+//! Collision-free, deterministic names for the symbols of Rust functions and BAML types.
 //!
-//! Both `baml_rust_workspace` (when emitting `#[unsafe(no_mangle)] pub extern "C" fn`
-//! glue shims) and native backends (such as Cranelift when lowering calls to those
-//! symbols) share this module so callee symbols can never drift or collide.
+//! `baml_rust_workspace`, which writes the Rust functions that compiled BAML calls,
+//! and the native backends, which call them, both get the names from here.
 //!
 //! ## Grammar (mathematically injective over arbitrary UTF-8 inputs)
 //!
@@ -38,18 +37,26 @@ use baml_type::wire::Digest;
 ///   keyed by their manifest name (`"baml"`, `"ai"`, …).
 /// - Ordinary packages have no globally unique display name (two packages in
 ///   one link graph may share `"utils"` or `"app"`), so they are keyed by a
-///   deterministic 16-hex-char prefix of their `.bmeta` content digest
-///   (`h<16-hex>`), permanently eliminating duplicate-`display_name` collisions
+///   deterministic 16-hex-char prefix of the digest of what their Rust code is
+///   compiled against (`rust_interface_digest`, `h<16-hex>`), permanently eliminating duplicate-`display_name` collisions
 ///   and remaining invariant across dependency aliases.
-pub fn mangle_package_id(lang: Option<LangPackage>, meta_digest: &Digest) -> String {
+/// - The digest is of what a package declares, not of its Rust code. Two
+///   packages that differ only in that get their own names from `suffix`, which
+///   packages from outside the project have.
+pub fn mangle_package_id(
+    lang: Option<LangPackage>,
+    rust_digest: &Digest,
+    suffix: Option<&str>,
+) -> String {
     if let Some(lp) = lang {
         return lp.manifest_name().to_owned();
     }
     let mut out = String::with_capacity(1 + 16);
     out.push('h');
-    for byte in &meta_digest[..8] {
+    for byte in &rust_digest[..8] {
         let _ = write!(out, "{byte:02x}");
     }
+    out.push_str(suffix.unwrap_or_default());
     out
 }
 

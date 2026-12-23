@@ -6,12 +6,14 @@
 //! pattern matchers, ID relocation, and shared compilation root/pack types.
 //! Builds cleanly for `wasm32-unknown-unknown` with zero Cranelift dependency.
 
+pub mod debug_info;
 pub mod heap_ops;
 pub mod patterns;
 pub mod reach;
 pub mod reloc;
-pub mod runtime_imports;
+pub use bex2_abi::{runtime_imports, with_runtime_imports};
 pub mod safepoint;
+pub mod scion_plan;
 pub mod static_meta;
 pub mod symbol_names;
 
@@ -92,8 +94,8 @@ pub enum RuntimeProfile {
 pub struct NeededRustCrate {
     /// `true` when declared in a language/stdlib package (`PackageKind::Language(_)`).
     pub is_stdlib: bool,
-    /// Display name of the declaring BAML package.
-    pub package_name: String,
+    /// The declaring BAML package. Two packages can have the same name.
+    pub package: baml_mir_linker::PackageIdx,
     /// Effective Rust crate name (`"default"` when omitted on the declaration).
     pub crate_name: String,
 }

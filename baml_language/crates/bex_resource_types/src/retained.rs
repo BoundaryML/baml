@@ -28,11 +28,9 @@ impl RetainedBytes {
     }
 
     pub fn sub(&self, bytes: usize) {
-        // `fetch_update` is deprecated for `try_update`, which needs Rust 1.95; the MSRV is older.
-        #[allow(deprecated)]
         let _ = self
             .0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 Some(value.saturating_sub(bytes))
             });
     }

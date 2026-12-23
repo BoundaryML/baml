@@ -1,4 +1,4 @@
-//! Checks a written port with `baml check`, `baml pack` and rustc.
+//! Checks a written port with `baml check`.
 //!
 //! Every emitted file has a unique name, so a diagnostic's file and line
 //! identify the item it is in.
@@ -9,7 +9,7 @@ use baml_codegen::Item;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 struct Placed {
     /// First and last line, from 1.
@@ -91,22 +91,50 @@ impl std::fmt::Display for Diag {
     }
 }
 
-/// Runs `baml check` on the port in `out`.
-pub(crate) fn check(baml_cli: &Path, out: &Path) -> Result<Vec<Diag>> {
+/// Installs the skill of `baml_cli` in the BAML project `project`, which its
+/// other commands ask for.
+pub(crate) fn add_skill(baml_cli: &Path, project: &Path) -> Result<()> {
     let output = Command::new(baml_cli)
-        .current_dir(out)
-        .args([
-            "check",
-            "--agent-skill-check",
-            "off",
-            "--diagnostic-format",
-            "agent",
-        ])
+        .current_dir(project)
+        .args(["skill", "add"])
         .output()
         .with_context(|| format!("running {}", baml_cli.display()))?;
-    let text = String::from_utf8_lossy(&output.stdout).into_owned()
-        + &String::from_utf8_lossy(&output.stderr);
-    Ok(parse_diags(&text))
+    anyhow::ensure!(
+        output.status.success(),
+        "`baml skill add` failed in {}:\n{}",
+        project.display(),
+        said(&output)
+    );
+    Ok(())
+}
+
+/// `baml check` of the BAML project `project`.
+pub(crate) fn baml_check(baml_cli: &Path, project: &Path) -> Command {
+    let mut check = Command::new(baml_cli);
+    check
+        .current_dir(project)
+        .args(["check", "--diagnostic-format", "agent"]);
+    check
+}
+
+fn said(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
+}
+
+/// Runs `baml check` on the project `project`, which writes the starter code
+/// of its Rust where there is none.
+pub(crate) fn check(baml_cli: &Path, project: &Path) -> Result<Vec<Diag>> {
+    let output = baml_check(baml_cli, project)
+        .output()
+        .with_context(|| format!("running {}", baml_cli.display()))?;
+    let text = said(&output);
+    let diags = parse_diags(&text);
+    anyhow::ensure!(
+        output.status.success() || !diags.is_empty(),
+        "`baml check` failed in {}:\n{text}",
+        project.display()
+    );
+    Ok(diags)
 }
 
 /// The errors in `baml check`'s agent-format output. Warnings are left out:
@@ -133,19 +161,6 @@ fn parse_diags(text: &str) -> Vec<Diag> {
     diags
 }
 
-/// An internal compiler error `baml-cli pack` reports for one function:
-/// `error: internal compiler error in `user.f` (baml_src/a/f.baml:12)`.
-pub(crate) fn parse_ice(l: &str) -> Option<Diag> {
-    let rest = l.strip_prefix("error: internal compiler error in ")?;
-    let (_, loc) = rest.rsplit_once(" (")?;
-    let (path, line) = loc.strip_suffix(')')?.rsplit_once(':')?;
-    Some(Diag {
-        file: path.rsplit('/').next()?.to_owned(),
-        line: line.parse().ok()?,
-        text: "internal compiler error".into(),
-    })
-}
-
 /// `file.baml:12:5-12:9 error[E0001]: message`, errors only.
 fn parse_diag(l: &str) -> Option<Diag> {
     let (loc, rest) = l.split_once(' ')?;
@@ -164,7 +179,7 @@ fn parse_diag(l: &str) -> Option<Diag> {
     })
 }
 
-/// An error of `cargo check` in the filled shim crate.
+/// An error of `cargo check` in the Rust of a port.
 pub(crate) struct RustDiag {
     file: String,
     line: usize,
@@ -177,72 +192,66 @@ impl std::fmt::Display for RustDiag {
     }
 }
 
-/// The directory, in the BEP-092 workspace of a port, that the workspace is
-/// built in. Ports share crate names, so one target directory for several
-/// would mix them up. This is the one `baml pack` builds in.
-pub(crate) const TARGET: &str = "target";
+/// Where baml has Cargo build the Rust of a project.
+pub(crate) const TARGET: &str = ".baml/rust/target";
 
-/// A `cargo check` of the BEP-092 workspace in `native`, which builds in
-/// `target`.
-pub(crate) fn cargo_check(native: &Path, target: &Path) -> Command {
-    let mut check = Command::new("cargo");
-    check
-        .args(["check", "--workspace", "--message-format", "json"])
-        // The workspace has a configuration of its own, which Cargo reads
-        // from where it runs.
-        .current_dir(native)
-        .env("CARGO_TARGET_DIR", target);
-    check
+/// Has baml check the Rust of the port in `out`, as it compiles it for a
+/// program.
+pub(crate) fn rust_check(baml_cli: &Path, out: &Path) -> Result<Vec<RustDiag>> {
+    let output = baml_check(baml_cli, out)
+        .arg("--rust")
+        .output()
+        .with_context(|| format!("running {}", baml_cli.display()))?;
+    let text = said(&output);
+    let diags = parse_rust_diags(&text);
+    anyhow::ensure!(
+        output.status.success() || !diags.is_empty(),
+        "`baml check --rust` failed in {}:\n{text}",
+        out.display()
+    );
+    Ok(diags)
 }
 
-/// Runs `cargo check` on the BEP-092 workspace in `native`.
-pub(crate) fn rust_check(native: &Path) -> Result<Vec<RustDiag>> {
-    let output = cargo_check(native, Path::new(TARGET))
-        .output()
-        .context("running cargo check")?;
-    let mut diags = vec![];
-    for l in String::from_utf8_lossy(&output.stdout).lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else {
-            continue;
-        };
-        if v["reason"] != "compiler-message" || v["message"]["level"] != "error" {
-            continue;
+/// The errors among the messages of rustc in `text`: each a line that says
+/// what is wrong, one that says where, and the source.
+fn parse_rust_diags(text: &str) -> Vec<RustDiag> {
+    let mut diags: Vec<RustDiag> = vec![];
+    let mut error = None;
+    for l in text.lines() {
+        if let Some(rest) = l.strip_prefix("error") {
+            let message = rest.split_once(": ").map(|(_, message)| message);
+            error = message.map(str::to_owned);
+        } else if let Some(at) = l.trim_start().strip_prefix("--> ") {
+            let mut at = at.rsplitn(3, ':');
+            if let (Some(_), Some(line), Some(file)) = (at.next(), at.next(), at.next())
+                && let Some(text) = error.take()
+            {
+                diags.push(RustDiag {
+                    file: file.to_owned(),
+                    line: line.parse().unwrap_or_default(),
+                    text,
+                });
+            }
+        } else if l.starts_with("warning") {
+            error = None;
+        } else if let Some((mark, label)) = l.split_once('^')
+            && mark.trim_start().starts_with('|')
+            && let Some(d) = diags.last_mut()
+        {
+            let label = label.trim_start_matches('^').trim();
+            if !label.is_empty() && !d.text.contains(label) {
+                d.text = format!("{}: {label}", d.text);
+            }
         }
-        let msg = &v["message"];
-        let Some(span) = msg["spans"]
-            .as_array()
-            .and_then(|s| s.iter().find(|s| s["is_primary"] == true))
-        else {
-            continue;
-        };
-        diags.push(RustDiag {
-            file: span["file_name"].as_str().unwrap_or_default().to_owned(),
-            line: span["line_start"]
-                .as_u64()
-                .and_then(|l| usize::try_from(l).ok())
-                .unwrap_or_default(),
-            text: [&msg["message"], &span["label"], &span["text"][0]["text"]]
-                .iter()
-                .filter_map(|v| v.as_str())
-                .map(str::trim)
-                .collect::<Vec<_>>()
-                .join(": "),
-        });
     }
-    if diags.is_empty() && !output.status.success() {
-        anyhow::bail!(
-            "cargo check failed without diagnostics:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    Ok(diags)
+    diags
 }
 
 /// Each of `diags` with the binding it is in, a line for each.
 pub(crate) fn describe_rust(layout: &RustLayout, diags: &[RustDiag]) -> String {
     diags.iter().fold(String::new(), |mut out, d| {
         let file = Path::new(&d.file);
-        let in_lib = file.ends_with("crates/default/src/lib.rs") || layout.lib.ends_with(&d.file);
+        let in_lib = file.ends_with(crate::fill::LIB) || layout.lib.ends_with(file);
         let item = if in_lib {
             layout.function_at(d.line).or(layout.type_at(d.line))
         } else {
@@ -263,7 +272,7 @@ mod tests {
             "a.baml:6:7-6:8 warning[E0167]: this condition is always falsy
   secondary a.baml:6:10-6:15: this branch is unreachable
   primary: not this one
-ns_x/a.b.baml:12:5-12:9 error[E0001]: mismatched types
+x/a.b.baml:12:5-12:9 error[E0001]: mismatched types
   primary: expected `int`, found `\"x\"`
     Finished checked 2 file(s) in 0s",
         );
@@ -276,10 +285,24 @@ ns_x/a.b.baml:12:5-12:9 error[E0001]: mismatched types
     }
 
     #[test]
-    fn compiler_errors_parse() {
-        let d = parse_ice("error: internal compiler error in `user.a.f` (baml_src/ns_a/a.baml:56)")
-            .unwrap();
-        assert_eq!((d.file.as_str(), d.line), ("a.baml", 56));
-        assert!(parse_ice("error: cannot run").is_none());
+    fn rust_errors_parse() {
+        let ds = parse_rust_diags(
+            "warning: unused variable: `x`
+ --> baml_src/lib.rs:3:9
+  |
+error[E0308]: mismatched types
+  --> baml_src/lib.rs:12:5
+   |
+12 |     b\"^\"
+   |     ^^^^ expected `i64`, found `&[u8; 1]`
+
+error: aborting due to 1 previous error",
+        );
+        assert_eq!(ds.len(), 1);
+        assert_eq!((ds[0].file.as_str(), ds[0].line), ("baml_src/lib.rs", 12));
+        assert_eq!(
+            ds[0].text,
+            "mismatched types: expected `i64`, found `&[u8; 1]`"
+        );
     }
 }

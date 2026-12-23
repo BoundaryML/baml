@@ -209,6 +209,8 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "crypto/aes_gcm_siv.baml"),
     builtin!("baml", "crypto/chacha20poly1305.baml"),
     builtin!("baml", "crypto/sha2.baml"),
+    builtin!("baml", "crypto/hmac.baml"),
+    builtin!("baml", "crypto/rsa.baml"),
     // --- reflect package ---
     builtin!("reflect", "reflect.baml"),
     builtin!("reflect", "type.baml"),
@@ -246,9 +248,10 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("ai", "errors/errors.baml"),
     builtin!("ai", "internal/helpers.baml"),
     builtin!("ai", "internal/harness.baml"),
-    // Provider auth sys-ops (`ai.internal._gcp_*` / `ai.internal._aws_*`),
-    // implemented in `crates/sys_auth`.
-    builtin!("ai", "internal/auth.baml"),
+    // Pure-BAML provider authentication (`ai.internal._aws_*`, `ai.internal._gcp_*`,
+    // `ai.internal._describe_unreadable_credential_file`).
+    builtin!("ai", "internal/auth_aws.baml"),
+    builtin!("ai", "internal/auth_gcp.baml"),
     // `ai.internal` is where the package's PRIVATE free functions live, so that
     // `baml describe ai` / `ai.wire` / `ai.errors` / `ai.clients` list only the
     // public surface. Each file backs the like-named public namespace.
@@ -260,6 +263,7 @@ pub const ALL: &[BuiltinFile] = &[
     // Prompt-rendering plumbing shared by `ai.*` and the `prompt` tag desugar;
     // lives here; the render-context classes sit in ai/context.baml.
     builtin!("ai", "internal/prompt.baml"),
+    builtin!("ai", "internal/prompt_assemble.baml"),
     // --- provider client packages ---
     builtin!("openai", "decisions.baml"),
     builtin!("openai", "internal/decisions/decisions.baml"),

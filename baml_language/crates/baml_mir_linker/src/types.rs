@@ -58,6 +58,12 @@ pub struct MirPackageInput<'a> {
     pub display_name: Name,
     pub kind: PackageKind,
     pub edges: Vec<PackageEdge>,
+    /// Keeps the symbols of this package apart from those of another one with
+    /// the same interface.
+    pub symbol_suffix: Option<String>,
+    /// Names the symbols of this package
+    /// (`baml_compiler2_hir_ty::package_interface::rust_interface_digest`).
+    pub rust_digest: Digest,
     pub meta: &'a BcuMeta,
     pub module: &'a BcuModule,
 }
@@ -69,6 +75,12 @@ pub struct LinkedPackage {
     pub display_name: Name,
     pub kind: PackageKind,
     pub edges: Vec<PackageEdge>,
+    /// As in [`MirPackageInput`].
+    pub symbol_suffix: Option<String>,
+    /// As in [`MirPackageInput`].
+    pub rust_digest: Digest,
+    /// The version its `.bcu` claims.
+    pub claimed_version: Option<String>,
     pub meta_digest: Digest,
     pub module_digest: Digest,
     pub meta: BcuMeta,
@@ -164,41 +176,12 @@ pub enum MirLinkError {
         actual: Digest,
     },
 
-    #[error(
-        "package `{package}` dependency `{edge}` digest mismatch (expected {expected:02x?}, actual {actual:02x?})"
-    )]
-    DependencyDigestMismatch {
+    /// The package's dependency table does not bind against the packages
+    /// given to the link.
+    #[error("package `{package}`: {source}")]
+    DependencyTable {
         package: Name,
-        edge: Name,
-        expected: Digest,
-        actual: Digest,
-    },
-
-    #[error("package `{package}` has no dependency edge named `{edge}`")]
-    UnknownDependency { package: Name, edge: Name },
-
-    #[error("package `{package}` requires missing language package `{language:?}`")]
-    MissingLanguagePackage {
-        package: Name,
-        language: LangPackage,
-    },
-
-    #[error(
-        "package `{package}` transitive dependency slot {slot} with digest {digest:02x?} not found in reachable dependency closure"
-    )]
-    MissingTransitiveDependency {
-        package: Name,
-        slot: u32,
-        digest: Digest,
-    },
-
-    #[error(
-        "package `{package}` transitive dependency slot {slot} with digest {digest:02x?} is ambiguous across multiple reachable packages"
-    )]
-    AmbiguousTransitiveDependency {
-        package: Name,
-        slot: u32,
-        digest: Digest,
+        source: baml_type::wire::BindError,
     },
 
     #[error("package initialization cycle involving {packages:?}")]

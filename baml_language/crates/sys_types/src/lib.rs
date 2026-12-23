@@ -151,12 +151,10 @@ impl CallId {
     /// Returns a fresh call ID that is unique across the process. Use this from
     /// bridges (e.g. Python) when multiple overlapping calls can occur.
     #[inline]
-    // `fetch_update` is deprecated for `try_update`, which needs Rust 1.95; the MSRV is older.
-    #[allow(deprecated)]
     pub fn next() -> Self {
         CallId(
             NEXT_CALL_ID
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .unwrap_or(0),
         )
     }

@@ -41,12 +41,12 @@ use serde::Serialize;
 use sys_native::SysOpsExt;
 
 use crate::{
-    ExitCode,
     commands::release_version,
-    native_build::{NativeBuildConfig, NativeBuildOutcome, NativeBuildProfile},
+    native_build::{NativeBuildConfig, NativeBuildProfile},
     output::{Command, CommandContext, Outcome, Report, Style},
     project_load::{Scope, validate_file_project_flags},
     reporter::Reporter,
+    rust::RustOptions,
 };
 
 /// Shared `--native` build/linking flags flattened into `pack`, `run`, and `test`.
@@ -55,10 +55,8 @@ use crate::{
 /// help wording and `Build options` ordering.
 #[derive(Args, Clone, Debug, Default)]
 pub struct NativeBuildFlags {
-    /// Continue building native Rust extensions even when fresh `todo!()`
-    /// scaffolds were just written (requires `--native`).
-    #[arg(long, help_heading = "Build options")]
-    pub allow_todo: bool,
+    #[command(flatten)]
+    pub rust: RustOptions,
 
     /// Path to prebuilt `libbex2_runtime.a` (or `bex2_runtime.lib`) for
     /// `--native` linking.
@@ -72,17 +70,20 @@ pub struct NativeBuildFlags {
 }
 
 impl NativeBuildFlags {
-    /// Reject native-only flags when `--native` is not enabled.
-    pub(crate) fn validate(&self, native: bool) -> Result<()> {
-        if !native {
-            if self.allow_todo {
-                crate::usage_bail!("`--allow-todo` can only be used with `--native`.");
-            }
+    /// Reject native/wasm build flags when none of `--native`, `--wasm`, or `--recipe` is enabled.
+    pub(crate) fn validate(&self, enabled: bool) -> Result<()> {
+        self.rust
+            .require("`--native`, `--wasm`, or `--recipe`", enabled)?;
+        if !enabled {
             if self.runtime_lib.is_some() {
-                crate::usage_bail!("`--runtime-lib` can only be used with `--native`.");
+                crate::usage_bail!(
+                    "`--runtime-lib` can only be used with `--native`, `--wasm`, or `--recipe`."
+                );
             }
             if self.std_lib_dir.is_some() {
-                crate::usage_bail!("`--std-lib-dir` can only be used with `--native`.");
+                crate::usage_bail!(
+                    "`--std-lib-dir` can only be used with `--native`, `--wasm`, or `--recipe`."
+                );
             }
         }
         Ok(())
@@ -97,9 +98,10 @@ impl NativeBuildFlags {
         NativeBuildConfig {
             target_triple,
             profile,
+            opt_level: crate::project_session::CLI_OPT_LEVEL,
             runtime_lib: self.runtime_lib.as_deref(),
             std_lib_dir: self.std_lib_dir.as_deref(),
-            allow_todo: self.allow_todo,
+            rust: self.rust,
             reporter,
         }
     }
@@ -127,7 +129,8 @@ pub(crate) fn load_checked_world<T>(
             standalone.needs_format_hint,
         )
     } else {
-        let session = crate::project_session::ProjectSession::open(project_dir, None, "baml pack")?;
+        let session =
+            crate::project_session::ProjectSession::open(project_dir, None, "baml build")?;
         if session.is_empty() {
             anyhow::bail!("no `.baml` files found in {}", session.root().display());
         }
@@ -156,9 +159,23 @@ pub(crate) fn load_linked_mir(
     })
 }
 
+/// Load and link a standalone `--file` or project to an unoptimized (`O0`)
+/// [`LinkedMirProgram`], so the caller can determine [`baml_cranelift::CompileRoots`]
+/// and optimize only the reachable closure via [`crate::native_build::optimize_for_roots`].
+pub(crate) fn load_linked_mir_unoptimized(
+    file: Option<&Path>,
+    project_dir: Option<&Path>,
+    error_context: &str,
+) -> Result<(ProjectDatabase, SourceRoot, LinkedMirProgram, bool)> {
+    load_checked_world(file, project_dir, error_context, |world| {
+        world
+            .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+            .map_err(|e| anyhow!("compilation failed: {e}"))
+    })
+}
+
 /// Compile a temporary host-native executable (`Dev` profile) for `run --native`
-/// or `test --native`. Returns `Ok(None)` when fresh scaffolds were written
-/// without `--allow-todo` (the caller should exit with [`ExitCode::Usage`]).
+/// or `test --native`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_temp_native_exe(
     prefix: &str,
@@ -169,8 +186,9 @@ pub(crate) fn compile_temp_native_exe(
     roots: &baml_cranelift::CompileRoots,
     pack_mode: &baml_cranelift::PackMode,
     native_flags: &NativeBuildFlags,
+    opt_level: baml_bcu::mir::OptLevel,
     reporter: &Reporter,
-) -> Result<Option<TempNativeExe>> {
+) -> Result<TempNativeExe> {
     let temp_dir = tempfile::Builder::new()
         .prefix(prefix)
         .tempdir()
@@ -182,37 +200,52 @@ pub(crate) fn compile_temp_native_exe(
         bin_stem.to_string()
     };
     let exe_path = temp_dir.path().join(bin_name);
-    let config = native_flags.build_config(&target_triple, NativeBuildProfile::Dev, reporter);
-    match crate::native_build::build_native_executable(
-        db, package, linked, roots, pack_mode, &exe_path, &config,
-    )? {
-        NativeBuildOutcome::Built { output_path, .. } => Ok(Some(TempNativeExe {
-            _temp_dir: temp_dir,
-            path: output_path,
-        })),
-        NativeBuildOutcome::Scaffolded { .. } => Ok(None),
-    }
+    let mut config = native_flags.build_config(&target_triple, NativeBuildProfile::Dev, reporter);
+    config.opt_level = opt_level;
+    crate::native_build::build_native_artifact(
+        db,
+        package,
+        linked,
+        roots,
+        Some(pack_mode),
+        &exe_path,
+        crate::native_link::NativeOutputKind::Executable,
+        &config,
+    )?;
+    Ok(TempNativeExe {
+        _temp_dir: temp_dir,
+        path: exe_path,
+    })
 }
 
-/// Package one or more BAML targets as a standalone executable.
+/// Build one or more BAML targets as a standalone executable, WebAssembly
+/// module, or deployment recipe bundle.
 ///
-/// A positional target produces a single-entry executable. One or more
-/// `--function` flags produce an executable whose generated CLI has one
-/// subcommand per function. Function parameters are derived from BAML types.
+/// A positional target produces a single-entry artifact. One or more
+/// `--function` flags produce an artifact whose generated CLI has one
+/// subcommand per function. Pass `--recipe cloudflare-workers` to emit a
+/// Cloudflare Workers bundle (`<stem>.wasm`, `index.mjs`, `worker.mjs`,
+/// `wrangler.jsonc`).
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = "\
 Examples:
-  Package one function:
-    baml pack main
+  Build one function:
+    baml build main
 
-  Choose the executable path:
-    baml pack main --output ./my-tool
+  Choose the output path:
+    baml build main --output ./my-tool
 
-  Package multiple functions as subcommands:
-    baml pack --function Extract --function Classify --output ./baml-tools
+  Build multiple functions as subcommands:
+    baml build --function Extract --function Classify --output ./baml-tools
 
-  Package a function from a standalone file:
-    baml pack --file script.baml main")]
+  Build a function from a standalone file:
+    baml build --file script.baml main
+
+  Build a raw WebAssembly binary:
+    baml build --target wasm32-unknown-unknown --output ./app.wasm
+
+  Build a Cloudflare Workers bundle:
+    baml build --recipe cloudflare-workers --output ./worker")]
 pub struct PackArgs {
     #[command(flatten)]
     pub telemetry: crate::embed_telemetry::EmbedTelemetryArgs,
@@ -266,20 +299,46 @@ pub struct PackArgs {
     #[arg(long, value_name = "PATH", help_heading = "Build options")]
     pub host_binary: Option<PathBuf>,
 
-    /// Compile directly to a standalone native executable via Cranelift (AOT)
-    /// instead of embedding the VM host.
+    /// Compile directly to a standalone native executable via Cranelift (AOT).
+    /// This is the default backend when neither `--vm`, `--wasm`, nor `--recipe` is passed.
     #[arg(long, help_heading = "Build options")]
     pub native: bool,
+
+    /// Embed the BAML VM pack host instead of compiling natively via Cranelift.
+    #[arg(long, help_heading = "Build options")]
+    pub vm: bool,
+
+    /// Compile directly to WebAssembly (`.wasm` + `.mjs` + `.d.mts`) via
+    /// `baml_wasm` and `baml-lld`.
+    #[arg(long, help_heading = "Build options")]
+    pub wasm: bool,
+
+    /// Embed gzip-compressed `.wasm` inside a single self-contained `.mjs`
+    /// bundle (requires `--wasm`).
+    #[arg(long, help_heading = "Build options")]
+    pub wasm_embed: bool,
+
+    /// Build using a named deployment recipe (implies `--wasm` for WebAssembly
+    /// recipes such as `cloudflare-workers`).
+    #[arg(
+        long,
+        value_enum,
+        value_name = "RECIPE",
+        hide_possible_values = true,
+        help = "Build using a named deployment recipe [possible values: cloudflare-workers, node-wasm]",
+        help_heading = "Build options"
+    )]
+    pub recipe: Option<crate::recipe::Recipe>,
+
+    /// Optimize the linked `.wasm` binary with `wasm-opt -Os` (requires `--wasm`
+    /// or a WebAssembly `--recipe`).
+    #[arg(long, help_heading = "Build options")]
+    pub wasm_opt: bool,
 
     /// Build a shared library (`.so`, `.dylib`, or `.dll`) instead of an
     /// executable (requires `--native`, needs no `main` entrypoint).
     #[arg(long, help_heading = "Build options")]
     pub shared: bool,
-
-    /// Materialize `baml_native/generated/` Rust bindings and scaffolds without
-    /// invoking Cargo or linking (requires `--native`).
-    #[arg(long, help_heading = "Build options")]
-    pub codegen_only: bool,
 
     #[command(flatten)]
     pub native_flags: NativeBuildFlags,
@@ -306,10 +365,6 @@ pub(crate) enum PackReport {
         target: String,
         backend: &'static str,
         size_bytes: u64,
-    },
-    CodegenOnly {
-        generated_dir: PathBuf,
-        scaffolded_crates: Vec<String>,
     },
 }
 
@@ -355,18 +410,148 @@ impl Command for PackArgs {
             args.project_dir = crate::project_load::one_project_dir(
                 args.project_dir.as_deref(),
                 args.package.package.as_deref(),
-                "baml pack",
+                "baml build",
             )?;
         }
         args.run_with_reporter(&Reporter::new())
     }
 }
 
+/// Resolved compilation backend for `baml build`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuildBackend {
+    Native,
+    Vm,
+    Wasm,
+    /// Raw `.wasm` binary only (`baml build --target wasm32-unknown-unknown`),
+    /// without JS loader or `.d.mts` companions.
+    WasmRaw,
+    Recipe(crate::recipe::Recipe),
+}
+
 impl PackArgs {
+    fn resolve_backend(&self) -> Result<BuildBackend> {
+        let target_is_wasm =
+            self.target_triple.as_deref() == Some(crate::native_link::WASM_TARGET_TRIPLE);
+        if self.native && self.vm {
+            crate::usage_bail!("`--native` and `--vm` are mutually exclusive.");
+        }
+        if self.native && self.wasm {
+            crate::usage_bail!("`--native` and `--wasm` are mutually exclusive.");
+        }
+        if self.native && self.recipe.is_some() {
+            crate::usage_bail!("`--native` and `--recipe` are mutually exclusive.");
+        }
+        if self.native && target_is_wasm {
+            crate::usage_bail!(
+                "`--native` cannot be combined with `--target {}`; omit `--native` to build a \
+                 raw `.wasm` binary.",
+                crate::native_link::WASM_TARGET_TRIPLE
+            );
+        }
+        if self.vm && self.wasm {
+            crate::usage_bail!("`--vm` and `--wasm` are mutually exclusive.");
+        }
+        if self.vm && self.recipe.is_some() {
+            crate::usage_bail!("`--vm` and `--recipe` are mutually exclusive.");
+        }
+        if self.vm && target_is_wasm {
+            crate::usage_bail!(
+                "`--vm` cannot be combined with `--target {}`.",
+                crate::native_link::WASM_TARGET_TRIPLE
+            );
+        }
+        if let Some(recipe) = self.recipe {
+            if let Some(triple) = self.target_triple.as_deref()
+                && triple != crate::native_link::WASM_TARGET_TRIPLE
+            {
+                crate::usage_bail!(
+                    "`--recipe {recipe}` only supports `--target {}`, got `{triple}`.",
+                    crate::native_link::WASM_TARGET_TRIPLE
+                );
+            }
+            Ok(BuildBackend::Recipe(recipe))
+        } else if self.wasm {
+            if let Some(triple) = self.target_triple.as_deref()
+                && triple != crate::native_link::WASM_TARGET_TRIPLE
+            {
+                crate::usage_bail!(
+                    "`--wasm` only supports `--target {}`, got `{triple}`.",
+                    crate::native_link::WASM_TARGET_TRIPLE
+                );
+            }
+            Ok(BuildBackend::Wasm)
+        } else if target_is_wasm {
+            Ok(BuildBackend::WasmRaw)
+        } else if self.vm {
+            Ok(BuildBackend::Vm)
+        } else {
+            Ok(BuildBackend::Native)
+        }
+    }
+
+    fn warn_ignored_vm_gc_settings(&self, backend: BuildBackend, reporter: &Reporter) {
+        let backend_label = match backend {
+            BuildBackend::Vm => return,
+            BuildBackend::Native => "native builds",
+            BuildBackend::Wasm => "`baml build --wasm`",
+            BuildBackend::WasmRaw => "`baml build --target wasm32-unknown-unknown`",
+            BuildBackend::Recipe(_) => "`baml build --recipe`",
+        };
+        let Ok(manifest) = self.artifact_manifest() else {
+            return;
+        };
+        if let Some(build) = manifest.get("build").and_then(toml::Value::as_table) {
+            if let Some(gc) = build.get("gc").and_then(toml::Value::as_table) {
+                for key in ["growth", "min_growth"] {
+                    if gc.contains_key(key) {
+                        reporter.warning(format!(
+                            "`[build.gc].{key}` is only used by the VM backend and is ignored by {backend_label}; run `baml build --vm` to bake VM GC settings."
+                        ));
+                    }
+                }
+            }
+            if let Some(names) = build.get("env_var_names").and_then(toml::Value::as_table) {
+                for key in ["BAML_GC_GROWTH", "BAML_GC_MIN_GROWTH"] {
+                    if names.contains_key(key) {
+                        reporter.warning(format!(
+                            "`[build.env_var_names].{key}` is only used by the VM backend and is ignored by {backend_label}; run `baml build --vm` to bake VM GC settings."
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(pack) = manifest.get("pack").and_then(toml::Value::as_table) {
+            if let Some(gc) = pack.get("gc").and_then(toml::Value::as_table) {
+                for key in ["growth", "min_growth"] {
+                    if gc.contains_key(key) {
+                        reporter.warning(format!(
+                            "legacy `[pack.gc].{key}` is ignored by {backend_label}; move it to `[build.gc].{key}` and run `baml build --vm` to bake VM GC settings."
+                        ));
+                    }
+                }
+            }
+            if let Some(names) = pack.get("env_var_names").and_then(toml::Value::as_table) {
+                for key in ["BAML_GC_GROWTH", "BAML_GC_MIN_GROWTH"] {
+                    if names.contains_key(key) {
+                        reporter.warning(format!(
+                            "legacy `[pack.env_var_names].{key}` is ignored by {backend_label}; move it to `[build.env_var_names].{key}` and run `baml build --vm` to bake VM GC settings."
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     fn run_with_reporter(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
-        self.validate_flags()?;
-        if self.native {
-            return self.run_native(reporter);
+        let backend = self.validate_flags()?;
+        self.warn_ignored_vm_gc_settings(backend, reporter);
+        match backend {
+            BuildBackend::Recipe(recipe) => return self.run_recipe(recipe, reporter),
+            BuildBackend::Native => return self.run_native(reporter),
+            BuildBackend::Wasm => return self.run_wasm(reporter),
+            BuildBackend::WasmRaw => return self.run_wasm_raw(reporter),
+            BuildBackend::Vm => {}
         }
         let manifest = self.artifact_manifest()?;
         let mut telemetry = btel_settings::artifact::ArtifactTelemetry::from_manifest(
@@ -399,7 +584,7 @@ impl PackArgs {
             &mut program,
             btel_types::BuildOrigin::Pack,
             &telemetry,
-            root.path(&db),
+            db.root_directory(root),
         );
         // Mirror `baml run`'s format advisory: if any source file
         // round-trips through `baml fmt` differently, surface a
@@ -495,29 +680,10 @@ impl PackArgs {
     }
 
     /// Native AOT packaging pipeline: `LinkedMirProgram` -> `baml_cranelift` ->
-    /// link `.o` + optional BEP-092 umbrella archive + `libbex2_runtime.a` ->
+    /// link `.o` + the Rust of its packages + `libbex2_runtime.a` ->
     /// standalone executable.
     fn run_native(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
-        if self.codegen_only {
-            let (db, package, (), needs_format_hint) = load_checked_world(
-                self.file.as_deref(),
-                self.project_dir.as_deref(),
-                "cannot generate native bindings: compilation errors found",
-                |_| Ok(()),
-            )?;
-            if needs_format_hint {
-                reporter.warning(crate::run_command::FORMAT_HINT);
-            }
-            reporter.spin("Generating", "native Rust bindings");
-            let result = crate::native_build::sync_codegen_only(&db, package)?;
-            reporter.finish("Finished", result.generated_dir.display().to_string());
-            return Ok(Outcome::ok(PackReport::CodegenOnly {
-                generated_dir: result.generated_dir,
-                scaffolded_crates: result.scaffolded_crates,
-            }));
-        }
-
-        let (db, package, linked, needs_format_hint) = load_linked_mir(
+        let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
             self.file.as_deref(),
             self.project_dir.as_deref(),
             "cannot pack: compilation errors found",
@@ -576,13 +742,18 @@ impl PackArgs {
                 output_path,
             )
         };
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
 
         reporter.spin("Packaging", &label);
 
         let config =
             self.native_flags
                 .build_config(target_triple, NativeBuildProfile::Release, reporter);
-        match crate::native_build::build_native_artifact(
+        let size_bytes = crate::native_build::build_native_artifact(
             &db,
             package,
             &linked,
@@ -591,62 +762,374 @@ impl PackArgs {
             &output_path,
             output_kind,
             &config,
-        )? {
-            NativeBuildOutcome::Built {
-                output_path,
-                size_bytes,
-            } => {
-                let (kind, mode_tag) = if self.shared {
-                    ("shared-library", "native, shared")
-                } else {
-                    ("executable", "native")
-                };
+        )?;
+        let (kind, mode_tag) = if self.shared {
+            ("shared-library", "native, shared")
+        } else {
+            ("executable", "native")
+        };
+        reporter.finish(
+            "Finished",
+            format!(
+                "{} [{label}, {}, {mode_tag}]",
+                output_path.display(),
+                target_triple
+            ),
+        );
+        Ok(Outcome::ok(PackReport::Artifact {
+            artifact_path: output_path,
+            kind,
+            target: target_triple.to_string(),
+            backend: "native",
+            size_bytes,
+        }))
+    }
+
+    /// WebAssembly packaging pipeline: `LinkedMirProgram` -> `baml_wasm` `.o`
+    /// -> `baml-lld -flavor wasm --gc-sections` (+ optional BEP-092 user crate
+    /// umbrella on `wasm32-unknown-unknown`) -> `.wasm` + `.mjs` + `.d.mts`.
+    fn run_wasm(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
+        let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
+            self.file.as_deref(),
+            self.project_dir.as_deref(),
+            "cannot pack: compilation errors found",
+        )?;
+        if needs_format_hint {
+            reporter.warning(crate::run_command::FORMAT_HINT);
+        }
+
+        let basename = self.resolve_output_basename()?;
+        let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
+        validate_native_help_params(&linked, &targets)?;
+        let label = format_target_label(&targets, |t| (&t.display_name, &t.subcommand_name));
+        let output_base = self
+            .output
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&basename));
+        let roots = baml_cranelift::CompileRoots {
+            funcs: targets.iter().map(|t| t.func_id).collect(),
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
+
+        reporter.spin("Packaging", format!("{label} (wasm)"));
+        let crate::wasm_build::WasmPackOutcome {
+            entrypoint_mjs,
+            wasm_path,
+            compiler_wasm_path,
+            dts_path,
+            size_bytes,
+        } = crate::wasm_build::pack_wasm_artifacts(
+            &db,
+            package,
+            &linked,
+            &roots,
+            Some(&pack_mode),
+            &output_base,
+            &basename,
+            self.wasm_embed,
+            self.wasm_opt,
+            &self.native_flags,
+            reporter,
+        )?;
+        let detail = if let Some(wp) = wasm_path {
+            let mut companions = vec![
+                wp.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            ];
+            if let Some(cp) = compiler_wasm_path {
+                companions.push(
+                    cp.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            companions.push(
+                dts_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            format!(
+                "{} (+ {}) [{label}, wasm32]",
+                entrypoint_mjs.display(),
+                companions.join(", "),
+            )
+        } else {
+            format!(
+                "{} (embedded gzip, + {}) [{label}, wasm32]",
+                entrypoint_mjs.display(),
+                dts_path.file_name().unwrap_or_default().to_string_lossy(),
+            )
+        };
+        reporter.finish("Finished", detail);
+        Ok(Outcome::ok(PackReport::Artifact {
+            artifact_path: entrypoint_mjs,
+            kind: "wasm",
+            target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
+            backend: "wasm",
+            size_bytes,
+        }))
+    }
+
+    /// Raw WebAssembly binary pipeline (`baml build --target wasm32-unknown-unknown`):
+    /// emits only the linked `.wasm` binary with no JS loader or `.d.mts`.
+    fn run_wasm_raw(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
+        let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
+            self.file.as_deref(),
+            self.project_dir.as_deref(),
+            "cannot build: compilation errors found",
+        )?;
+        if needs_format_hint {
+            reporter.warning(crate::run_command::FORMAT_HINT);
+        }
+
+        let basename = self.resolve_output_basename()?;
+        let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
+        validate_native_help_params(&linked, &targets)?;
+        let label = format_target_label(&targets, |t| (&t.display_name, &t.subcommand_name));
+        let output_path = self
+            .output
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(format!("{basename}.wasm")));
+        let roots = baml_cranelift::CompileRoots {
+            funcs: targets.iter().map(|t| t.func_id).collect(),
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
+
+        reporter.spin("Building", format!("{label} (wasm32-unknown-unknown)"));
+        let crate::wasm_build::RawWasmPackOutcome {
+            wasm_path,
+            size_bytes,
+        } = crate::wasm_build::pack_raw_wasm(
+            &db,
+            package,
+            &linked,
+            &roots,
+            Some(&pack_mode),
+            &output_path,
+            self.wasm_opt,
+            &self.native_flags,
+            reporter,
+        )?;
+        reporter.finish(
+            "Finished",
+            format!("{} [{label}, wasm32-unknown-unknown]", wasm_path.display()),
+        );
+        Ok(Outcome::ok(PackReport::Artifact {
+            artifact_path: wasm_path,
+            kind: "wasm",
+            target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
+            backend: "wasm",
+            size_bytes,
+        }))
+    }
+
+    /// Recipe build pipeline (e.g. `baml build --recipe cloudflare-workers`).
+    fn run_recipe(
+        &self,
+        recipe: crate::recipe::Recipe,
+        reporter: &Reporter,
+    ) -> Result<Outcome<PackReport>> {
+        let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
+            self.file.as_deref(),
+            self.project_dir.as_deref(),
+            "cannot build: compilation errors found",
+        )?;
+        if needs_format_hint {
+            reporter.warning(crate::run_command::FORMAT_HINT);
+        }
+
+        let basename = self.resolve_output_basename()?;
+        let roots = crate::recipe::collect_recipe_roots(
+            &linked,
+            recipe,
+            self.target.as_deref(),
+            &self.functions,
+        )?;
+        crate::native_build::optimize_for_roots(
+            &mut linked,
+            &roots,
+            crate::project_session::CLI_OPT_LEVEL,
+        );
+        let dest_dir = self
+            .output
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(recipe.default_destination()));
+
+        match recipe {
+            crate::recipe::Recipe::CloudflareWorkers => {
+                reporter.spin("Building", format!("{basename} ({recipe})"));
+                let crate::recipe::RecipeBuildOutcome {
+                    dest_dir,
+                    entrypoint,
+                    wasm_path,
+                    size_bytes,
+                    ..
+                } = crate::recipe::build_cloudflare_workers_recipe(
+                    &db,
+                    package,
+                    &linked,
+                    &roots,
+                    &dest_dir,
+                    &basename,
+                    self.target.as_deref(),
+                    NativeBuildProfile::Release,
+                    None,
+                    self.wasm_opt,
+                    &self.native_flags,
+                    reporter,
+                )?;
                 reporter.finish(
                     "Finished",
                     format!(
-                        "{} [{label}, {}, {mode_tag}]",
-                        output_path.display(),
-                        target_triple
+                        "{} (+ {}) [{recipe}, wasm32]",
+                        dest_dir.display(),
+                        wasm_path.file_name().unwrap_or_default().to_string_lossy(),
                     ),
                 );
                 Ok(Outcome::ok(PackReport::Artifact {
-                    artifact_path: output_path,
-                    kind,
-                    target: target_triple.to_string(),
-                    backend: "native",
+                    artifact_path: entrypoint,
+                    kind: "cloudflare-workers",
+                    target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
+                    backend: "wasm",
                     size_bytes,
                 }))
             }
-            NativeBuildOutcome::Scaffolded { .. } => {
-                Ok(Outcome::new(PackReport::Silent, ExitCode::Usage))
+            crate::recipe::Recipe::NodeWasm => {
+                let output_base = if dest_dir.extension().is_some_and(|e| e == "mjs") {
+                    dest_dir.clone()
+                } else {
+                    std::fs::create_dir_all(&dest_dir).with_context(|| {
+                        format!("failed to create output directory {}", dest_dir.display())
+                    })?;
+                    dest_dir.join(&basename)
+                };
+                let pack_mode = if self.target.is_some() || !self.functions.is_empty() {
+                    resolve_native_targets(&linked, self.target.as_deref(), &self.functions)?.0
+                } else {
+                    let callables = collect_native_callables(&linked);
+                    let specs: Vec<_> = roots
+                        .funcs
+                        .iter()
+                        .filter_map(|fid| callables.iter().find(|c| c.func_id == *fid))
+                        .map(|c| baml_cranelift::PackTargetSpec {
+                            subcommand_name: c.subcommand_name.clone(),
+                            display_name: c.display_name.clone(),
+                            func: c.func_id,
+                        })
+                        .collect();
+                    if let Some(main_spec) = specs.iter().find(|s| s.display_name == "main") {
+                        baml_cranelift::PackMode::Single {
+                            func: main_spec.func,
+                            display_name: main_spec.display_name.clone(),
+                        }
+                    } else {
+                        check_unique_subcommand_names(&specs, |s| {
+                            (s.subcommand_name.as_str(), s.display_name.as_str())
+                        })?;
+                        baml_cranelift::PackMode::Subcommands(specs)
+                    }
+                };
+                let prog_name = output_base
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&basename);
+                reporter.spin("Building", format!("{prog_name} ({recipe})"));
+                let crate::wasm_build::WasmPackOutcome {
+                    entrypoint_mjs,
+                    wasm_path,
+                    size_bytes,
+                    ..
+                } = crate::wasm_build::pack_wasm_artifacts(
+                    &db,
+                    package,
+                    &linked,
+                    &roots,
+                    Some(&pack_mode),
+                    &output_base,
+                    prog_name,
+                    false,
+                    self.wasm_opt,
+                    &self.native_flags,
+                    reporter,
+                )?;
+                let wasm_note = wasm_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| format!(" (+ {})", n.to_string_lossy()))
+                    .unwrap_or_default();
+                reporter.finish(
+                    "Finished",
+                    format!("{}{wasm_note} [{recipe}, wasm32]", entrypoint_mjs.display()),
+                );
+                Ok(Outcome::ok(PackReport::Artifact {
+                    artifact_path: entrypoint_mjs,
+                    kind: "node-wasm",
+                    target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
+                    backend: "wasm",
+                    size_bytes,
+                }))
             }
         }
     }
 
     /// Validate flag combinations the clap-side `Args` derive can't catch.
-    fn validate_flags(&self) -> Result<()> {
+    fn validate_flags(&self) -> Result<BuildBackend> {
         if self.expression.is_some() {
             crate::usage_bail!(
-                "expression mode (`-e` / `--expression`) is not packageable; \
+                "expression mode (`-e` / `--expression`) is not buildable; \
                  pass a positional `<TARGET>` or `-f <NAME>` instead."
             );
         }
-        if self.native && self.host_binary.is_some() {
+        let backend = self.resolve_backend()?;
+        let is_native = matches!(backend, BuildBackend::Native);
+        let is_vm = matches!(backend, BuildBackend::Vm);
+        let is_wasm = matches!(backend, BuildBackend::Wasm);
+        let wasm_enabled = matches!(
+            backend,
+            BuildBackend::Wasm | BuildBackend::WasmRaw | BuildBackend::Recipe(_)
+        );
+
+        if self.wasm_embed && !is_wasm {
+            crate::usage_bail!("`--wasm-embed` can only be used with `--wasm`.");
+        }
+        if self.wasm_opt && !wasm_enabled {
             crate::usage_bail!(
-                "`--native` and `--host-binary` are mutually exclusive — \
-                 `--native` compiles and links a standalone executable directly \
-                 without embedding a pack host binary."
+                "`--wasm-opt` can only be used with `--wasm`, `--target {}`, or `--recipe`.",
+                crate::native_link::WASM_TARGET_TRIPLE
             );
         }
-        if self.shared && !self.native {
-            crate::usage_bail!("`--shared` can only be used with `--native`.");
+        if !is_vm && self.host_binary.is_some() {
+            crate::usage_bail!(
+                "`--host-binary` can only be used with `--vm` — `--native`, `--wasm`, and \
+                 `--recipe` compile and link directly without embedding a pack host binary."
+            );
         }
-        if self.codegen_only && !self.native {
-            crate::usage_bail!("`--codegen-only` can only be used with `--native`.");
+        if self.shared && !is_native {
+            crate::usage_bail!("`--shared` can only be used with `--native` (default).");
         }
-        self.native_flags.validate(self.native)?;
-        if self.native && self.telemetry.embed_telemetry {
-            crate::usage_bail!("`--embed-telemetry` is not supported with `--native` yet.");
+        self.native_flags.validate(!is_vm)?;
+        if !is_vm && self.telemetry.embed_telemetry {
+            crate::usage_bail!(
+                "`--embed-telemetry` is only supported with `--vm` (not `--native`, `--wasm`, or `--recipe`) yet."
+            );
         }
         // `--file` and `--project-dir` both name a source location. Reject the
         // combination up front instead of silently preferring one. Same rule
@@ -661,18 +1144,18 @@ impl PackArgs {
                     "positional `<TARGET>` is a function name, not a file path. \
                      For a single-file source, use `--file {target}` and pass the \
                      function via `-f <NAME>`. For example:\n\
-                     \n    `baml pack --file {target} -f <NAME>`\n",
+                     \n    `baml build --file {target} -f <NAME>`\n",
                 );
             }
             if !self.functions.is_empty() {
                 crate::usage_bail!(
                     "positional `<TARGET>` and `-f/--function` are mutually exclusive — \
-                     use one or the other (positional packs a single-entry binary; \
+                     use one or the other (positional builds a single-entry binary; \
                      `-f` produces a subcommand binary)."
                 );
             }
         }
-        Ok(())
+        Ok(backend)
     }
 
     fn resolved_target_triple(&self) -> Result<&str> {
@@ -738,7 +1221,7 @@ impl PackArgs {
         }
         if self.functions.is_empty() {
             use crate::run_command::ENTRY_POINT;
-            if !engine.function_exists(ENTRY_POINT) {
+            if engine.find_user_function(ENTRY_POINT).is_none() {
                 crate::usage_bail!(
                     "no target specified and there is no `{ENTRY_POINT}` to default to. Pass a \
                      positional `<TARGET>` to pack one function as the binary's only entry \
@@ -785,7 +1268,7 @@ impl PackArgs {
                 });
         }
         Ok(Scope::open(self.project_dir.as_deref())?
-            .one(None, "baml pack")?
+            .one(None, "baml build")?
             .name
             .clone())
     }
@@ -801,7 +1284,7 @@ pub(crate) fn resolve_native_targets(
     resolve_native_targets_with_options(linked, target, functions, true)
 }
 
-fn resolve_native_targets_with_options(
+pub(crate) fn resolve_native_targets_with_options(
     linked: &LinkedMirProgram,
     target: Option<&str>,
     functions: &[String],
@@ -910,7 +1393,7 @@ fn function_not_found_error(func: &str, suggestions: &[String]) -> anyhow::Error
 /// Resolve a single function-name string against the engine; returns
 /// canonical qualified/display/subcommand-name triple.
 fn resolve_one(engine: &BexEngine, func: &str) -> Result<ResolvedPackTarget> {
-    if !engine.function_exists(func) {
+    if engine.find_user_function(func).is_none() {
         return Err(function_not_found_error(
             func,
             &function_suggestions(engine, func),
@@ -1266,8 +1749,12 @@ mod tests {
             target_triple: None,
             host_binary: None,
             native: false,
+            vm: false,
+            wasm: false,
+            wasm_embed: false,
+            recipe: None,
+            wasm_opt: false,
             shared: false,
-            codegen_only: false,
             native_flags: NativeBuildFlags::default(),
             project_dir: None,
             package: crate::project_load::PackageArg::default(),
@@ -1280,7 +1767,7 @@ mod tests {
     /// Positional `<TARGET>` → single-target pack with the function
     /// name as both display and subcommand.
     #[test]
-    fn test_pack_positional_single_target() {
+    fn test_build_binary_positional_single_target() {
         let engine = engine_from_source("function main() -> int { 42 }");
         let mut args = pack_args();
         args.target = Some("main".to_string());
@@ -1294,7 +1781,7 @@ mod tests {
 
     /// `--file` + `--project-dir` rejected (both name a source).
     #[test]
-    fn test_pack_rejects_file_plus_explicit_from() {
+    fn test_build_binary_rejects_file_plus_explicit_from() {
         let mut args = pack_args();
         args.functions = vec!["main".into()];
         args.file = Some(PathBuf::from("a.baml"));
@@ -1307,14 +1794,14 @@ mod tests {
 
     /// `-e` is rejected before any other validation runs.
     #[test]
-    fn test_pack_rejects_expression_mode() {
+    fn test_build_binary_rejects_expression_mode() {
         let mut args = pack_args();
         args.expression = Some("2 + 2".to_string());
         let err = args.run_with_reporter(&Reporter::new()).unwrap_err();
         let msg = format!("{err}");
         assert!(
-            msg.contains("not packageable"),
-            "error should mention non-packageable; got: {msg}"
+            msg.contains("not buildable"),
+            "error should mention non-buildable; got: {msg}"
         );
         assert!(
             msg.contains("-e") || msg.contains("--expression"),
@@ -1324,7 +1811,7 @@ mod tests {
 
     /// No positional and no `-f` packs `main` as the only entry point.
     #[test]
-    fn test_pack_no_target_defaults_to_main() {
+    fn test_build_binary_no_target_defaults_to_main() {
         let engine = engine_from_source("function main() -> int { 42 }");
         let args = pack_args();
         args.validate_flags().unwrap();
@@ -1336,7 +1823,7 @@ mod tests {
 
     /// With no `main` to default to, the user gets a clean "no target" error.
     #[test]
-    fn test_pack_no_target_without_main_errors() {
+    fn test_build_binary_no_target_without_main_errors() {
         let engine = engine_from_source("function other() -> int { 42 }");
         let err = pack_args().resolve_targets(&engine).unwrap_err();
         assert!(err.is::<crate::UsageError>(), "{err}");
@@ -1347,7 +1834,7 @@ mod tests {
 
     /// Positional + `-f` is rejected.
     #[test]
-    fn test_pack_positional_plus_function_errors() {
+    fn test_build_binary_positional_plus_function_errors() {
         let mut args = pack_args();
         args.target = Some("main".to_string());
         args.functions = vec!["Summarize".to_string()];
@@ -1359,7 +1846,7 @@ mod tests {
     /// "mutually exclusive" message. Covers the common confusion of
     /// `baml pack baml_src/main.baml -f main`.
     #[test]
-    fn test_pack_path_positional_suggests_file_flag() {
+    fn test_build_binary_path_positional_suggests_file_flag() {
         let mut args = pack_args();
         args.target = Some("baml_src/main.baml".to_string());
         args.functions = vec!["main".to_string()];
@@ -1375,7 +1862,7 @@ mod tests {
     /// Same redirect when the path-shaped positional appears alone (no `-f`).
     /// The hint should win over the generic "no target specified" path.
     #[test]
-    fn test_pack_bare_path_positional_suggests_file_flag() {
+    fn test_build_binary_bare_path_positional_suggests_file_flag() {
         let mut args = pack_args();
         args.target = Some("./hello.baml".to_string());
         let err = args.validate_flags().unwrap_err();
@@ -1398,7 +1885,7 @@ mod tests {
     /// Single `-f` → subcommand mode with one entry (subcommand layer
     /// retained, per the spec).
     #[test]
-    fn test_pack_single_function_uses_subcommand_mode() {
+    fn test_build_binary_single_function_uses_subcommand_mode() {
         let engine = engine_from_source(
             r#"
                 function main() -> int { 1 }
@@ -1415,7 +1902,7 @@ mod tests {
 
     /// Multiple `-f` → subcommand mode, one entry per `-f`.
     #[test]
-    fn test_pack_multi_function_subcommand_mode() {
+    fn test_build_binary_multi_function_subcommand_mode() {
         let engine = engine_from_source(
             r#"
                 function Summarize(text: string) -> string { text }
@@ -1434,7 +1921,7 @@ mod tests {
     /// Subcommand name canonicalizes to the last `.`-segment of the
     /// display name regardless of how the user spelled the `-f` flag.
     #[test]
-    fn test_pack_function_flag_strips_user_prefix() {
+    fn test_build_binary_function_flag_strips_user_prefix() {
         let engine = engine_from_source("function Summarize(text: string) -> string { text }");
         let mut args = pack_args();
         args.functions = vec!["user.Summarize".to_string()];
@@ -1445,7 +1932,7 @@ mod tests {
 
     /// Unknown function → error.
     #[test]
-    fn test_pack_function_unknown_errors() {
+    fn test_build_binary_function_unknown_errors() {
         let engine = engine_from_source("function main() -> int { 1 }");
         let mut args = pack_args();
         args.functions = vec!["DoesNotExist".to_string()];
@@ -1459,7 +1946,7 @@ mod tests {
     /// name. The packed binary's `argv[1]` (identifier / subcommand
     /// name) is the *last* `.`-segment — `llm.Summarize` → `Summarize`.
     #[test]
-    fn test_pack_namespaced_positional() {
+    fn test_build_binary_namespaced_positional() {
         let engine = engine_from_files(&[(
             "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
@@ -1477,7 +1964,7 @@ mod tests {
     /// `-f` with namespaced names produces subcommand-mode targets keyed
     /// on each function's last `.`-segment.
     #[test]
-    fn test_pack_namespaced_multi_function() {
+    fn test_build_binary_namespaced_multi_function() {
         let engine = engine_from_files(&[
             (
                 "llm/summarize.baml",
@@ -1503,7 +1990,7 @@ mod tests {
     /// collision is rejected with a clear message that names both
     /// fully-qualified targets so the user can rename one.
     #[test]
-    fn test_pack_namespaced_subcommand_name_collision_errors() {
+    fn test_build_binary_namespaced_subcommand_name_collision_errors() {
         let engine = engine_from_files(&[
             ("llm/foo.baml", "function Foo() -> int { 1 }"),
             ("util/foo.baml", "function Foo() -> int { 2 }"),
@@ -1521,7 +2008,7 @@ mod tests {
     /// shared resolver's suffix scan — `Summarize` finds `llm.Summarize`
     /// when it's the unique match.
     #[test]
-    fn test_pack_namespaced_resolves_via_bare_name() {
+    fn test_build_binary_namespaced_resolves_via_bare_name() {
         let engine = engine_from_files(&[(
             "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
@@ -1535,7 +2022,7 @@ mod tests {
 
     /// Two `-f`s with the same trailing segment → error.
     #[test]
-    fn test_pack_duplicate_subcommand_names_error() {
+    fn test_build_binary_duplicate_subcommand_names_error() {
         // Without namespaces in `compile_source` we can only exercise the
         // duplicate path by repeating the same function. Engine accepts
         // duplicates in the input list — `resolve_targets` is what rejects.
@@ -1575,7 +2062,7 @@ mod tests {
     }
 
     #[test]
-    fn test_pack_target_triple_flag_parses() {
+    fn test_build_binary_target_triple_flag_parses() {
         use clap::Parser;
         #[derive(Parser)]
         struct Wrapper {
@@ -1593,7 +2080,7 @@ mod tests {
     /// `-f` / `--function` are repeatable through the clap derive — same
     /// regression coverage as `RunArgs`.
     #[test]
-    fn test_pack_dash_f_is_repeatable() {
+    fn test_build_binary_dash_f_is_repeatable() {
         use clap::Parser;
         #[derive(Parser)]
         struct Wrapper {
@@ -1609,7 +2096,7 @@ mod tests {
 
     /// `--file` binds to the PathBuf field on `PackArgs`.
     #[test]
-    fn test_pack_file_flag_parses() {
+    fn test_build_binary_file_flag_parses() {
         use clap::Parser;
         #[derive(Parser)]
         struct Wrapper {
@@ -1628,7 +2115,7 @@ mod tests {
     /// directly. No fallback to function name; manifest validation up
     /// front guarantees the field is there.
     #[test]
-    fn test_pack_resolve_basename_uses_package_name() {
+    fn test_build_binary_resolve_basename_uses_package_name() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("baml.toml"),
@@ -1643,7 +2130,7 @@ mod tests {
 
     /// `--file foo.baml` → file stem.
     #[test]
-    fn test_pack_file_mode_defaults_to_file_stem() {
+    fn test_build_binary_file_mode_defaults_to_file_stem() {
         let mut args = pack_args();
         args.file = Some(PathBuf::from("scripts/foo.baml"));
         assert_eq!(args.resolve_output_basename().unwrap(), "foo");
@@ -1652,7 +2139,7 @@ mod tests {
     /// `--file` ignores adjacent `baml.toml` — single-file packs are
     /// hermetic by intent.
     #[test]
-    fn test_pack_file_mode_ignores_adjacent_baml_toml() {
+    fn test_build_binary_file_mode_ignores_adjacent_baml_toml() {
         let tmp = tempfile::tempdir().unwrap();
         let baml_file = tmp.path().join("hello.baml");
         std::fs::write(&baml_file, "function describe() -> int { 1 }").unwrap();
@@ -1674,7 +2161,7 @@ mod tests {
     /// name — `--file` stays hermetic. Even with a valid `baml.toml` in
     /// `--project-dir`, the result is an error, not the package name.
     #[test]
-    fn test_pack_file_mode_nameless_errors_instead_of_consulting_project() {
+    fn test_build_binary_file_mode_nameless_errors_instead_of_consulting_project() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("baml.toml"),
@@ -1744,7 +2231,7 @@ mod tests {
     /// between `baml pack` and the pack host. A regression here breaks every
     /// packaged binary, so it gets its own roundtrip test.
     #[test]
-    fn test_pack_envelope_roundtrip() {
+    fn test_build_binary_envelope_roundtrip() {
         let snapshot = baml_tests::engine::compile_source("function main() -> int { 1 }");
         let envelope = PackEnvelope {
             program: snapshot,
@@ -1756,13 +2243,13 @@ mod tests {
             }],
             telemetry: Default::default(),
             gc: baml_exec::PackGc::from_manifest(
-                &"[pack.gc]\ngrowth = 1.5\nmin_growth = \"8MiB\"\n[pack.env_var_names]\nBAML_GC_GROWTH = \"ACME_GC_GROWTH\""
+                &"[build.gc]\ngrowth = 1.5\nmin_growth = \"8MiB\"\n[build.env_var_names]\nBAML_GC_GROWTH = \"ACME_GC_GROWTH\""
                     .parse()
                     .unwrap(),
             )
             .unwrap(),
             log: baml_exec::PackLog::from_manifest(
-                &"[pack.env_var_names]\nBAML_LOG = \"ACME_LOG\"".parse().unwrap(),
+                &"[build.env_var_names]\nBAML_LOG = \"ACME_LOG\"".parse().unwrap(),
             )
             .unwrap(),
         };
@@ -1859,7 +2346,7 @@ mod tests {
 
     /// A typo close to an existing function name yields a suggestion.
     #[test]
-    fn test_pack_resolve_function_flag_unknown_with_suggestion() {
+    fn test_build_binary_resolve_function_flag_unknown_with_suggestion() {
         let engine = engine_from_source(
             r#"
                 function Summarize(text: string) -> string { text }
@@ -1883,7 +2370,7 @@ mod tests {
     /// A truly unrelated name falls back to the no-suggestions message
     /// (which still points at `baml run --list`).
     #[test]
-    fn test_pack_resolve_function_flag_unknown_with_no_suggestions() {
+    fn test_build_binary_resolve_function_flag_unknown_with_no_suggestions() {
         let engine = engine_from_source("function Greet() -> int { 1 }");
         let mut args = pack_args();
         args.functions = vec!["totally_unrelated_xyz".to_string()];
@@ -1899,7 +2386,7 @@ mod tests {
     /// `function_suggestions` returns substring-containing candidates
     /// first, then jaro-winkler matches, deduplicated.
     #[test]
-    fn test_pack_function_suggestions_matches_substrings_and_similar() {
+    fn test_build_binary_function_suggestions_matches_substrings_and_similar() {
         let engine = engine_from_source(
             r#"
                 function Summarize(text: string) -> string { text }
@@ -1921,20 +2408,25 @@ mod tests {
     // ── `--native` flag validation & LinkedMirProgram target resolution ──
 
     #[test]
-    fn test_pack_native_rejects_host_binary() {
+    fn test_build_binary_defaults_to_native_and_rejects_host_binary() {
         let mut args = pack_args();
-        args.native = true;
+        assert_eq!(args.validate_flags().unwrap(), BuildBackend::Native);
         args.host_binary = Some(PathBuf::from("/tmp/baml-pack-host"));
         let err = args.validate_flags().unwrap_err();
         assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
         let msg = format!("{err}");
         assert!(msg.contains("--native"), "got: {msg}");
         assert!(msg.contains("--host-binary"), "got: {msg}");
+
+        // `--vm` accepts `--host-binary`.
+        args.vm = true;
+        assert_eq!(args.validate_flags().unwrap(), BuildBackend::Vm);
     }
 
     #[test]
-    fn test_pack_runtime_lib_requires_native() {
+    fn test_build_binary_runtime_lib_rejected_with_vm() {
         let mut args = pack_args();
+        args.vm = true;
         args.native_flags.runtime_lib = Some(PathBuf::from("/tmp/libbex2_runtime.a"));
         let err = args.validate_flags().unwrap_err();
         assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
@@ -1944,9 +2436,20 @@ mod tests {
     }
 
     #[test]
-    fn test_pack_native_rejects_embed_telemetry() {
+    fn test_build_binary_std_lib_dir_rejected_with_vm() {
         let mut args = pack_args();
-        args.native = true;
+        args.vm = true;
+        args.native_flags.std_lib_dir = Some(PathBuf::from("/tmp"));
+        let err = args.validate_flags().unwrap_err();
+        assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
+        let msg = format!("{err}");
+        assert!(msg.contains("--std-lib-dir"), "got: {msg}");
+        assert!(msg.contains("--native"), "got: {msg}");
+    }
+
+    #[test]
+    fn test_build_binary_native_rejects_embed_telemetry() {
+        let mut args = pack_args();
         args.telemetry.embed_telemetry = true;
         let err = args.validate_flags().unwrap_err();
         assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
@@ -1956,7 +2459,7 @@ mod tests {
     }
 
     #[test]
-    fn test_pack_native_and_runtime_lib_flags_parse() {
+    fn test_build_binary_native_and_runtime_lib_flags_parse() {
         use clap::Parser;
         #[derive(Parser)]
         struct Wrapper {
@@ -1980,7 +2483,7 @@ mod tests {
     }
 
     #[test]
-    fn test_pack_native_resolves_targets_from_linked_mir() {
+    fn test_build_binary_native_resolves_targets_from_linked_mir() {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("script.baml");
         std::fs::write(
@@ -2045,7 +2548,7 @@ function main() -> int { add(1, 2) }
     }
 
     #[test]
-    fn test_pack_shared_requires_native_and_parses_with_target() {
+    fn test_build_binary_shared_requires_native_and_parses_with_target() {
         use clap::Parser;
         #[derive(Parser)]
         struct Wrapper {
@@ -2054,12 +2557,21 @@ function main() -> int { add(1, 2) }
         }
 
         let mut args = pack_args();
+        args.vm = true;
         args.shared = true;
         let err = args.validate_flags().unwrap_err();
         assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
         let msg = format!("{err}");
         assert!(msg.contains("--shared"), "got: {msg}");
         assert!(msg.contains("--native"), "got: {msg}");
+
+        // Bare `baml build --shared` works because native is the default.
+        let mut default_shared = pack_args();
+        default_shared.shared = true;
+        assert_eq!(
+            default_shared.validate_flags().unwrap(),
+            BuildBackend::Native
+        );
 
         let parsed = Wrapper::try_parse_from([
             "baml-pack",
@@ -2096,5 +2608,51 @@ function main() -> int { add(1, 2) }
             default_shared_output_path("my_pkg", "x86_64-pc-windows-msvc"),
             PathBuf::from("my_pkg.dll")
         );
+    }
+
+    #[test]
+    fn test_target_wasm32_selects_raw_wasm_backend_and_validates_conflicts() {
+        let mut raw = pack_args();
+        raw.target_triple = Some("wasm32-unknown-unknown".into());
+        assert_eq!(raw.validate_flags().unwrap(), BuildBackend::WasmRaw);
+
+        // `--target wasm32-unknown-unknown` allows `--wasm-opt`.
+        let mut raw_opt = pack_args();
+        raw_opt.target_triple = Some("wasm32-unknown-unknown".into());
+        raw_opt.wasm_opt = true;
+        assert_eq!(raw_opt.validate_flags().unwrap(), BuildBackend::WasmRaw);
+
+        // `--target wasm32-unknown-unknown --wasm` selects the JS+Wasm bundle.
+        let mut with_wasm = pack_args();
+        with_wasm.target_triple = Some("wasm32-unknown-unknown".into());
+        with_wasm.wasm = true;
+        assert_eq!(with_wasm.validate_flags().unwrap(), BuildBackend::Wasm);
+
+        // `--target wasm32-unknown-unknown --recipe cloudflare-workers` selects the recipe.
+        let mut with_recipe = pack_args();
+        with_recipe.target_triple = Some("wasm32-unknown-unknown".into());
+        with_recipe.recipe = Some(crate::recipe::Recipe::CloudflareWorkers);
+        assert_eq!(
+            with_recipe.validate_flags().unwrap(),
+            BuildBackend::Recipe(crate::recipe::Recipe::CloudflareWorkers)
+        );
+
+        // Conflicting `--target wasm32-unknown-unknown --native` fails.
+        let mut conflict_native = pack_args();
+        conflict_native.target_triple = Some("wasm32-unknown-unknown".into());
+        conflict_native.native = true;
+        assert!(conflict_native.validate_flags().is_err());
+
+        // Conflicting `--target wasm32-unknown-unknown --vm` fails.
+        let mut conflict_vm = pack_args();
+        conflict_vm.target_triple = Some("wasm32-unknown-unknown".into());
+        conflict_vm.vm = true;
+        assert!(conflict_vm.validate_flags().is_err());
+
+        // Conflicting `--target x86_64-unknown-linux-musl --wasm` fails.
+        let mut conflict_cross = pack_args();
+        conflict_cross.target_triple = Some("x86_64-unknown-linux-musl".into());
+        conflict_cross.wasm = true;
+        assert!(conflict_cross.validate_flags().is_err());
     }
 }

@@ -344,6 +344,8 @@ pub struct Applied {
     pub rejected: Vec<(SourceMutation, LspError)>,
     /// Dependencies that could not be linked, with why.
     pub unlinked: Vec<String>,
+    /// Files left out of a root they are in, with why.
+    pub skipped: Vec<String>,
     /// The root set changed (added/removed roots).
     pub roots_changed: bool,
 }
@@ -714,6 +716,41 @@ impl GlobalState {
         Arc::make_mut(&mut self.open_documents).insert(path, doc);
     }
 
+    /// Key every open document by what its URI names now. A new package can
+    /// change that: a document opened through a link is the link's target until
+    /// the package that holds the link is known, and then a file of it. In a
+    /// package that stays, the file it was before is read from disk again.
+    fn relocate_open_documents(&mut self) {
+        let moved: Vec<(PathBuf, PathBuf)> = self
+            .open_documents
+            .iter()
+            .filter_map(|(path, doc)| {
+                let now = paths::canonical_document_path(&self.roots, &doc.uri).ok()?;
+                (now != *path && !self.open_documents.contains_key(&now))
+                    .then(|| (path.clone(), now))
+            })
+            .collect();
+        for (before, now) in &moved {
+            let documents = Arc::make_mut(&mut self.open_documents);
+            if let Some(doc) = documents.remove(before) {
+                documents.insert(now.clone(), doc);
+            }
+            self.evict_token_baselines(before);
+        }
+        let stays = |path: &PathBuf| {
+            self.roots
+                .root_for_path(path)
+                .is_some_and(|entry| !self.is_provisional_root(&entry.path))
+        };
+        self.spawn_reload(
+            moved
+                .into_iter()
+                .map(|(before, _)| before)
+                .filter(stays)
+                .collect(),
+        );
+    }
+
     /// Open documents whose path lies under `root_path`.
     pub fn open_documents_under<'a>(
         &'a self,
@@ -1002,7 +1039,7 @@ impl GlobalState {
                     .filter_map(|(name, path)| {
                         let path = baml_db::canonicalize_lossy(&path);
                         let target = self.db.source_root_for_path(&path)?;
-                        (target.path(&self.db) == &path)
+                        (self.db.root_directory(target) == path)
                             .then_some(Dependency { name, root: target })
                     })
                     .collect();
@@ -1012,7 +1049,7 @@ impl GlobalState {
         self.db
             .replace_dependencies(edges)
             .into_iter()
-            .map(|(root, error)| format!("{}: {error}", root.path(&self.db).display()))
+            .map(|(root, error)| format!("{}: {error}", self.db.root_directory(root).display()))
             .collect()
     }
 
@@ -1048,7 +1085,7 @@ impl GlobalState {
                 // spelling (`/tmp` vs `/private/tmp`) matches its root.
                 let root_path = baml_db::canonicalize_lossy(&spec.path);
                 let root = match self.db.source_root_for_path(&root_path) {
-                    Some(existing) if existing.path(&self.db) == &root_path => existing,
+                    Some(existing) if self.db.root_directory(existing) == root_path => existing,
                     _ => {
                         let root = self
                             .db
@@ -1065,6 +1102,8 @@ impl GlobalState {
                         if spec.kind == SourceRootKind::Workspace {
                             self.root_state.entry(root).or_default();
                         }
+                        self.rebuild_roots_view();
+                        self.relocate_open_documents();
                         root
                     }
                 };
@@ -1075,31 +1114,64 @@ impl GlobalState {
                     self.db.set_self_name(root, spec.self_name.clone());
                     applied.roots_changed = true;
                 }
-                self.db.set_claimed_identity(root, spec.claim.clone());
+                self.db.set_package_claim(root, spec.claim.clone());
                 // Open overlays are authoritative over the disk text. A
                 // BTreeMap keeps the root's file order deterministic (path
                 // order — the same order CLI discovery loads), so the emitted
                 // program layout cannot vary run to run. A document in a root
                 // further in belongs to that one.
                 let open_documents = Arc::clone(&self.open_documents);
-                let mut merged: BTreeMap<&Path, &str> = files
+                let mut merged: BTreeMap<PathBuf, &str> = files
                     .iter()
-                    .map(|(path, text)| (path.as_path(), text.as_str()))
+                    .map(|(path, text)| {
+                        let path = baml_db::locate_under(path, |path| path == root_path);
+                        (path, text.as_str())
+                    })
                     .collect();
                 for (path, doc) in open_documents
                     .iter()
                     .filter(|(path, _)| self.db.source_root_for_path(path) == Some(root))
                 {
-                    merged.insert(path.as_path(), &doc.text);
+                    merged.insert(path.clone(), &doc.text);
                 }
-                self.db.set_root_files(root, merged);
+                // One name the compiler cannot hold does not keep the rest of
+                // the package from loading. An open document of such a name
+                // is not served any more, as if it were opened now.
+                let mut refused: Vec<PathBuf> = Vec::new();
+                merged.retain(|path, _| {
+                    let within = path.strip_prefix(&root_path).unwrap_or(path);
+                    match baml_base::SourcePath::from_relative(within) {
+                        Ok(_) => true,
+                        Err(error) => {
+                            applied
+                                .skipped
+                                .push(format!("{} was not loaded: {error}", path.display()));
+                            refused.push(path.clone());
+                            false
+                        }
+                    }
+                });
+                self.db
+                    .set_root_files(
+                        root,
+                        merged.iter().map(|(path, text)| (path.as_path(), *text)),
+                    )
+                    .map_err(|error| LspError::RequestFailed(error.to_string()))?;
+                for path in refused {
+                    if Arc::make_mut(&mut self.open_documents)
+                        .remove(&path)
+                        .is_some()
+                    {
+                        self.evict_token_baselines(&path);
+                    }
+                }
                 Ok(vec![root])
             }
             SourceMutation::RemoveRoot { path } => {
                 let Some(root) = self.db.source_root_for_path(path) else {
                     return Ok(Vec::new());
                 };
-                if root.path(&self.db) != path {
+                if self.db.root_directory(root) != path {
                     return Ok(Vec::new());
                 }
                 if let Some(state) = self.root_state.remove(&root) {
@@ -1121,7 +1193,12 @@ impl GlobalState {
                     .db
                     .source_root_for_path(path)
                     .ok_or_else(|| LspError::NoRootForPath(path.clone()))?;
-                self.db.add_or_update_file_in(root, path, text);
+                self.db
+                    .add_or_update_file_in(root, path, text)
+                    .map_err(|error| LspError::InvalidPath {
+                        path: path.clone(),
+                        message: error.to_string(),
+                    })?;
                 if let Some(doc) = Arc::make_mut(&mut self.open_documents).get_mut(path) {
                     doc.version = *version;
                     doc.text = Arc::from(text.as_str());
@@ -1136,11 +1213,16 @@ impl GlobalState {
                     .db
                     .source_root_for_path(path)
                     .ok_or_else(|| LspError::NoRootForPath(path.clone()))?;
-                let root_path = root.path(&self.db);
+                let root_path = self.db.root_directory(root);
                 if path.starts_with(baml_db::project_source_root(root_path))
                     || self.is_provisional_root(root_path)
                 {
-                    self.db.add_or_update_file_in(root, path, text);
+                    self.db
+                        .add_or_update_file_in(root, path, text)
+                        .map_err(|error| LspError::InvalidPath {
+                            path: path.clone(),
+                            message: error.to_string(),
+                        })?;
                 } else {
                     // Only an open buffer puts a file beside the source
                     // folder in the package.
@@ -1170,7 +1252,7 @@ impl GlobalState {
             .into_iter()
             .map(|root| RootEntry {
                 root,
-                path: root.path(&self.db).clone(),
+                path: self.db.root_directory(root).to_path_buf(),
                 self_name: root.self_name(&self.db),
                 kind: root.kind(&self.db),
             })

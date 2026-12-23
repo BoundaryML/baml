@@ -48,7 +48,7 @@ macro_rules! static_lang_package {
 
 static_lang_package!(
     Baml, Reflect, Ai, Log, Trace, Testing, Assert, Openai, Anthropic, Typesafeai, Google, Aws,
-    Vercel, ClaudeCode,
+    Vercel, ClaudeCode, Codex,
 );
 
 impl From<PackageKind> for StaticPackageKind {
@@ -109,7 +109,7 @@ macro_rules! well_known_classes {
 }
 
 well_known_classes! {
-    // ── 15 `baml.panics.*` classes (`is_panic() == true`) ────────────────
+    // ── 16 `baml.panics.*` classes (`is_panic() == true`) ────────────────
     DivisionByZero = 0 => ("panics", "DivisionByZero"), ["dividend"];
     IndexOutOfBounds = 1 => ("panics", "IndexOutOfBounds"), ["index", "length"];
     InvalidFieldAccess = 2 => ("panics", "InvalidFieldAccess"), ["field_index", "field_count"];
@@ -126,26 +126,29 @@ well_known_classes! {
     SdkPanic = 13 => ("panics", "SdkPanic"), ["message"];
     HostContractViolation = 14 => ("panics", "HostContractViolation"),
         ["message", "class_name", "language"];
+    Todo = 15 => ("panics", "Todo"), ["message"];
     // ── 4 `baml.errors.*` classes ────────────────────────────────────────
-    InvalidArgument = 15 => ("errors", "InvalidArgument"), ["message"];
-    ErrorContext = 16 => ("errors", "Context"), ["error", "stack_trace", "cause"];
-    StackTrace = 17 => ("errors", "StackTrace"), ["frames"];
-    StackFrame = 18 => ("errors", "StackFrame"), ["file", "line", "function_name"];
+    InvalidArgument = 16 => ("errors", "InvalidArgument"), ["message"];
+    ErrorContext = 17 => ("errors", "Context"), ["error", "stack_trace", "cause"];
+    StackTrace = 18 => ("errors", "StackTrace"), ["frames"];
+    StackFrame = 19 => ("errors", "StackFrame"), ["file", "line", "function_name"];
     // ── 3 `baml.json.*` error classes ────────────────────────────────────
-    JsonParseError = 19 => ("json", "ParseError"), ["message"];
-    JsonDecodeError = 20 => ("json", "DecodeError"), ["message", "path"];
-    JsonSerializationError = 21 => ("json", "SerializationError"),
+    JsonParseError = 20 => ("json", "ParseError"), ["message"];
+    JsonDecodeError = 21 => ("json", "DecodeError"), ["message", "path"];
+    JsonSerializationError = 22 => ("json", "SerializationError"),
         ["message", "path", "reason"];
     // ── 1 `baml.hash.*` class ────────────────────────────────────────────
-    DefaultHasher = 22 => ("hash", "DefaultHasher"), [];
+    DefaultHasher = 23 => ("hash", "DefaultHasher"), [];
+    // ── 1 `baml.sys.*` class ─────────────────────────────────────────────
+    OsThread = 24 => ("sys", "OsThread"), [];
 }
 
 impl WellKnownClass {
-    pub const COUNT: usize = 23;
+    pub const COUNT: usize = 25;
 
-    /// The 19 core panic, error, and catch-context classes unconditionally
+    /// The 20 core panic, error, and catch-context classes unconditionally
     /// enqueued whenever `LangPackage::Baml` is linked.
-    pub const CORE_PANIC_AND_ERROR: &'static [Self] = Self::ALL.split_at(19).0;
+    pub const CORE_PANIC_AND_ERROR: &'static [Self] = Self::ALL.split_at(20).0;
 
     #[inline]
     pub const fn index(self) -> usize {
@@ -154,12 +157,12 @@ impl WellKnownClass {
 
     #[inline]
     pub const fn is_panic(self) -> bool {
-        (self as u8) < 15
+        (self as u8) < 16
     }
 
     #[inline]
     pub const fn is_rust(self) -> bool {
-        matches!(self, Self::DefaultHasher)
+        matches!(self, Self::DefaultHasher | Self::OsThread)
     }
 }
 
@@ -224,11 +227,17 @@ pub struct StaticLinkKeys {
 }
 
 /// Static descriptor for a [`bex2_heap_types::PackageObject`].
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticPackageDesc {
     pub kind: StaticPackageKind,
     pub name: String,
     pub version: String,
+    /// Declared dependency edges `(edge_name, target_pkg_idx)` into
+    /// [`StaticProgramMetadata::packages`].
+    pub edges: Vec<(String, u32)>,
+    /// Optional serialized `baml_artifact::ArtifactKind::PackageInterface`
+    /// compile surface, embedded when `reflect.Package.compile` is reachable.
+    pub surface: Option<Vec<u8>>,
 }
 
 /// Static descriptor for a recursive [`bex2_heap_types::TypeAliasObject`].

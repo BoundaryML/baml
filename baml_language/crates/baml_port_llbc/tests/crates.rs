@@ -90,14 +90,7 @@ fn port_with(
 
     let binary = tmp.join(format!("{name}.port"));
     run(Command::new(tool("BAML_CLI"))
-        .args([
-            "pack",
-            "main",
-            "--native",
-            "--agent-skill-check",
-            "off",
-            "-o",
-        ])
+        .args(["build", "main", "--native", "-o"])
         .arg(&binary)
         .current_dir(&out));
     let ported = run(&mut Command::new(&binary));

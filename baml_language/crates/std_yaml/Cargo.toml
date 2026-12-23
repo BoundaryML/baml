@@ -21,5 +21,8 @@ std_common_bindings = { workspace = true }
 serde = { workspace = true }
 serde_yaml = { workspace = true }
 
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
 [package.metadata.ci]
 wasm_support = true

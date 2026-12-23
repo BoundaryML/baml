@@ -114,14 +114,6 @@ class SpecCtx {
     }
 }
 
-/// Assemble a structural `ai.Prompt` from a tagged template's flattened
-/// `parts` and `values`. `ai.Role` values start new messages; media
-/// remains structural until a provider lowers the prompt.
-//baml:dispatches to_string
-//rust:gc
-//rust:async
-rust function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt throws never
-
 /// Assemble a compiler-generated LLM prompt while preserving the legacy
 /// default for wholly role-less prompts and implicit leading content before a
 /// later explicit role. Standalone `ai.prompt` remains role-less when its

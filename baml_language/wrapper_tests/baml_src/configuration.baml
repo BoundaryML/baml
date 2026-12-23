@@ -7,10 +7,10 @@ testset "configuration validation" {
         let fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         let settings = `
-            [pack.build]
+            [telemetry.build]
             embed_telemetry_api_key_from_env_var = "PACK_KEY"
             embed_telemetry_env = "Production"
-            [bridge.build]
+            [telemetry.bridge]
             embed_telemetry_api_key_from_env_var = "BRIDGE_KEY"
             embed_telemetry_env = "Staging"
         `;
@@ -24,12 +24,12 @@ testset "configuration validation" {
     }
 
     test "project edits reject malformed embedding build settings before writing" {
-        for (let producer in ["pack", "bridge"]) {
+        for (let producer in ["build", "bridge"]) {
             for (let key in ["embed_telemetry_api_key_from_env_var", "embed_telemetry_env"]) {
                 for (let value in ["42", "2026-11-03"]) {
                     let fixture = root.harness.Fixture.start();
                     defer { fixture.close(); }
-                    let content = `[${producer}.build]\n${key} = ${value}\n`;
+                    let content = `[telemetry.${producer}]\n${key} = ${value}\n`;
                     fixture.write(PROJECT_MANIFEST_FILE, content);
                     fixture.absent(NEXT_VERSION);
                     fixture.manage(candidate, ["toolchain", "use", NEXT_VERSION], success = false);
@@ -37,7 +37,7 @@ testset "configuration validation" {
                         fixture.read(PROJECT_MANIFEST_FILE) == content
                             && fixture.requests().length() == 0
                             && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
-                        `invalid ${producer}.build.${key} did not prevent the project edit`,
+                        `invalid telemetry.${producer}.${key} did not prevent the project edit`,
                     );
                 }
             }
@@ -482,13 +482,13 @@ testset "configuration validation" {
         );
     }
 
-    test "project use validates generator before writing" {
+    test "project use validates bridge before writing" {
         let fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         let path = PROJECT_MANIFEST_FILE;
         let content = `
-            [generator.client]
-            output_type = 42\n
+            [bridge.client]
+            language = 42\n
         `;
         let args = ["toolchain", "use", NEXT_VERSION];
 
@@ -543,8 +543,8 @@ testset "configuration validation" {
         defer { fixture.close(); }
         let path = PROJECT_MANIFEST_FILE;
         let content = `
-            [generator.client]
-            output_type = 2026-01-01\n
+            [bridge.client]
+            language = 2026-01-01\n
         `;
         let args = ["toolchain", "use", NEXT_VERSION];
 

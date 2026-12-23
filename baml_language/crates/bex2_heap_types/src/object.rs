@@ -613,7 +613,7 @@ mod tests {
     use baml_type::TyTemplate;
 
     use super::*;
-    use crate::{ArenaList, SharedValue, ThinArc, TypeHead, Value};
+    use crate::{ArenaList, AtomicOptionThinPtr, SharedValue, ThinArc, TypeHead, Value};
 
     /// Zeroed memory to build an object in, freed when dropped.
     struct Room {
@@ -817,7 +817,7 @@ mod tests {
         set!(interface.package = nowhere());
         set!(interface.namespace_path = Some(SharedStr::from("geometry")));
         set!(interface.method_count = 3);
-        set!(interface.dynamic_rules = DynamicRules::new(None));
+        set!(interface.dynamic_rules = AtomicOptionThinPtr::none());
         set_tail!(
             interface.methods: InterfaceMethod = names.iter().map(|name| InterfaceMethod {
                 name: name.clone(),
@@ -1192,7 +1192,9 @@ mod tests {
             type_id: TypeId::of::<AtomicUsize>,
             drop_fn: drop_counter,
             clone_fn: None,
+            share_fn: None,
             traced: None,
+            drops_user_code: false,
         };
 
         let drops = AtomicUsize::new(0);

@@ -79,13 +79,8 @@ impl BamlClassUint8Array for PackageBamlImpl {
     }
 
     fn from_base64(base64_str: &bex_str::BexStr) -> Result<Vec<u8>, VmRustFnError> {
-        use base64::Engine;
-        base64::engine::general_purpose::STANDARD
-            .decode(base64_str.as_str())
-            .map_err(|e| VmBamlError::InvalidArgument {
-                message: format!("failed to decode base64: {e}"),
-            })
-            .map_err(VmRustFnError::BamlError)
+        decode_base64_permissive(base64_str.as_str())
+            .map_err(|msg| VmRustFnError::BamlError(VmBamlError::InvalidArgument { message: msg }))
     }
 
     fn to_base64(uint8array: &[u8]) -> bex_str::BexStr {
@@ -100,5 +95,74 @@ impl BamlClassUint8Array for PackageBamlImpl {
     fn sort(vm: &mut BexVm, uint8array: &Value) -> Result<(), VmRustFnError> {
         vm.as_uint8array_mut(uint8array)?.sort_unstable();
         Ok(())
+    }
+}
+
+/// Decodes canonical standard (`+`/`/`) or URL-safe (`-`/`_`) base64, with or
+/// without `=` padding, rejecting malformed padding and non-zero discarded
+/// trailing bits (matching `std_core`'s `Uint8Array.from_base64`).
+fn decode_base64_permissive(input: &str) -> Result<Vec<u8>, String> {
+    let trimmed = input.trim_end_matches('=');
+    let pad_len = input.len() - trimmed.len();
+    if pad_len > 2 || (pad_len > 0 && !input.len().is_multiple_of(4)) {
+        return Err("failed to decode base64: invalid padding".to_string());
+    }
+    let mut vals = Vec::with_capacity(trimmed.len());
+    for b in trimmed.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return Err("failed to decode base64: invalid base64 character".to_string()),
+        };
+        vals.push(v);
+    }
+    if vals.len() % 4 == 1 {
+        return Err("failed to decode base64: invalid base64 length".to_string());
+    }
+    let mut bytes = Vec::with_capacity((vals.len() * 3) / 4);
+    for chunk in vals.chunks(4) {
+        let v0 = chunk[0];
+        let v1 = chunk[1];
+        if (chunk.len() == 2 && v1 & 0x0f != 0) || (chunk.len() == 3 && chunk[2] & 0x03 != 0) {
+            return Err("failed to decode base64: invalid trailing bits".to_string());
+        }
+        bytes.push((v0 << 2) | (v1 >> 4));
+        if chunk.len() >= 3 {
+            let v2 = chunk[2];
+            bytes.push(((v1 & 0x0f) << 4) | (v2 >> 2));
+            if chunk.len() == 4 {
+                let v3 = chunk[3];
+                bytes.push(((v2 & 0x03) << 6) | v3);
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_base64_permissive;
+
+    #[test]
+    fn decodes_standard_and_urlsafe_padded_and_unpadded() {
+        assert_eq!(decode_base64_permissive("aGk=").unwrap(), b"hi");
+        assert_eq!(decode_base64_permissive("aGk").unwrap(), b"hi");
+        assert_eq!(decode_base64_permissive("+/8=").unwrap(), &[0xfb, 0xff]);
+        assert_eq!(decode_base64_permissive("-_8").unwrap(), &[0xfb, 0xff]);
+        assert_eq!(decode_base64_permissive("-_8=").unwrap(), &[0xfb, 0xff]);
+        assert_eq!(decode_base64_permissive("").unwrap(), b"");
+    }
+
+    #[test]
+    fn rejects_invalid_base64_inputs() {
+        assert!(decode_base64_permissive("a").is_err());
+        assert!(decode_base64_permissive("aGk===").is_err());
+        assert!(decode_base64_permissive("aGk==").is_err());
+        assert!(decode_base64_permissive("Zh==").is_err());
+        assert!(decode_base64_permissive("aGl=").is_err());
+        assert!(decode_base64_permissive("ab!d").is_err());
     }
 }

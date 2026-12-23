@@ -15,7 +15,6 @@ A function requesting auto (`null` / no explicit policy) inherits
   functions produce spans with their default input/output/error captures.
 - `high`: supported auto functions produce spans, without extra input or output
   capture.
-- `off`: global kill switch; no telemetry resources are created.
 
 At every level, the innermost span a thrown error or a panic escapes records
 that error, whether or not its function captures anything else, unless the
@@ -50,7 +49,7 @@ Without cloud credentials, hosts use their local recording defaults. Explicit
 validation. Otherwise an invalid Boundary URL cancels execution with an actionable
 configuration diagnostic. Initial authorization rejection also cancels execution;
 later revocation disables cloud recording and lets execution continue.
-`BAML_TELEMETRY=off` disables recording. Cloud recordings omit process arguments.
+Cloud recordings omit process arguments.
 Environment reads live in `bex_engine::TelemetryRecording`, not this transport crate.
 
 Construct `DeliveryConfig::new(endpoint.parse()?)` with an explicit BCS endpoint.

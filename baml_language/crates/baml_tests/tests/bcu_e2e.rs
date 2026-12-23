@@ -771,7 +771,7 @@ fn bcu_lowering_populates_rust_fn_and_class_meta_and_round_trips() {
 rust "http" function fetch(url: string) -> string
 
 //baml:dispatches none
-//rust:gc
+//rust:allow_object_writes
 //rust:async
 rust function gc_and_async() -> int
 
@@ -878,7 +878,7 @@ class PlainData {
             crate_name: None,
             directives: RustDirectives::NONE
                 .with(RustDirective::Async)
-                .with(RustDirective::Gc),
+                .with(RustDirective::ObjectWrites),
         }),
     );
     // `builtin function` compiler intrinsics own no callable `LocalFunc` slot
@@ -985,6 +985,8 @@ class PlainData {
             display_name: Name::new("std_test"),
             kind: PackageKind::Ordinary,
             edges: Vec::new(),
+            symbol_suffix: None,
+            rust_digest: Default::default(),
             meta: &bcu_meta,
             module: &decoded,
         }],

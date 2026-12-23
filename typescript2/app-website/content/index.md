@@ -43,12 +43,12 @@ brew install baml
 # Or use the install script on macOS or Linux
 curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s
 
+baml skill add
 baml init
-baml agent install
 baml run main
 ```
 
-`baml agent install` installs guidance matched to the BAML version in the project. Use that skill and `baml describe` when an agent writes or edits `.baml` files.
+`baml skill add` installs guidance matched to the BAML version in the project. Use that skill and `baml describe` when an agent writes or edits `.baml` files.
 
 ## Read next
 

@@ -32,14 +32,15 @@ fn project(source: &str) -> tempfile::TempDir {
     std::fs::write(
         dir.path().join("baml.toml"),
         "[package]\nname = \"contract\"\n\n\
-         [generator.py]\n\
-         output_type = \"python/pydantic\"\n\
-         output_dir = \"generated\"\n\
+         [bridge.py]\n\
+         language = \"python/pydantic\"\n\
+         destination = \"generated\"\n\
          naming_convention = \"preserve-case\"\n",
     )
     .unwrap();
     std::fs::create_dir(dir.path().join("baml_src")).unwrap();
     std::fs::write(dir.path().join("baml_src/main.baml"), source).unwrap();
+    common::install_matching_skill(dir.path());
     dir
 }
 
@@ -178,13 +179,14 @@ fn assert_silent(dir: &Path, args: &[&str]) -> Output {
 #[test]
 fn commands_without_a_result_are_silent_in_every_format() {
     let dir = project(SOURCE);
-    for args in [&["check"][..], &["fmt"], &["generate"]] {
+    for args in [&["check"][..], &["fmt"], &["bridge", "build"]] {
         let output = assert_silent(dir.path(), args);
         assert!(output.status.success(), "{output:?}");
     }
 
     // Scaffolding refuses an existing destination, so each format gets its own.
     let scratch = tempfile::tempdir().unwrap();
+    common::install_matching_skill(scratch.path());
     for (format, new, init) in [
         ("text", "created_text", "initialized_text"),
         ("json", "created_json", "initialized_json"),
@@ -262,7 +264,7 @@ fn command_level_argument_errors_are_usage_errors() {
         &["run", "--file", "x.baml", "--project-dir", "."][..],
         &["run", "main", "-e", "1"],
         &["run", "-e", "1", "--list"],
-        &["pack", "main", "-f", "main"],
+        &["build", "main", "-f", "main"],
     ] {
         let output = baml(dir.path(), args);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");

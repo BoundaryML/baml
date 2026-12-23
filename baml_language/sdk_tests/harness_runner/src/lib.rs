@@ -120,15 +120,10 @@ pub fn has_file_with_suffix(dir: &Path, suffix: &str) -> bool {
 
 /// The engine cdylib the generated SDKs load at run time.
 ///
-/// A test binary lives in `<target>/<profile>/deps/`, so the sibling
-/// `<target>/<profile>/` is where `cargo build -p bridge_cffi` put the
-/// library — regardless of `CARGO_TARGET_DIR` or profile.
+/// Cargo puts it in `<target>/<profile>/`, and the test binary somewhere below
+/// that, at a depth that depends on the version of Cargo.
 pub fn engine_library() -> PathBuf {
     let exe = env::current_exe().expect("current test binary path");
-    let profile_dir = exe
-        .parent()
-        .and_then(Path::parent)
-        .expect("test binary not under <target>/<profile>/deps");
     let name = if cfg!(target_os = "windows") {
         "bridge_cffi.dll"
     } else if cfg!(target_os = "macos") {
@@ -136,14 +131,17 @@ pub fn engine_library() -> PathBuf {
     } else {
         "libbridge_cffi.so"
     };
-    let path = profile_dir.join(name);
-    assert!(
-        path.is_file(),
-        "engine library not found at {} — run `cargo build -p bridge_cffi` first \
-         (the nextest setup script does this automatically)",
-        path.display()
-    );
-    path
+    exe.ancestors()
+        .skip(1)
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "{name} not found above {} — run `cargo build -p bridge_cffi` first \
+                 (the nextest setup script does this automatically)",
+                exe.display()
+            )
+        })
 }
 
 /// Run the Go toolchain against one generated fixture. Prefer the repository's

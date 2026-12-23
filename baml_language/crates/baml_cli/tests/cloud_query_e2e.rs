@@ -28,15 +28,9 @@ async fn cancelled_cloud_query_fails() {
         .await;
     let home = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_baml-cli"))
-        .args([
-            "--agent-skill-check",
-            "off",
-            "query",
-            "--output-format",
-            "json",
-            "SELECT 1",
-        ])
+        .args(["query", "--output-format", "json", "SELECT 1"])
         .current_dir(home.path())
+        .env("CI", "true")
         .env("BAML_HOME", home.path())
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("DO_NOT_TRACK", "1")

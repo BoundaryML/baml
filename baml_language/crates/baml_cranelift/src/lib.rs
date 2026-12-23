@@ -11,6 +11,7 @@ mod codegen;
 mod gc_verify;
 mod lower;
 mod rodata;
+pub mod scion_module;
 mod symbols;
 mod trampoline;
 
@@ -18,6 +19,8 @@ use baml_bcu::mir::OptLevel;
 use baml_mir_linker::LinkedMirProgram;
 pub use baml_native_plan::{
     CompileRoots, NeededRustCrate, PackMode, PackTargetSpec, RuntimeProfile, UnsupportedMir,
+    reach::reaches_runtime_compile,
+    scion_plan::{DynamicPackagePlan, ScionDepOrigin},
 };
 pub(crate) use baml_native_plan::{heap_ops, reach};
 
@@ -56,6 +59,9 @@ pub struct NativeObject {
     /// `true` iff any reachable stdlib `rust "<crate>"` function requires an async I/O
     /// stdlib crate (`std_fs`, `std_net`, `std_process`, `std_http`, or `std_ws`).
     pub needs_io_runtime: bool,
+    /// `true` iff the program can reach `reflect.Package.compile` and therefore
+    /// embeds `PackageInterface` surfaces and requires linking `libbaml_native_compiler.a`.
+    pub reaches_runtime_compile: bool,
     /// Sorted set of stdlib BEP-092 `rust "<crate>"` crate names referenced by
     /// reachable stdlib `rust function`s.
     pub needed_rust_crates: std::collections::BTreeSet<String>,
@@ -109,7 +115,14 @@ pub fn reachable_user_rust_crates(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
 ) -> Vec<NeededRustCrate> {
-    reach::analyze(program, roots)
+    let seeded;
+    let effective = if reach::reaches_runtime_compile(program, roots) {
+        seeded = reach::seed_language_roots(program, roots);
+        &seeded
+    } else {
+        roots
+    };
+    reach::analyze(program, effective)
         .needed_rust_crate_targets
         .into_iter()
         .filter(|c| !c.is_stdlib)
@@ -126,6 +139,18 @@ pub fn compile(
     options: &CompileOptions,
 ) -> Result<NativeObject, CompileError> {
     codegen::compile_program(program, roots, pack, target, *options)
+}
+
+/// Compiles a dynamically-linked single package ([`DynamicPackagePlan`]) into a
+/// relocatable native [`bex2_abi::Scion`] (`ArenaImage` + native machine code +
+/// GC stack maps) ready to be grafted by `bex2_runtime::graft::graft_scion`.
+pub fn compile_dynamic_scion(
+    plan: &DynamicPackagePlan<'_>,
+    surface_bytes: Vec<u8>,
+    target: &TargetTriple,
+    options: &CompileOptions,
+) -> Result<bex2_abi::Scion, CompileError> {
+    codegen::compile_dynamic_scion(plan, surface_bytes, target, *options)
 }
 
 #[cfg(test)]
@@ -1611,10 +1636,9 @@ mod tests {
                 ))
             );
             let (required, ok_with_none) = match name {
-                "task_report"
-                | "task_stack"
-                | "cancel_token_new"
+                "cancel_token_new"
                 | "task_id_current"
+                | "os_thread_main"
                 | "sys_collect_garbage"
                 | "call_host_value" => (0, true),
                 _ if json => (1, false),
@@ -1737,13 +1761,13 @@ mod tests {
         let mut program = minimal_int_program(0);
         let template_pkg = program.packages[0].clone();
         program.packages[0].display_name = Name::new("shared_pkg");
-        program.packages[0].meta_digest = [0x11; 32];
+        program.packages[0].rust_digest = [0x11; 32];
         program.packages[0].type_def_range = 0..2;
         program.packages.push(LinkedPackage {
             idx: PackageIdx::new(1),
             display_name: Name::new("shared_pkg"),
             kind: PackageKind::Ordinary,
-            meta_digest: [0x22; 32],
+            rust_digest: [0x22; 32],
             type_def_range: 2..4,
             func_range: 1..1,
             ..template_pkg.clone()
@@ -1752,7 +1776,7 @@ mod tests {
             idx: PackageIdx::new(2),
             display_name: Name::new("baml"),
             kind: PackageKind::Language(LangPackage::Baml),
-            meta_digest: [0x01; 32],
+            rust_digest: [0x01; 32],
             type_def_range: 4..5,
             func_range: 1..1,
             ..template_pkg
@@ -1817,11 +1841,11 @@ mod tests {
             compile(&program, &roots, None, &TargetTriple::host(), &opts).expect("compile ok");
         assert!(!compiled.object.is_empty());
 
-        // Identical `.bmeta` digests across pure-BAML packages must still compile
+        // Identical digests across pure-BAML packages must still compile
         // without Cranelift `DuplicateDefinition` on descriptor `.bss` slots.
-        program.packages[1].meta_digest = [0x11; 32];
+        program.packages[1].rust_digest = [0x11; 32];
         let compiled_same = compile(&program, &roots, None, &TargetTriple::host(), &opts)
-            .expect("identical meta_digest pure-BAML packages compile without DuplicateDefinition");
+            .expect("identical rust_digest pure-BAML packages compile without DuplicateDefinition");
         assert!(!compiled_same.object.is_empty());
 
         // Rust code in a third package that depends on neither copy does not
@@ -1832,7 +1856,7 @@ mod tests {
             idx: rust_pkg,
             display_name: Name::new("rusty"),
             kind: PackageKind::Ordinary,
-            meta_digest: [0x33; 32],
+            rust_digest: [0x33; 32],
             type_def_range: 5..6,
             ..program.packages[1].clone()
         });
@@ -1878,6 +1902,11 @@ mod tests {
                 }
             }
         }
+
+        // A suffix tells them apart, so now it can depend on both.
+        program.packages[1].symbol_suffix = Some("7f3a91c2".into());
+        compile(&program, &roots, None, &TargetTriple::host(), &opts)
+            .expect("packages with their own symbols compile");
     }
 
     #[test]
@@ -1967,6 +1996,286 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn emits_br_table_for_dense_switch_and_bsearch_for_sparse_switch() {
+        use baml_bcu::mir::SwitchKey;
+
+        let build_switch_program = |keys: &[i64]| -> LinkedMirProgram {
+            let mut blocks = Vec::with_capacity(keys.len() + 2);
+            let arms: Vec<(SwitchKey, BlockId)> = keys
+                .iter()
+                .enumerate()
+                .map(|(i, &k)| (SwitchKey::Int(k), BlockId(i + 1)))
+                .collect();
+            let otherwise = BlockId(keys.len() + 1);
+            blocks.push(BasicBlock {
+                id: BlockId(0),
+                statements: Vec::new(),
+                terminator: Some(Terminator::Switch {
+                    discriminant: Operand::copy_local(Local(1)),
+                    arms,
+                    otherwise,
+                    exhaustive: false,
+                    arm_names: Vec::new(),
+                }),
+                ..BasicBlock::new(BlockId(0))
+            });
+            for (i, &k) in keys.iter().enumerate() {
+                let mut bb = BasicBlock::new(BlockId(i + 1));
+                bb.statements.push(assign(0, Rvalue::Use(int(k * 10))));
+                bb.terminator = Some(Terminator::Return);
+                blocks.push(bb);
+            }
+            let mut def_bb = BasicBlock::new(otherwise);
+            def_bb.statements.push(assign(0, Rvalue::Use(int(-1))));
+            def_bb.terminator = Some(Terminator::Return);
+            blocks.push(def_bb);
+
+            let mir = MirFunctionBody {
+                blocks,
+                entry: BlockId(0),
+                locals: vec![tmp(RuntimeTy::Int), tmp(RuntimeTy::Int)],
+                captures: Vec::new(),
+            };
+            linked_program(
+                "test_pkg",
+                Vec::new(),
+                Vec::new(),
+                vec![unfiled(free("answer"), bytecode(1, mir))],
+            )
+        };
+
+        let host = TargetTriple::host();
+        let opts = o2(true, false);
+
+        // Dense 8-arm switch (keys 10..=17) -> must emit Cranelift `br_table`.
+        let dense = build_switch_program(&[10, 11, 12, 13, 14, 15, 16, 17]);
+        let dense_obj = compile(
+            &dense,
+            &CompileRoots::root_package(&dense),
+            None,
+            &host,
+            &opts,
+        )
+        .expect("dense switch compiles");
+        let dense_clif = dense_obj.clif.as_deref().expect("emit_clif enabled");
+        assert!(
+            dense_clif.contains("br_table"),
+            "expected dense 8-arm switch to emit `br_table`:\n{dense_clif}"
+        );
+
+        // Sparse 8-arm switch (keys spread across 1..100_000) -> binary search (`slt`), no `br_table`.
+        let sparse = build_switch_program(&[1, 100, 1000, 5000, 10_000, 25_000, 50_000, 100_000]);
+        let sparse_obj = compile(
+            &sparse,
+            &CompileRoots::root_package(&sparse),
+            None,
+            &host,
+            &opts,
+        )
+        .expect("sparse switch compiles");
+        let sparse_clif = sparse_obj.clif.as_deref().expect("emit_clif enabled");
+        assert!(
+            !sparse_clif.contains("br_table"),
+            "sparse switch should not emit a huge br_table:\n{sparse_clif}"
+        );
+        assert!(
+            sparse_clif.contains("icmp.i64 slt") || sparse_clif.contains("icmp slt"),
+            "expected sparse 8-arm switch to emit binary search `slt`:\n{sparse_clif}"
+        );
+    }
+
+    #[test]
+    fn generic_arg_union_match_lowers_to_br_table_without_is_type() {
+        // Class Id<T> { raw: int } + 6 node classes N0..N5.
+        let id_tid = TypeDefId::new(0);
+        let node_tids: Vec<TypeDefId> = (1..=6).map(TypeDefId::new).collect();
+
+        let mut type_defs: Vec<LocalTypeDef> = Vec::new();
+        type_defs.push(type_def(
+            "Id",
+            LocalTypeDecl::Class(LocalClassDecl {
+                generic_param_count: 1,
+                ..class_decl(vec![required("raw", RuntimeTy::Int, TyTemplate::Int)])
+            }),
+        ));
+        for (i, _) in node_tids.iter().enumerate() {
+            type_defs.push(type_def(
+                &format!("N{i}"),
+                LocalTypeDecl::Class(class_decl(Vec::new())),
+            ));
+        }
+
+        // Build a 7-arm Rvalue::IsType + Terminator::Branch chain testing
+        // Id<N0>..Id<N5> + Id<int>, falling through to an otherwise block.
+        let mut arm_templates: Vec<TyTemplate> = node_tids
+            .iter()
+            .map(|&tid| TyTemplate::Class(tid, Box::new([])))
+            .collect();
+        arm_templates.push(TyTemplate::Int);
+
+        let n_arms = arm_templates.len();
+        let mut locals = vec![tmp(RuntimeTy::Int), tmp(RuntimeTy::Unknown)];
+        let mut blocks = Vec::new();
+        let first_body = n_arms;
+        let otherwise = BlockId(n_arms * 2);
+
+        for (i, arg_tmpl) in arm_templates.into_iter().enumerate() {
+            let cond_local = Local(locals.len());
+            locals.push(tmp(RuntimeTy::Bool));
+            let else_bb = if i + 1 < n_arms {
+                BlockId(i + 1)
+            } else {
+                otherwise
+            };
+            blocks.push(block(
+                i,
+                vec![assign(
+                    cond_local.0,
+                    Rvalue::IsType {
+                        operand: Operand::copy_local(Local(1)),
+                        test: baml_bcu::mir::TypeTest::Class {
+                            class: id_tid,
+                            args: vec![arg_tmpl],
+                        },
+                    },
+                )],
+                Terminator::Branch {
+                    condition: Operand::copy_local(cond_local),
+                    then_block: BlockId(first_body + i),
+                    else_block: else_bb,
+                },
+            ));
+        }
+
+        for i in 0..n_arms {
+            blocks.push(block(
+                first_body + i,
+                vec![assign(
+                    0,
+                    Rvalue::Use(int((i64::try_from(i).expect("arm idx fits i64") + 1) * 10)),
+                )],
+                Terminator::Return,
+            ));
+        }
+        blocks.push(block(
+            otherwise.0,
+            vec![assign(0, Rvalue::Use(int(-1)))],
+            Terminator::Return,
+        ));
+
+        let mir = MirFunctionBody {
+            blocks,
+            entry: BlockId(0),
+            locals,
+            captures: Vec::new(),
+        };
+        let program = linked_program(
+            "generic_arg_jt_pkg",
+            type_defs,
+            Vec::new(),
+            vec![unfiled(free("tag_of"), bytecode(1, mir))],
+        );
+
+        let host = TargetTriple::host();
+        let opts = o2(true, false);
+        let obj = compile(
+            &program,
+            &CompileRoots::root_package(&program),
+            None,
+            &host,
+            &opts,
+        )
+        .expect("generic-arg union match compiles");
+        let clif = obj.clif.as_deref().expect("emit_clif enabled");
+        assert!(
+            clif.contains("br_table"),
+            "expected 7-arm Id<N0..N5|int> chain to emit `br_table`:\n{clif}"
+        );
+        // The hot dispatch path reads `TypeObject::canonical_id` and branches
+        // directly into `br_table`; `baml_rt_is_type` only appears in the cold
+        // `canonical_id == 0` fallback blocks emitted after `br_table`.
+        let br_table_pos = clif.find("br_table").expect("br_table present");
+        let hot_path = &clif[..br_table_pos];
+        assert!(
+            !hot_path.contains("baml_rt_is_type"),
+            "expected hot path up to `br_table` to emit zero `baml_rt_is_type` calls:\n{hot_path}"
+        );
+    }
+
+    #[test]
+    fn unreachable_terminator_lowers_to_rt_trap_and_unwinds() {
+        let mut bb0 = block(0, Vec::new(), Terminator::Unreachable);
+        bb0.unwind = Some(BlockId(1));
+        let mut bb1 = block(1, vec![assign(0, Rvalue::Use(int(7)))], Terminator::Return);
+        bb1.landing = Some(baml_bcu::mir::Landing {
+            error_local: Local(1),
+            context_local: Local(2),
+        });
+        let program = answer_program_with(
+            body(
+                vec![
+                    tmp(RuntimeTy::Int),
+                    tmp(RuntimeTy::Unknown),
+                    tmp(RuntimeTy::Unknown),
+                ],
+                vec![bb0, bb1],
+            ),
+            Vec::new(),
+            Vec::new(),
+        );
+
+        let reachable = reach::analyze(&program, &CompileRoots::root_package(&program));
+        assert!(
+            reachable.funcs[0].can_throw,
+            "a function containing Terminator::Unreachable must be marked `can_throw`"
+        );
+
+        let obj = compile_host(&program, with_clif()).expect("compile");
+        let clif = obj.clif.as_deref().expect("CLIF emitted");
+        let f = tail_fn(clif);
+        assert!(
+            !f.contains("trap user2"),
+            "Terminator::Unreachable must raise a catchable panic instead of emitting `trap user2`:\nfunction {f}"
+        );
+        assert!(
+            f.contains("call fn"),
+            "Terminator::Unreachable must call the runtime trap helper:\nfunction {f}"
+        );
+    }
+
+    #[test]
+    fn unreachable_branch_not_entered_compiles_cleanly() {
+        let bb0 = block(0, Vec::new(), branch(1, 1, 2));
+        let bb1 = block(1, vec![assign(0, Rvalue::Use(int(42)))], Terminator::Return);
+        let bb2 = block(2, Vec::new(), Terminator::Unreachable);
+        let mir = body(
+            vec![tmp(RuntimeTy::Int), tmp(RuntimeTy::Bool)],
+            vec![bb0, bb1, bb2],
+        );
+        let program = linked_program(
+            "test_pkg",
+            Vec::new(),
+            Vec::new(),
+            vec![unfiled(free("answer"), bytecode(1, mir))],
+        );
+
+        for triple in SHIPPED_TARGETS {
+            let obj = compile_for(&program, triple, o2(true, false))
+                .unwrap_or_else(|e| panic!("compile for {triple} failed: {e:?}"));
+            let clif = obj.clif.as_deref().expect("CLIF emitted");
+            let f = tail_fn(clif);
+            assert!(
+                !f.contains("trap user2"),
+                "Terminator::Unreachable fallback for {triple} must not emit `trap user2`:\nfunction {f}"
+            );
+            assert!(
+                f.contains("iconst.i64 42"),
+                "normal branch for {triple} should keep returning 42:\nfunction {f}"
+            );
         }
     }
 }

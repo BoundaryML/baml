@@ -82,10 +82,8 @@ const PENDING_TIMING_RECORDS: usize = 64;
 fn allocate_call_path_id(last: &AtomicU32) -> CallPathId {
     // Exhaustion stays terminal even if a caller catches the panic. A wrapping
     // fetch_add could otherwise reuse live IDs after the first overflow.
-    // `fetch_update` is deprecated for `try_update`, which needs Rust 1.95; the MSRV is older.
-    #[allow(deprecated)]
     let previous = last
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
             value.checked_add(1)
         })
         .expect("call-path identity space exhausted");

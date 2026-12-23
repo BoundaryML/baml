@@ -65,10 +65,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("emit-bytecode") => emit_bytecode(&args[1..]),
         None | Some("-h" | "--help") => {
-            #[expect(clippy::print_stdout, reason = "usage text is the requested output")]
-            {
-                println!("{USAGE}");
-            }
+            println!("{USAGE}");
             Ok(())
         }
         Some(_) => generate(args),

@@ -25,6 +25,7 @@ ring-crypto = [
 native-tls = [ "reqwest/native-tls" ]
 rustls = [ "aws-crypto" ]
 bundle-http = [
+  "dep:base64",
   "dep:reqwest",
   "dep:hyper",
   "dep:hyper-util",
@@ -47,6 +48,7 @@ sys_auth = { workspace = true }
 sys_glob = { workspace = true }
 sys_ops = { workspace = true }
 sys_types = { workspace = true }
+base64 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 flate2 = { workspace = true }
 fs2 = { workspace = true }

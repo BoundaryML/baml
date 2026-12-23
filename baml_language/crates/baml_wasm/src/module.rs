@@ -111,6 +111,14 @@ pub struct DynamicModuleOutput {
     pub seg_addrs: Vec<u32>,
 }
 
+/// Result of finishing a relocatable scion `.wasm` module (base-global mode).
+#[derive(Clone, Debug)]
+pub struct ScionWasmOutput {
+    pub wasm_bytes: Vec<u8>,
+    pub table_len: u32,
+    pub site_table: Vec<u8>,
+}
+
 /// Result of finishing a relocatable `.o` object file.
 #[derive(Clone, Debug)]
 pub struct ObjectOutput {
@@ -133,8 +141,11 @@ pub(crate) struct FuncExport {
 
 pub struct ModuleBuilder {
     config: RuntimeConfig,
-    /// `Some(bases)` for dynamic `.wasm` mode; `None` for relocatable `.o` mode.
+    /// `Some(bases)` for fixed-base dynamic `.wasm` mode; `None` for `.o` or scion mode.
     dynamic_bases: Option<ModuleBases>,
+    /// `true` when building a position-independent scion `.wasm` module whose
+    /// arena/table/site bases are supplied via imported immutable `i32` globals.
+    scion_mode: bool,
     types: Vec<(Vec<ValType>, Vec<ValType>)>,
     type_map: FxHashMap<(Vec<ValType>, Vec<ValType>), TypeId>,
     /// Unified function list (imports & defined funcs may be added in any order).
@@ -149,6 +160,7 @@ pub struct ModuleBuilder {
     exported_data_globals: Vec<(String, DataSegId)>,
     segments: Vec<DataSegment>,
     sites: Vec<SiteEntry>,
+    site_debug_chains: Vec<u32>,
     next_site_id: u32,
     table_slots: FxHashMap<FuncId, u32>,
     table_funcs: Vec<FuncId>,
@@ -158,21 +170,37 @@ pub struct ModuleBuilder {
 impl ModuleBuilder {
     /// Starts a builder for Option A relocatable `.o` output.
     pub fn new_object(config: RuntimeConfig) -> Self {
-        Self::new_inner(config, None)
+        Self::new_inner(config, None, false)
     }
 
-    /// Starts a builder for single-pass dynamic `.wasm` output.
+    /// Starts a builder for single-pass dynamic `.wasm` output with fixed bases.
     pub fn new_dynamic(config: RuntimeConfig, bases: ModuleBases) -> Self {
         assert!(bases.table_base >= 1, "table_base must be >= 1");
         assert!(bases.site_base >= 1, "site_base must be >= 1");
-        Self::new_inner(config, Some(bases))
+        Self::new_inner(config, Some(bases), false)
     }
 
-    fn new_inner(config: RuntimeConfig, dynamic_bases: Option<ModuleBases>) -> Self {
-        let next_site_id = dynamic_bases.map_or(1, |b| b.site_base);
+    /// Starts a builder for a relocatable base-global scion `.wasm` module
+    /// (zero Wasm `DataSection`; arena/table/site bases imported as immutable
+    /// `i32` globals `env.__baml_{ro,data,table,site}_base`).
+    pub fn new_scion(config: RuntimeConfig) -> Self {
+        Self::new_inner(config, None, true)
+    }
+
+    fn new_inner(
+        config: RuntimeConfig,
+        dynamic_bases: Option<ModuleBases>,
+        scion_mode: bool,
+    ) -> Self {
+        let next_site_id = if scion_mode {
+            0
+        } else {
+            dynamic_bases.map_or(1, |b| b.site_base)
+        };
         Self {
             config,
             dynamic_bases,
+            scion_mode,
             types: Vec::new(),
             type_map: FxHashMap::default(),
             funcs: Vec::new(),
@@ -183,6 +211,7 @@ impl ModuleBuilder {
             exported_data_globals: Vec::new(),
             segments: Vec::new(),
             sites: Vec::new(),
+            site_debug_chains: Vec::new(),
             next_site_id,
             table_slots: FxHashMap::default(),
             table_funcs: Vec::new(),
@@ -195,7 +224,19 @@ impl ModuleBuilder {
     }
 
     pub fn is_object_mode(&self) -> bool {
-        self.dynamic_bases.is_none()
+        self.dynamic_bases.is_none() && !self.scion_mode
+    }
+
+    /// Reserves a 0-based local slot in this scion module's indirect function
+    /// table slice (`env.__baml_table_base + slot`). Idempotent per `func`.
+    pub fn reserve_table_slot(&mut self, func: FuncId) -> Result<u32, EmitError> {
+        if let Some(&slot) = self.table_slots.get(&func) {
+            return Ok(slot);
+        }
+        let slot = to_u32(self.table_funcs.len());
+        self.table_slots.insert(func, slot);
+        self.table_funcs.push(func);
+        Ok(slot)
     }
 
     /// Interns a wasm function type and returns its [`TypeId`].
@@ -517,6 +558,7 @@ impl ModuleBuilder {
 
         self.next_site_id = new_next_site_id;
         self.sites.extend(pf.sites);
+        self.site_debug_chains.extend(pf.site_debug_chains);
 
         if let FuncEntry::Defined { body: slot, .. } = &mut self.funcs[id.index() as usize] {
             *slot = Some((extra_locals, body));
@@ -536,6 +578,11 @@ impl ModuleBuilder {
         }
 
         Ok(())
+    }
+
+    /// Returns the accumulated per-site debug frame-chain indices parallel to `sites`.
+    pub(crate) fn site_debug_chains(&self) -> &[u32] {
+        &self.site_debug_chains
     }
 
     /// Encodes the accumulated site table into a new data segment and returns its [`DataSegId`].
@@ -577,6 +624,7 @@ impl ModuleBuilder {
         funcs: Vec<FuncEntry>,
         exported_funcs: FxHashMap<FuncId, FuncExport>,
         segments: &mut [DataSegment],
+        sites: &mut [SiteEntry],
         table_slots: FxHashMap<FuncId, u32>,
         table_funcs: Vec<FuncId>,
     ) -> Result<
@@ -633,12 +681,17 @@ impl ModuleBuilder {
                 }
             }
         }
-        // Rewrite FuncIds in data segment relocations.
+        // Rewrite FuncIds in data segment relocations and site thunk references.
         for seg in segments {
             for r in &mut seg.relocs {
                 if let DataReloc::FuncTableIndex { func, .. } = r {
                     *func = old_to_new[func.index() as usize];
                 }
+            }
+        }
+        for site in sites {
+            if let Some(tf) = &mut site.thunk_func {
+                *tf = old_to_new[tf.index() as usize];
             }
         }
         let new_exports = exported_funcs
@@ -749,6 +802,7 @@ impl ModuleBuilder {
             self.funcs,
             self.exported_funcs,
             &mut self.segments,
+            &mut self.sites,
             self.table_slots,
             self.table_funcs,
         )?;
@@ -785,6 +839,7 @@ impl ModuleBuilder {
                 self.funcs,
                 self.exported_funcs,
                 &mut self.segments,
+                &mut self.sites,
                 self.table_slots,
                 self.table_funcs,
             )?;
@@ -1085,6 +1140,14 @@ impl ModuleBuilder {
                         })?;
                         wf.instruction(&Instruction::I32Const(addr.cast_signed()));
                     }
+                    Inst::SiteId(id) => {
+                        wf.instruction(&Instruction::I32Const(id.cast_signed()));
+                    }
+                    Inst::ArenaRoAddr { .. } | Inst::ArenaDataAddr { .. } => {
+                        return Err(EmitError::Module(
+                            "ArenaRoAddr/ArenaDataAddr are scion-mode only".into(),
+                        ));
+                    }
                     Inst::FrameAddr(_) => unreachable!("FrameAddr lowered during planning"),
                 }
             }
@@ -1133,6 +1196,275 @@ impl ModuleBuilder {
             seg_addrs,
         })
     }
+
+    /// Finishes as a relocatable base-global scion `.wasm` module:
+    /// - Zero Wasm `DataSection` (all data lives in `Scion.image` / `PackageArena`).
+    /// - Imports 4 immutable `i32` globals (`env.__baml_{ro,data,table,site}_base`).
+    /// - Active element segment at `ConstExpr::global_get(table_base_global)`.
+    /// - Site table stores `local_slot + 1` for each suspendable resume thunk
+    ///   (`0` = non-suspendable), patched by `WasmScionHost::reserve_code`.
+    #[allow(clippy::too_many_lines)]
+    pub fn finish_scion(
+        mut self,
+        layout: &bex2_abi::ImageLayout,
+    ) -> Result<ScionWasmOutput, EmitError> {
+        if let Some(err) = self.deferred_error.take() {
+            return Err(err);
+        }
+        if !self.scion_mode {
+            return Err(EmitError::Module(
+                "builder was not created in scion mode".into(),
+            ));
+        }
+
+        let (imports, defined, _exported_funcs, mut func_to_slot, mut table_funcs) =
+            Self::finalize_func_order(
+                self.funcs,
+                self.exported_funcs,
+                &mut self.segments,
+                &mut self.sites,
+                self.table_slots,
+                self.table_funcs,
+            )?;
+
+        // Ensure every FuncTableIndex in code and every resume thunk in sites has a local slot.
+        let mut ensure_slot = |fid: FuncId| -> u32 {
+            if let Some(&slot) = func_to_slot.get(&fid) {
+                return slot;
+            }
+            let slot = to_u32(table_funcs.len());
+            func_to_slot.insert(fid, slot);
+            table_funcs.push(fid);
+            slot
+        };
+        for df in &defined {
+            for inst in &df.body {
+                if let Inst::FuncTableIndex(fid) = inst {
+                    ensure_slot(*fid);
+                }
+            }
+        }
+        for site in &self.sites {
+            if let Some(tf) = site.thunk_func {
+                ensure_slot(tf);
+            }
+        }
+        let table_len = to_u32(table_funcs.len());
+
+        // Encode site table with `local_slot + 1` in each resume-thunk word (0 = none).
+        let site_table = if self.sites.is_empty() {
+            Vec::new()
+        } else {
+            let (mut bytes, relocs) = encode_site_table_with_relocs(&self.sites);
+            for (at, tf) in relocs {
+                let encoded_slot = func_to_slot[&tf]
+                    .checked_add(1)
+                    .ok_or_else(|| EmitError::Module("scion table slot overflow".into()))?;
+                let a = at as usize;
+                bytes[a..a + 4].copy_from_slice(&encoded_slot.to_le_bytes());
+            }
+            bytes
+        };
+
+        let mut module = Module::new();
+
+        let mut type_sec = TypeSection::new();
+        for (params, results) in &self.types {
+            type_sec
+                .ty()
+                .function(params.iter().copied(), results.iter().copied());
+        }
+        module.section(&type_sec);
+
+        let mut import_sec = ImportSection::new();
+        import_sec.import(
+            &self.config.memory_import.module,
+            &self.config.memory_import.name,
+            EntityType::Memory(MemoryType {
+                minimum: 0,
+                maximum: None,
+                memory64: false,
+                shared: false,
+                page_size_log2: None,
+            }),
+        );
+        import_sec.import(
+            &self.config.table_import.module,
+            &self.config.table_import.name,
+            EntityType::Table(TableType {
+                element_type: RefType::FUNCREF,
+                minimum: 0,
+                maximum: None,
+                table64: false,
+                shared: false,
+            }),
+        );
+        let mut next_global = 0u32;
+        let immutable_i32 = EntityType::Global(GlobalType {
+            val_type: ValType::I32,
+            mutable: false,
+            shared: false,
+        });
+        let worker_global_idx = match &self.config.worker {
+            WorkerAddr::ImportedGlobal(imp) => {
+                import_sec.import(&imp.module, &imp.name, immutable_i32);
+                let g = next_global;
+                next_global += 1;
+                Some(g)
+            }
+            WorkerAddr::Constant(_) => None,
+            WorkerAddr::DataSymbol(_) => {
+                return Err(EmitError::Module(
+                    "scion mode requires WorkerAddr::ImportedGlobal or Constant".into(),
+                ));
+            }
+        };
+        let ro_base_global = next_global;
+        import_sec.import("env", "__baml_ro_base", immutable_i32);
+        next_global += 1;
+        let data_base_global = next_global;
+        import_sec.import("env", "__baml_data_base", immutable_i32);
+        next_global += 1;
+        let table_base_global = next_global;
+        import_sec.import("env", "__baml_table_base", immutable_i32);
+        next_global += 1;
+        let site_base_global = next_global;
+        import_sec.import("env", "__baml_site_base", immutable_i32);
+
+        for imp in &imports {
+            import_sec.import(&imp.module, &imp.name, EntityType::Function(imp.ty.index()));
+        }
+        module.section(&import_sec);
+
+        let mut func_sec = FunctionSection::new();
+        for df in &defined {
+            func_sec.function(df.ty.index());
+        }
+        module.section(&func_sec);
+
+        if !table_funcs.is_empty() {
+            let mut elem_sec = ElementSection::new();
+            let indices: Vec<u32> = table_funcs.iter().map(|f| f.index()).collect();
+            elem_sec.active(
+                Some(0),
+                &ConstExpr::global_get(table_base_global),
+                Elements::Functions(indices.into()),
+            );
+            module.section(&elem_sec);
+        }
+
+        let emit_base_plus = |wf: &mut WasmFunction, base_global: u32, offset: u32| {
+            wf.instruction(&Instruction::GlobalGet(base_global));
+            if offset != 0 {
+                wf.instruction(&Instruction::I32Const(offset.cast_signed()));
+                wf.instruction(&Instruction::I32Add);
+            }
+        };
+
+        let mut code_sec = CodeSection::new();
+        for df in &defined {
+            let mut wf = WasmFunction::new_with_locals_types(df.extra_locals.iter().copied());
+            for inst in &df.body {
+                match inst {
+                    Inst::Wasm(w) => {
+                        wf.instruction(w);
+                    }
+                    Inst::Call(fid) => {
+                        wf.instruction(&Instruction::Call(fid.index()));
+                    }
+                    Inst::ReturnCall(fid) => {
+                        wf.instruction(&Instruction::ReturnCall(fid.index()));
+                    }
+                    Inst::CallIndirect(ty) => {
+                        wf.instruction(&Instruction::CallIndirect {
+                            type_index: ty.index(),
+                            table_index: 0,
+                        });
+                    }
+                    Inst::ReturnCallIndirect(ty) => {
+                        wf.instruction(&Instruction::ReturnCallIndirect {
+                            type_index: ty.index(),
+                            table_index: 0,
+                        });
+                    }
+                    Inst::FuncTableIndex(fid) => {
+                        emit_base_plus(&mut wf, table_base_global, func_to_slot[fid]);
+                    }
+                    Inst::WorkerAddr => match &self.config.worker {
+                        WorkerAddr::ImportedGlobal(_) => {
+                            wf.instruction(&Instruction::GlobalGet(
+                                worker_global_idx.expect("worker global imported"),
+                            ));
+                        }
+                        WorkerAddr::Constant(addr) => {
+                            wf.instruction(&Instruction::I32Const(addr.cast_signed()));
+                        }
+                        WorkerAddr::DataSymbol(_) => unreachable!(),
+                    },
+                    Inst::ArenaRoAddr { id, addend } => {
+                        let addr = layout.address(*id).map_err(|e| {
+                            EmitError::Module(format!("missing ArenaRoAddr layout: {e:?}"))
+                        })?;
+                        let off = u32::try_from(addr.offset)
+                            .ok()
+                            .and_then(|o| o.checked_add(*addend))
+                            .ok_or_else(|| {
+                                EmitError::Module("scion ArenaRoAddr offset overflow".into())
+                            })?;
+                        emit_base_plus(&mut wf, ro_base_global, off);
+                    }
+                    Inst::ArenaDataAddr { id, addend } => {
+                        let addr = layout.address(*id).map_err(|e| {
+                            EmitError::Module(format!("missing ArenaDataAddr layout: {e:?}"))
+                        })?;
+                        let off = u32::try_from(addr.offset)
+                            .ok()
+                            .and_then(|o| o.checked_add(*addend))
+                            .ok_or_else(|| {
+                                EmitError::Module("scion ArenaDataAddr offset overflow".into())
+                            })?;
+                        emit_base_plus(&mut wf, data_base_global, off);
+                    }
+                    Inst::SiteId(local_id) => {
+                        emit_base_plus(&mut wf, site_base_global, *local_id);
+                    }
+                    Inst::DataAddr { .. } | Inst::DataSymAddr { .. } => {
+                        return Err(EmitError::Module(
+                            "scion mode does not support Wasm DataSection DataAddr/DataSymAddr"
+                                .into(),
+                        ));
+                    }
+                    Inst::FrameAddr(_) => unreachable!("FrameAddr lowered during planning"),
+                }
+            }
+            wf.instruction(&Instruction::End);
+            code_sec.function(&wf);
+        }
+        module.section(&code_sec);
+
+        if self.config.emit_names {
+            let mut names = NameSection::new();
+            let mut func_names = NameMap::new();
+            for (i, imp) in imports.iter().enumerate() {
+                func_names.append(to_u32(i), &imp.name);
+            }
+            let num_imports = to_u32(imports.len());
+            for (i, df) in defined.iter().enumerate() {
+                func_names.append(num_imports + to_u32(i), &df.name);
+            }
+            names.functions(&func_names);
+            module.section(&names);
+        }
+
+        let wasm_bytes = module.finish();
+        validate_module(&wasm_bytes)?;
+
+        Ok(ScionWasmOutput {
+            wasm_bytes,
+            table_len,
+            site_table,
+        })
+    }
 }
 
 /// Validates a standalone WebAssembly module with `wasmparser` (enabling tail calls).
@@ -1143,5 +1475,43 @@ pub fn validate_module(bytes: &[u8]) -> Result<(), EmitError> {
     validator
         .validate_all(bytes)
         .map_err(|e| EmitError::Validation(e.to_string()))?;
+    Ok(())
+}
+
+/// Validates a linked WebAssembly module and verifies that it exports linear
+/// `memory` plus every required function name in `required_exports`.
+pub fn validate_module_exports(bytes: &[u8], required_exports: &[&str]) -> Result<(), EmitError> {
+    if bytes.is_empty() {
+        return Err(EmitError::Validation("empty WebAssembly module".into()));
+    }
+    validate_module(bytes)?;
+    let mut has_memory = false;
+    let mut exported_funcs = std::collections::HashSet::new();
+    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+        let payload = payload.map_err(|e| EmitError::Validation(e.to_string()))?;
+        if let wasmparser::Payload::ExportSection(reader) = payload {
+            for export in reader {
+                let export = export.map_err(|e| EmitError::Validation(e.to_string()))?;
+                if export.name == "memory" && export.kind == wasmparser::ExternalKind::Memory {
+                    has_memory = true;
+                }
+                if export.kind == wasmparser::ExternalKind::Func {
+                    exported_funcs.insert(export.name);
+                }
+            }
+        }
+    }
+    if !has_memory {
+        return Err(EmitError::Validation(
+            "WebAssembly module is missing required `memory` export".into(),
+        ));
+    }
+    for &req in required_exports {
+        if !exported_funcs.contains(req) {
+            return Err(EmitError::Validation(format!(
+                "WebAssembly module is missing required function export `{req}`"
+            )));
+        }
+    }
     Ok(())
 }

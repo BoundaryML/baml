@@ -1,5 +1,9 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
+
 pub mod bindings;
 #[cfg(not(test))]
 mod glue;
@@ -72,7 +76,7 @@ fn convert_toml_value<'s>(gc: &mut Gc<'s>, value: ::toml::Value) -> Result<Root<
         ::toml::Value::Boolean(b) => Ok(gc.alloc_bool(b)),
         ::toml::Value::Datetime(datetime) => convert_toml_datetime(gc, datetime),
         ::toml::Value::Array(values) => {
-            let mut builder = gc.array_builder::<Any>(values.len());
+            let mut builder = gc.toml_array_builder(values.len());
             for item in values {
                 gc.try_scoped_unit::<String>(|sub| {
                     let elem = convert_toml_value(sub, item)?;
@@ -91,7 +95,7 @@ fn convert_toml_table<'s>(
     map: ::toml::Table,
     source: Option<&str>,
 ) -> Result<Root<'s, Table::Instance>, String> {
-    let mut builder = gc.map_builder::<Str, Any>(map.len());
+    let mut builder = gc.toml_map_builder(map.len());
     for (k, v) in map {
         gc.try_scoped_unit::<String>(|sub| {
             let k_root = sub.alloc_str(&k);
@@ -371,15 +375,12 @@ fn snapshot_instance(value: Ref<'_, Any>, active: &mut Vec<usize>) -> Result<Nod
             return Err("TOML Table.items must be a map".to_owned());
         };
         let mut items = IndexMap::new();
-        let len = items_map.len();
-        for i in 0..len {
-            if let Some((k, v)) = items_map.entry(i) {
-                let Some(key) = k.as_str() else {
-                    return Err("TOML table keys must be strings".to_owned());
-                };
-                let node = snapshot(v, active)?;
-                items.insert(key.to_owned(), node);
-            }
+        for (k, v) in items_map.entries() {
+            let Some(key) = k.as_str() else {
+                return Err("TOML table keys must be strings".to_owned());
+            };
+            let node = snapshot(v, active)?;
+            items.insert(key.to_owned(), node);
         }
 
         let names_val = value.instance_field(2);
@@ -388,21 +389,18 @@ fn snapshot_instance(value: Ref<'_, Any>, active: &mut Vec<usize>) -> Result<Nod
             let Some(names_map) = names_val.as_map() else {
                 return Err("TOML Table._renamed must be a map".to_owned());
             };
-            let rlen = names_map.len();
-            for i in 0..rlen {
-                if let Some((k, v)) = names_map.entry(i) {
-                    let Some(key) = k.as_str() else {
-                        return Err("TOML _renamed keys must be strings".to_owned());
-                    };
-                    let source = if v.is_null() {
-                        None
-                    } else if let Some(s) = v.as_str() {
-                        Some(s.to_owned())
-                    } else {
-                        return Err("TOML _renamed values must be string or null".to_owned());
-                    };
-                    renamed.insert(key.to_owned(), source);
-                }
+            for (k, v) in names_map.entries() {
+                let Some(key) = k.as_str() else {
+                    return Err("TOML _renamed keys must be strings".to_owned());
+                };
+                let source = if v.is_null() {
+                    None
+                } else if let Some(s) = v.as_str() {
+                    Some(s.to_owned())
+                } else {
+                    return Err("TOML _renamed values must be string or null".to_owned());
+                };
+                renamed.insert(key.to_owned(), source);
             }
         }
         return Ok(Node::Table { items, renamed });

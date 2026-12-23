@@ -88,10 +88,8 @@ impl Heartbeat {
     }
 
     pub fn liveness(&self) -> Result<Liveness, HeartbeatError> {
-        // `fetch_update` is deprecated for `try_update`, which needs Rust 1.95; the MSRV is older.
-        #[allow(deprecated)]
         let sequence = SEQUENCE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| {
                 self.observe_error(HeartbeatError::SequenceExhausted);
                 HeartbeatError::SequenceExhausted

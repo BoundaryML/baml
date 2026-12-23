@@ -13,9 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use baml_base::{Name, SourceFile};
 // ── Data types (re-exported from `baml_bcu`) ───────────────────────────────
 pub use baml_bcu::{
-    BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs,
-    ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, ExportedValue,
-    FunctionThrowSets, PackageInterface, ReExport, ThrowFact, throw_set_key,
+    BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEffectSet,
+    ExportedEffects, ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedImplOrigin,
+    ExportedType, ExportedValue, FunctionThrowSets, PackageInterface, ReExport, ThrowFact,
+    throw_set_key,
 };
 use baml_compiler2_ast::BuiltinKind;
 use baml_compiler2_hir::{
@@ -29,7 +30,7 @@ use baml_compiler2_hir::{
 };
 use baml_type::{
     DeclName, FunctionParamMode, FunctionParamTy, Head, ParamTy, Ty, WireName,
-    wire::{DepSlot, Digest, Locator},
+    wire::{Dependencies, Digest},
 };
 use indexmap::IndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -219,29 +220,9 @@ pub fn reexport_paths(
 /// export of the root it is being mounted as. Every spelling is canonical.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportError {
-    /// A content-addressed transitive dependency digest matched no reachable
-    /// package in this root's dependency closure.
-    UnknownTransitiveDependency { slot: u32, digest: Digest },
-    /// A content-addressed transitive dependency digest matched multiple
-    /// distinct reachable packages in this root's dependency closure.
-    AmbiguousTransitiveDependency { slot: u32, digest: Digest },
-    /// A dependency-table entry names an edge the package it is located
-    /// through does not have: the blob assumes a world this root is not in.
-    UnknownDependency { slot: u32, edge: Name },
-    /// A direct entry names a language package: the prelude carries no
-    /// payload to bind against.
-    PreludeAsDependency { edge: Name },
-    /// A prelude entry names a language package this database has not
-    /// installed.
-    PreludeMissing { package: baml_base::LangPackage },
-    /// The interface the blob was compiled against is not the interface the
-    /// package bound to the edge serves or exports here (OCaml's
-    /// "inconsistent assumptions over interface").
-    DependencyMismatch {
-        edge: Name,
-        expected: Digest,
-        found: Digest,
-    },
+    /// The blob's dependency table does not bind against the database's
+    /// packages.
+    Bind(baml_type::wire::BindError),
     /// A row's head names a slot the blob's dependency table does not have.
     SlotOutOfRange { slot: u32, name: Name },
     /// A row claims an identity other than the key it is exported under
@@ -306,41 +287,7 @@ pub enum ImportError {
 impl std::fmt::Display for ImportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnknownTransitiveDependency { slot, digest } => write!(
-                f,
-                "transitive dependency slot {slot} with digest {} was not found in the dependency closure",
-                hex(digest)
-            ),
-            Self::AmbiguousTransitiveDependency { slot, digest } => write!(
-                f,
-                "transitive dependency slot {slot} with digest {} is ambiguous across multiple reachable packages",
-                hex(digest)
-            ),
-            Self::UnknownDependency { slot, edge } => write!(
-                f,
-                "dependency slot {slot} is located by edge `{edge}`, which the package it is located \
-                 through does not have"
-            ),
-            Self::PreludeAsDependency { edge } => write!(
-                f,
-                "dependency `{edge}` is a language package but the interface records an interface \
-                 digest for it"
-            ),
-            Self::PreludeMissing { package } => write!(
-                f,
-                "the interface depends on the language package `{}`, which is not installed",
-                package.manifest_name()
-            ),
-            Self::DependencyMismatch {
-                edge,
-                expected,
-                found,
-            } => write!(
-                f,
-                "dependency `{edge}` serves interface {} but the interface was compiled against {}",
-                hex(found),
-                hex(expected)
-            ),
+            Self::Bind(error) => write!(f, "{error}"),
             Self::SlotOutOfRange { slot, name } => write!(
                 f,
                 "the interface names `{name}` in dependency slot {slot}, which its dependency table \
@@ -436,7 +383,8 @@ pub fn import_interface(
     root: baml_base::SourceRoot,
     wire: &BcuMeta,
 ) -> Result<PackageInterface, ImportError> {
-    let bound = bind_locators(db, root, &wire.dependencies)?;
+    let bound =
+        baml_type::wire::bind(&Roots(db), root, &wire.dependencies).map_err(ImportError::Bind)?;
     let interface = wire.rows.try_map_heads(&mut |name: &WireName| {
         let Some(&declaring) = bound.get(name.slot().0 as usize) else {
             return Err(ImportError::SlotOutOfRange {
@@ -458,121 +406,111 @@ pub fn import_interface(
     Ok(interface)
 }
 
-/// Index every non-prelude package reachable in `root`'s transitive dependency
-/// closure (excluding `root` itself) by its exported interface content digest.
+/// A database's packages, as a dependency table is bound against them.
+pub struct Roots<'db>(pub &'db dyn baml_compiler2_hir::Db);
+
+impl baml_type::wire::PackageGraph for Roots<'_> {
+    type Package = baml_base::SourceRoot;
+
+    fn language(&self, language: baml_base::LangPackage) -> Option<Self::Package> {
+        baml_compiler2_hir::package::lang_roots(self.0).get(language)
+    }
+
+    /// A language package is bound by identity, never through an edge.
+    fn edge(&self, from: Self::Package, edge: &Name) -> Option<Self::Package> {
+        let lang = baml_compiler2_hir::package::lang_roots(self.0);
+        edge_table(self.0, from)
+            .iter()
+            .find_map(|(name, target)| (name == edge).then_some(*target))
+            .filter(|target| lang.package_of(*target).is_none())
+    }
+
+    fn interface(&self, package: Self::Package) -> baml_type::wire::InterfaceCheck {
+        baml_type::wire::InterfaceCheck::Digest(interface_digest(self.0, package))
+    }
+}
+
+/// A dependency table as an artifact of this database stores it
+/// ([`DependencyTable::locators`]): each package by its interface digest,
+/// with the edges its packages pass on.
+pub fn dependencies_of(db: &dyn baml_compiler2_hir::Db, table: &DependencyTable) -> Dependencies {
+    table.locators(
+        db,
+        |root| interface_digest(db, root),
+        |root| passed_on(db, root).clone(),
+    )
+}
+
+/// What `root` passes on to its dependents through its interface: each
+/// edge its interface table holds.
+/// An edge `root` uses only inside itself is not here.
 ///
-/// Maps each digest to `Some(target)` when unique across distinct reachable
-/// roots, or `None` when two distinct reachable roots share the same digest.
-pub fn reachable_ordinary_by_digest(
+/// The table of a package served from its interface is the one in the blob.
+/// Its rows are not read, so a blob that has gone stale is the concern of who
+/// uses the package, and not of everyone who can reach it.
+#[salsa::tracked(returns(ref))]
+pub fn passed_on(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
-) -> FxHashMap<Digest, Option<baml_base::SourceRoot>> {
-    let lang = baml_compiler2_hir::package::lang_roots(db);
-    let mut map: FxHashMap<Digest, Option<baml_base::SourceRoot>> = FxHashMap::default();
-    let mut queue = std::collections::VecDeque::new();
-    let mut visited = FxHashSet::default();
-    visited.insert(root);
-    for &(_, dep) in edge_table(db, root) {
-        if visited.insert(dep) {
-            queue.push_back(dep);
+) -> Vec<baml_compiler2_hir::package::PassedOn> {
+    match root.interface(db) {
+        Some(bytes) if root.kind(db) != baml_base::SourceRootKind::Stdlib => {
+            // The database validated the blob when it added the root.
+            let wire = BcuMeta::decode_artifact(bytes).unwrap_or_else(|error| {
+                unreachable!("a served root's interface is a valid artifact: {error}")
+            });
+            edges_of_table(db, root, &wire.dependencies)
         }
+        Some(_) | None => edges_of_table(db, root, &export_interface_ref(db, root).dependencies),
     }
-    while let Some(curr) = queue.pop_front() {
-        if lang.package_of(curr).is_none() {
-            map.entry(interface_digest(db, curr))
-                .and_modify(|slot| {
-                    if *slot != Some(curr) {
-                        *slot = None;
-                    }
+}
+
+/// [`Roots`], for following a table's edges without judging what they lead to:
+/// whether a package is still the interface a table records is for the bind
+/// that uses the package.
+struct Edges<'db>(Roots<'db>);
+
+impl baml_type::wire::PackageGraph for Edges<'_> {
+    type Package = baml_base::SourceRoot;
+
+    fn language(&self, language: baml_base::LangPackage) -> Option<Self::Package> {
+        self.0.language(language)
+    }
+
+    fn edge(&self, from: Self::Package, edge: &Name) -> Option<Self::Package> {
+        self.0.edge(from, edge)
+    }
+
+    fn interface(&self, _package: Self::Package) -> baml_type::wire::InterfaceCheck {
+        baml_type::wire::InterfaceCheck::Unstored
+    }
+}
+
+/// The edges of a table of `root`'s, with every slot as the package it binds.
+pub fn edges_of_table(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+    table: &Dependencies,
+) -> Vec<baml_compiler2_hir::package::PassedOn> {
+    // A table this database built, or took with a root, leads along its edges.
+    let bound = baml_type::wire::bind(&Edges(Roots(db)), root, table);
+    debug_assert!(bound.is_ok(), "a table of this database's binds: {bound:?}");
+    let Ok(bound) = &bound else {
+        return Vec::new();
+    };
+    table
+        .slots()
+        .flat_map(|from| {
+            table
+                .edges_of(from)
+                .iter()
+                .map(move |edge| baml_compiler2_hir::package::PassedOn {
+                    from: bound[from.0 as usize],
+                    edge: edge.name.clone(),
+                    to: bound[edge.to.0 as usize],
                 })
-                .or_insert(Some(curr));
-        }
-        for &(_, dep) in edge_table(db, curr) {
-            if visited.insert(dep) {
-                queue.push_back(dep);
-            }
-        }
-    }
-    map
-}
-
-/// Bind a blob's dependency table from `root`:
-/// - `Prelude(lang)` binds the installed language package by identity;
-/// - `Direct { edge, digest }` locates `edge` in `root`'s edge table and
-///   verifies its interface digest matches `digest`;
-/// - `Transitive { digest }` binds directly by content digest against the
-///   non-prelude packages reachable in `root`'s transitive dependency closure.
-fn bind_locators(
-    db: &dyn baml_compiler2_hir::Db,
-    root: baml_base::SourceRoot,
-    locators: &[Locator],
-) -> Result<Vec<baml_base::SourceRoot>, ImportError> {
-    let lang = baml_compiler2_hir::package::lang_roots(db);
-    let mut transitive_by_digest: Option<FxHashMap<Digest, Option<baml_base::SourceRoot>>> = None;
-    let mut bound = Vec::with_capacity(locators.len() + 1);
-    bound.push(root);
-
-    for (index, locator) in locators.iter().enumerate() {
-        let slot = DepSlot::of_dependency_index(index);
-        match locator {
-            Locator::Prelude(package) => {
-                let Some(target) = lang.get(*package) else {
-                    return Err(ImportError::PreludeMissing { package: *package });
-                };
-                bound.push(target);
-            }
-            Locator::Direct { edge, digest } => {
-                let Some(&(_, target)) = edge_table(db, root).iter().find(|(name, _)| name == edge)
-                else {
-                    return Err(ImportError::UnknownDependency {
-                        slot: slot.0,
-                        edge: edge.clone(),
-                    });
-                };
-                if lang.package_of(target).is_some() {
-                    return Err(ImportError::PreludeAsDependency { edge: edge.clone() });
-                }
-                let found = interface_digest(db, target);
-                if found != *digest {
-                    return Err(ImportError::DependencyMismatch {
-                        edge: edge.clone(),
-                        expected: *digest,
-                        found,
-                    });
-                }
-                bound.push(target);
-            }
-            Locator::Transitive { digest } => {
-                let index_map = transitive_by_digest
-                    .get_or_insert_with(|| reachable_ordinary_by_digest(db, root));
-                match index_map.get(digest) {
-                    Some(Some(target)) => bound.push(*target),
-                    Some(None) => {
-                        return Err(ImportError::AmbiguousTransitiveDependency {
-                            slot: slot.0,
-                            digest: *digest,
-                        });
-                    }
-                    None => {
-                        return Err(ImportError::UnknownTransitiveDependency {
-                            slot: slot.0,
-                            digest: *digest,
-                        });
-                    }
-                }
-            }
-        }
-    }
-    Ok(bound)
-}
-
-/// A digest as diagnostics print it.
-fn hex(digest: &Digest) -> String {
-    use std::fmt::Write as _;
-    digest.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
+        })
+        .collect()
 }
 
 /// Every row's claimed identity must be the key it is exported under: a
@@ -946,11 +884,12 @@ fn validate_row_identities(
 /// `root`'s interface as an artifact carries it ([`BcuMeta`]): every
 /// head a slot of a dependency table built from `root`'s own edges, so an
 /// importer binds each through `root`'s edges and never through a spelling.
-/// The table lists every direct non-prelude edge first, in edge order, then
-/// each further package a row names as it is first met — so the bytes are a
-/// function of `root`'s sources and its edge table alone: the same whether
-/// `root` compiles as a program's root or as a dependency, and under whatever
-/// alias a consumer mounts it.
+/// The table lists every direct non-prelude edge and each further package a
+/// row names, in the artifact's deterministic order
+/// ([`BcuMeta::in_deterministic_form`]) — so the bytes are a function of
+/// `root`'s sources and its edge table alone: the same whether `root`
+/// compiles as a program's root or as a dependency, under whatever alias a
+/// consumer mounts it, and in whatever order a session walks its rows.
 /// Memoized reference to `root`'s exported [`BcuMeta`] interface.
 ///
 /// Preferred over [`export_interface`] when the caller only needs to borrow
@@ -961,6 +900,19 @@ pub fn export_interface_ref(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
 ) -> BcuMeta {
+    export(db, root, package_interface(db, root), |dependency| {
+        interface_digest(db, dependency)
+    })
+}
+
+/// `interface`, which is of `root`, for an artifact, with each dependency by
+/// its `digest`.
+fn export(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+    interface: &PackageInterface,
+    digest: impl Fn(baml_base::SourceRoot) -> Digest,
+) -> BcuMeta {
     let mut table = DependencyTable::new(root);
     // Every direct non-prelude edge, in edge order, named by a row or not:
     // the digest of each is what makes this blob's digest cover its closure.
@@ -969,18 +921,21 @@ pub fn export_interface_ref(
             table.slot(db, dependency);
         }
     }
-    let rows = package_interface(db, root)
+    let rows = interface
         .try_map_heads::<_, std::convert::Infallible>(&mut |decl| {
             Ok(decl.map_key(|declaring| table.slot(db, *declaring)))
         })
         .unwrap_or_else(|never| match never {});
-    let dependencies = table.locators(db, |dependency| interface_digest(db, dependency));
+    let dependencies = table.locators(db, digest, |root| passed_on(db, root).clone());
     BcuMeta {
-        claimed: root.claim(db),
+        claimed: root.claim(db).identity,
         compiler_version: COMPILER_VERSION.to_owned(),
         dependencies,
         rows,
     }
+    // Slots were issued as the rows were walked. Their final order is the
+    // table's own.
+    .in_deterministic_form()
 }
 
 pub fn export_interface(db: &dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> BcuMeta {
@@ -1013,6 +968,102 @@ pub fn interface_digest(db: &dyn baml_compiler2_hir::Db, root: baml_base::Source
             });
     }
     export_interface_ref(db, root).payload_digest()
+}
+
+/// What the Rust code of `root` and of its dependents is compiled against: the
+/// names of its symbols contain this digest, so Rust that was compiled against
+/// another interface does not link.
+///
+/// It covers everything that [`interface_digest`] does, for the dependencies
+/// too, except the declarations that only run tests. Rust never sees those, and
+/// each command has others: a dependency has none, and `baml test` adds a
+/// driver. With them, Cargo would compile the same Rust again for each command.
+///
+/// Only for those names. [`interface_digest`] says whether a package is the one
+/// that something was compiled with.
+#[salsa::tracked(returns(clone))]
+pub fn rust_interface_digest(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> Digest {
+    let mut interface = package_interface(db, root).clone();
+    let tests = TestDeclarations::of(db, root);
+    for (namespace, name) in tests.names {
+        // The order of what is left is a part of the digest.
+        if let Some(functions) = interface.functions.get_mut(&namespace) {
+            functions.shift_remove(&name);
+        }
+        if let Some(values) = interface.values.get_mut(&namespace) {
+            values.shift_remove(&name);
+        }
+        let key = throw_set_key(&namespace, &name);
+        interface.throw_sets.direct.remove(&key);
+        interface.throw_sets.transitive.remove(&key);
+    }
+    interface.functions.retain(|_, names| !names.is_empty());
+    interface.values.retain(|_, names| !names.is_empty());
+    // They are in the order of the first file of each namespace, and that file
+    // can have only tests.
+    interface.types.sort_unstable_keys();
+    interface.functions.sort_unstable_keys();
+    interface.values.sort_unstable_keys();
+    interface
+        .namespaces
+        .retain(|namespace| !tests.namespaces.contains(namespace));
+    export(db, root, &interface, |dependency| {
+        rust_interface_digest(db, dependency)
+    })
+    .payload_digest()
+}
+
+/// What a package declares only to run its tests.
+struct TestDeclarations {
+    /// The functions and globals, with their namespaces.
+    names: Vec<(Vec<Name>, Name)>,
+    /// The namespaces with no other declaration.
+    namespaces: BTreeSet<Vec<Name>>,
+}
+
+impl TestDeclarations {
+    fn of(db: &dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> Self {
+        use baml_compiler2_ast::{FunctionOrigin, LetOrigin};
+        use baml_compiler2_hir::item_data::{function_data, let_data};
+        let driver = root.test_driver(db);
+        let mut names = Vec::new();
+        let mut namespaces = BTreeSet::new();
+        let mut others = BTreeSet::new();
+        for &file in root.files(db) {
+            let namespace = file_package::file_package(db, file).namespace_path;
+            let symbols = baml_compiler2_hir::file_symbol_contributions(db, file);
+            let mut has_others = !symbols.types.is_empty();
+            for (name, contribution) in &symbols.values {
+                let is_for_tests = match contribution.definition {
+                    _ if driver == Some(file) => true,
+                    Definition::Function(function) => {
+                        function_data(db, function).metadata.origin
+                            == FunctionOrigin::TestInitializer
+                    }
+                    Definition::Let(binding) => matches!(
+                        let_data(db, binding).origin,
+                        LetOrigin::TestFile | LetOrigin::TestList
+                    ),
+                    _ => false,
+                };
+                if is_for_tests {
+                    names.push((namespace.clone(), name.clone()));
+                } else {
+                    has_others = true;
+                }
+            }
+            if has_others {
+                others.insert(namespace);
+            } else {
+                namespaces.insert(namespace);
+            }
+        }
+        namespaces.retain(|namespace| !others.contains(namespace));
+        Self { names, namespaces }
+    }
 }
 
 /// A file's callable-throws fragment as the incremental cache persists it:
@@ -1120,7 +1171,7 @@ pub fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty, fuel:
         } => {
             let base_reduced = recurse(base);
             if fuel > 0 && !baml_type_runtime::contains_typevar(&base_reduced) {
-                let facts = crate::facts::Facts::new(db);
+                let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
                 if let ProjectionStep::Reduced(reduced) =
                     facts.project(&base_reduced, interface, member, fuel)
                 {
@@ -1206,15 +1257,21 @@ fn exported_function<'db>(
             )
         })
         .collect();
-    let callable_throws =
-        if baml_compiler2_hir::item_data::is_required_interface_method(db, func_loc) {
-            // Total: an interface contract is written or REJECTED to the
-            // error sentinel (already diagnosed as E0170) - never inferred,
-            // so no body run and no Unknown stand-in.
-            sig.throws.clone()
-        } else {
-            crate::callable::callable_throws(db, func_loc).0
-        };
+    let is_required_iface_method =
+        baml_compiler2_hir::item_data::is_required_interface_method(db, func_loc);
+    let callable_throws = if is_required_iface_method {
+        // Total: an interface contract is written or REJECTED to the
+        // error sentinel (already diagnosed as E0170) - never inferred,
+        // so no body run and no Unknown stand-in.
+        sig.throws.clone()
+    } else {
+        crate::callable::callable_throws(db, func_loc).0
+    };
+    let effects = if is_required_iface_method {
+        ExportedEffects::default()
+    } else {
+        crate::effects::exported_function_effects(db, func_loc)
+    };
     let builtin_kind = match body.as_ref() {
         baml_compiler2_hir::body::FunctionBody::Builtin(kind) => Some(*kind),
         _ => None,
@@ -1236,6 +1293,7 @@ fn exported_function<'db>(
         } else {
             ExternalLinkability::Linkable
         },
+        effects,
     }
 }
 
@@ -1687,10 +1745,35 @@ fn mark_precompiled_callables_linkable(interface: &mut PackageInterface) {
 /// from an incoherent package is refused where it is mounted
 /// ([`ImportError::DuplicateImpl`]) rather than quietly thinned to a
 /// coherent subset here.
+/// Every resolved impl block in `pkg_id`, sorted in the exact canonical order
+/// used by [`PackageInterface::impls`] (`BcuMeta::rows.impls`).
+///
+/// MIR lowering uses this order so `BcuModule::impl_rules` indices match
+/// `BcuMeta::rows.impls` 1-for-1 across static and dynamically grafted packages.
+pub fn sorted_package_impl_locs(
+    db: &dyn baml_compiler2_hir::Db,
+    pkg_id: baml_base::SourceRoot,
+) -> Vec<baml_compiler2_hir::loc::ImplLoc<'_>> {
+    exported_impl_pairs(db, pkg_id)
+        .into_iter()
+        .map(|(block, _)| block)
+        .collect()
+}
+
 fn exported_impls(
     db: &dyn baml_compiler2_hir::Db,
     pkg_id: baml_base::SourceRoot,
 ) -> Vec<ExportedImpl> {
+    exported_impl_pairs(db, pkg_id)
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect()
+}
+
+fn exported_impl_pairs(
+    db: &dyn baml_compiler2_hir::Db,
+    pkg_id: baml_base::SourceRoot,
+) -> Vec<(baml_compiler2_hir::loc::ImplLoc<'_>, ExportedImpl)> {
     let mut rows = Vec::new();
     for &block in crate::impls::package_impl_locs(db, pkg_id) {
         let Some(facts) = crate::impls::impl_facts(db, block).resolved() else {
@@ -1734,29 +1817,32 @@ fn exported_impls(
             (baml_compiler2_ast::ImplOrigin::InBody, None)
             | (baml_compiler2_ast::ImplOrigin::OutOfBody, _) => ExportedImplOrigin::OutOfBody,
         };
-        rows.push(ExportedImpl {
-            interface: facts.interface.to_plain(),
-            for_ty_pattern: facts.for_ty_pattern.to_plain(),
-            generic_params,
-            param_bounds,
-            associated_types: facts
-                .associated_types
-                .iter()
-                .map(|(name, ty)| (name.clone(), ty.to_plain()))
-                .collect(),
-            field_links: data
-                .field_links
-                .iter()
-                .map(|link| (link.interface_field.clone(), link.class_field.clone()))
-                .collect(),
-            origin,
-            methods,
-        });
+        rows.push((
+            block,
+            ExportedImpl {
+                interface: facts.interface.to_plain(),
+                for_ty_pattern: facts.for_ty_pattern.to_plain(),
+                generic_params,
+                param_bounds,
+                associated_types: facts
+                    .associated_types
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), ty.to_plain()))
+                    .collect(),
+                field_links: data
+                    .field_links
+                    .iter()
+                    .map(|link| (link.interface_field.clone(), link.class_field.clone()))
+                    .collect(),
+                origin,
+                methods,
+            },
+        ));
     }
     // Order by the located form: a root-headed row has no bytes of its own,
     // and a head located by edge path from this package is fixed by the
     // packages' manifests alone — never by what a program calls them.
-    rows.sort_by_cached_key(|row| {
+    rows.sort_by_cached_key(|(_, row)| {
         let located = row
             .try_map_heads::<_, std::convert::Infallible>(&mut |decl| {
                 Ok(baml_compiler2_hir::package::located_head(db, pkg_id, decl))

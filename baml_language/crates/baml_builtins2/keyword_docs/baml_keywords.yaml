@@ -332,18 +332,18 @@ vertex-ai:
     loads Application Default Credentials. You can also provide
     `credentials_file` or `credentials_json`.
 
-generator:
-  summary: "Configures code generation for a target language."
+bridge:
+  summary: "Configures a client SDK bridge in baml.toml."
   syntax: |
     # baml.toml
-    [generator.python_client]
-    output_type = "python/pydantic"
-    output_dir = "."
+    [bridge.python_client]
+    language = "python/pydantic"
+    destination = "."
     naming_convention = "language"
   details: |
-    Generators are declared in `baml.toml` as `[generator.<name>]` tables, where `<name>` is an arbitrary identifier. `output_type` and `naming_convention` are required. `output_dir` is optional and defaults to `.`; the generated SDK is placed in a directory inside it, `baml_sdk` unless `package_name` says otherwise.
+    Bridges are declared in `baml.toml` as `[bridge.<name>]` tables, where `<name>` is an arbitrary identifier. `destination` is optional and defaults to `.`; the generated SDK is placed in a directory inside `destination`, `baml_sdk` unless `package_name` says otherwise.
 
-    Accepted `output_type` values:
+    Accepted `language` values (short aliases `"python"` and `"typescript"` are also accepted):
 
     - `"python/pydantic"` — Python with Pydantic v2 models
     - `"python/pydantic/v1"` — Python with Pydantic v1 models
@@ -356,9 +356,9 @@ generator:
     - `"cpp"` — C++17
     - `"csharp"` — C#
 
-    `naming_convention` accepts `"preserve-case"`, which spells generated functions, modules, fields, parameters and types exactly as in BAML, or `"language"`, which respells them in the target language's casing (`nextCursor` becomes `next_cursor` in Python and Rust). Names that already follow that casing keep their spelling, and the runtime always sees the BAML names. Python and Rust accept either; `baml generate add` writes `"language"`. Go and C# require `"language"`; Go also requires `sdk_import_path`. All other targets require `"preserve-case"`.
+    `naming_convention` is required and accepts `"preserve-case"`, which spells generated functions, modules, fields, parameters and types exactly as in BAML, or `"language"`, which respells them in the target language's casing (`nextCursor` becomes `next_cursor` in Python and Rust). Names that already follow that casing keep their spelling, and the runtime always sees the BAML names. Python and Rust accept either; `baml bridge add` writes `"language"`. Go and C# require `"language"`; Go also requires `sdk_import_path`. All other targets require `"preserve-case"`.
 
-    `package_name` is optional and names the generated SDK; it defaults to `baml_sdk`. For Python it is a dotted import path such as `"my_app._generated"`: the SDK is written to `<output_dir>/my_app/_generated` and imported as `my_app._generated`, so `output_dir` is the import root. BAML creates missing parent directories but never writes or edits their `__init__.py`. For Go it is the root package's name (`[a-z][a-z0-9_]*`), and the last segment of `sdk_import_path` must be `<package_name>` (a bare `<package_name>` is the root of a module with that name). For Rust it is the crate name, used for both the Cargo package and the library you `use`. For TypeScript it is only the directory name. Swift, Java, C++ and C# do not accept `package_name` yet. With `package_name` set, `baml generate` refuses to write into an existing, non-empty directory that it did not create. `baml generate --output <PATH>` writes the SDK to exactly `<PATH>`, overriding both `output_dir` and the directory `package_name` selects; the check against writing into a directory BAML did not create still applies.
+    `package_name` is optional and names the generated SDK; it defaults to `baml_sdk`. For Python it is a dotted import path such as `"my_app._generated"`: the SDK is written to `<destination>/my_app/_generated` and imported as `my_app._generated`, so `destination` is the import root. BAML creates missing parent directories but never writes or edits their `__init__.py`. For Go it is the root package's name (`[a-z][a-z0-9_]*`), and the last segment of `sdk_import_path` must be `<package_name>` (a bare `<package_name>` is the root of a module with that name). For Rust it is the crate name, used for both the Cargo package and the library you `use`. For TypeScript it is only the directory name. Swift, Java, C++ and C# do not accept `package_name` yet. With `package_name` set, `baml bridge build` refuses to write into an existing, non-empty directory that it did not create. `baml bridge build --destination <PATH>` writes the SDK to exactly `<PATH>`, overriding both `destination` and the directory `package_name` selects; the check against writing into a directory BAML did not create still applies.
 
 test:
   summary: "Defines a named executable test using ordinary BAML expressions."
@@ -1090,22 +1090,22 @@ with:
   details: |
     `with` is a contextual keyword, not a general operator — it is only special right after a `test`/`testset` name (selecting the test runner expression) or after `spawn` (listing `baml.spawn.Modifier` values, applied left to right). Everywhere else `with` is an ordinary identifier and may be used as a variable or field name.
 
-# ── Cross-language SDKs (baml generate) ──────────────────────────────────────
+# ── Cross-language SDKs (baml bridge build) ──────────────────────────────────
 
 baml_sdk:
   summary: "Call your BAML functions from another language via a generated SDK."
   syntax: |
-    # 1. declare a generator in baml.toml
-    [generator.app]
-    output_type = "python/pydantic"   # python/pydantic | python/pydantic/v1 | typescript/node
-    output_dir  = "../app"
+    # 1. declare a bridge in baml.toml
+    [bridge.app]
+    language = "python/pydantic"     # python/pydantic | python/pydantic/v1 | typescript/node
+    destination = "../app"
     naming_convention = "language"   # language | preserve-case
 
-    # 2. generate the typed client
-    baml generate
+    # 2. build the typed client
+    baml bridge build
   details: |
-    `baml generate` reads every [generator.<name>] section in baml.toml and emits
-    a typed `baml_sdk` package into each output_dir. Install the runtime for your
+    `baml bridge build` reads every [bridge.<name>] section in baml.toml and emits
+    a typed `baml_sdk` package into each destination. Install the runtime for your
     language, import the generated package, and call your functions with native
     types. Per-language install + usage:
 
@@ -1117,13 +1117,13 @@ python:
   syntax: |
     pip install baml_bridge                  # the runtime (Python 3.10+)
 
-    # baml.toml — declare a generator:
-    [generator.app]
-    output_type = "python/pydantic"        # or "python/pydantic/v1"
-    output_dir  = "../app"
+    # baml.toml — declare a bridge:
+    [bridge.app]
+    language = "python/pydantic"           # or "python/pydantic/v1"
+    destination = "../app"
     naming_convention = "language"         # snake_case functions and fields
 
-    baml generate                          # emits the `baml_sdk` package into output_dir
+    baml bridge build                      # emits the `baml_sdk` package into destination
   details: |
     You install `baml_bridge` (the runtime); you import `baml_sdk` (the generated
     code). Functions become top-level Python functions; classes/enums become
@@ -1144,13 +1144,13 @@ typescript:
   syntax: |
     npm install @boundaryml/baml-bridge   # the runtime
 
-    # baml.toml — declare a generator:
-    [generator.app]
-    output_type = "typescript/node"
-    output_dir  = "../app"
+    # baml.toml — declare a bridge:
+    [bridge.app]
+    language = "typescript/node"
+    destination = "../app"
     naming_convention = "preserve-case"
 
-    baml generate                            # emits the `baml_sdk` package into output_dir
+    baml bridge build                        # emits the `baml_sdk` package into destination
   details: |
     Import the generated package (its index initializes the runtime), then call
     the exported functions with native TypeScript types (LLM calls are async):

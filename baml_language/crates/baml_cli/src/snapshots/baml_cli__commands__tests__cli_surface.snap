@@ -3,7 +3,6 @@ source: crates/baml_cli/src/commands.rs
 expression: surface
 ---
 baml
-  --agent-skill-check <MODE> [default: auto] [global] (hidden)
   --color <WHEN> [global]
   --diagnostic-format <FORMAT> [global]
   --hyperlinks <WHEN> [global]
@@ -22,7 +21,11 @@ baml init
   --workspace [default: false]
   <path> [default: .]
 baml check
+  --locked [default: false]
   --native [default: false]
+  --offline [default: false]
+  --rust [default: false]
+  --strict [default: false]
   --workspace [default: false]
   -F, --features <FEATURES>
   -p, --package <NAME>
@@ -34,21 +37,26 @@ baml fmt
   <paths>
 baml test
   --all [default: false]
-  --allow-todo [default: false]
   --fail-fast <MODE>
   --fail-fast-ratio <FAIL_FAST_RATIO> (hidden)
   --incremental [default: false] (hidden)
   --list [default: false]
+  --locked [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --max-concurrency <N>
   --native [default: false]
+  --no-cache [default: false]
   --no-prioritization [default: false] (hidden)
   --no-profile [default: false]
+  --offline [default: false]
+  --opt <LEVEL>
   --profile <NAME>
+  --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
   --shutdown-timeout <DURATION> [default: 15s]
   --since <REV>
   --std-lib-dir <DIR> (hidden)
+  --strict [default: false]
   --test-timeout <DURATION> [default: 5m]
   --workspace [default: false]
   -F, --features <FEATURES>
@@ -56,53 +64,71 @@ baml test
   -p, --package <NAME>
   -x, --exclude <EXCLUDE>
 baml run
-  --allow-todo [default: false]
   --context <SOURCE> [env: BAML_CONTEXT]
   --file <PATH>
   --hot [default: false]
   --include-generated [default: false]
   --list [default: false]
+  --locked [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --native [default: false]
+  --offline [default: false]
+  --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
   --shutdown-timeout <DURATION> [default: 15s]
   --std-lib-dir <DIR> (hidden)
+  --strict [default: false]
+  --wasm [default: false]
   -F, --features <FEATURES>
   -e, --expression <EXPRESSION>
   -f, --function <NAME>
   -p, --package <NAME>
   <target>
   <target_args>
-baml pack
-  --allow-todo [default: false]
-  --codegen-only [default: false]
+baml build
   --embed-telemetry [default: false]
   --file <PATH>
   --host-binary <PATH>
+  --locked [default: false]
   --native [default: false]
+  --offline [default: false]
+  --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
   --shared [default: false]
   --std-lib-dir <DIR> (hidden)
+  --strict [default: false]
   --target <TRIPLE>
+  --vm [default: false]
+  --wasm [default: false]
+  --wasm-embed [default: false]
+  --wasm-opt [default: false]
   -F, --features <FEATURES>
   -e, --expression <EXPR> (hidden)
   -f, --function <NAME>
   -o, --output <OUTPUT>
   -p, --package <NAME>
   <target>
-baml generate
+baml bridge
+baml bridge build
+  --destination <PATH>
   --embed-telemetry [default: false]
+  --language <LANGUAGE>
+  --sdk-import-path <IMPORT_PATH>
   --show-all-skips [default: false]
   -F, --features <FEATURES>
-  -o, --output <PATH>
   -p, --package <NAME>
-baml generate add
+baml bridge add
+  --destination <PATH>
+  --language <LANGUAGE>
+  --name <NAME>
   --sdk-import-path <IMPORT_PATH>
   -p, --package <NAME>
-  <output_type>
 baml describe
+  --body [default: false]
   --limit <N>
+  --no-refs [default: false]
   --search [default: false]
+  --workspace [default: false]
   -F, --features <FEATURES>
   -p, --package <NAME>
   <name>
@@ -212,7 +238,9 @@ baml ide install
   --code [default: false]
   --cursor [default: false]
   -d, --output <PATH>
-baml agent
+baml skill
+baml skill add
+baml agent (hidden)
 baml agent install
 baml telemetry
 baml telemetry status

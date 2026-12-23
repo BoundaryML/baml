@@ -1,12 +1,15 @@
 //! Per-function lowering state, locals, the prologue, statements, and
 //! exception transfer.
 
-use baml_bcu::mir::{
-    BlockId as MirBlockId, CellId, IntrinsicOp, Landing, Local, MirFunctionBody, Place, RuntimeTy,
-    Rvalue, StatementKind, Terminator as MirTerminator,
+use baml_bcu::{
+    BcuSpan,
+    mir::{
+        BlockId as MirBlockId, CellId, InlineScopeId, IntrinsicOp, Landing, Local, MirFunctionBody,
+        Place, RuntimeTy, Rvalue, StatementKind, Terminator as MirTerminator,
+    },
 };
 use baml_native_plan::{
-    patterns::match_plain_spawn,
+    patterns::{count_all_local_non_drop_mentions, match_plain_spawn_with_counts},
     reach::{CallValAbi, CompiledFuncSpec},
     runtime_imports::RtImport,
     safepoint::analyze_safepoint_points,
@@ -120,6 +123,8 @@ pub(crate) struct FnCx<'m, 'a> {
     pub(crate) suspends: bool,
     /// Whether the current MIR block is shielded.
     pub(crate) cur_shielded: bool,
+    /// Debug frame-chain index for the current MIR statement/terminator (`u32::MAX` if unset).
+    pub(crate) cur_debug_chain: u32,
 }
 
 /// Offset of the scratch area in the frame (after the 16-byte header).
@@ -128,6 +133,21 @@ pub(crate) const SCRATCH_BASE: u32 = 16;
 impl FnCx<'_, '_> {
     pub(crate) fn is_shielded(&self) -> bool {
         self.cur_shielded
+    }
+
+    pub(crate) fn set_mir_debug_loc(
+        &mut self,
+        inline: Option<InlineScopeId>,
+        span: Option<BcuSpan>,
+    ) {
+        let mir_fn = self.spec.key.resolve(self.m.program);
+        self.cur_debug_chain = self.m.debug.intern_site_chain(
+            self.m.program,
+            self.spec,
+            &mir_fn.inline_scopes,
+            inline,
+            span,
+        );
     }
 
     pub(crate) fn unsupported(&self, construct: &str, detail: impl Into<String>) -> UnsupportedMir {
@@ -691,6 +711,9 @@ impl FnCx<'_, '_> {
         self.br(r[0], yield_b, target);
         self.switch_to(yield_b);
         let yield_f = self.rt_import(RtImport::YieldTask);
+        if self.cur_debug_chain != u32::MAX {
+            self.f.set_block_debug_chain(self.cur, self.cur_debug_chain);
+        }
         self.term(Terminator::Safepoint(Box::new(SafepointCall {
             callee: Callee::Direct(yield_f),
             args: vec![],
@@ -747,6 +770,7 @@ pub(crate) fn lower_function<'a>(
         polls,
         suspends,
         cur_shielded: false,
+        cur_debug_chain: u32::MAX,
     };
     cx.lower_body()?;
     if cx.scratch_hwm > 0 {
@@ -871,7 +895,7 @@ impl FnCx<'_, '_> {
             let l = 1 + p_idx;
             if l < self.body.locals.len() && self.body.locals[l].is_captured {
                 let v = self.read_local_boxed(Local(l));
-                let cell = self.rt_out(RtImport::AllocCell, &[A::W, A::V(v)])?;
+                let cell = self.alloc_cell_fast(v)?;
                 self.write_local(Local(l), Val::Boxed(cell));
             }
         }
@@ -887,23 +911,39 @@ impl FnCx<'_, '_> {
         let entry = self.blocks[self.body.entry.0];
         self.goto(entry);
 
+        let mut local_mention_counts: Option<Vec<usize>> = None;
         for bb_idx in 0..self.body.blocks.len() {
             let mir_bb = &self.body.blocks[bb_idx];
             self.switch_to(self.blocks[bb_idx]);
+            self.set_mir_debug_loc(mir_bb.inline, mir_bb.span);
             self.cur_shielded = mir_bb.shielded;
             self.sync_shielded(mir_bb.shielded);
             self.sync_handling(mir_bb.handling);
             self.unwind = self.validate_unwind(mir_bb.unwind)?;
-            let plain_spawn = match_plain_spawn(self.m.program, self.m.reach, self.body, bb_idx);
+            let plain_spawn = if matches!(mir_bb.terminator, Some(MirTerminator::Spawn { .. })) {
+                let counts = local_mention_counts
+                    .get_or_insert_with(|| count_all_local_non_drop_mentions(self.body));
+                match_plain_spawn_with_counts(
+                    self.m.program,
+                    self.m.reach,
+                    self.body,
+                    bb_idx,
+                    counts,
+                )
+            } else {
+                None
+            };
             for (si, stmt) in mir_bb.statements.iter().enumerate() {
                 if let Some(ps) = &plain_spawn
                     && ps.skip_stmts.contains(&si)
                 {
                     continue;
                 }
+                self.set_mir_debug_loc(mir_bb.inline, stmt.span.or(mir_bb.span));
                 self.lower_statement(&stmt.kind)?;
                 self.release_scratch();
             }
+            self.set_mir_debug_loc(mir_bb.inline, mir_bb.terminator_span.or(mir_bb.span));
             match &mir_bb.terminator {
                 Some(MirTerminator::Spawn { future, resume, .. }) if plain_spawn.is_some() => {
                     let ps = plain_spawn.expect("checked");
@@ -937,14 +977,19 @@ impl FnCx<'_, '_> {
                 } else {
                     self.null_val()
                 };
-                let cell = self.rt_out(RtImport::AllocCell, &[A::W, A::V(init)])?;
+                let cell = self.alloc_cell_fast(init)?;
                 self.write_local(*local, Val::Boxed(cell));
             }
             StatementKind::StoreGlobal { global, value } => {
                 let v = self.lower_operand(value)?;
                 let g = self.globals_ptr();
-                let slot = self.m.reloc.global_slot(*global);
-                self.store_val_plain(g, u32_of(slot * bex2_abi::VALUE_SIZE), v);
+                if self.m.is_scion() {
+                    let addr = self.scion_global_addr(g, *global);
+                    self.store_val_plain(addr, 0, v);
+                } else {
+                    let slot = self.m.reloc.global_slot(*global);
+                    self.store_val_plain(g, u32_of(slot * bex2_abi::VALUE_SIZE), v);
+                }
             }
             StatementKind::VirtualFieldStore {
                 iface,

@@ -10,12 +10,14 @@ use baml_db::{
     workspace::{NativeFiles, Packages},
 };
 use clap::Args;
+use rayon::prelude::*;
 
 use crate::{
     ExitCode,
     output::{Command, CommandContext, Outcome},
     project_load::{PackagesArgs, Scope, build_db_from_packages, resolve_package},
     reporter::Reporter,
+    rust::{self, RustOptions, Written},
 };
 
 /// Check BAML source files for compiler errors.
@@ -40,16 +42,23 @@ pub struct CheckArgs {
     #[command(flatten)]
     pub packages: PackagesArgs,
 
-    /// Also verify native (Cranelift AOT) lowerability without writing any files
-    /// or invoking Cargo.
+    /// Also check that the BAML compiles to machine code. Does not run Cargo.
     #[arg(long, help_heading = "Build options")]
     pub native: bool,
+
+    /// Also run `cargo check` on the Rust code of the packages.
+    #[arg(long, help_heading = "Build options")]
+    pub rust: bool,
+
+    #[command(flatten)]
+    pub rust_options: RustOptions,
 }
 
 impl Command for CheckArgs {
     type Output = ();
 
     fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
+        self.rust_options.require("`--rust`", self.rust)?;
         let reporter = Reporter::new();
         let packages = Scope::open(cx.project_dir.as_deref())?
             .many(&self.packages)?
@@ -84,7 +93,7 @@ impl Command for CheckArgs {
         };
         // One database for all of them, so an error in a package that others
         // depend on is reported once.
-        let (db, roots) = build_db_from_packages(&packages);
+        let (db, roots) = build_db_from_packages(&packages)?;
 
         reporter.spin("Checking", &what);
         let diagnostics = ProjectDiagnostics::collect(&db);
@@ -105,20 +114,50 @@ impl Command for CheckArgs {
             return Ok(Outcome::new((), ExitCode::Failure));
         };
 
+        let home = rust::home_of(&db, roots[0]);
+        // Nothing in the project's own Rust needs the Rust of packages outside it.
+        let packages = rust::sync_all(&db, &roots, &home)?;
+        for package in &packages {
+            for (written, path) in &package.written {
+                let verb = match written {
+                    Written::Created => "Created",
+                    Written::Updated => "Updated",
+                };
+                reporter.status(verb, path.display().to_string());
+            }
+        }
+        if self.rust {
+            reporter.spin("Checking", format!("{what} and their Rust"));
+            rust::check(&packages, &home, self.rust_options)?;
+        } else if !packages.is_empty() {
+            crate::reporter::print_note("run `baml check --rust` to check the Rust code too");
+        }
+
         if self.native {
             reporter.spin("Checking", format!("{what} (native)"));
-            for (world, &root) in worlds.iter().zip(&roots) {
-                let linked = match world.compile_linked_mir(crate::project_session::CLI_OPT_LEVEL) {
-                    Ok(linked) => linked,
-                    Err(err) => {
-                        crate::reporter::print_error(format_args!("native check failed: {err}"));
-                        return Ok(Outcome::new((), ExitCode::Failure));
-                    }
-                };
-                if let Err(err) = crate::native_build::check_native_readonly(&db, root, &linked) {
-                    crate::reporter::print_error(format_args!("{err}"));
-                    return Ok(Outcome::new((), ExitCode::Failure));
-                }
+            // Each package on its own thread, with its own handle to the
+            // database. The first failure in the order of the packages counts,
+            // as if they were checked one after the other.
+            let jobs: Vec<_> = worlds
+                .iter()
+                .map(|world| (db.clone(), world.detach()))
+                .collect();
+            let checked = first_error_in_order(jobs, |(db, world)| {
+                let mut linked = world
+                    .in_db(&db)
+                    .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+                    .map_err(|err| format!("native check failed: {err}"))?;
+                let roots = baml_cranelift::CompileRoots::root_package(&linked);
+                crate::native_build::optimize_for_roots(
+                    &mut linked,
+                    &roots,
+                    crate::project_session::CLI_OPT_LEVEL,
+                );
+                crate::native_build::check_native_readonly(&linked).map_err(|err| err.to_string())
+            });
+            if let Err(err) = checked {
+                crate::reporter::print_error(format_args!("{err}"));
+                return Ok(Outcome::new((), ExitCode::Failure));
             }
             reporter.finish("Finished", format!("checked {what} (native)"));
             return Ok(Outcome::ok(()));
@@ -127,6 +166,16 @@ impl Command for CheckArgs {
         reporter.finish("Finished", format!("checked {what}"));
         Ok(Outcome::ok(()))
     }
+}
+
+/// Runs `check` on every job at the same time. The error of the first job that
+/// fails, in the order of `jobs`, whichever finished first.
+fn first_error_in_order<T: Send, E: Send>(
+    jobs: Vec<T>,
+    check: impl Fn(T) -> Result<(), E> + Sync + Send,
+) -> Result<(), E> {
+    let results: Vec<Result<(), E>> = jobs.into_par_iter().map(check).collect();
+    results.into_iter().collect()
 }
 
 /// The world `package` heads, admitted by its check
@@ -217,7 +266,7 @@ pub(crate) fn render_project_diagnostics(
     for source_file in baml_db::baml_compiler2_hir::compiler2_all_files(db) {
         let file_id = source_file.file_id(db);
         sources.insert(file_id, source_file.text(db).to_string());
-        file_paths.insert(file_id, source_file.path(db));
+        file_paths.insert(file_id, db.file_location(source_file).to_path_buf());
         source_files.insert(file_id, source_file);
     }
     let diagnostics = &with_undeclared_packages(diagnostics, &sources, &file_paths)[..];
@@ -263,4 +312,22 @@ pub(crate) fn render_project_diagnostics(
         Some(&message_highlighter),
         &config,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_first_error_is_that_of_the_first_package() {
+        // Later jobs fail sooner.
+        let jobs: Vec<u64> = (0..8).collect();
+        let checked = super::first_error_in_order(jobs, |job| {
+            std::thread::sleep(std::time::Duration::from_millis(80 - job * 10));
+            if job % 3 == 2 { Err(job) } else { Ok(()) }
+        });
+        assert_eq!(checked, Err(2));
+        assert_eq!(
+            super::first_error_in_order(vec![1, 2], |_| Ok::<(), u64>(())),
+            Ok(())
+        );
+    }
 }

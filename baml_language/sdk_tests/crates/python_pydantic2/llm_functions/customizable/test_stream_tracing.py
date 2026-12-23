@@ -326,8 +326,6 @@ def test_recording_lands_in_cwd_project(tmp_path):
     result = subprocess.run(
         [
             str(cli),
-            "--agent-skill-check",
-            "off",
             "local",
             "recordings",
             "query",
@@ -337,7 +335,7 @@ def test_recording_lands_in_cwd_project(tmp_path):
             f"WHERE CAST(context_metadata AS TEXT) LIKE '%{marker}%'",
         ],
         cwd=project,
-        env=env,
+        env={**env, "CI": "true"},
         capture_output=True,
         text=True,
         timeout=60,
@@ -402,8 +400,6 @@ def test_stream_recording_parent_chain(tmp_path):
     result = subprocess.run(
         [
             str(cli),
-            "--agent-skill-check",
-            "off",
             "local",
             "recordings",
             "query",
@@ -413,7 +409,7 @@ def test_stream_recording_parent_chain(tmp_path):
             "json",
             sql,
         ],
-        env=env,
+        env={**env, "CI": "true"},
         capture_output=True,
         text=True,
         timeout=60,

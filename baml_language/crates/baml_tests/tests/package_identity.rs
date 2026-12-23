@@ -574,7 +574,7 @@ fn function_named<'db>(
 /// reached under the name it declares. Only the path tells them apart.
 #[test]
 fn a_cached_throw_seed_locates_its_heads_by_edge_path() {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashMap};
 
     use baml_compiler2_hir_ty::{
         callable::callable_throws,
@@ -666,9 +666,8 @@ fn a_cached_throw_seed_locates_its_heads_by_edge_path() {
 
     // Read back, a seed is the declaration its path reaches. Each function is
     // seeded with the OTHER's throws, so the answer can only be the seed.
-    let path = main.path(&db).display().to_string();
-    db.set_seeded_callable_throws(BTreeMap::from([(
-        path.clone(),
+    db.set_seeded_callable_throws(HashMap::from([(
+        main,
         BTreeMap::from([
             (f_id, boom_at(&["near"])),
             (g_id, boom_at(&["near", "inner"])),
@@ -679,12 +678,12 @@ fn a_cached_throw_seed_locates_its_heads_by_edge_path() {
 
     // A path that leaves the package's edges is not this compile's fact: the
     // function is inferred honestly.
-    db.set_seeded_callable_throws(BTreeMap::from([(
-        path.clone(),
+    db.set_seeded_callable_throws(HashMap::from([(
+        main,
         BTreeMap::from([(f_id, boom_at(&["near", "gone"]))]),
     )]));
     assert_eq!(throws_of(&db, "f"), boom_of(far));
-    db.set_seeded_callable_throws(BTreeMap::new());
+    db.set_seeded_callable_throws(HashMap::new());
 
     // The per-file facts hold what a function throws in its own words — a
     // declared clause, a `throw` in its body — located the same way: a
@@ -715,7 +714,7 @@ fn a_cached_throw_seed_locates_its_heads_by_edge_path() {
     );
 
     // Read back, the facts are the facts that were written.
-    db.set_seeded_throw_facts(BTreeMap::from([(path.clone(), cached_facts.clone())]));
+    db.set_seeded_throw_facts(HashMap::from([(main, cached_facts.clone())]));
     assert_eq!(file_throw_facts(&db, main).0, honest_facts);
 
     // And only the seed decides them: with the two functions' throws
@@ -731,7 +730,7 @@ fn a_cached_throw_seed_locates_its_heads_by_edge_path() {
             _ => {}
         }
     }
-    db.set_seeded_throw_facts(BTreeMap::from([(path, cached_facts)]));
+    db.set_seeded_throw_facts(HashMap::from([(main, cached_facts)]));
     let seeded = file_throw_facts(&db, main).0.clone();
     assert_eq!(
         direct_of(&seeded, "declared"),

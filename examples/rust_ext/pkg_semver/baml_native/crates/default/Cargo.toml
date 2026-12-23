@@ -1,8 +1,0 @@
-[package]
-name = "baml_native_pkg_semver_default"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-baml_bindings = { package = "baml_bindings_pkg_semver_default", path = "../../generated/bindings_default" }
-semver = "1"

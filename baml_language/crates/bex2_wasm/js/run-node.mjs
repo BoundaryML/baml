@@ -37,7 +37,19 @@ function mapErrno(err) {
 /** Creates a Node `fs` provider implementing all 21 `fs_proto` opcodes over `node:fs/promises`. */
 export function createNodeFs() {
   const handles = new Map();
+  const appendQueues = new Map();
   let nextHandle = 1;
+
+  function serializeAppend(inodeKey, fn) {
+    const prev = appendQueues.get(inodeKey) ?? Promise.resolve();
+    const next = prev.then(fn);
+    const tail = next.catch(() => {});
+    appendQueues.set(inodeKey, tail);
+    tail.finally(() => {
+      if (appendQueues.get(inodeKey) === tail) appendQueues.delete(inodeKey);
+    });
+    return next;
+  }
 
   return {
     async exec(kind, req) {
@@ -153,13 +165,8 @@ export function createNodeFs() {
           case FsOp.MAKE_TEMP_DIR: {
             const [prefix] = fsCodec.readStr(req, 0);
             const tmpBase = os.tmpdir();
-            const template =
-              prefix.length === 0
-                ? tmpBase.endsWith(path.sep)
-                  ? tmpBase
-                  : tmpBase + path.sep
-                : path.join(tmpBase, prefix);
-            const created = await fs.mkdtemp(template);
+            const base = tmpBase.endsWith(path.sep) ? tmpBase : tmpBase + path.sep;
+            const created = await fs.mkdtemp(base + prefix);
             return encoder.encode(created);
           }
           case FsOp.CHMOD: {
@@ -202,10 +209,22 @@ export function createNodeFs() {
               fh = await fs.open(p, modeStr);
             }
             const h = nextHandle++;
+            let inodeKey = null;
+            if (ap) {
+              let st;
+              try {
+                st = await fh.stat();
+              } catch (e) {
+                await fh.close().catch(() => {});
+                throw e;
+              }
+              if (st.isFile()) inodeKey = `${st.dev}:${st.ino}`;
+            }
             handles.set(h, {
               fh,
               pos: 0,
               append: ap,
+              inodeKey,
               kind: "file",
               closed: false,
               chain: Promise.resolve(),
@@ -221,6 +240,9 @@ export function createNodeFs() {
             }
             const next = rec.chain.then(async () => {
               if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
+              if (rec.pos === null) {
+                throw { code: FsErr.OTHER, message: "file cursor position is unknown after append" };
+              }
               if (cap === 0) {
                 const st = await rec.fh.stat();
                 const rem = Math.max(0, st.size - rec.pos);
@@ -247,12 +269,32 @@ export function createNodeFs() {
             }
             const next = rec.chain.then(async () => {
               if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-              const pos = rec.append ? null : rec.pos;
-              const { bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, pos);
+              let bytesWritten;
               if (rec.append) {
-                const st = await rec.fh.stat();
-                rec.pos = st.size;
+                if (rec.inodeKey !== null) {
+                  bytesWritten = await serializeAppend(rec.inodeKey, async () => {
+                    const { bytesWritten: bw } = await rec.fh.write(chunk, 0, chunk.length, null);
+                    try {
+                      rec.pos = (await rec.fh.stat()).size;
+                    } catch {
+                      rec.pos = null;
+                    }
+                    return bw;
+                  });
+                } else {
+                  ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, null));
+                  try {
+                    const st = await rec.fh.stat();
+                    rec.pos = st.isCharacterDevice() ? st.size : null;
+                  } catch {
+                    rec.pos = null;
+                  }
+                }
               } else {
+                if (rec.pos === null) {
+                  throw { code: FsErr.OTHER, message: "file cursor position is unknown" };
+                }
+                ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, rec.pos));
                 rec.pos += bytesWritten;
               }
               return fsCodec.encodeU64(bytesWritten);
@@ -271,8 +313,14 @@ export function createNodeFs() {
             const next = rec.chain.then(async () => {
               if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
               let base = 0n;
-              if (whence === 1) base = BigInt(rec.pos);
-              else if (whence === 2) base = BigInt((await rec.fh.stat()).size);
+              if (whence === 1) {
+                if (rec.pos === null) {
+                  throw { code: FsErr.OTHER, message: "file cursor position is unknown after append" };
+                }
+                base = BigInt(rec.pos);
+              } else if (whence === 2) {
+                base = BigInt((await rec.fh.stat()).size);
+              }
               const target = base + delta;
               if (target < 0n) {
                 throw { code: FsErr.INVALID_PATH, message: "seek before start of file" };
@@ -348,12 +396,28 @@ export function createNodeFs() {
  */
 export async function runNodeCli(
   wasmBytes,
-  { progName, argv, guestArgv, callName, cliMode = "packed", outputFormat = "text" },
+  {
+    progName,
+    argv,
+    guestArgv,
+    callName,
+    cliMode = "packed",
+    outputFormat = "text",
+    compiler,
+    supportsRuntimeCompile = true,
+    defaultCompilerPath,
+  },
 ) {
+  const compilerPath = supportsRuntimeCompile
+    ? process.env.BAML_WASM_COMPILER || defaultCompilerPath
+    : undefined;
+  const rawCompiler =
+    compiler ?? (compilerPath ? await fs.readFile(compilerPath) : undefined);
   const rt = await BamlRuntime.instantiate(wasmBytes, {
     env: process.env,
     args: guestArgv ?? [progName, ...argv],
     fs: createNodeFs(),
+    compiler: rawCompiler,
     gcStress: process.env.BAML_GC_STRESS === "1",
     maxHeapBytes: process.env.BAML_WASM_MAX_HEAP
       ? Number(process.env.BAML_WASM_MAX_HEAP)

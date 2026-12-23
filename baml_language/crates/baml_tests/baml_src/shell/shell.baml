@@ -182,8 +182,7 @@ test "exec_echo" {
 // ============================================================================
 
 // A live process always has a positive ID, on every platform. The exact value
-// is asserted from Rust (`tests/shell.rs::pid_is_the_host_process`), where the
-// host PID is knowable.
+// is checked against a child's parent PID in `process.baml`.
 test "pid_is_positive" {
     assert.is_true(baml.sys.pid() > 0);
 }

@@ -1,5 +1,9 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
+
 pub mod bindings;
 #[cfg(not(test))]
 mod glue;
@@ -49,7 +53,7 @@ fn convert_yaml_value<'s>(
         serde_yaml::Value::Number(n) => convert_yaml_number(gc, &n),
         serde_yaml::Value::String(s) => Ok(gc.alloc_str(&s).into_any()),
         serde_yaml::Value::Sequence(values) => {
-            let mut builder = gc.array_builder::<Any>(values.len());
+            let mut builder = gc.json_array_builder(values.len());
             for item in values {
                 gc.try_scoped_unit::<String>(|sub| {
                     let elem = convert_yaml_value(sub, item)?;
@@ -60,7 +64,7 @@ fn convert_yaml_value<'s>(
             Ok(builder.finish().into_any())
         }
         serde_yaml::Value::Mapping(map) => {
-            let mut builder = gc.map_builder::<Str, Any>(map.len());
+            let mut builder = gc.json_map_builder(map.len());
             for (k, v) in map {
                 let serde_yaml::Value::String(key) = k else {
                     return Err(

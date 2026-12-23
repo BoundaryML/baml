@@ -4,25 +4,29 @@
 use baml_bcu::{
     FuncId as MirFuncId, LocalTypeDecl, TypeDefId,
     mir::{
-        BlockId as MirBlockId, Constant, MirFunctionKind, Operand as MOp, Place, SwitchKey,
-        Terminator as MirTerminator, TyTemplate,
+        BlockId as MirBlockId, CallHeapOp, Constant, FallibleHeapOp, MirFunctionKind,
+        Operand as MOp, Place, RuntimeTy, SwitchKey, Terminator as MirTerminator, TyTemplate,
     },
 };
 use baml_native_plan::{
-    patterns::{TailCallFrame, is_tail_position_call},
+    patterns::{
+        StdlibInlineMethod, TailCallFrame, classify_stdlib_inline_method, is_prim_map_access,
+        is_tail_position_call,
+    },
     reach::{
-        Bep092CallAbi, Bep092RustFnSpec, BuiltinCallee, CallValAbi, CompiledFuncSpec, ScalarAbi,
+        Bep092RustFnSpec, BuiltinCallee, CallValAbi, CompiledFuncSpec, RustCallAbi, ScalarAbi,
         template_to_type_key,
     },
     runtime_imports::RtImport,
 };
 use baml_type::typetag;
 use bex2_abi::{
-    BOUND_METHOD_ENTRY_OFFSET, BOUND_METHOD_RECEIVER_OFFSET, CLOSURE_ENTRY_OFFSET,
-    INSTANCE_CLASS_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ASYNC_FAST_RESULT_OFFSET,
-    PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
+    ARRAY_LEN_OFFSET, BOUND_METHOD_ENTRY_OFFSET, BOUND_METHOD_RECEIVER_OFFSET,
+    CLOSURE_ENTRY_OFFSET, INSTANCE_CLASS_OFFSET, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
+    OS_WORKER_ASYNC_FAST_RESULT_OFFSET, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET,
+    PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
     PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
-    RAW_FUNCTION_ENTRY_OFFSET, VALUE_SIZE,
+    RAW_FUNCTION_ENTRY_OFFSET, RtTrap, VALUE_SIZE,
 };
 use bex2_heap_types::{ObjectLayout, TruncatedTypeTag};
 use wasm_encoder::{Instruction as I, ValType};
@@ -86,7 +90,18 @@ impl<'a> FnCx<'_, 'a> {
                 ..
             } => self.lower_switch(bb, discriminant, arms, otherwise.0)?,
             MirTerminator::Return => self.emit_return(),
-            MirTerminator::Unreachable => self.term(Terminator::Unreachable),
+            MirTerminator::Unreachable => {
+                let _ = self.rt_nocheck(
+                    RtImport::Trap,
+                    &[
+                        A::W,
+                        A::I32(Operand::I32(i32::from(RtTrap::Unreachable as u8))),
+                        A::I64(Operand::I64(0)),
+                        A::I64(Operand::I64(0)),
+                    ],
+                );
+                self.unwind_transfer();
+            }
             MirTerminator::Throw { value } => {
                 let v = self.lower_operand(value)?;
                 let _ = self.rt_nocheck(RtImport::Throw, &[A::W, A::V(v)]);
@@ -189,12 +204,6 @@ impl<'a> FnCx<'_, 'a> {
                 target,
                 unwind,
             } => {
-                if layout.0.iter().any(Option::is_some) {
-                    return Err(self.unsupported(
-                        "Terminator::VirtualCall",
-                        "named/optional keyword CallLayout on virtual call not yet supported in AOT",
-                    ));
-                }
                 let eu = self.eff_unwind(*unwind)?;
                 self.with_unwind(eu, |s| {
                     let eff_len = args.len().saturating_sub(usize::from(*has_trace));
@@ -218,6 +227,14 @@ impl<'a> FnCx<'_, 'a> {
                             format!("self_arg {self_arg} out of bounds for {} args", vals.len()),
                         ));
                     };
+                    if layout.0.iter().any(Option::is_some) {
+                        let v = s.virtual_call_with_layout(
+                            *self_arg, &vals, &tas, &ias, iface.name, midx, layout,
+                        )?;
+                        s.write_place(destination, v)?;
+                        s.jump_mir(bb, target.0);
+                        return Ok(());
+                    }
                     let cases = if *self_arg == 0 && tas.is_empty() {
                         s.nominal_cases(iface.name, &iface.generics, method)
                     } else {
@@ -289,6 +306,51 @@ impl<'a> FnCx<'_, 'a> {
             } => {
                 let eu = self.eff_unwind(*unwind)?;
                 self.with_unwind(eu, |s| {
+                    // Non-resumable fast paths for primitive-keyed map HeapCalls.
+                    if args.len() >= 2
+                        && is_prim_map_access(
+                            s.static_operand_ty(&args[0]),
+                            s.static_operand_ty(&args[1]),
+                        )
+                    {
+                        match op {
+                            CallHeapOp::Fallible(FallibleHeapOp::MapHas) => {
+                                let mv = s.lower_operand(&args[0])?;
+                                let kv = s.lower_operand(&args[1])?;
+                                let r = s
+                                    .rt_nocheck(RtImport::MapHasPrim, &[A::W, A::V(mv), A::V(kv)])
+                                    [0];
+                                s.get(r);
+                                s.i64c(0);
+                                s.i(I::I64Ne);
+                                let b = s.pop_i32();
+                                s.write_place_val(destination, Val::Bool(b))?;
+                                return Ok(());
+                            }
+                            CallHeapOp::Fallible(FallibleHeapOp::MapIndex) => {
+                                let mv = s.lower_operand(&args[0])?;
+                                let kv = s.lower_operand(&args[1])?;
+                                let r = s.rt_out_check(
+                                    RtImport::MapGetPrim,
+                                    &[A::W, A::V(mv), A::V(kv)],
+                                )?;
+                                s.write_place(destination, r)?;
+                                return Ok(());
+                            }
+                            CallHeapOp::Fallible(FallibleHeapOp::MapSet) if args.len() >= 3 => {
+                                let mv = s.lower_operand(&args[0])?;
+                                let kv = s.lower_operand(&args[1])?;
+                                let vv = s.lower_operand(&args[2])?;
+                                let r = s.rt_out_check(
+                                    RtImport::MapSetPrim,
+                                    &[A::W, A::V(mv), A::V(kv), A::V(vv)],
+                                )?;
+                                s.write_place(destination, r)?;
+                                return Ok(());
+                            }
+                            _ => {}
+                        }
+                    }
                     let mut tas = Vec::new();
                     for o in type_args {
                         tas.push(s.lower_operand(o)?);
@@ -315,6 +377,30 @@ impl<'a> FnCx<'_, 'a> {
         otherwise: usize,
     ) -> R<()> {
         let d = self.eval_i64(disc)?;
+        if self.m.is_scion() && arms.iter().any(|(k, _)| matches!(k, SwitchKey::Class(_))) {
+            // In scion mode, nominal class TypeTags are patched at graft time;
+            // emit a dynamic comparison chain loading each class tag from the arena.
+            for (k, t) in arms {
+                match k {
+                    SwitchKey::Int(n) => {
+                        self.get(d);
+                        self.i64c(*n);
+                    }
+                    SwitchKey::Class(tid) => {
+                        let tag = self.scion_type_tag_i64(*tid);
+                        self.get(d);
+                        self.get(tag);
+                    }
+                }
+                self.i(I::I64Eq);
+                let hit = self.edge_target(bb, t.0);
+                let next = self.block();
+                self.br_stack(hit, next);
+                self.switch_to(next);
+            }
+            self.jump_mir(bb, otherwise);
+            return Ok(());
+        }
         let keys: Vec<(i64, usize)> = arms
             .iter()
             .map(|(k, t)| {
@@ -391,6 +477,10 @@ impl<'a> FnCx<'_, 'a> {
         generics: &[TyTemplate],
         method: &str,
     ) -> Vec<(TypeDefId, MirFuncId)> {
+        // In scion mode, foreign/dynamic impl rules resolve through `VirtualResolve`.
+        if self.m.is_scion() {
+            return Vec::new();
+        }
         let program = self.m.program;
         let Some(rule_indices) = self.m.reach.interface_rules.get(&iface) else {
             return Vec::new();
@@ -681,6 +771,43 @@ impl<'a> FnCx<'_, 'a> {
         )
     }
 
+    /// `virtual_call_prepare` (named/optional `CallLayout`) and a trampoline call.
+    #[allow(clippy::too_many_arguments)]
+    fn virtual_call_with_layout(
+        &mut self,
+        self_arg: usize,
+        args: &[ValueLocal],
+        type_args: &[ValueLocal],
+        iface_args: &[ValueLocal],
+        iface: TypeDefId,
+        midx: u32,
+        layout: &baml_type::CallLayout,
+    ) -> R<ValueLocal> {
+        let ip = self.interface_ptr_operand(iface)?;
+        let ia = self.val_slice(iface_args);
+        let ta = self.val_slice(type_args);
+        let argv = self.val_slice(args);
+        let encoded = baml_native_plan::reach::encode_call_layout(layout);
+        let layout_addr = self.raw_bytes_operand(&encoded)?;
+        self.prepare_and_call_trampoline(
+            RtImport::VirtualCallPrepare,
+            &[
+                A::W,
+                A::P(ip),
+                A::P(ia),
+                A::P(Operand::I32(len32(iface_args.len()))),
+                A::I32(Operand::I32(midx.cast_signed())),
+                A::P(Operand::I32(len32(self_arg))),
+                A::P(ta),
+                A::P(Operand::I32(len32(type_args.len()))),
+                A::P(argv),
+                A::P(Operand::I32(len32(args.len()))),
+                A::P(layout_addr),
+                A::P(Operand::I32(len32(encoded.len()))),
+            ],
+        )
+    }
+
     /// `virtual_resolve` and a trampoline call.
     fn virtual_resolve_and_invoke(
         &mut self,
@@ -703,6 +830,13 @@ impl<'a> FnCx<'_, 'a> {
             for &ri in rules {
                 max_frame = max_frame.max(program.impl_rules[ri].1.generic_arity);
             }
+        }
+        // In open-world / scion builds, a later-grafted package may register a
+        // generic `implements` rule for `iface` not statically visible here;
+        // reserve baseline capacity so `VirtualResolve` can always deliver its
+        // bound frame type arguments.
+        if self.m.is_scion() || self.m.reach.has_runtime_compile() {
+            max_frame = max_frame.max(16);
         }
         let ip = self.interface_ptr_operand(iface)?;
         let total = max_frame + type_args.len();
@@ -889,6 +1023,92 @@ impl<'a> FnCx<'_, 'a> {
                 .lower_direct_call_values(fid, type_args, &vals, tail)?
                 .map(Val::Boxed));
         }
+        // Inline trivial single-op `baml.*` stdlib wrappers directly at the call site.
+        if let Some(method) = classify_stdlib_inline_method(self.m.program, fid) {
+            match (method, arg_ops) {
+                (StdlibInlineMethod::ArrayLength, [a]) => {
+                    let v = self.lower_operand(a)?;
+                    if matches!(self.static_operand_ty(a), Some(RuntimeTy::List(_))) {
+                        self.push_ptr(v);
+                        self.i(I::I64Load(mem(u32_of(ARRAY_LEN_OFFSET), 3)));
+                        return Ok(Some(Val::Int(self.pop_i64())));
+                    }
+                    return Ok(Some(Val::Int(self.len_i64(v))));
+                }
+                (StdlibInlineMethod::MapLength, [m]) => {
+                    let v = self.lower_operand(m)?;
+                    if matches!(self.static_operand_ty(m), Some(RuntimeTy::Map { .. })) {
+                        self.push_ptr(v);
+                        self.i(I::I64Load32U(mem(u32_of(MAP_LEN_OFFSET), 2)));
+                        return Ok(Some(Val::Int(self.pop_i64())));
+                    }
+                    return Ok(Some(Val::Int(self.len_i64(v))));
+                }
+                (StdlibInlineMethod::Uint8ArrayLength, [b]) => {
+                    let v = self.lower_operand(b)?;
+                    return Ok(Some(Val::Int(self.len_i64(v))));
+                }
+                (StdlibInlineMethod::StringLength, [s]) => {
+                    let v = self.lower_operand(s)?;
+                    let r = self.rt_nocheck(RtImport::StringLen, &[A::V(v)])[0];
+                    return Ok(Some(Val::Int(r)));
+                }
+                (StdlibInlineMethod::ArrayPush, [a, item]) => {
+                    let arr = self.lower_operand(a)?;
+                    let it = self.lower_operand(item)?;
+                    let known_list = matches!(self.static_operand_ty(a), Some(RuntimeTy::List(_)));
+                    let needs_barrier = !matches!(
+                        self.static_operand_ty(item),
+                        Some(RuntimeTy::Int | RuntimeTy::Bool | RuntimeTy::Float | RuntimeTy::Null)
+                    );
+                    return Ok(Some(Val::Boxed(self.array_push_fast(
+                        arr,
+                        it,
+                        false,
+                        known_list,
+                        needs_barrier,
+                    )?)));
+                }
+                (StdlibInlineMethod::ArrayAt, [a, idx]) => {
+                    let arr = self.lower_operand(a)?;
+                    let i = self.eval_i64(idx)?;
+                    return Ok(Some(Val::Boxed(self.array_at_fast(arr, i))));
+                }
+                (StdlibInlineMethod::MapHas, [m, k])
+                    if is_prim_map_access(self.static_operand_ty(m), self.static_operand_ty(k)) =>
+                {
+                    let mv = self.lower_operand(m)?;
+                    let kv = self.lower_operand(k)?;
+                    let r = self.rt_nocheck(RtImport::MapHasPrim, &[A::W, A::V(mv), A::V(kv)])[0];
+                    self.get(r);
+                    self.i64c(0);
+                    self.i(I::I64Ne);
+                    return Ok(Some(Val::Bool(self.pop_i32())));
+                }
+                (StdlibInlineMethod::MapIndex, [m, k])
+                    if is_prim_map_access(self.static_operand_ty(m), self.static_operand_ty(k)) =>
+                {
+                    let mv = self.lower_operand(m)?;
+                    let kv = self.lower_operand(k)?;
+                    return Ok(Some(Val::Boxed(self.rt_out_check(
+                        RtImport::MapGetPrim,
+                        &[A::W, A::V(mv), A::V(kv)],
+                    )?)));
+                }
+                (StdlibInlineMethod::MapSet, [m, k, v])
+                    if is_prim_map_access(self.static_operand_ty(m), self.static_operand_ty(k)) =>
+                {
+                    let mv = self.lower_operand(m)?;
+                    let kv = self.lower_operand(k)?;
+                    let vv = self.lower_operand(v)?;
+                    return Ok(Some(Val::Boxed(self.rt_out_check(
+                        RtImport::MapSetPrim,
+                        &[A::W, A::V(mv), A::V(kv), A::V(vv)],
+                    )?)));
+                }
+                _ => {}
+            }
+        }
         let callee = self.compiled_callee(fid)?;
         let mut evaluated = Vec::new();
         let mut omitted = None;
@@ -954,6 +1174,23 @@ impl<'a> FnCx<'_, 'a> {
     ) -> R<Option<ValueLocal>> {
         let program = self.m.program;
         let (_, lf) = program.func(fid);
+        if self.m.is_foreign_func(fid)
+            && !matches!(
+                self.m.reach.builtins.get(&fid),
+                Some(BuiltinCallee::NativeIntrinsic | BuiltinCallee::ReflectRenderCause)
+            )
+        {
+            let fn_idx = self.foreign_func_entry_idx(fid);
+            let (ta_ptr, ta_len) = if type_args.is_empty() {
+                (Operand::I32(0), Operand::I32(0))
+            } else {
+                (
+                    self.val_slice(type_args),
+                    Operand::I32(len32(type_args.len())),
+                )
+            };
+            return Ok(Some(self.call_trampoline(fn_idx, vals, ta_ptr, ta_len)?));
+        }
         match &lf.body.kind {
             MirFunctionKind::Bytecode(_) => {
                 let callee = self.compiled_callee(fid)?;
@@ -1092,9 +1329,10 @@ impl<'a> FnCx<'_, 'a> {
         let Some(&import) = self.m.named_imports.get(&spec.symbol_name) else {
             return Err(self.unsupported("Bep092RustCall", "BEP-092 import not declared"));
         };
-        let argv_of = |s: &mut Self, type_arity: usize| -> R<Operand> {
-            if type_args.len() < type_arity {
-                return Err(s.unsupported(
+        let argv_of =
+            |s: &mut Self, type_arity: usize, return_type: Option<&TyTemplate>| -> R<Operand> {
+                if type_args.len() < type_arity {
+                    return Err(s.unsupported(
                     "Bep092TypeArgs",
                     format!(
                         "call to `{}` passed {} type argument(s), expected at least {type_arity}",
@@ -1102,13 +1340,16 @@ impl<'a> FnCx<'_, 'a> {
                         type_args.len()
                     ),
                 ));
-            }
-            let mut argv = args.to_vec();
-            argv.extend_from_slice(&type_args[..type_arity]);
-            Ok(s.val_slice(&argv))
-        };
+                }
+                let mut argv = args.to_vec();
+                argv.extend_from_slice(&type_args[..type_arity]);
+                if let Some(ty) = return_type {
+                    argv.push(s.eval_callee_ty_template(ty, &type_args[..type_arity])?);
+                }
+                Ok(s.val_slice(&argv))
+            };
         match &spec.abi {
-            Bep092CallAbi::BareScalar {
+            RustCallAbi::BareScalar {
                 params,
                 ret,
                 catch_unwind,
@@ -1163,8 +1404,11 @@ impl<'a> FnCx<'_, 'a> {
                     None => self.null_val(),
                 })
             }
-            Bep092CallAbi::MarshaledSync { type_arity } => {
-                let argv = argv_of(self, *type_arity)?;
+            RustCallAbi::MarshaledSync {
+                type_arity,
+                return_type,
+            } => {
+                let argv = argv_of(self, *type_arity, return_type.as_ref())?;
                 let out = self.scratch(16);
                 self.zero_frame(out, 16);
                 self.emit_call(
@@ -1180,8 +1424,11 @@ impl<'a> FnCx<'_, 'a> {
                 )?;
                 Ok(self.load_frame_val(out))
             }
-            Bep092CallAbi::Async { type_arity } => {
-                let argv = argv_of(self, *type_arity)?;
+            RustCallAbi::Async {
+                type_arity,
+                return_type,
+            } => {
+                let argv = argv_of(self, *type_arity, return_type.as_ref())?;
                 let op = self.emit_call(
                     Callee::Direct(import),
                     vec![Operand::Worker, argv],

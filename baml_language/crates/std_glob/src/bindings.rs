@@ -27,7 +27,8 @@ pub mod archive {
 }
 pub mod crypto {
     pub use ::std_common_bindings::crypto::{
-        Aes128GcmSiv, Aes256GcmSiv, ChaCha20Poly1305, DecryptionFailure, Sha256, XChaCha20Poly1305,
+        Aes128GcmSiv, Aes256GcmSiv, ChaCha20Poly1305, DecryptionFailure, HmacSha256, InvalidKey,
+        RsaSha256, Sha256, XChaCha20Poly1305,
     };
 }
 pub mod csv {
@@ -103,8 +104,8 @@ pub mod host {
 }
 pub mod http {
     pub use ::std_common_bindings::http::{
-        _ResponseBody, _ServerState, _SseState, _TlsKeys, Request, Response, Server, ServerRequest,
-        SseStream, TlsConfig,
+        _ResponseBody, _ServerState, _SseState, _TlsKeys, _Upgraded, Request, Response, Server,
+        ServerRequest, SseStream, TlsConfig,
     };
 }
 pub mod iter {
@@ -131,7 +132,7 @@ pub mod panics {
     pub use ::std_common_bindings::panics::{
         AllocFailure, AssertionFailed, Cancelled, DivisionByZero, Exit, HostContractViolation,
         HostUnavailable, IndexOutOfBounds, InvalidFieldAccess, MapKeyNotFound, NegativeBitShift,
-        SdkPanic, StackOverflow, Unreachable, UserPanic,
+        SdkPanic, StackOverflow, Todo, Unreachable, UserPanic,
     };
 }
 pub mod random {
@@ -179,8 +180,8 @@ pub mod sync {
 }
 pub mod sys {
     pub use ::std_common_bindings::sys::{
-        _ProcessOptions, _SubprocessState, HostInfo, ProcessExit, ProcessOutput, ReadPipe,
-        ReadPipeLines, Stdin, Subprocess, WritePipe,
+        _ProcessOptions, _SubprocessState, HostInfo, OsThread, ProcessExit, ProcessOutput,
+        ReadPipe, ReadPipeLines, Stdin, Subprocess, WritePipe,
     };
 }
 pub mod time {

@@ -72,6 +72,129 @@ pub(crate) extern "C" fn baml_wasm_enable_type_algebra() {
     bex2_runtime::ops::install_type_algebra_hooks();
 }
 
+/// Link-time hook called by `program.o`'s `baml_wasm_register_hooks` to
+/// register the Borsh-encoded per-site source-location & inline-scope table
+/// emitted by `baml_wasm`.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn baml_wasm_register_debug_info(
+    descriptor: *const u32,
+    ptr: *const u8,
+    len: usize,
+) {
+    if descriptor.is_null() || ptr.is_null() || len == 0 {
+        return;
+    }
+    // SAFETY: `baml_wasm_register_program` already validated `PROGRAM_DESCRIPTOR_WORDS`.
+    let w = unsafe { std::slice::from_raw_parts(descriptor, PROGRAM_DESCRIPTOR_WORDS) };
+    let site_base = w[PD_SITE_BASE];
+    // SAFETY: `ptr..ptr+len` is a static `.rodata` segment valid for the wasm instance lifetime.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    bex2_abi::register_wasm_debug_info(site_base, bytes);
+}
+
+/// Returns the linear memory address of [`embed::BAML_WASM_WORKER`] so the JS
+/// loader can synthesize the immutable `env.BAML_WASM_WORKER` `i32` global
+/// imported by dynamically compiled packages (`reflect.Package.compile`).
+/// Exported by `baml-lld` only for hosts that enable runtime compilation.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn baml_wasm_worker_addr() -> u32 {
+    embed::BAML_WASM_WORKER.as_ptr() as usize as u32
+}
+
+/// Trampoline matching `host::set_foreign_completion_handler` (`fn(u32, u32, &[u8])`)
+/// for the unsafe `runtime_compile::complete_foreign` entry point.
+fn complete_foreign_trampoline(op: u32, status: u32, data: &[u8]) {
+    // SAFETY: invoked only by the JS loader's `baml_wasm_complete` after
+    // `WebAssembly.instantiate` succeeds with the live module's `BAML_PROGRAM`
+    // descriptor address (status 1) or with a UTF-8 error message (status 2).
+    unsafe { bex2_runtime::runtime_compile::complete_foreign(op, status, data) };
+}
+
+/// Optional link-time hook called by `program.o`'s `baml_wasm_register_hooks`
+/// only when the program uses `reflect.Package.compile`. Not exported, so
+/// `--gc-sections` strips `runtime_compile`, `StaticLinkKeys`, and the sidecar
+/// compiler bridge when unused.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn baml_wasm_enable_runtime_compile(descriptor: *const u32) -> i32 {
+    if descriptor.is_null() {
+        return status::OK;
+    }
+    let res = EMBEDDING.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let Some(emb) = borrow.as_mut() else {
+            return Ok(());
+        };
+        unsafe { bex2_runtime::runtime_compile::enable_for_host(emb.worker(), descriptor as usize) }
+    });
+    match res {
+        Ok(()) => {
+            host::set_foreign_completion_handler(complete_foreign_trampoline);
+            bex2_runtime::runtime_compile::set_compiler_hooks(
+                bex2_runtime::runtime_compile::CompilerHooks {
+                    compile: wasm_sidecar_compile,
+                },
+            );
+            status::OK
+        }
+        Err(e) => with_state(|state| fail(state, status::INVALID, e.to_string())),
+    }
+}
+
+#[link(wasm_import_module = "baml_host")]
+unsafe extern "C" {
+    /// Invokes the host's sidecar `compiler.wasm` (or JS compiler callback) with
+    /// a Borsh-encoded [`bex2_abi::ScionCompileRequest`] (`req_ptr[..req_len]`).
+    /// Writes `(ptr, len)` allocated via `baml_wasm_alloc` into `out_pair` and
+    /// returns `0` on success, `-1` when no compiler was supplied, or `-2` on
+    /// host error.
+    fn compile_package(req_ptr: *const u8, req_len: usize, out_pair: *mut u32) -> i32;
+}
+
+fn sidecar_err(code: &str, message: impl Into<String>) -> bex2_abi::ScionCompileResponse {
+    bex2_abi::ScionCompileResponse::Err(vec![bex2_abi::ScionCompileDiagnostic::error(
+        code, message,
+    )])
+}
+
+fn wasm_sidecar_compile(req: &bex2_abi::ScionCompileRequest) -> bex2_abi::ScionCompileResponse {
+    let req_bytes = match borsh::to_vec(req) {
+        Ok(b) => b,
+        Err(e) => {
+            return sidecar_err(
+                "E_RUNTIME_COMPILER_HOST",
+                format!("failed to encode ScionCompileRequest: {e}"),
+            );
+        }
+    };
+    let mut out_pair = [0u32; 2];
+    // SAFETY: `req_bytes` is valid for reads; `out_pair` is valid for 2 `u32` writes.
+    let rc = unsafe { compile_package(req_bytes.as_ptr(), req_bytes.len(), out_pair.as_mut_ptr()) };
+    if rc == -1 {
+        return sidecar_err(
+            "E_RUNTIME_COMPILER_UNAVAILABLE",
+            "reflect.Package.compile is not available: pass `{ compiler }` to BamlRuntime.instantiate()",
+        );
+    }
+    if rc != 0 || out_pair[0] == 0 {
+        return sidecar_err(
+            "E_RUNTIME_COMPILER_HOST",
+            format!("sidecar compiler invocation failed with status {rc}"),
+        );
+    }
+    let ptr = out_pair[0] as usize as *mut u8;
+    let len = out_pair[1] as usize;
+    // SAFETY: host allocated `(ptr, len)` via `baml_wasm_alloc` and copied the
+    // Borsh-encoded `ScionCompileResponse`.
+    let resp_bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+    unsafe { baml_wasm_free(ptr, len) };
+    borsh::from_slice(&resp_bytes).unwrap_or_else(|e| {
+        sidecar_err(
+            "E_RUNTIME_COMPILER_HOST",
+            format!("invalid ScionCompileResponse from sidecar compiler: {e}"),
+        )
+    })
+}
+
 /// A call handle: a running call, or a call that failed/finished synchronously.
 enum Handle {
     Running(CallId),
@@ -94,6 +217,10 @@ thread_local! {
     /// Stored separately from `STATE` so `baml_wasm_tick` can borrow `EMBEDDING`
     /// without holding a `STATE` borrow across host callbacks.
     static EMBEDDING: RefCell<Option<Embedding>> = const { RefCell::new(None) };
+    /// Set when `baml_wasm_close` is invoked while `EMBEDDING` is already
+    /// borrowed (e.g. from a synchronous host callback inside `baml_wasm_tick`)
+    /// or while bounded close cleanup still has yielded tasks remaining.
+    static PENDING_CLOSE: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -200,6 +327,8 @@ struct Config {
     task_stack_size: Option<usize>,
     time_slice_ns: Option<u64>,
     fuel: Option<i32>,
+    max_turn_polls: Option<u32>,
+    max_tick_polls: Option<u32>,
     gc_stress: bool,
     args: Vec<String>,
 }
@@ -230,6 +359,14 @@ fn parse_config(text: &[u8]) -> Result<Config, String> {
                         .map_err(|e| format!("`fuel`: {e}"))?
                         .max(1),
                 );
+            }
+            "max_turn_polls" => {
+                cfg.max_turn_polls =
+                    Some(u32::try_from(uint()?).map_err(|e| format!("`max_turn_polls`: {e}"))?);
+            }
+            "max_tick_polls" => {
+                cfg.max_tick_polls =
+                    Some(u32::try_from(uint()?).map_err(|e| format!("`max_tick_polls`: {e}"))?);
             }
             "gc_stress" => {
                 cfg.gc_stress = v
@@ -282,6 +419,12 @@ pub(crate) unsafe extern "C" fn baml_wasm_init(config_ptr: *const u8, config_len
         }
         if let Some(n) = cfg.fuel {
             stackless.fuel = n;
+        }
+        if let Some(n) = cfg.max_turn_polls {
+            stackless.max_turn_polls = n;
+        }
+        if let Some(n) = cfg.max_tick_polls {
+            stackless.max_tick_polls = n;
         }
         embed::init(&EmbedConfig {
             initial_heap_size: cfg.initial_heap_size.unwrap_or(0),
@@ -615,11 +758,6 @@ unsafe fn resolve_packed(dispatch: usize, table: usize, prog: &str, argv: &[Stri
     } else {
         unsafe { std::slice::from_raw_parts(table.funcs_ptr.get(), table.func_count as usize) }
     };
-    let func_name = |i: u64| {
-        funcs
-            .get(i as usize)
-            .map(|f| unsafe { raw_str(f.name_ptr.get(), f.name_len) }.to_owned())
-    };
     let usage = || {
         let mut u = format!("Usage: {prog} <subcommand> [OPTIONS]\n\nSubcommands:\n");
         for t in targets {
@@ -639,16 +777,34 @@ unsafe fn resolve_packed(dispatch: usize, table: usize, prog: &str, argv: &[Stri
         );
         u
     };
+    let dispatch_target = |func: &ExportedFunc, sub: Option<&str>, rest: &[String]| -> Packed {
+        let function = unsafe { raw_str(func.name_ptr.get(), func.name_len) }.to_owned();
+        if func.param_count == 0 {
+            // Parameterless targets own their entire raw argv via `baml.sys.argv()`.
+            return Packed::Call {
+                function,
+                rest: Vec::new(),
+            };
+        }
+        if unsafe { embed::cli_requests_help(func, rest) } {
+            let help = unsafe { embed::format_func_usage(prog, sub, func) };
+            return Packed::Done(CallOutcome::Returned {
+                json: "null".into(),
+                display: Some(help),
+            });
+        }
+        Packed::Call {
+            function,
+            rest: rest.to_vec(),
+        }
+    };
     match dispatch.mode {
         PACK_MODE_SINGLE => {
             let Some(t) = targets.first() else {
                 return usage_error(format!("`{prog}` has no configured entry target"));
             };
-            match func_name(t.func_index) {
-                Some(function) => Packed::Call {
-                    function,
-                    rest: argv.to_vec(),
-                },
+            match funcs.get(t.func_index as usize) {
+                Some(func) => dispatch_target(func, None, argv),
                 None => usage_error(format!("invalid entry function index {}", t.func_index)),
             }
         }
@@ -672,11 +828,9 @@ unsafe fn resolve_packed(dispatch: usize, table: usize, prog: &str, argv: &[Stri
             let Some(t) = matched else {
                 return usage_error(format!("unknown subcommand `{sub}`\n{}", usage()));
             };
-            match func_name(t.func_index) {
-                Some(function) => Packed::Call {
-                    function,
-                    rest: argv[1..].to_vec(),
-                },
+            let sub_name = unsafe { raw_str(t.subcommand_ptr.get(), t.subcommand_len) };
+            match funcs.get(t.func_index as usize) {
+                Some(func) => dispatch_target(func, Some(sub_name), &argv[1..]),
                 None => usage_error(format!("invalid function index {}", t.func_index)),
             }
         }
@@ -729,6 +883,36 @@ fn outcome_json(outcome: &CallOutcome) -> String {
         }
     }
     out
+}
+
+/// Cancels all in-flight calls and runs one bounded turn of cancellation
+/// cleanup hooks (such as dropping parked dynamic-load `_finish` operations so
+/// deferred reservations are released once any late host instantiation settles).
+///
+/// Returns `1` if more cleanup work remains (the turn yielded, or `EMBEDDING`
+/// was currently borrowed by an active `baml_wasm_tick` callback and cleanup
+/// has been deferred until that tick unwinds), or `0` once cleanup is idle.
+/// Exported by `baml-lld` for hosts that enable runtime compilation.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn baml_wasm_close() -> i32 {
+    with_state(|state| {
+        state.handles.clear();
+    });
+    PENDING_CLOSE.with(|flag| flag.set(true));
+    let more = EMBEDDING.with(|slot| {
+        if let Ok(mut borrow) = slot.try_borrow_mut() {
+            let yielded = borrow.as_mut().is_some_and(Embedding::cancel_all_calls);
+            if !yielded {
+                PENDING_CLOSE.with(|flag| flag.set(false));
+            }
+            yielded
+        } else {
+            // Re-entered from a synchronous host callback during `baml_wasm_tick`;
+            // `baml_wasm_tick` will run cancellation cleanup before returning.
+            true
+        }
+    });
+    i32::from(more)
 }
 
 /// `baml_wasm_poll(handle, out) -> i32`: returns `0` while running, `1` once
@@ -799,7 +983,23 @@ pub(crate) unsafe extern "C" fn baml_wasm_tick(budget_ns: i64, deadline_out: *mu
                 next_deadline_ns: None,
             };
         };
-        emb.run(u64::try_from(budget_ns).ok())
+        let res = emb.run_or_stop(u64::try_from(budget_ns).ok(), &|| {
+            PENDING_CLOSE.with(Cell::get)
+        });
+        if PENDING_CLOSE.with(Cell::get) {
+            let yielded = emb.cancel_all_calls();
+            if !yielded {
+                PENDING_CLOSE.with(|flag| flag.set(false));
+            }
+            return if yielded {
+                DriverStatus::Yielded
+            } else {
+                DriverStatus::Idle {
+                    next_deadline_ns: None,
+                }
+            };
+        }
+        res
     });
     match status_ {
         DriverStatus::Yielded => status::YIELDED,

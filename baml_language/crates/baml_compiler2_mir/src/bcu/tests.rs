@@ -9,7 +9,7 @@ use std::{
 };
 
 use baml_base::{
-    Dependency, FileId, Name, SourceFile, SourceRoot, SourceRootKind, SourceRootTable,
+    Dependency, FileId, Name, SourceFile, SourcePath, SourceRoot, SourceRootKind, SourceRootTable,
 };
 use baml_bcu::{
     BcuFileId, BcuModule, BcuSpan, FuncId, FuncKey, GlobalId, LocalTypeDecl, TableEntry, TypeDefId,
@@ -17,7 +17,7 @@ use baml_bcu::{
 };
 use baml_compiler2_hir::item_data::{file_functions, function_data, is_required_interface_method};
 use baml_compiler2_hir_ty::package_interface::interface_digest;
-use baml_type::wire::{DepSlot, Locator};
+use baml_type::wire::{DepSlot, Dependencies, Locator};
 use rustc_hash::FxHashMap;
 use salsa::Setter;
 
@@ -134,7 +134,6 @@ impl BridgeTestDb {
                 .collect();
             let root = SourceRoot::new(
                 self,
-                PathBuf::from(format!("<builtin>/{}", pkg.name)),
                 SourceRootKind::Stdlib,
                 Some(Name::new(pkg.name)),
                 Vec::new(),
@@ -149,7 +148,7 @@ impl BridgeTestDb {
                     SourceFile::new(
                         self,
                         b.contents.to_owned(),
-                        PathBuf::from(b.virtual_path()),
+                        SourcePath::new(b.relative_path).unwrap(),
                         fid,
                         root,
                     )
@@ -181,7 +180,6 @@ impl BridgeTestDb {
 
     pub(crate) fn add_package(
         &mut self,
-        path: impl Into<PathBuf>,
         kind: SourceRootKind,
         self_name: Option<&str>,
         extra_deps: Vec<(&str, SourceRoot)>,
@@ -193,15 +191,7 @@ impl BridgeTestDb {
                 root: target,
             });
         }
-        let root = SourceRoot::new(
-            self,
-            path.into(),
-            kind,
-            self_name.map(Name::new),
-            Vec::new(),
-            None,
-            deps,
-        );
+        let root = SourceRoot::new(self, kind, self_name.map(Name::new), Vec::new(), None, deps);
         let table = self.roots.expect("roots initialized");
         let mut roots = table.roots(self).clone();
         roots.push(root);
@@ -209,14 +199,15 @@ impl BridgeTestDb {
         root
     }
 
-    pub(crate) fn add_file(
-        &mut self,
-        root: SourceRoot,
-        path: impl Into<PathBuf>,
-        content: &str,
-    ) -> SourceFile {
+    pub(crate) fn add_file(&mut self, root: SourceRoot, path: &str, content: &str) -> SourceFile {
         let fid = FileId::new(self.next_file_id.fetch_add(1, Ordering::SeqCst));
-        let file = SourceFile::new(self, content.to_owned(), path.into(), fid, root);
+        let file = SourceFile::new(
+            self,
+            content.to_owned(),
+            SourcePath::new(path).unwrap(),
+            fid,
+            root,
+        );
         let mut files = root.files(self).clone();
         files.push(file);
         root.set_files(self).to(files);
@@ -365,12 +356,12 @@ fn verify_bcu_module(
         .unwrap_or_else(|e| panic!("[{pkg_label}] BcuResolver::new failed: {e}"));
 
     assert_eq!(resolver.resolve_slot(DepSlot::SELF), Some(root));
-    for (idx, dep) in module.dependencies.iter().enumerate() {
+    for (idx, dependency) in module.dependencies.iter().enumerate() {
         let slot = DepSlot::of_dependency_index(idx);
         let dep_root = resolver
             .resolve_slot(slot)
             .unwrap_or_else(|| panic!("[{pkg_label}] unresolved DepSlot({})", slot.0));
-        if let Locator::Direct { digest, .. } | Locator::Transitive { digest, .. } = dep {
+        if let Locator::Package { digest, .. } = dependency {
             assert_eq!(
                 *digest,
                 interface_digest(db, dep_root),
@@ -384,7 +375,7 @@ fn verify_bcu_module(
         let fid = BcuFileId::new(u32::try_from(idx).unwrap());
         assert!(
             resolver.resolve_file(fid).is_some(),
-            "[{pkg_label}] unresolved file f{idx} = {file:?}",
+            "[{pkg_label}] unresolved file f{idx} = {file:?}"
         );
     }
 
@@ -546,15 +537,10 @@ fn round_trip_rich_multi_file_multi_package_fixture_o0_and_o2() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
 
     // Package C (transitive dependency): defines a shared type and helper.
-    let pkg_c = db.add_package(
-        "/deps/core",
-        SourceRootKind::Dependency,
-        Some("core"),
-        vec![],
-    );
+    let pkg_c = db.add_package(SourceRootKind::Dependency, Some("core"), vec![]);
     db.add_file(
         pkg_c,
-        "/deps/core/core.baml",
+        "core.baml",
         r#"
 class Tag {
   label string @description("A core tag")
@@ -569,14 +555,13 @@ function make_tag(s: string) -> Tag {
     // Package B (direct dependency of app, depends on core): defines an
     // interface, a class, and a global.
     let pkg_b = db.add_package(
-        "/deps/lib",
         SourceRootKind::Dependency,
         Some("lib"),
         vec![("core", pkg_c)],
     );
     db.add_file(
         pkg_b,
-        "/deps/lib/lib.baml",
+        "lib.baml",
         r#"
 interface Describable {
   function describe(self) -> string throws never
@@ -601,15 +586,10 @@ function wrap_tag(s: string) -> Tagged {
     // BAML features: attrs, cleanup, generics, enums, interfaces + defaults
     // + out-of-body implements, recursive alias, lambdas/closures, globals
     // + `$init`, `test` blocks, stdlib calls, and transitive types.
-    let app = db.add_package(
-        "/app",
-        SourceRootKind::Workspace,
-        Some("app"),
-        vec![("lib", pkg_b)],
-    );
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("lib", pkg_b)]);
     db.add_file(
         app,
-        "/app/types.baml",
+        "types.baml",
         r#"
 /// A documented resource class.
 class Resource<T> {
@@ -663,7 +643,7 @@ implements lib.Describable for Entry {
     );
     db.add_file(
         app,
-        "/app/logic.baml",
+        "logic.baml",
         r#"
 const BASE_COUNT: int = 10;
 const DERIVED_COUNT: int = BASE_COUNT + 5;
@@ -799,10 +779,7 @@ test "smoke_test" {
 
                 // Verify transitive dependency (`core` via `lib`) is recorded.
                 assert!(
-                    module
-                        .dependencies
-                        .iter()
-                        .any(|loc| matches!(loc, Locator::Transitive { .. })),
+                    !transitive(&module.dependencies).is_empty(),
                     "expected transitive locator to core via lib at {opt:?}: {:?}",
                     module.dependencies
                 );
@@ -837,10 +814,10 @@ fn rejected_o2_inline_does_not_leak_foreign_imports_or_files() {
     // Because no inline commits, the O2 `BcuModule` must NOT gain any foreign
     // files, deps, types, globals, or functions over the local pre-inlining
     // module (and in fact should share the exact same `Arc<BcuModule>`).
-    let app = db.add_package("/app", SourceRootKind::Workspace, Some("app"), vec![]);
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![]);
     db.add_file(
         app,
-        "/app/main.baml",
+        "main.baml",
         r#"
 function no_inline(arr: int[]) -> int[] {
   arr.map((n: int) -> int {
@@ -906,15 +883,10 @@ fn parallel_lowering_and_inlining_match_serial_byte_for_byte() {
 
     // Transitive dependency `core`: multiple foreign types and small inlineable helpers
     // so workers encounter foreign types in different orders and unions need re-canonicalization.
-    let pkg_c = db.add_package(
-        "/deps/core",
-        SourceRootKind::Dependency,
-        Some("core"),
-        vec![],
-    );
+    let pkg_c = db.add_package(SourceRootKind::Dependency, Some("core"), vec![]);
     db.add_file(
         pkg_c,
-        "/deps/core/core.baml",
+        "core.baml",
         r#"
 class Alpha {
   a int
@@ -947,14 +919,13 @@ function make_gamma(flag: bool) -> Gamma {
     // Direct dependency `lib`: depends on `core`, defines an interface, a class,
     // a global, and inlineable wrappers over `core`.
     let pkg_b = db.add_package(
-        "/deps/lib",
         SourceRootKind::Dependency,
         Some("lib"),
         vec![("core", pkg_c)],
     );
     db.add_file(
         pkg_b,
-        "/deps/lib/lib.baml",
+        "lib.baml",
         r#"
 interface Labelled {
   function label(self) -> string throws never
@@ -1004,15 +975,10 @@ function pick_triple(k: int) -> core.Gamma | core.Alpha | core.Beta {
 
     // Workspace package `app` with >= 40 functions across multiple files, globals,
     // foreign impls, foreign unions in varied orders, closures, and O2 inlining.
-    let app = db.add_package(
-        "/app",
-        SourceRootKind::Workspace,
-        Some("app"),
-        vec![("lib", pkg_b)],
-    );
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("lib", pkg_b)]);
     db.add_file(
         app,
-        "/app/base.baml",
+        "base.baml",
         r#"
 class LocalItem {
   name string
@@ -1113,7 +1079,7 @@ function fn_{n}(a: int, b: int) -> int {{
             };
             src.push_str(&body);
         }
-        db.add_file(app, format!("/app/shard_{file_idx}.baml"), &src);
+        db.add_file(app, &format!("shard_{file_idx}.baml"), &src);
     }
 
     // Confirm no type errors before lowering.
@@ -1233,15 +1199,10 @@ fn parallel_stdlib_lowering_and_inlining_match_serial_byte_for_byte() {
 fn parallel_lowering_and_inlining_invalidate_on_body_edits() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
 
-    let core = db.add_package(
-        "/deps/core",
-        SourceRootKind::Dependency,
-        Some("core"),
-        vec![],
-    );
+    let core = db.add_package(SourceRootKind::Dependency, Some("core"), vec![]);
     db.add_file(
         core,
-        "/deps/core/core.baml",
+        "core.baml",
         r#"
 class CoreItem {
   v int
@@ -1250,14 +1211,13 @@ class CoreItem {
     );
 
     let dep = db.add_package(
-        "/deps/dep",
         SourceRootKind::Dependency,
         Some("dep"),
         vec![("core", core)],
     );
     db.add_file(
         dep,
-        "/deps/dep/dep.baml",
+        "dep.baml",
         r#"
 function apply_core(v: int, f: (core.CoreItem) -> int) -> int {
   f(core.CoreItem { v: v })
@@ -1265,15 +1225,10 @@ function apply_core(v: int, f: (core.CoreItem) -> int) -> int {
 "#,
     );
 
-    let app = db.add_package(
-        "/app",
-        SourceRootKind::Workspace,
-        Some("app"),
-        vec![("dep", dep)],
-    );
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("dep", dep)]);
     let helper_file = db.add_file(
         app,
-        "/app/helper.baml",
+        "helper.baml",
         r#"
 function local_helper(x: int) -> int {
   x + 10
@@ -1290,7 +1245,7 @@ function local_helper(x: int) -> int {
             "function pad_{i}(x: int) -> int {{\n  local_helper(x) + {i}\n}}"
         );
     }
-    let app_file = db.add_file(app, "/app/main.baml", &app_src_v1);
+    let app_file = db.add_file(app, "main.baml", &app_src_v1);
 
     let o0_before = lower_package(&db, app, OptLevel::Zero)
         .as_ref()
@@ -1304,8 +1259,8 @@ function local_helper(x: int) -> int {
         o0_before.funcs.local_len() >= 20,
         "fixture must exceed parallel threshold"
     );
-    assert!(o0_before.format_text().contains("111"));
-    assert!(o2_before.format_text().contains("111"));
+    assert!(code_mentions(&o0_before, "111"));
+    assert!(code_mentions(&o2_before, "111"));
 
     // 1. Body-only edit in `app/main.baml` (signatures and `interface_digest(app)` unchanged):
     //    both O0 and O2 `lower_package` must invalidate and reflect `222`.
@@ -1328,10 +1283,10 @@ function local_helper(x: int) -> int {
         o2_after_app_edit.payload_digest(),
         o2_before.payload_digest()
     );
-    assert!(o0_after_app_edit.format_text().contains("222"));
-    assert!(!o0_after_app_edit.format_text().contains("111"));
-    assert!(o2_after_app_edit.format_text().contains("222"));
-    assert!(!o2_after_app_edit.format_text().contains("111"));
+    assert!(code_mentions(&o0_after_app_edit, "222"));
+    assert!(!code_mentions(&o0_after_app_edit, "111"));
+    assert!(code_mentions(&o2_after_app_edit, "222"));
+    assert!(!code_mentions(&o2_after_app_edit, "111"));
 
     // 2. Body-only edit in `app/helper.baml` (signature unchanged, body inlined at O2):
     //    O2 `lower_package` must invalidate and inline `777` into callers.
@@ -1350,7 +1305,7 @@ function local_helper(x: int) -> int {
         o2_after_helper_edit.payload_digest(),
         o2_after_app_edit.payload_digest()
     );
-    assert!(o2_after_helper_edit.format_text().contains("777"));
+    assert!(code_mentions(&o2_after_helper_edit, "777"));
 
     // 3. `self_name` change on transitive dep `core` (read by `Viewpoint::display_package`
     //    when rendering the inferred `core.CoreItem` parameter of `target`'s lambda):
@@ -1381,15 +1336,10 @@ function local_helper(x: int) -> int {
 #[test]
 fn rust_method_inherits_enclosing_class_crate() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
-    let pkg = db.add_package(
-        "<builtin>/std_fs_test",
-        SourceRootKind::Stdlib,
-        Some("std_fs_test"),
-        vec![],
-    );
+    let pkg = db.add_package(SourceRootKind::Stdlib, Some("std_fs_test"), vec![]);
     db.add_file(
         pkg,
-        "<builtin>/std_fs_test/fs.baml",
+        "fs.baml",
         r#"
 rust "std_fs" class File {
     rust function _open(path: string) -> File throws never
@@ -1455,13 +1405,8 @@ fn assert_no_type_errors(db: &BridgeTestDb, label: &str, files: &[SourceFile]) {
 /// and lowers at O0.
 fn assert_lowers_cleanly(name: &str, src: &str) {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
-    let pkg = db.add_package(
-        format!("/{name}"),
-        SourceRootKind::Workspace,
-        Some(name),
-        vec![],
-    );
-    let file = db.add_file(pkg, format!("/{name}/main.baml"), src);
+    let pkg = db.add_package(SourceRootKind::Workspace, Some(name), vec![]);
+    let file = db.add_file(pkg, "main.baml", src);
     assert_no_type_errors(&db, "", &[file]);
     let bcu = lower_package_local(&db, pkg, OptLevel::Zero);
     assert!(
@@ -1537,28 +1482,27 @@ fn o2_inlining_across_same_relative_file_path_does_not_collide() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
 
     // Two distinct foreign packages (`lib1`, `lib2`, `Stdlib` so O2 cross-package
-    // inlining triggers) and `app` all share `relative_source_path == "main.baml"`.
-    let lib1 = db.add_package("/lib1", SourceRootKind::Stdlib, Some("lib1"), vec![]);
+    // inlining triggers) and `app` all share `artifact_source_path == "main.baml"`.
+    let lib1 = db.add_package(SourceRootKind::Stdlib, Some("lib1"), vec![]);
     let lib1_file = db.add_file(
         lib1,
         "main.baml",
         "function helper1(x: int) -> int throws never { x + 41 }\n",
     );
-    let lib2 = db.add_package("/lib2", SourceRootKind::Stdlib, Some("lib2"), vec![]);
+    let lib2 = db.add_package(SourceRootKind::Stdlib, Some("lib2"), vec![]);
     let lib2_file = db.add_file(
         lib2,
         "main.baml",
         "function helper2(x: int) -> int throws never { x + 1 }\n",
     );
     let app = db.add_package(
-        "/app",
         SourceRootKind::Workspace,
         Some("app"),
         vec![("lib1", lib1), ("lib2", lib2)],
     );
     let app_file = db.add_file(
         app,
-        "/app/main.baml",
+        "main.baml",
         "function run(n: int) -> int throws never { lib1.helper1(n) + lib2.helper2(n) }\n",
     );
     assert_no_type_errors(&db, "", &[lib1_file, lib2_file, app_file]);
@@ -1585,43 +1529,63 @@ fn o2_inlining_across_same_relative_file_path_does_not_collide() {
     assert!(resolved_files[1..].contains(&Some(lib2_file)));
 }
 
+/// Whether `module`'s text mentions `needle` after its header and dependency
+/// table, whose digests are hex and may spell any number.
+fn code_mentions(module: &BcuModule, needle: &str) -> bool {
+    let text = module.format_text();
+    let (head, code) = text.split_once("\n  }\n").expect("a dependency table");
+    assert!(head.contains("\n  deps {\n"), "{head}");
+    code.contains(needle)
+}
+
 #[test]
-fn o2_reports_two_packages_with_one_interface_instead_of_panicking() {
+fn o2_tells_two_packages_with_one_interface_apart_by_their_routes() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
     let token = "class Token { value: int }\n";
-    let left = db.add_package("/left", SourceRootKind::Dependency, Some("leaf"), vec![]);
-    db.add_file(left, "/left/leaf.baml", token);
-    let right = db.add_package("/right", SourceRootKind::Dependency, Some("leaf"), vec![]);
-    db.add_file(right, "/right/leaf.baml", token);
+    let left = db.add_package(SourceRootKind::Dependency, Some("leaf"), vec![]);
+    db.add_file(left, "leaf.baml", token);
+    let right = db.add_package(SourceRootKind::Dependency, Some("leaf"), vec![]);
+    db.add_file(right, "leaf.baml", token);
     assert_eq!(interface_digest(&db, left), interface_digest(&db, right));
     let mid = db.add_package(
-        "/mid",
         SourceRootKind::Dependency,
         Some("mid"),
         vec![("left", left), ("right", right)],
     );
     db.add_file(
         mid,
-        "/mid/mid.baml",
+        "mid.baml",
         "function make() -> left.Token { left.Token { value: 1 } }\n",
     );
-    let app = db.add_package(
-        "/app",
-        SourceRootKind::Workspace,
-        Some("app"),
-        vec![("mid", mid)],
-    );
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("mid", mid)]);
     let app_file = db.add_file(
         app,
-        "/app/app.baml",
+        "app.baml",
         "function run() -> int { let token = mid.make(); token.value }\n",
     );
     assert_no_type_errors(&db, "", &[app_file]);
 
-    let error = lower_package(&db, app, OptLevel::Two)
+    // `left` and `right` have one interface digest. The route `mid.left`
+    // names `Token`'s package, so the twin does not make it ambiguous.
+    let module = lower_package(&db, app, OptLevel::Two)
         .as_ref()
-        .expect_err("`Token`'s package cannot be told apart from its twin");
-    assert!(error.message.contains("ambiguous"), "{}", error.message);
+        .expect("the route tells `Token`'s package from its twin");
+    let resolver = BcuResolver::new(&db, app, module).expect("the table binds");
+    let edges = || {
+        module
+            .dependencies
+            .slots()
+            .flat_map(|slot| module.dependencies.edges_of(slot))
+    };
+    let token_package = edges()
+        .find(|edge| edge.name.as_str() == "left")
+        .expect("the table names `Token`'s package by `mid`'s edge `left`")
+        .to;
+    assert_eq!(resolver.resolve_slot(token_package), Some(left));
+    assert!(
+        edges().all(|edge| edge.name.as_str() != "right"),
+        "nothing `app` uses reaches it through `right`"
+    );
 }
 
 #[test]
@@ -1630,11 +1594,10 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
 
     let build_diamond = |b_has_d: bool, b_first: bool| {
         let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
-        let d = db.add_package("/d", SourceRootKind::Dependency, Some("d"), vec![]);
-        let d_file = db.add_file(d, "/d/d.baml", "class Token { value: int }\n");
+        let d = db.add_package(SourceRootKind::Dependency, Some("d"), vec![]);
+        let d_file = db.add_file(d, "d.baml", "class Token { value: int }\n");
 
         let b = db.add_package(
-            "/b",
             SourceRootKind::Dependency,
             Some("b"),
             if b_has_d { vec![("d_b", d)] } else { vec![] },
@@ -1644,22 +1607,16 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         } else {
             "function noop() -> int { 0 }\n"
         };
-        let b_file = db.add_file(b, "/b/b.baml", b_src);
+        let b_file = db.add_file(b, "b.baml", b_src);
 
-        let c = db.add_package(
-            "/c",
-            SourceRootKind::Dependency,
-            Some("c"),
-            vec![("d_c", d)],
-        );
+        let c = db.add_package(SourceRootKind::Dependency, Some("c"), vec![("d_c", d)]);
         let c_file = db.add_file(
             c,
-            "/c/c.baml",
+            "c.baml",
             "function from_c() -> d_c.Token { d_c.Token { value: 2 } }\n",
         );
 
         let app = db.add_package(
-            "/app",
             SourceRootKind::Workspace,
             Some("app"),
             vec![("b", b), ("c", c)],
@@ -1678,13 +1635,14 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
                  function pick(f: bool) -> int { c.from_c().value }\n"
             }
         };
-        let app_file = db.add_file(app, "/app/app.baml", app_src);
+        let app_file = db.add_file(app, "app.baml", app_src);
         assert_no_type_errors(&db, "", &[d_file, b_file, c_file, app_file]);
         (db, d, d_file, b, b_file, c_file, app)
     };
 
     // 1. Swapping diamond discovery order produces byte-identical app .bmeta digest
-    //    and a single `Locator::Transitive { digest }` for `d` in both `.bmeta` and `.bcu`.
+    //    and a single entry for `d` in both `.bmeta` and `.bcu`, holding both
+    //    routes it reached `app` through.
     let (mut db, d, d_file, _, b_file, c_file, app) = build_diamond(true, true);
     let (db_rev, _, _, _, _, _, app_rev) = build_diamond(true, false);
     let d_digest_v1 = interface_digest(&db, d);
@@ -1697,14 +1655,31 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         app_meta_v1.payload_digest(),
         export_interface(&db_rev, app_rev).payload_digest()
     );
-    let transitive_digests = |deps: &[Locator]| -> Vec<_> {
-        deps.iter()
-            .filter_map(|l| match l {
-                Locator::Transitive { digest } => Some(*digest),
-                _ => None,
+    let transitive_digests = |deps: &Dependencies| -> Vec<_> {
+        transitive(deps)
+            .into_iter()
+            .filter_map(|slot| deps.get(slot)?.digest())
+            .collect()
+    };
+    // The edges that reach the one entry `app` does not reach itself.
+    let routes_to_d = |deps: &Dependencies| -> Vec<String> {
+        let d = transitive(deps);
+        deps.slots()
+            .flat_map(|from| deps.edges_of(from).iter().map(move |edge| (from, edge)))
+            .filter(|(_, edge)| d.contains(&edge.to))
+            .map(|(from, edge)| {
+                let via = deps
+                    .direct_edge(from)
+                    .expect("reached through a direct dependency");
+                format!("{via}.{}", edge.name)
             })
             .collect()
     };
+    for deps in [&app_meta_v1.dependencies, &app_bcu_v1.dependencies] {
+        let mut routes = routes_to_d(deps);
+        routes.sort();
+        assert_eq!(routes, ["b.d_b", "c.d_c"]);
+    }
     assert_eq!(
         transitive_digests(&app_meta_v1.dependencies),
         vec![d_digest_v1]
@@ -1714,37 +1689,43 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         vec![d_digest_v1]
     );
 
-    // 2. When `b` drops its edge to `d` while `c` still reaches `d`, importing `app`'s
-    //    `.bmeta` and resolving `app`'s `.bcu` still bind `d` purely by digest.
-    let (db_dropped, d_dropped, _, b_dropped, _, _, app_dropped) = build_diamond(false, false);
+    // 2. `app` was compiled reading `b.d_b` and `c.d_c` as one package. Once
+    //    `b` drops its edge to `d`, `app`'s artifacts no longer bind: a route
+    //    they record leads nowhere. `b`'s interface digest is rebased by hand
+    //    so that the refusal is the route's and not the digest's.
+    let (db_dropped, _, _, b_dropped, _, _, app_dropped) = build_diamond(false, false);
     let mut app_meta_rebased = app_meta_v1;
-    for loc in &mut app_meta_rebased.dependencies {
-        if let Locator::Direct { edge, digest } = loc
-            && edge.as_str() == "b"
-        {
-            *digest = interface_digest(&db_dropped, b_dropped);
-        }
+    let b_slot = app_meta_rebased
+        .dependencies
+        .own
+        .iter()
+        .find(|edge| edge.name.as_str() == "b")
+        .expect("`app` reaches `b` by its own edge")
+        .to;
+    match &mut app_meta_rebased.dependencies.entries[b_slot.dependency_index().expect("a slot")] {
+        Locator::Package { digest, .. } => *digest = interface_digest(&db_dropped, b_dropped),
+        Locator::Prelude(_) => panic!("`b` is no language package"),
     }
-    let imported = import_interface(&db_dropped, app_dropped, &app_meta_rebased)
-        .expect("import_interface resolves transitive d by digest after b drops its edge");
-    let shared_row = imported
-        .lookup_value(&[], &Name::new("shared"))
-        .expect("exported shared value row");
-    assert!(
-        matches!(&shared_row.ty, baml_type::Ty::Class(head, _) if head.root() == d_dropped && head.name().as_str() == "Token"),
-        "expected imported shared value type to bind to d_dropped.Token, got {:?}",
-        shared_row.ty
-    );
-    let resolver = BcuResolver::new(&db_dropped, app_dropped, &app_bcu_v1)
-        .expect("BcuResolver resolves transitive d by digest after b drops its edge");
-    let d_slot = DepSlot::of_dependency_index(
-        app_bcu_v1
-            .dependencies
-            .iter()
-            .position(|l| matches!(l, Locator::Transitive { digest } if *digest == d_digest_v1))
-            .expect("d slot"),
-    );
-    assert_eq!(resolver.resolve_slot(d_slot), Some(d_dropped));
+    let unknown_edge = |error: &baml_type::wire::BindError| {
+        matches!(
+            error,
+            baml_type::wire::BindError::UnknownEdge { edge, .. } if edge.as_str() == "d_b"
+        )
+    };
+    match import_interface(&db_dropped, app_dropped, &app_meta_rebased) {
+        Err(baml_compiler2_hir_ty::package_interface::ImportError::Bind(error)) => {
+            assert!(unknown_edge(&error), "{error}");
+        }
+        other => panic!("expected the route through `b` to be refused, got {other:?}"),
+    }
+    match BcuResolver::new(&db_dropped, app_dropped, &app_bcu_v1) {
+        Err(error) => assert!(
+            unknown_edge(&error)
+                || matches!(error, baml_type::wire::BindError::DigestMismatch { .. }),
+            "{error}"
+        ),
+        Ok(_) => panic!("expected `app`'s unit not to bind once `b` dropped its edge"),
+    }
 
     // 3. Mutating leaf `d` deterministically propagates into `app`'s transitive digest.
     d_file
@@ -1763,7 +1744,104 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         .clone();
     assert_ne!(d_digest_v1, d_digest_v2);
     assert_ne!(app_bcu_v1.payload_digest(), app_bcu_v2.payload_digest());
-    assert!(app_bcu_v2.dependencies.contains(&Locator::Transitive {
-        digest: d_digest_v2
-    }));
+    assert_eq!(
+        transitive_digests(&app_bcu_v2.dependencies),
+        vec![d_digest_v2]
+    );
+}
+
+/// The slots of the packages a table's owner reaches only through others.
+fn transitive(table: &Dependencies) -> Vec<DepSlot> {
+    table
+        .slots()
+        .filter(|slot| {
+            matches!(table.get(*slot), Some(Locator::Package { .. }))
+                && table.direct_edge(*slot).is_none()
+        })
+        .collect()
+}
+
+/// `app → a → c → e`, all user dependencies, with the given sources. `e`
+/// declares `class V { n: int }`.
+fn transit_chain(c_src: &str, a_src: &str, app_src: &str) -> (BridgeTestDb, SourceRoot) {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+    let kind = SourceRootKind::Dependency;
+    let e = db.add_package(kind, Some("e"), vec![]);
+    let e_file = db.add_file(e, "e.baml", "class V { n: int }\n");
+    let c = db.add_package(kind, Some("c"), vec![("e", e)]);
+    let c_file = db.add_file(c, "c.baml", c_src);
+    let a = db.add_package(kind, Some("a"), vec![("c", c)]);
+    let a_file = db.add_file(a, "a.baml", a_src);
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("a", a)]);
+    let app_file = db.add_file(app, "app.baml", app_src);
+    assert_no_type_errors(&db, "", &[e_file, c_file, a_file, app_file]);
+    (db, app)
+}
+
+/// Every package entry of `table` is the target of a recorded edge.
+fn assert_every_entry_reached(label: &str, table: &Dependencies) {
+    let unreached: Vec<DepSlot> = table
+        .slots()
+        .filter(|slot| matches!(table.get(*slot), Some(Locator::Package { .. })))
+        .filter(|slot| {
+            !table
+                .slots()
+                .any(|from| table.edges_of(from).iter().any(|edge| edge.to == *slot))
+        })
+        .collect();
+    assert!(
+        unreached.is_empty(),
+        "{label}: unreached entries {unreached:?} in {table:?}"
+    );
+}
+
+/// `app` names `e.V` and `c.T`: the temporary that holds `a.f()` is typed
+/// `c.T`, so `c` is in `app`'s table and its edge `e` reaches `e`.
+#[test]
+fn transit_field_of_a_dependency_type_reaches_its_package() {
+    let (db, app) = transit_chain(
+        "class T { v: e.V }\nfunction get() -> T { T { v: e.V { n: 1 } } }\n",
+        "function f() -> c.T { c.get() }\n",
+        "function run() -> int { a.f().v.n }\n",
+    );
+    for opt in [OptLevel::Zero, OptLevel::Two] {
+        let unit = lower_package(&db, app, opt).as_ref().expect("app unit");
+        assert_every_entry_reached("app unit", &unit.dependencies);
+        BcuResolver::new(&db, app, unit).expect("app's unit binds");
+    }
+}
+
+/// `a.f` returns `c.A`, an alias of `e.V`; `a`'s interface names `c.A` and
+/// so holds `c` but not `c`'s edge `e`. `app`'s unit names `e.V`, the alias
+/// expanded, and never `c`: the edge to `e` is found in `c`'s own table,
+/// which is read because `a`'s edge leads to `c`.
+#[test]
+fn transit_alias_through_a_dependency_reaches_its_package() {
+    let (db, app) = transit_chain(
+        "type A = e.V\nfunction get() -> A { e.V { n: 1 } }\n",
+        "function f() -> c.A { c.get() }\n",
+        "function run() -> int { a.f().n }\n",
+    );
+    let unit = lower_package_local(&db, app, OptLevel::Zero)
+        .as_ref()
+        .expect("app unit");
+    assert_every_entry_reached("app unit", &unit.dependencies);
+    BcuResolver::new(&db, app, unit).expect("app's unit binds");
+}
+
+/// The inferred type of `app`'s global `g` is `e.V`, which `app`'s
+/// interface exports. `a`'s interface names `c.T` and so holds `c` but not
+/// `c`'s edge `e`, and nothing in `app`'s interface names `c`: the edge to
+/// `e` is found in `c`'s own table.
+#[test]
+fn transit_inferred_global_type_reaches_its_package() {
+    use baml_compiler2_hir_ty::package_interface::{export_interface, import_interface};
+    let (db, app) = transit_chain(
+        "class T { v: e.V }\nfunction get() -> T { T { v: e.V { n: 1 } } }\n",
+        "function f() -> c.T { c.get() }\n",
+        "let g = a.f().v\n",
+    );
+    let meta = export_interface(&db, app);
+    assert_every_entry_reached("app interface", &meta.dependencies);
+    import_interface(&db, app, &meta).expect("app's interface reimports");
 }

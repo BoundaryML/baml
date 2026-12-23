@@ -1,4 +1,4 @@
-//! Sigil-free human-readable text printer for `.bcu` ([`BcuModule`]).
+//! Sigil-free human-readable text printer for `.bcu` ([`crate::BcuModule`]).
 //!
 //! Uses plain BAML module headers (`bcu 1`, `deps { ... }`, `files { ... }`,
 //! `types { ... }`, `globals { ... }`, `implements ...`, `fn ...`) paired with
@@ -8,10 +8,7 @@
 use std::{borrow::Cow, fmt};
 
 use baml_base::Name;
-use baml_type::{
-    CallLayout, ClassCrossing, StructuralInterface, Ty, TyRenderStrategy, WireName,
-    wire::{DepSlot, Locator},
-};
+use baml_type::{CallLayout, ClassCrossing, StructuralInterface, Ty, TyRenderStrategy, WireName};
 
 use crate::{
     ids::{FuncId, GlobalId, TableEntry, TypeDefId},
@@ -20,48 +17,34 @@ use crate::{
         RuntimeTy, SyntheticKind, TyTemplate, TyTemplateInterface,
         text::{MirNames, MirPrinter, MirTextStyle},
     },
-    module::{
-        BcuModule, FuncKey, LocalClassDecl, LocalEnumDecl, LocalInterfaceDecl, LocalTypeDecl,
-    },
-    text::{hex_digest, slot_prefix},
+    module::{FuncKey, LocalClassDecl, LocalEnumDecl, LocalInterfaceDecl, LocalTypeDecl},
+    text::{SlotNames, hex_digest},
 };
 
-/// Format a [`BcuModule`] into a deterministic, sigil-free, human-readable text string.
-pub fn format_bcu_module(module: &BcuModule) -> String {
+/// Format a [`crate::BcuModule`] into a deterministic, sigil-free, human-readable text string.
+pub fn format_bcu_module(module: &crate::BcuModuleTables) -> String {
     let mut out = String::new();
     let _ = fmt_bcu_module(module, &mut out);
     out
 }
 
 /// Write a deterministic, sigil-free, human-readable text view of `module` into `f`.
-pub fn fmt_bcu_module(module: &BcuModule, f: &mut impl fmt::Write) -> fmt::Result {
+pub fn fmt_bcu_module(module: &crate::BcuModuleTables, f: &mut impl fmt::Write) -> fmt::Result {
     let renderer = ModuleRenderer::new(module);
 
+    write!(f, "bcu 1 (")?;
+    if let Some(version) = &module.claimed_version {
+        write!(f, "version {version}, ")?;
+    }
     writeln!(
         f,
-        "bcu 1 (compiler {}, meta {}) {{",
+        "compiler {}, meta {}) {{",
         module.compiler_version,
         hex_digest(&module.meta_digest)
     )?;
 
     if !module.dependencies.is_empty() {
-        writeln!(f, "  deps {{")?;
-        for (index, locator) in module.dependencies.iter().enumerate() {
-            let slot = DepSlot::of_dependency_index(index);
-            let prefix = slot_prefix(&module.dependencies, slot);
-            match locator {
-                Locator::Direct { digest, .. } => {
-                    writeln!(f, "    {prefix} = direct {}", hex_digest(digest))?;
-                }
-                Locator::Prelude(_) => {
-                    writeln!(f, "    {prefix} = prelude")?;
-                }
-                Locator::Transitive { digest } => {
-                    writeln!(f, "    {prefix} = transitive {}", hex_digest(digest))?;
-                }
-            }
-        }
-        writeln!(f, "  }}")?;
+        crate::text::fmt_dependencies(&module.dependencies, &renderer.slots, f)?;
     }
 
     if !module.files.is_empty() {
@@ -151,16 +134,20 @@ pub fn fmt_bcu_module(module: &BcuModule, f: &mut impl fmt::Write) -> fmt::Resul
 }
 
 struct ModuleRenderer<'a> {
-    module: &'a BcuModule,
+    module: &'a crate::BcuModuleTables,
+    slots: SlotNames,
 }
 
 impl<'a> ModuleRenderer<'a> {
-    fn new(module: &'a BcuModule) -> Self {
-        Self { module }
+    fn new(module: &'a crate::BcuModuleTables) -> Self {
+        Self {
+            module,
+            slots: SlotNames::new(&module.dependencies),
+        }
     }
 
     fn wire_name(&self, wn: &WireName) -> String {
-        let mut out = slot_prefix(&self.module.dependencies, wn.slot());
+        let mut out = self.slots.name(wn.slot()).into_owned();
         for segment in wn.namespace() {
             out.push('.');
             out.push_str(segment.as_str());
@@ -207,7 +194,7 @@ impl<'a> ModuleRenderer<'a> {
                 impl_key,
                 name,
             } => {
-                let pkg = slot_prefix(&self.module.dependencies, *slot);
+                let pkg = self.slots.name(*slot);
                 format!(
                     "impl({pkg}, {} as {}).{}",
                     self.template(&impl_key.for_ty_pattern),
@@ -705,7 +692,7 @@ mod tests {
         }
     }
 
-    fn sample_module() -> BcuModule {
+    fn sample_module() -> crate::BcuModuleTables {
         let mut type_defs = SymbolTable::new();
         let mut globals = SymbolTable::new();
         let mut funcs = SymbolTable::new();
@@ -1489,17 +1476,17 @@ mod tests {
             field_links: Box::new([]),
         }];
 
-        BcuModule {
+        crate::BcuModuleTables {
             meta_digest: [0xcd; 32],
             compiler_version: COMPILER_VERSION.to_owned(),
-            dependencies: vec![
-                Locator::Direct {
-                    edge: Name::new("http"),
-                    digest: [0xab; 32],
-                },
-                Locator::Prelude(LangPackage::Baml),
-                Locator::Transitive { digest: [0xef; 32] },
-            ],
+            claimed_version: None,
+            dependencies: {
+                let mut table = baml_type::wire::Dependencies::default();
+                let http = table.add_direct(Name::new("http"), [0xab; 32]);
+                table.add_language(LangPackage::Baml);
+                table.add_via(http, Name::new("net"), [0xef; 32]);
+                table
+            },
             files: vec!["src/main.baml".to_owned()],
             file_line_starts: vec![vec![0]],
             foreign_file_owners: Vec::new(),
@@ -1518,6 +1505,7 @@ mod tests {
     fn borsh_and_artifact_round_trip() {
         let module = sample_module();
         module.validate(false).expect("sample module is valid");
+        let module = module.finish().unwrap();
 
         let raw = borsh::to_vec(&module).expect("BcuModule serializes with borsh");
         let from_raw =
@@ -1540,31 +1528,42 @@ mod tests {
     #[test]
     fn payload_digest_is_deterministic_sensitive_and_canonicalizes_nan() {
         let module = sample_module();
-        let digest_a = module.payload_digest();
-        let digest_b = module.payload_digest();
+        let digest_a = module.clone().finish().unwrap().payload_digest();
+        let digest_b = module.clone().finish().unwrap().payload_digest();
         assert_eq!(digest_a, digest_b);
 
         let mut modified = module.clone();
         modified.meta_digest = [0xef; 32];
-        assert_ne!(digest_a, modified.payload_digest());
+        assert_ne!(digest_a, modified.finish().unwrap().payload_digest());
 
         // Changing a transitive dependency's digest must change both payload and semantic digests.
         let mut modified_transitive = module.clone();
-        if let Locator::Transitive { digest, .. } = &mut modified_transitive.dependencies[2] {
+        if let Locator::Package { digest, .. } = &mut modified_transitive.dependencies.entries[2] {
             *digest = [0x42; 32];
         } else {
             panic!("expected transitive locator at index 2");
         }
-        assert_ne!(digest_a, modified_transitive.payload_digest());
         assert_ne!(
-            module.semantic_digest(),
-            modified_transitive.semantic_digest()
+            digest_a,
+            modified_transitive
+                .clone()
+                .finish()
+                .unwrap()
+                .payload_digest()
+        );
+        assert_ne!(
+            module.clone().finish().unwrap().semantic_digest(),
+            modified_transitive
+                .clone()
+                .finish()
+                .unwrap()
+                .semantic_digest()
         );
 
         // Different NaN bit patterns must serialize and digest identically.
         let mut nan_a = module.clone();
         let mut nan_b = module;
-        let set_float = |m: &mut BcuModule, val: f64| {
+        let set_float = |m: &mut crate::BcuModuleTables, val: f64| {
             let MirFunctionKind::Bytecode(body) = &mut m.funcs.locals_mut()[0].body.kind else {
                 panic!("expected bytecode");
             };
@@ -1575,9 +1574,16 @@ mod tests {
         };
         set_float(&mut nan_a, f64::from_bits(0x7FF8_0000_0000_0001));
         set_float(&mut nan_b, f64::from_bits(0xFFF8_DEAD_BEEF_0002));
-        assert_eq!(nan_a.payload_digest(), nan_b.payload_digest());
+        assert_eq!(
+            nan_a.clone().finish().unwrap().payload_digest(),
+            nan_b.finish().unwrap().payload_digest()
+        );
 
-        let encoded = nan_a.encode_artifact().expect("NaN encodes cleanly");
+        let encoded = nan_a
+            .finish()
+            .unwrap()
+            .encode_artifact()
+            .expect("NaN encodes cleanly");
         let decoded = BcuModule::decode_artifact(&encoded).expect("NaN decodes cleanly");
         let MirFunctionKind::Bytecode(body) = &decoded.funcs.locals()[0].body.kind else {
             panic!("expected bytecode");
@@ -1817,9 +1823,9 @@ mod tests {
             "cd".repeat(32)
         )));
         assert!(rendered.contains("  deps {\n"));
-        assert!(rendered.contains("    http = direct "));
+        assert!(rendered.contains("    http = abab"));
         assert!(rendered.contains("    baml = prelude\n"));
-        assert!(rendered.contains(&format!("    dep_3 = transitive {}\n", "ef".repeat(32))));
+        assert!(rendered.contains(&format!("    http.net = {}\n", "ef".repeat(32))));
         assert!(rendered.contains("  files {\n    f0 = \"src/main.baml\"\n  }\n"));
         assert!(rendered.contains("    class root.User<T0> {\n"));
         assert!(rendered.contains("      cleanup = root.User.cleanup\n"));
@@ -1914,10 +1920,11 @@ mod tests {
 
         use crate::{COMPILER_VERSION, RustClassMeta, RustFnMeta};
 
-        let mut module = BcuModule {
+        let mut module = crate::BcuModuleTables {
             meta_digest: [0xAB; 32],
             compiler_version: COMPILER_VERSION.to_owned(),
-            dependencies: Vec::new(),
+            claimed_version: None,
+            dependencies: baml_type::wire::Dependencies::default(),
             files: Vec::new(),
             file_line_starts: Vec::new(),
             foreign_file_owners: Vec::new(),
@@ -2018,7 +2025,7 @@ mod tests {
                 crate_name: None,
                 directives: RustDirectives::NONE
                     .with(RustDirective::Async)
-                    .with(RustDirective::Gc),
+                    .with(RustDirective::ObjectWrites),
             }),
         ));
         module.funcs.push_local(make_builtin(
@@ -2034,6 +2041,7 @@ mod tests {
             .funcs
             .push_local(make_builtin("type_of", BuiltinKind::Intrinsic, None, None));
 
+        let module = module.finish().unwrap();
         let bytes = module.encode_artifact().expect("encode BcuModule");
         let decoded = BcuModule::decode_artifact(&bytes).expect("decode BcuModule");
         assert_eq!(module, decoded);
@@ -2056,7 +2064,7 @@ mod tests {
         );
         assert!(
             rendered.contains(
-                "fn root.gc_async_fn = builtin(vm) native(\"root.gc_async_fn\") rust(async, gc)"
+                "fn root.gc_async_fn = builtin(vm) native(\"root.gc_async_fn\") rust(async, allow_object_writes)"
             ),
             "missing gc_async_fn rust metadata:\n{rendered}"
         );

@@ -173,7 +173,8 @@ fn a_dependency_emits_identically_wherever_its_root_lives() {
             &Path::new(dependency_root).join("lib.baml"),
             "function shout(s: string) -> string throws never { s }\n\
              test \"shout_is_identity\" { assert.equal(shout(\"a\"), \"a\") }\n",
-        );
+        )
+        .unwrap();
         baml_compiler2_emit::emit_package(&db, dependency, OptLevel::Two)
             .expect("the dependency emits on its own")
             .unit

@@ -953,73 +953,54 @@ mod tests {
     /// offset only known at run time and passes it on, then reaches a safepoint.
     /// With `bad`, another safepoint comes between the store and its consumer.
     fn loop_that_appends_to_a_call_out_slot(bad: bool) -> Function {
-        let mut func = Function::with_name_signature(
-            UserFuncName::user(0, 9),
-            make_sig(&[types::I128, types::I64, types::I8], &[]),
-        );
-        let mut fb_ctx = FunctionBuilderContext::new();
-        let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
-        let entry = builder.create_block();
-        let body = builder.create_block();
-        let exit = builder.create_block();
-        builder.append_block_params_for_function_params(entry);
+        build(
+            9,
+            &[types::I128, types::I64, types::I8],
+            &[],
+            |b, params| {
+                let (value, offset, again) = (params[0], params[1], params[2]);
+                b.declare_value_needs_stack_map(value);
+                let body = b.create_block();
+                let exit = b.create_block();
+                b.ins().jump(body, &[]);
 
-        builder.switch_to_block(entry);
-        let &[value, offset, again] = builder.block_params(entry) else {
-            unreachable!()
-        };
-        builder.declare_value_needs_stack_map(value);
-        let safepoint = import_user_fn(&mut builder, 10, make_sig(&[], &[]));
-        let resolve = import_user_fn(&mut builder, 11, make_sig(&[types::I64], &[]));
-        let consume = import_user_fn(&mut builder, 12, make_sig(&[types::I64], &[]));
-        let slot =
-            builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 32, 4));
-        builder.ins().jump(body, &[]);
+                b.switch_to_block(body);
+                safepoint(b, 10);
+                let base = explicit_slot(b, 32);
+                call_user_fn(b, 11, &[types::I64], &[base]);
+                let end = b.ins().iadd(base, offset);
+                let (header, payload) = b.ins().isplit(value);
+                b.ins().store(MemFlagsData::trusted(), header, end, 0);
+                b.ins().store(MemFlagsData::trusted(), payload, end, 8);
+                if bad {
+                    safepoint(b, 10);
+                }
+                call_user_fn(b, 12, &[types::I64], &[base]);
+                b.ins().brif(again, body, &[], exit, &[]);
 
-        builder.switch_to_block(body);
-        let _ = builder.ins().call(safepoint, &[]);
-        let base = builder.ins().stack_addr(types::I64, slot, 0);
-        let _ = builder.ins().call(resolve, &[base]);
-        let end = builder.ins().iadd(base, offset);
-        let (header, payload) = builder.ins().isplit(value);
-        builder.ins().store(MemFlagsData::trusted(), header, end, 0);
-        builder
-            .ins()
-            .store(MemFlagsData::trusted(), payload, end, 8);
-        if bad {
-            let _ = builder.ins().call(safepoint, &[]);
-        }
-        let _ = builder.ins().call(consume, &[base]);
-        builder.ins().brif(again, body, &[], exit, &[]);
-
-        builder.switch_to_block(exit);
-        builder.ins().return_(&[]);
-        builder.seal_all_blocks();
-        builder.finalize(TEST_CFG);
-        func
+                b.switch_to_block(exit);
+                b.ins().return_(&[]);
+            },
+        )
     }
 
     #[test]
     fn allows_appending_to_a_call_out_slot_in_a_loop() {
-        verify_gc_safepoints(
+        verify(
             &loop_that_appends_to_a_call_out_slot(false),
             "ok_appended_slot",
-            &FxHashSet::default(),
-            &FxHashSet::default(),
         )
         .expect("what an earlier iteration left in the slot is dead");
     }
 
     #[test]
     fn catches_an_appended_call_out_slot_across_safepoint() {
-        let err = verify_gc_safepoints(
+        assert_rejected(
             &loop_that_appends_to_a_call_out_slot(true),
             "bad_appended_slot",
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-        )
-        .expect_err("verifier MUST reject an appended slot live across a safepoint");
-        assert!(err.detail.contains("ExplicitSlot"), "{err}");
+            "ExplicitSlot",
+            "verifier MUST reject an appended slot live across a safepoint",
+        );
     }
 
     #[test]

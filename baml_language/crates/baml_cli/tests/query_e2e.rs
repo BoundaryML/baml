@@ -25,6 +25,7 @@ fn cli(project: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::process::Ou
     Command::new(env!("CARGO_BIN_EXE_baml-cli"))
         .args(args)
         .current_dir(project)
+        .env("CI", "true")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env_remove("BAML_TELEMETRY")
         .envs(envs.iter().copied())

@@ -42,6 +42,7 @@ base64 = { workspace = true }
 chacha20poly1305 = { workspace = true }
 console = { workspace = true }
 getrandom = { workspace = true }
+hmac = { workspace = true, features = [ "reset" ] }
 indexmap = { workspace = true }
 itoa = { workspace = true }
 log = { workspace = true }
@@ -50,6 +51,7 @@ num-bigint = { workspace = true }
 rand_chacha = { workspace = true }
 rand_core = { workspace = true }
 rand_xoshiro = { workspace = true }
+rsa = { workspace = true, features = [ "sha2" ] }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }

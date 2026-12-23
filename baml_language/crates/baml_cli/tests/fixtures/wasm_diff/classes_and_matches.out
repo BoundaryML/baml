@@ -1,0 +1,13 @@
+status: 0
+--- stdout
+sq=4.0 sq;circ:none=6.75 circ:none;circ:t=0.75 circ:t;
+K(1,x) K(1,x) [K(1,x), K(2,y)] {"a":1,"b":"x"}
+two1 9 a {"first":{"k":null},"second":[1.5]}
+Red:1 Green:2 Blue:3 Cyan:5 Magenta:8 Yellow:13 Black:0 White:0 
+zero/10 one/11 other/12 seven/17 hundred/-1 million/-1 minus five/-1 max/-1 other/-1 other/25 other/-1 other/-1 
+int string float bool null sq list 
+543 3 4
+3 4
+-2 -3
+
+--- stderr

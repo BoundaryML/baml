@@ -5,18 +5,15 @@
 //! loop!) and inspects exact `RtImport` effects for `Rvalue::Heap`,
 //! `Terminator::HeapCall`, and `MirFunctionKind::Builtin`.
 
-use baml_bcu::{
-    LocalTypeDecl,
-    mir::{
-        BlockId as MirBlockId, Constant, IntrinsicOp, MirFunctionBody, MirFunctionKind,
-        Operand as MOp, Place, Rvalue, StatementKind, Terminator as MirTerminator, TyTemplate,
-    },
+use baml_bcu::mir::{
+    BlockId as MirBlockId, Constant, IntrinsicOp, MirFunctionBody, MirFunctionKind, Operand as MOp,
+    Place, Rvalue, StatementKind, Terminator as MirTerminator, TyTemplate,
 };
 use baml_mir_linker::LinkedMirProgram;
 use baml_native_plan::{
     heap_ops::{HeapLowering, Lowering},
-    patterns::{TailCallFrame, is_tail_position_call},
-    reach::{NamedType, ReachableSet},
+    patterns::{TailCallFrame, is_tail_position_call, pack_plan_slots, plan_layout},
+    reach::ReachableSet,
     runtime_imports::RtImport,
     safepoint::analyze_safepoint_points,
 };
@@ -476,34 +473,12 @@ impl FnCx<'_, '_> {
     }
 
     fn plan_packed_slots(&self) -> R<u64> {
-        let Some(tid) = self.m.reach.lang.named(NamedType::Plan) else {
-            return Err(self.unsupported(
+        let (_, generics, fields) = plan_layout(self.m.program, self.m.reach).ok_or_else(|| {
+            self.unsupported(
                 "Terminator::Spawn",
-                "`baml.spawn.Plan` class definition not found in linked program",
-            ));
-        };
-        let LocalTypeDecl::Class(cls) = &self.m.program.type_def(tid).1.decl else {
-            return Err(self.unsupported(
-                "Terminator::Spawn",
-                "`baml.spawn.Plan` is not a class declaration",
-            ));
-        };
-        let base = cls.generic_param_count as usize;
-        let slot = |name: &str| -> R<u64> {
-            cls.fields
-                .iter()
-                .position(|f| f.name.as_str() == name)
-                .map(|i| (base + i) as u64)
-                .ok_or_else(|| {
-                    self.unsupported(
-                        "Terminator::Spawn",
-                        format!("field `{name}` missing on `baml.spawn.Plan`"),
-                    )
-                })
-        };
-        Ok((slot("body")? & 0xFFFF)
-            | ((slot("semaphores")? & 0xFFFF) << 16)
-            | ((slot("cancel_tokens")? & 0xFFFF) << 32)
-            | ((slot("root")? & 0xFFFF) << 48))
+                "`baml.spawn.Plan` class definition or required fields not found in linked program",
+            )
+        })?;
+        Ok(pack_plan_slots(generics, fields))
     }
 }

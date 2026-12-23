@@ -377,6 +377,7 @@ pub struct Heap {
     pub(crate) old_cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
     /// GC-traced FIFO queue of revived cleanup instances awaiting `run_finalizer_queue`.
     pub(crate) finalizer_queue: FinalizerQueue,
+    pub user_drops: crate::collector::UserDrops,
     /// Latch set on the first `register_cleanup_instance` call so programs without
     /// `baml.Cleanup` classes pay zero exit-drain overhead.
     ever_registered_cleanup: AtomicBool,
@@ -487,6 +488,7 @@ impl Heap {
             young_cleanup_instances: Mutex::new(Vec::new()),
             old_cleanup_instances: Mutex::new(Vec::new()),
             finalizer_queue: FinalizerQueue::new(),
+            user_drops: crate::collector::UserDrops::default(),
             ever_registered_cleanup: AtomicBool::new(false),
             external_bytes_since_gc: AtomicUsize::new(0),
             young_external_bytes_live: AtomicUsize::new(0),
@@ -1295,7 +1297,8 @@ impl Heap {
                 {
                     continue;
                 }
-                if let Some(cleanup_idx) = unsafe { *inst.as_ref().class().as_ref().cleanup() } {
+                if let Some(cleanup_idx) = unsafe { inst.as_ref().class().as_ref().cleanup().get() }
+                {
                     self.finalizer_queue.push_locked(&mut fq, inst, cleanup_idx);
                 }
             }

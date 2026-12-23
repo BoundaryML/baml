@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
 };
 
-use baml_base::{ClaimedIdentity, Name, SourceRootKind};
+use baml_base::{Name, PackageClaim, SourceRootKind};
 use baml_db::{
     project_resolution::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, project_source_root},
     workspace::{self, Packages, Problem, ProjectFiles},
@@ -87,7 +87,7 @@ pub fn workspace_root_spec(path: PathBuf) -> RootSpec {
         path,
         kind: SourceRootKind::Workspace,
         self_name: None,
-        claim: ClaimedIdentity::default(),
+        claim: PackageClaim::default(),
         dependencies: Vec::new(),
     }
 }
@@ -172,9 +172,9 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
     let mut missing: BTreeSet<PathBuf> = BTreeSet::new();
     let mut roots = Vec::new();
     for package in packages.iter() {
-        let claim = baml_db::manifest::claimed_identity(&package.manifest);
+        let claim = baml_db::manifest::package_claim(&package.manifest);
         let mut spec = RootSpec {
-            self_name: claim.name.as_deref().map(Name::new),
+            self_name: claim.identity.name.as_deref().map(Name::new),
             claim,
             ..workspace_root_spec(package.root.clone())
         };
@@ -425,9 +425,12 @@ mod tests {
             spec,
             RootSpec {
                 self_name: Some(Name::new("p")),
-                claim: ClaimedIdentity {
-                    name: Some("p".to_owned()),
-                    ..ClaimedIdentity::default()
+                claim: PackageClaim {
+                    identity: baml_base::ClaimedIdentity {
+                        name: Some("p".to_owned()),
+                        ..Default::default()
+                    },
+                    version: None,
                 },
                 ..workspace_root_spec(tree.at(""))
             },

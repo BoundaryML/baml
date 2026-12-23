@@ -34,6 +34,12 @@ WORKSPACE = ROOT / "baml_language"
 
 SDK_ROOT_CRATE = "baml_native_rt"
 RUNTIME_CRATE = "bex2_runtime"
+NATIVE_COMPILER_CRATE = "baml_native_compiler"
+WASM_TARGET = "wasm32-unknown-unknown"
+WASM_RUNTIME_CRATE = "bex2_wasm"
+WASM_RUNTIME_LIB = "bex2_wasm_runtime"
+WASM_COMPILER_CRATE = "baml_wasm_compiler"
+WASM_COMPILER_FILE = "baml_wasm_compiler.wasm"
 # `entry` exports the C `main` shim native executables start from. `checks`
 # (heap verification) is a test-only feature and stays off in releases.
 RUNTIME_FEATURES = f"{RUNTIME_CRATE}/entry"
@@ -43,6 +49,10 @@ SDK_SKIP = {"target", "tests", "benches", "examples", ".gitignore", "Cargo.lock"
 
 def is_windows_msvc(target: str) -> bool:
     return target.endswith("-pc-windows-msvc")
+
+
+def is_wasm_target(target: str) -> bool:
+    return target == WASM_TARGET
 
 
 def static_lib_name(crate: str, target: str) -> str:
@@ -230,7 +240,7 @@ def stage_sdk(out: Path, cargo: str) -> Path:
             encoding="utf-8",
         )
     channel = read_toolchain_channel()
-    # `baml_native` builds pin the same rustc that built the shipped runtime.
+    # `--native` builds pin the same rustc that built the shipped runtime.
     (sdk / "rust-toolchain.toml").write_text(
         f'[toolchain]\nchannel = "{channel}"\n',
         encoding="utf-8",
@@ -251,14 +261,203 @@ def stage_sdk(out: Path, cargo: str) -> Path:
 # Runtime and stdlib static libraries
 
 
+def find_rust_lld(build_env: Dict[str, str]) -> Tuple[Path, Dict[str, str]]:
+    """Locate `rust-lld` and its shared-library environment from the active rustc."""
+    version_out = subprocess.run(
+        ["rustc", "-vV"],
+        cwd=WORKSPACE,
+        check=True,
+        stdout=subprocess.PIPE,
+        env=build_env,
+    ).stdout.decode()
+    host_triple = ""
+    for line in version_out.splitlines():
+        if line.startswith("host:"):
+            host_triple = line.split(":", 1)[1].strip()
+            break
+    if not host_triple:
+        raise SystemExit("could not determine rustc host triple from `rustc -vV`")
+
+    sysroot = Path(
+        subprocess.run(
+            ["rustc", "--print", "sysroot"],
+            cwd=WORKSPACE,
+            check=True,
+            stdout=subprocess.PIPE,
+            env=build_env,
+        )
+        .stdout.decode()
+        .strip()
+    )
+    exe = ".exe" if "windows" in host_triple else ""
+    lld = sysroot / "lib" / "rustlib" / host_triple / "bin" / f"rust-lld{exe}"
+    if not lld.is_file():
+        found = shutil.which(f"rust-lld{exe}")
+        if not found:
+            raise SystemExit(f"could not locate rust-lld at {lld} or on PATH")
+        lld = Path(found)
+
+    lld_env = dict(build_env)
+    if "apple-darwin" in host_triple:
+        existing = lld_env.get("DYLD_FALLBACK_LIBRARY_PATH", "")
+        lib_dir = str(sysroot / "lib")
+        lld_env["DYLD_FALLBACK_LIBRARY_PATH"] = f"{lib_dir}:{existing}" if existing else lib_dir
+    elif "windows" in host_triple:
+        existing = lld_env.get("PATH", "")
+        bin_dir = str(sysroot / "bin")
+        lld_env["PATH"] = f"{bin_dir}{os.pathsep}{existing}" if existing else bin_dir
+    return lld, lld_env
+
+
+def build_wasm_compiler(
+    dest: Path,
+    built_dir: Path,
+    cargo: str,
+    base_env: Dict[str, str],
+) -> Path:
+    """Build and link the standalone `baml_wasm_compiler.wasm` sidecar module.
+
+    Linked from a `staticlib` archive with a 16 MiB shadow stack and explicit
+    exports (`baml_compiler_{alloc,free,compile}`) so `wasm-ld --gc-sections`
+    dead-strips transitive wasm-bindgen placeholders into a zero-import module.
+    """
+    command = [
+        cargo,
+        "rustc",
+        "--manifest-path",
+        "baml_language/Cargo.toml",
+        "--target",
+        WASM_TARGET,
+        "--profile",
+        "wasm-runtime",
+        "-p",
+        WASM_COMPILER_CRATE,
+        "--crate-type",
+        "staticlib",
+        "--message-format=json-render-diagnostics",
+    ]
+    print("+", " ".join(command), flush=True)
+    proc = subprocess.run(
+        command,
+        check=True,
+        cwd=ROOT,
+        env=base_env,
+        stdout=subprocess.PIPE,
+    )
+    archive_path: Optional[Path] = None
+    for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        msg = json.loads(line)
+        if (
+            msg.get("reason") == "compiler-artifact"
+            and msg.get("target", {}).get("name") == WASM_COMPILER_CRATE
+        ):
+            for fn in msg.get("filenames", []):
+                if fn.endswith(".a"):
+                    archive_path = Path(fn)
+    if archive_path is None or not archive_path.is_file():
+        raise SystemExit(
+            f"cargo did not report a staticlib .a artifact for {WASM_COMPILER_CRATE}"
+        )
+
+    built_out = built_dir / WASM_COMPILER_FILE
+    lld, lld_env = find_rust_lld(base_env)
+    link_cmd = [
+        str(lld),
+        "-flavor",
+        "wasm",
+        "--no-entry",
+        "--gc-sections",
+        "--stack-first",
+        "-z",
+        "stack-size=16777216",
+        "-O2",
+        "--strip-all",
+        "--export=baml_compiler_alloc",
+        "--export=baml_compiler_free",
+        "--export=baml_compiler_compile",
+        str(archive_path),
+        "-o",
+        str(built_out),
+    ]
+    print("+", " ".join(link_cmd), flush=True)
+    subprocess.run(link_cmd, check=True, cwd=ROOT, env=lld_env)
+    staged = dest / WASM_COMPILER_FILE
+    shutil.copy2(built_out, staged)
+    return staged
+
+
+def build_wasm_libs(
+    out: Path,
+    cargo: str,
+    target_dir: Optional[Path],
+) -> Path:
+    packages = workspace_packages(cargo_metadata(cargo if cargo != "cross" else "cargo"))
+    std_crates = native_std_crates(packages)
+    command = [
+        cargo,
+        "build",
+        "--manifest-path",
+        "baml_language/Cargo.toml",
+        "--profile",
+        "wasm-runtime",
+        "--target",
+        WASM_TARGET,
+        "-p",
+        WASM_RUNTIME_CRATE,
+    ]
+    for crate in std_crates:
+        command += ["-p", crate]
+    base_env = dict(os.environ)
+    if not base_env.get("RUSTUP_TOOLCHAIN") and shutil.which("rustup"):
+        base_env["RUSTUP_TOOLCHAIN"] = read_toolchain_channel()
+    build_env = dict(base_env)
+    # Embed LLVM bitcode so `baml-lld -flavor wasm` performs cross-archive LTO
+    # across `libbex2_wasm_runtime.a` and any linked `libstd_*.a`.
+    existing_rustflags = build_env.get("RUSTFLAGS", "").strip()
+    build_env["RUSTFLAGS"] = (
+        f"{existing_rustflags} -C linker-plugin-lto" if existing_rustflags else "-C linker-plugin-lto"
+    )
+    print("+", " ".join(command), flush=True)
+    subprocess.run(command, check=True, cwd=ROOT, env=build_env)
+
+    built = (target_dir or WORKSPACE / "target") / WASM_TARGET / "wasm-runtime"
+    dest = out / "lib" / WASM_TARGET
+    dest.mkdir(parents=True, exist_ok=True)
+    archive_names = [WASM_RUNTIME_LIB, *std_crates]
+    for lib_name in archive_names:
+        name = static_lib_name(lib_name, WASM_TARGET)
+        shutil.copy2(built / name, dest / name)
+    build_wasm_compiler(dest, built, cargo, base_env)
+    (dest / "native-libs.json").write_text(
+        json.dumps(
+            {
+                "runtime": WASM_RUNTIME_LIB,
+                "std": std_crates,
+                "compiler": WASM_COMPILER_FILE,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    print(f"staged {len(archive_names)} wasm32 archives + {WASM_COMPILER_FILE} at {dest}")
+    return dest
+
+
 def build_libs(
     out: Path,
     target: str,
     cargo: str,
     target_dir: Optional[Path],
 ) -> Path:
+    if is_wasm_target(target):
+        return build_wasm_libs(out, cargo, target_dir)
     packages = workspace_packages(cargo_metadata(cargo if cargo != "cross" else "cargo"))
-    crates = [RUNTIME_CRATE, *native_std_crates(packages)]
+    std_crates = native_std_crates(packages)
+    crates = [RUNTIME_CRATE, NATIVE_COMPILER_CRATE, *std_crates]
     # Relative to the repository root, as `cross` mounts the project there.
     # Pin `RUSTUP_TOOLCHAIN` to `baml_language/rust-toolchain.toml` when unset,
     # because `cwd=ROOT` sits outside `baml_language/` where rustup would
@@ -284,7 +483,15 @@ def build_libs(
         stage_musl_sysroot(target, dest)
         strip_sysroot_debug_info(dest / "sysroot", target)
     (dest / "native-libs.json").write_text(
-        json.dumps({"runtime": RUNTIME_CRATE, "std": crates[1:]}, indent=2) + "\n",
+        json.dumps(
+            {
+                "runtime": RUNTIME_CRATE,
+                "compiler": NATIVE_COMPILER_CRATE,
+                "std": std_crates,
+            },
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
     print(f"staged {len(crates)} native archives at {dest}")
@@ -316,11 +523,64 @@ def rustup_objcopy() -> Optional[Tuple[Path, Path]]:
     return None
 
 
+def rust_objcopy_env(lib_dir: Path, platform: Optional[str] = None) -> Dict[str, str]:
+    """Build an environment so rustup's `rust-objcopy` locates its `libLLVM`."""
+    host = sys.platform if platform is None else platform
+    env = dict(os.environ)
+    if host == "darwin":
+        var = "DYLD_FALLBACK_LIBRARY_PATH"
+        entry = str(lib_dir)
+    elif host == "win32":
+        var = "PATH"
+        entry = str(lib_dir.parent / "bin")
+    else:
+        var = "LD_LIBRARY_PATH"
+        entry = str(lib_dir)
+    existing = env.get(var, "")
+    env[var] = f"{entry}{os.pathsep}{existing}" if existing else entry
+    return env
+
+
+def darwin_strip_command(
+    archive: Path,
+    which=shutil.which,
+    find_rust_objcopy=rustup_objcopy,
+    platform: Optional[str] = None,
+) -> Optional[Tuple[List[str], Optional[Dict[str, str]]]]:
+    """Select an LLVM Mach-O debug/bitcode stripper for `*-apple-darwin` archives.
+
+    Apple's `/usr/bin/strip -S` drops `__TEXT,__eh_frame` relocations from
+    hand-written arm64 assembly members (such as `aws-lc-sys`'s
+    `p256_montjscalarmul_alt.o`), causing `ld` to reject the archive with
+    `address=0xFFFF... not in any section`. LLVM's objcopy/strip removes
+    `__DWARF` and embedded `__LLVM` bitcode sections while preserving Mach-O
+    relocations and `__.SYMDEF`. Never falls back to Apple `/usr/bin/strip`.
+    """
+    flags = [
+        "--strip-debug",
+        "-R",
+        "__LLVM,__bitcode",
+        "-R",
+        "__LLVM,__cmdline",
+        str(archive),
+    ]
+    objcopy = find_rust_objcopy()
+    if objcopy is not None:
+        tool_path, lib_dir = objcopy
+        return [str(tool_path), *flags], rust_objcopy_env(lib_dir, platform=platform)
+    for tool in ("llvm-objcopy", "llvm-strip"):
+        resolved = which(tool)
+        if resolved:
+            return [resolved, *flags], None
+    return None
+
+
 def elf_strip_command(
     archive: Path,
     target: str,
     which=shutil.which,
     find_rust_objcopy=rustup_objcopy,
+    platform: Optional[str] = None,
 ) -> Tuple[List[str], Optional[Dict[str, str]]]:
     """Select an architecture-compatible ELF debug/bitcode stripper."""
     flags = ["--strip-debug", "-R", ".llvmbc", "-R", ".llvmcmd", str(archive)]
@@ -331,10 +591,7 @@ def elf_strip_command(
     objcopy = find_rust_objcopy()
     if objcopy is not None:
         tool_path, lib_dir = objcopy
-        env = dict(os.environ)
-        existing = env.get("LD_LIBRARY_PATH", "")
-        env["LD_LIBRARY_PATH"] = f"{lib_dir}{os.pathsep}{existing}" if existing else str(lib_dir)
-        return [str(tool_path), *flags], env
+        return [str(tool_path), *flags], rust_objcopy_env(lib_dir, platform=platform)
     return ["strip", *flags], None
 
 
@@ -342,17 +599,24 @@ def strip_debug_info(archive: Path, target: str) -> None:
     """Drop DWARF and embedded LLVM bitcode from a static archive; symbols stay.
 
     Every staticlib embeds its own copy of `std` and its dependencies with
-    debug info, and on ELF targets the `.llvmbc` bitcode of the LTO'd
-    object, which together make `lib/<target>/` several hundred MB. Native
-    links never use either. MSVC `.lib` archives keep debug info in PDBs and
-    are left alone.
+    debug info and embedded LLVM bitcode (`.llvmbc` on ELF, `__LLVM,__bitcode`
+    on Mach-O), which together make `lib/<target>/` over 1 GB. Native links
+    never use either. MSVC `.lib` archives keep debug info in PDBs and are
+    left alone.
     """
     if is_windows_msvc(target):
         return
     if target.endswith("-apple-darwin"):
-        if sys.platform != "darwin":
+        selected = darwin_strip_command(archive)
+        if selected is None:
+            print(
+                f"warning: skipping Mach-O debug strip for {archive.name}: "
+                "no rust-objcopy, llvm-objcopy, or llvm-strip found",
+                file=sys.stderr,
+            )
             return
-        subprocess.run(["strip", "-S", str(archive)], check=True)
+        command, env = selected
+        subprocess.run(command, check=True, env=env)
         return
     command, env = elf_strip_command(archive, target)
     subprocess.run(command, check=True, env=env)
@@ -395,31 +659,56 @@ def stage_musl_sysroot(target: str, dest: Path) -> None:
 
 def check(root: Path, target: str) -> None:
     problems = []
+    wasm = is_wasm_target(target)
+    expected_runtime = WASM_RUNTIME_LIB if wasm else RUNTIME_CRATE
     lib = root / "lib" / target
     manifest = lib / "native-libs.json"
     if not manifest.is_file():
         problems.append(f"missing {manifest.relative_to(root)}")
-        crates = [RUNTIME_CRATE]
+        crates = [expected_runtime]
     else:
         listed = json.loads(manifest.read_text(encoding="utf-8"))
-        crates = [listed["runtime"], *listed["std"]]
-        if not listed["std"]:
+        if listed.get("runtime") != expected_runtime:
+            problems.append(
+                f"native-libs.json runtime is {listed.get('runtime')!r}; expected {expected_runtime!r}"
+            )
+        crates = [expected_runtime, *listed.get("std", [])]
+        if not listed.get("std"):
             problems.append("native-libs.json lists no std crates")
+        if wasm:
+            if listed.get("compiler") != WASM_COMPILER_FILE:
+                problems.append(
+                    f"native-libs.json compiler is {listed.get('compiler')!r}; expected {WASM_COMPILER_FILE!r}"
+                )
+        else:
+            if listed.get("compiler") != NATIVE_COMPILER_CRATE:
+                problems.append(
+                    f"native-libs.json compiler is {listed.get('compiler')!r}; expected {NATIVE_COMPILER_CRATE!r}"
+                )
+            crates.append(NATIVE_COMPILER_CRATE)
     for crate in crates:
         path = lib / static_lib_name(crate, target)
         if not path.is_file() or path.stat().st_size == 0:
             problems.append(f"missing {path.relative_to(root)}")
+    if wasm:
+        compiler_path = lib / WASM_COMPILER_FILE
+        if not compiler_path.is_file() or compiler_path.stat().st_size == 0:
+            problems.append(f"missing {compiler_path.relative_to(root)}")
+        elif compiler_path.read_bytes()[:4] != b"\x00asm":
+            problems.append(f"{compiler_path.relative_to(root)} is not a valid WebAssembly binary")
     if target.endswith("-linux-musl") and not (lib / "sysroot" / "libc.a").is_file():
         problems.append(f"missing lib/{target}/sysroot/libc.a")
     sdk = root / "rust"
-    for required in ["rust-toolchain.toml", f"{SDK_ROOT_CRATE}/Cargo.toml", f"{SDK_ROOT_CRATE}/src/lib.rs"]:
-        if not (sdk / required).is_file():
-            problems.append(f"missing rust/{required}")
-    for manifest_path in sdk.glob("*/Cargo.toml"):
-        if "workspace = true" in manifest_path.read_text(encoding="utf-8"):
-            problems.append(f"{manifest_path.relative_to(root)} inherits from a workspace")
+    if not wasm:
+        for required in ["rust-toolchain.toml", f"{SDK_ROOT_CRATE}/Cargo.toml", f"{SDK_ROOT_CRATE}/src/lib.rs"]:
+            if not (sdk / required).is_file():
+                problems.append(f"missing rust/{required}")
+        for manifest_path in sdk.glob("*/Cargo.toml"):
+            if "workspace = true" in manifest_path.read_text(encoding="utf-8"):
+                problems.append(f"{manifest_path.relative_to(root)} inherits from a workspace")
     # `baml-wrapper`'s `std_archive` rejects archives containing symlinks or hard links.
-    for tree in (lib, sdk):
+    trees = (lib,) if wasm else (lib, sdk)
+    for tree in trees:
         if tree.is_dir():
             for entry in sorted(tree.rglob("*")):
                 if entry.is_symlink():
@@ -428,7 +717,10 @@ def check(root: Path, target: str) -> None:
         for problem in problems:
             print(f"error: {problem}", file=sys.stderr)
         raise SystemExit(1)
-    print(f"native layout for {target} is complete ({len(crates)} archives, Rust SDK)")
+    if wasm:
+        print(f"wasm32 layout for {target} is complete ({len(crates)} archives + {WASM_COMPILER_FILE})")
+    else:
+        print(f"native layout for {target} is complete ({len(crates)} archives, Rust SDK)")
 
 
 def main() -> None:

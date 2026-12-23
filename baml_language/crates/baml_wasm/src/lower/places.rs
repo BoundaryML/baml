@@ -2,22 +2,26 @@
 
 use baml_bcu::{
     LocalTypeDecl,
-    mir::{AggregateKind, CellId, IndexKind, Operand as MOp, Place, RuntimeTy, TyTemplate},
+    mir::{
+        AggregateKind, CellId, Constant, IndexKind, Operand as MOp, Place, RuntimeTy, TyTemplate,
+    },
 };
 use baml_native_plan::{
+    patterns::is_prim_map_access,
     reach::dest_list_elem_template,
     runtime_imports::RtImport,
     static_meta::{instance_value_header, nominal_type_tag},
 };
 use bex2_abi::{
-    ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, CELL_VALUE_OFFSET,
-    CLOSURE_CAPTURES_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
-    INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
-    LARGE_OBJECT_THRESHOLD, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
-    OS_WORKER_ALLOCATION_LIMIT_OFFSET, TAG_OBJ_CELL, TUPLE_DATA_OFFSET, TUPLE_SLOT_SIZE,
-    TUPLE_SLOT_VALUE_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size,
+    ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_CAPACITY_OFFSET, ARRAY_STORAGE_DATA_OFFSET,
+    CELL_SIZE, CELL_VALUE_OFFSET, CLOSURE_CAPTURES_OFFSET, INSTANCE_CLASS_OFFSET,
+    INSTANCE_IDENTITY_ID_OFFSET, INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET,
+    INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, OBJECT_HEADER_LAYOUT_OFFSET,
+    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET, TAG_OBJ_CELL,
+    TUPLE_DATA_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, VALUE_SIZE, WORD_SIZE,
+    instance_alloc_size,
 };
-use bex2_heap_types::{ObjectLayout, TruncatedTypeTag};
+use bex2_heap_types::{ObjectLayout, TAG_TRUNC_CLASS, TruncatedTypeTag};
 use wasm_encoder::Instruction as I;
 
 use super::{
@@ -46,6 +50,20 @@ impl<'a> FnCx<'_, 'a> {
                 None
             }
             _ => None,
+        }
+    }
+
+    /// The static type of a MIR operand, when known.
+    pub(crate) fn static_operand_ty(&self, op: &MOp) -> Option<&'a RuntimeTy> {
+        static STR_TY: RuntimeTy = RuntimeTy::String;
+        static INT_TY: RuntimeTy = RuntimeTy::Int;
+        static BOOL_TY: RuntimeTy = RuntimeTy::Bool;
+        match op {
+            MOp::Copy(p) | MOp::Move(p) => self.static_place_ty(p),
+            MOp::Constant(Constant::String(_)) => Some(&STR_TY),
+            MOp::Constant(Constant::Int(_)) => Some(&INT_TY),
+            MOp::Constant(Constant::Bool(_)) => Some(&BOOL_TY),
+            MOp::Constant(_) => None,
         }
     }
 
@@ -182,7 +200,14 @@ impl<'a> FnCx<'_, 'a> {
                     }
                     IndexKind::Map => {
                         let k = self.read_local_boxed(*index);
-                        self.resumable_op(RtImport::MapGet, &[A::W, A::V(bv), A::V(k)])
+                        if is_prim_map_access(
+                            self.static_place_ty(base),
+                            self.static_place_ty(&Place::Local(*index)),
+                        ) {
+                            self.rt_out_check(RtImport::MapGetPrim, &[A::W, A::V(bv), A::V(k)])
+                        } else {
+                            self.resumable_op(RtImport::MapGet, &[A::W, A::V(bv), A::V(k)])
+                        }
                     }
                 }
             }
@@ -194,21 +219,15 @@ impl<'a> FnCx<'_, 'a> {
     fn array_get_fast(&mut self, base: &Place, arr: ValueLocal, idx: LocalId) -> R<ValueLocal> {
         let res = self.new_val();
         let known_list = matches!(self.static_place_ty(base), Some(RuntimeTy::List(_)));
-        let is_arr = if known_list {
-            self.push_ptr(arr);
-            self.i(I::I32Load8U(mem(u32_of(OBJECT_HEADER_LAYOUT_OFFSET), 0)));
-            self.i32c(i32::from(ObjectLayout::Array as u8));
-            self.i(I::I32Eq);
-            self.pop_i32()
-        } else {
-            self.push_is_layout(arr, ObjectLayout::Array)
-        };
-        let bounds = self.block();
         let load = self.block();
         let slow = self.block();
         let merge = self.block();
-        self.br(is_arr, bounds, slow);
-        self.switch_to(bounds);
+        if !known_list {
+            let is_arr = self.push_is_layout(arr, ObjectLayout::Array);
+            let bounds = self.block();
+            self.br(is_arr, bounds, slow);
+            self.switch_to(bounds);
+        }
         self.get(idx);
         self.push_ptr(arr);
         self.i(I::I64Load(mem(u32_of(ARRAY_LEN_OFFSET), 3)));
@@ -233,6 +252,138 @@ impl<'a> FnCx<'_, 'a> {
         )?;
         self.assign_val(res, v);
         self.goto(merge);
+        self.switch_to(merge);
+        Ok(res)
+    }
+
+    /// `arr.push(val)`: lock-free single-threaded wasm inline push when
+    /// `len < storage.capacity`, else `baml_rt_array_push`.
+    pub(crate) fn array_push_fast(
+        &mut self,
+        arr: ValueLocal,
+        val: ValueLocal,
+        check_exc: bool,
+        known_list: bool,
+        needs_barrier: bool,
+    ) -> R<ValueLocal> {
+        let res = self.new_val();
+        let fast = self.block();
+        let slow = self.block();
+        let merge = self.block();
+        if !known_list {
+            let is_arr = self.push_is_layout(arr, ObjectLayout::Array);
+            let check_cap = self.block();
+            self.br(is_arr, check_cap, slow);
+            self.switch_to(check_cap);
+        }
+
+        let len = self.new_i64();
+        self.push_ptr(arr);
+        self.i(I::I64Load(mem(u32_of(ARRAY_LEN_OFFSET), 3)));
+        self.set(len);
+        let storage = self.new_derived();
+        self.push_ptr(arr);
+        self.i(I::I32Load(mem(u32_of(ARRAY_PTR_OFFSET), 2)));
+        self.set(storage);
+        self.get(len);
+        self.get(storage);
+        self.i(I::I64Load(mem(u32_of(ARRAY_STORAGE_CAPACITY_OFFSET), 3)));
+        self.i(I::I64LtU);
+        self.br_stack(fast, slow);
+
+        self.switch_to(fast);
+        self.get(storage);
+        self.get(len);
+        self.i(I::I32WrapI64);
+        self.i32c(4);
+        self.i(I::I32Shl);
+        self.i(I::I32Add);
+        let ep = self.pop_derived();
+        self.store_val_maybe_barrier(ep, u32_of(ARRAY_STORAGE_DATA_OFFSET), val, needs_barrier);
+        let new_len = self.new_i64();
+        self.get(len);
+        self.i64c(1);
+        self.i(I::I64Add);
+        self.set(new_len);
+        self.push_ptr(arr);
+        self.get(new_len);
+        self.i(I::I64Store(mem(u32_of(ARRAY_LEN_OFFSET), 3)));
+        self.get(new_len);
+        let fast_res = self.val_with_header(i64::from(TruncatedTypeTag::INT.raw()));
+        self.assign_val(res, fast_res);
+        self.goto(merge);
+
+        self.switch_to(slow);
+        let r = self.rt_call(
+            RtImport::ArrayPush,
+            &[A::W, A::V(arr), A::V(val)],
+            check_exc,
+        )?[0];
+        let slow_res = self.boxed(Val::Int(r));
+        self.assign_val(res, slow_res);
+        self.goto(merge);
+
+        self.switch_to(merge);
+        Ok(res)
+    }
+
+    /// Inline TLAB nursery bump-allocation for `CellObject`, falling back to
+    /// `baml_rt_alloc_cell` when the TLAB is full or `RuntimeProfile::Checked`.
+    pub(crate) fn alloc_cell_fast(&mut self, init: ValueLocal) -> R<ValueLocal> {
+        if self.m.options.profile == RuntimeProfile::Checked {
+            return self.rt_out(RtImport::AllocCell, &[A::W, A::V(init)]);
+        }
+        let res = self.new_val();
+        let cur = self.new_i32();
+        self.worker();
+        self.i(I::I32Load(mem(
+            u32_of(OS_WORKER_ALLOCATION_CURSOR_OFFSET),
+            2,
+        )));
+        self.set(cur);
+        self.worker();
+        self.i(I::I32Load(mem(
+            u32_of(OS_WORKER_ALLOCATION_LIMIT_OFFSET),
+            2,
+        )));
+        self.get(cur);
+        self.i(I::I32Sub);
+        self.i32c(len32(CELL_SIZE));
+        self.i(I::I32GeU);
+        let fast = self.block();
+        let slow = self.block();
+        let merge = self.block();
+        self.br_stack(fast, slow);
+
+        self.switch_to(fast);
+        self.worker();
+        self.get(cur);
+        self.i32c(len32(CELL_SIZE));
+        self.i(I::I32Add);
+        self.i(I::I32Store(mem(
+            u32_of(OS_WORKER_ALLOCATION_CURSOR_OFFSET),
+            2,
+        )));
+        let raw = self.new_derived();
+        self.get(cur);
+        self.set(raw);
+        self.get(raw);
+        self.i64c(i64::from(ObjectLayout::Cell as u8));
+        self.i(I::I64Store(mem(0, 3)));
+        self.get(raw);
+        self.i64c(0);
+        self.i(I::I64Store(mem(8, 3)));
+        self.store_val_plain(raw, u32_of(CELL_VALUE_OFFSET), init);
+        self.get(raw);
+        let fast_val = self.ptr_val(TAG_OBJ_CELL.raw());
+        self.assign_val(res, fast_val);
+        self.goto(merge);
+
+        self.switch_to(slow);
+        let slow_val = self.rt_out(RtImport::AllocCell, &[A::W, A::V(init)])?;
+        self.assign_val(res, slow_val);
+        self.goto(merge);
+
         self.switch_to(merge);
         Ok(res)
     }
@@ -340,8 +491,20 @@ impl<'a> FnCx<'_, 'a> {
                     }
                     IndexKind::Map => {
                         let k = self.read_local_boxed(*index);
-                        let _ = self
-                            .resumable_op(RtImport::MapSet, &[A::W, A::V(bv), A::V(k), A::V(v)])?;
+                        if is_prim_map_access(
+                            self.static_place_ty(base),
+                            self.static_place_ty(&Place::Local(*index)),
+                        ) {
+                            let _ = self.rt_out_check(
+                                RtImport::MapSetPrim,
+                                &[A::W, A::V(bv), A::V(k), A::V(v)],
+                            )?;
+                        } else {
+                            let _ = self.resumable_op(
+                                RtImport::MapSet,
+                                &[A::W, A::V(bv), A::V(k), A::V(v)],
+                            )?;
+                        }
                     }
                 }
             }
@@ -361,21 +524,15 @@ impl<'a> FnCx<'_, 'a> {
         needs_barrier: bool,
     ) -> R<()> {
         let known_list = matches!(self.static_place_ty(base), Some(RuntimeTy::List(_)));
-        let is_arr = if known_list {
-            self.push_ptr(arr);
-            self.i(I::I32Load8U(mem(u32_of(OBJECT_HEADER_LAYOUT_OFFSET), 0)));
-            self.i32c(i32::from(ObjectLayout::Array as u8));
-            self.i(I::I32Eq);
-            self.pop_i32()
-        } else {
-            self.push_is_layout(arr, ObjectLayout::Array)
-        };
-        let bounds = self.block();
         let store = self.block();
         let slow = self.block();
         let merge = self.block();
-        self.br(is_arr, bounds, slow);
-        self.switch_to(bounds);
+        if !known_list {
+            let is_arr = self.push_is_layout(arr, ObjectLayout::Array);
+            let bounds = self.block();
+            self.br(is_arr, bounds, slow);
+            self.switch_to(bounds);
+        }
         self.get(idx);
         self.push_ptr(arr);
         self.i(I::I64Load(mem(u32_of(ARRAY_LEN_OFFSET), 3)));
@@ -521,24 +678,59 @@ impl<'a> FnCx<'_, 'a> {
                 self.get(raw);
                 self.i64c(word0.cast_signed());
                 self.i(I::I64Store(mem(0, 3)));
-                self.get(raw);
-                self.i64c(nominal_type_tag(self.m.reloc.type_def(*class)).cast_signed());
-                self.i(I::I64Store(mem(u32_of(INSTANCE_TYPE_TAG_OFFSET), 3)));
-                let cp = self.class_ptr(*class)?;
-                self.get(raw);
-                self.get(cp);
-                self.i(I::I64ExtendI32U);
-                self.i(I::I64Store(mem(u32_of(INSTANCE_CLASS_OFFSET), 3)));
-                self.get(raw);
-                self.i64c(0);
-                self.i(I::I64Store(mem(u32_of(INSTANCE_IDENTITY_ID_OFFSET), 3)));
-                for (i, s) in slots.iter().enumerate() {
-                    self.store_val_plain(raw, u32_of(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE), *s);
+                if self.m.is_scion() {
+                    let full_tag = self.scion_type_tag_i64(*class);
+                    self.get(raw);
+                    self.get(full_tag);
+                    self.i(I::I64Store(mem(u32_of(INSTANCE_TYPE_TAG_OFFSET), 3)));
+                    let cp = self.class_ptr(*class)?;
+                    self.get(raw);
+                    self.get(cp);
+                    self.i(I::I64ExtendI32U);
+                    self.i(I::I64Store(mem(u32_of(INSTANCE_CLASS_OFFSET), 3)));
+                    self.get(raw);
+                    self.i64c(0);
+                    self.i(I::I64Store(mem(u32_of(INSTANCE_IDENTITY_ID_OFFSET), 3)));
+                    for (i, s) in slots.iter().enumerate() {
+                        self.store_val_plain(
+                            raw,
+                            u32_of(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE),
+                            *s,
+                        );
+                    }
+                    let hdr =
+                        self.scion_truncated_tag_hdr(full_tag, TAG_TRUNC_CLASS.raw(), is_panic);
+                    let v = self.new_val();
+                    self.get(hdr);
+                    self.set(v.header);
+                    self.get(raw);
+                    self.i(I::I64ExtendI32U);
+                    self.set(v.payload);
+                    Ok(v)
+                } else {
+                    self.get(raw);
+                    self.i64c(nominal_type_tag(self.m.reloc.type_def(*class)).cast_signed());
+                    self.i(I::I64Store(mem(u32_of(INSTANCE_TYPE_TAG_OFFSET), 3)));
+                    let cp = self.class_ptr(*class)?;
+                    self.get(raw);
+                    self.get(cp);
+                    self.i(I::I64ExtendI32U);
+                    self.i(I::I64Store(mem(u32_of(INSTANCE_CLASS_OFFSET), 3)));
+                    self.get(raw);
+                    self.i64c(0);
+                    self.i(I::I64Store(mem(u32_of(INSTANCE_IDENTITY_ID_OFFSET), 3)));
+                    for (i, s) in slots.iter().enumerate() {
+                        self.store_val_plain(
+                            raw,
+                            u32_of(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE),
+                            *s,
+                        );
+                    }
+                    self.get(raw);
+                    self.i(I::I64ExtendI32U);
+                    let hdr = instance_value_header(self.m.reloc.type_def(*class), is_panic);
+                    Ok(self.val_with_header(hdr.cast_signed()))
                 }
-                self.get(raw);
-                self.i(I::I64ExtendI32U);
-                let hdr = instance_value_header(self.m.reloc.type_def(*class), is_panic);
-                Ok(self.val_with_header(hdr.cast_signed()))
             }
             AggregateKind::Tuple { element_templates } => {
                 let mut elems = Vec::new();

@@ -10,21 +10,22 @@ use std::{
     ptr::{self, NonNull},
     sync::{
         Arc, Mutex, OnceLock, PoisonError, RwLock,
-        atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
 use baml_type::TyTemplate;
 use bex2_heap::{
-    Heap, INITIAL_SPACE_SIZE, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_CARD_TABLE_BIAS_OFFSET,
-    MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator,
-    MutatorExt, PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator,
-    StackMaps, class_alloc_size, instance_to_value, rust_instance_to_value,
+    ArenaAlloc, Heap, INITIAL_SPACE_SIZE, MUTATOR_ANCHOR_HEAD_OFFSET,
+    MUTATOR_CARD_TABLE_BIAS_OFFSET, MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET,
+    MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, PackageArenaBuilder, PackageArenaSizer,
+    RootVisitor, SafepointCoordinator, StackMaps, class_alloc_size, instance_to_value,
+    rust_instance_to_value,
 };
 use bex2_heap_types::{
-    AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, CalleeLayout, CellObject,
-    ClassAttributes, ClassField, ClassFieldAttributes, ClassKind, ClassObject, EntryPoint,
-    EnumObject, FunctionIdentity, Object, ObjectLayout, PackageKind, PackageObject,
+    AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, ArenaOption, CalleeLayout,
+    CellObject, ClassAttributes, ClassField, ClassFieldAttributes, ClassKind, ClassObject,
+    EntryPoint, EnumObject, FunctionIdentity, Object, ObjectLayout, PackageKind, PackageObject,
     RawFunctionObject, RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc,
     ThinPtr, TombstoneObject, TypeObject, TypeTag, Value, write_header,
 };
@@ -52,8 +53,8 @@ fn alloc_synthetic_class(
 ) -> ThinPtr<ClassObject> {
     let cls_size = class_alloc_size(fields.len());
     let mut sizer = PackageArenaSizer::new();
-    sizer.reserve_unsized_object::<ClassObject>(cls_size);
-    let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+    sizer.alloc_unsized_object::<ClassObject>(cls_size);
+    let mut builder = PackageArenaBuilder::new(sizer.capacity());
 
     let field_count = u16::try_from(fields.len()).expect("synthetic field count fits in u16");
 
@@ -72,7 +73,7 @@ fn alloc_synthetic_class(
         (&raw mut (*prefix).namespace_path).write(namespace.map(SharedStr::from));
         (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
-        (&raw mut (*prefix).cleanup).write(None);
+        (&raw mut (*prefix).cleanup).write(ArenaOption::None);
         (&raw mut (*prefix).attrs).write(ClassAttributes {
             description: None,
             alias: None,
@@ -223,6 +224,10 @@ pub struct Runtime {
     static_program: AtomicPtr<c_void>,
     pub well_known: WellKnownClasses,
     globals: UnsafeCell<Box<[Value]>>,
+    /// Synchronized mirror of `globals.len()`, updated on [`Self::grow_globals`]
+    /// so non-STW callers (such as `prepare_scion` in `IN_NATIVE`) can read the
+    /// length without racing against slice reallocation.
+    globals_len: AtomicUsize,
     /// Pre-allocated `(StackOverflow, Context)` pair for zero-allocation stack
     /// overflow reporting (`NB-70` + `NB-18`), forwarded in-place by STW GC.
     stack_overflow_pair: UnsafeCell<[Value; 2]>,
@@ -302,6 +307,7 @@ impl Runtime {
             static_program: AtomicPtr::new(ptr::null_mut()),
             well_known: WellKnownClasses::new(),
             globals: UnsafeCell::new(globals),
+            globals_len: AtomicUsize::new(global_count),
             stack_overflow_pair: UnsafeCell::new([Value::NULL, Value::NULL]),
             stack_overflow_ready: AtomicBool::new(false),
             stack_overflow_init_lock: Mutex::new(()),
@@ -354,6 +360,7 @@ impl Runtime {
             grown.extend_from_slice(slot);
             grown.resize(len, Value::NULL);
             *slot = grown.into_boxed_slice();
+            self.globals_len.store(slot.len(), Ordering::Release);
         }
         (slot.as_mut_ptr(), slot.len())
     }
@@ -386,6 +393,13 @@ impl Runtime {
         self.next_task_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Returns the current number of global slots in a thread-safe manner
+    /// without reading `self.globals` directly.
+    #[inline]
+    pub fn globals_len(&self) -> usize {
+        self.globals_len.load(Ordering::Acquire)
+    }
+
     /// Returns `(globals_ptr, globals_len)` for caching in [`WorkerRuntimeHeader`].
     #[inline]
     pub fn globals_raw_parts(&self) -> (*mut Value, usize) {
@@ -411,10 +425,10 @@ impl Runtime {
             return existing;
         }
         let mut sizer = PackageArenaSizer::new();
-        sizer.reserve_object::<PackageObject>();
-        sizer.reserve_slice::<RawFunctionTypeParam>(type_arg_count as usize);
-        sizer.reserve_object::<RawFunctionObject>();
-        let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+        sizer.alloc_value::<PackageObject>();
+        sizer.alloc_slice::<RawFunctionTypeParam>(type_arg_count as usize);
+        sizer.alloc_value::<RawFunctionObject>();
+        let mut builder = PackageArenaBuilder::new(sizer.capacity());
         let arena_ptr = builder.arena_ptr();
 
         let pkg = builder.write_object(PackageObject::new(
@@ -431,8 +445,8 @@ impl Runtime {
             ArenaMap::empty(),
             ArenaMap::empty(),
             ArenaMap::empty(),
-            None,
-            None,
+            ArenaOption::None,
+            ArenaOption::None,
         ));
         let type_args = builder.write_slice((0..type_arg_count).map(|_| RawFunctionTypeParam {
             name: SharedStr::from("T"),
@@ -818,7 +832,13 @@ impl OSWorker {
         mutator.ext.worker_id = mutator.mutator_id();
         // SAFETY: `OSWorker` is `#[repr(transparent)]` over `Mutator<WorkerRuntimeHeader>`,
         // so the Box allocation has identical layout and address (keeping the registered pointer valid).
-        unsafe { Box::from_raw(Box::into_raw(mutator).cast::<Self>()) }
+        let mut worker = unsafe { Box::from_raw(Box::into_raw(mutator).cast::<Self>()) };
+        // Re-read `(globals_ptr, globals_len)` after mutator registration: any STW
+        // `grow_globals` that raced before `register_mutator` has already completed,
+        // and no subsequent STW can reallocate globals while this registered worker
+        // is `SAFEPOINT_RUNNING`.
+        worker.refresh_globals();
+        worker
     }
 
     /// Builds an [`OSWorker`] attached to `runtime` in place at `slot`, for the
@@ -834,6 +854,7 @@ impl OSWorker {
         unsafe {
             Mutator::init_in_place(mutator, heap, safepoint, ext);
             (*mutator).ext.worker_id = (*mutator).mutator_id();
+            (*slot).refresh_globals();
         }
     }
 
@@ -844,13 +865,15 @@ impl OSWorker {
         Arc<SafepointCoordinator>,
         WorkerRuntimeHeader,
     ) {
-        let (globals_ptr, globals_len) = runtime.globals_raw_parts();
         let runtime_ptr = Arc::as_ptr(&runtime).cast::<c_void>();
         let heap = Arc::clone(&runtime.heap);
         let safepoint = Arc::clone(&runtime.safepoint);
         let ext = WorkerRuntimeHeader {
-            globals_ptr: AbiMutPtr::new(globals_ptr),
-            globals_len: globals_len as u64,
+            // Populated via `refresh_globals()` immediately after mutator
+            // registration so we never read `Runtime::globals` concurrently
+            // with an STW `grow_globals` before this worker is registered.
+            globals_ptr: AbiMutPtr::null(),
+            globals_len: 0,
             thrown_value: Value::NULL,
             thrown_context: Value::NULL,
             has_exception: 0,

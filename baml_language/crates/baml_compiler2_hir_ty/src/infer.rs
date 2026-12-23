@@ -25,7 +25,7 @@ pub mod trace_hooks;
 pub(crate) mod truthy;
 pub mod unify;
 
-use std::{cell::RefCell, path::PathBuf, sync::Arc};
+use std::{cell::RefCell, sync::Arc};
 
 use baml_compiler2_ast::{
     ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprField, PatId, Pattern,
@@ -2051,7 +2051,7 @@ fn infer_function_body_cycle_initial<'db>(
     InferenceResult::default()
 }
 
-type LetOwnerKey = (PathBuf, u32);
+type LetOwnerKey = (baml_base::SourceFile, u32);
 
 thread_local! {
     static IN_FLIGHT_LET_OWNERS: RefCell<std::collections::HashSet<LetOwnerKey>> =
@@ -2062,7 +2062,7 @@ fn let_owner_key(
     db: &dyn baml_compiler2_hir::Db,
     let_binding: baml_compiler2_hir::loc::LetLoc<'_>,
 ) -> LetOwnerKey {
-    (let_binding.file(db).path(db), let_binding.id(db).as_u32())
+    (let_binding.file(db), let_binding.id(db).as_u32())
 }
 
 fn let_owner_is_in_flight(
@@ -2084,7 +2084,7 @@ impl InFlightLetOwner {
         let_binding: baml_compiler2_hir::loc::LetLoc<'_>,
     ) -> Self {
         let key = let_owner_key(db, let_binding);
-        let inserted = IN_FLIGHT_LET_OWNERS.with(|owners| owners.borrow_mut().insert(key.clone()));
+        let inserted = IN_FLIGHT_LET_OWNERS.with(|owners| owners.borrow_mut().insert(key));
         Self { key, inserted }
     }
 }
@@ -2793,7 +2793,11 @@ impl<'db> InferenceContext<'db> {
             baml_compiler2_hir::body::body_scope(db, owner).map(|scope| scope.file_scope_id(db));
         InferenceContext {
             db,
-            facts: Facts::with_bounds(db, owner_declared_bounds(db, owner)),
+            facts: Facts::with_bounds(
+                db,
+                owner.file(db).source_root(db),
+                owner_declared_bounds(db, owner),
+            ),
             index: baml_compiler2_hir::file_semantic_index(db, owner_file),
             owner_scope,
             lambda_params: FxHashMap::default(),
@@ -14684,7 +14688,18 @@ impl<'db> InferenceContext<'db> {
                 }
             }
         };
-        if let ThrowsClause::Closed(declared) = self.throws_channels[0].clause.clone()
+        // Interface default methods declare a throws contract for all overriding
+        // implementors (e.g. `throws Self.Error` on a no-op visitor hook). Their
+        // default body does not have to exercise every declared error type —
+        // only illegal panic types are checked in `lower.rs`.
+        let is_interface_default_method = self.owner_function().is_some_and(|function| {
+            matches!(
+                baml_compiler2_hir::item_data::method_owner(self.db, function),
+                Some(baml_compiler2_hir::item_data::MethodOwner::Interface(_))
+            )
+        });
+        if !is_interface_default_method
+            && let ThrowsClause::Closed(declared) = self.throws_channels[0].clause.clone()
             && let Some(root) = self.body_root
         {
             self.throws_contracts.push(ThrowsContract {
@@ -18309,7 +18324,6 @@ function check_fn() -> int {
         };
         let baml_root = baml_base::SourceRoot::new(
             &db,
-            std::path::PathBuf::from("<test>/baml"),
             baml_base::SourceRootKind::Stdlib,
             Some(Name::new("baml")),
             Vec::new(),
@@ -18319,7 +18333,7 @@ function check_fn() -> int {
         let baml_file = baml_base::SourceFile::new(
             &db,
             "class Float { function nan() -> float { 0.0 } }\n".to_string(),
-            std::path::PathBuf::from("<test>/baml/float.baml"),
+            baml_base::SourcePath::new("float.baml").unwrap(),
             baml_base::FileId::new(0),
             baml_root,
         );
@@ -18327,7 +18341,6 @@ function check_fn() -> int {
 
         let user_root = baml_base::SourceRoot::new(
             &db,
-            std::path::PathBuf::from("<test>/user"),
             baml_base::SourceRootKind::Workspace,
             None,
             Vec::new(),
@@ -18345,7 +18358,7 @@ function direct_fn() -> float { float.nan() }
 function check_fn() -> float { Id<float>.nan() }
 "
             .to_string(),
-            std::path::PathBuf::from("<test>/user/main.baml"),
+            baml_base::SourcePath::new("main.baml").unwrap(),
             baml_base::FileId::new(1),
             user_root,
         );

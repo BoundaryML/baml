@@ -10,7 +10,6 @@
 #![allow(unsafe_code, clippy::cast_ptr_alignment, clippy::missing_safety_doc)]
 
 pub mod addr;
-pub mod arena_builder;
 pub mod card_table;
 pub mod clock;
 pub mod collector;
@@ -19,6 +18,7 @@ pub mod heap;
 pub mod immix;
 pub mod large_object_space;
 pub mod layout;
+pub mod package_arena;
 pub mod proofs;
 pub mod safepoint;
 pub mod sentinels;
@@ -27,20 +27,21 @@ pub mod stack_maps;
 pub mod va_arena;
 
 pub use addr::{AddrRange, HeapAddr, HeapRegion};
-pub use arena_builder::{PackageArenaBuilder, PackageArenaSizer};
 pub use card_table::{CARD_CLEAN, CARD_DIRTY, CARD_SHIFT, CARD_SIZE, CardTable};
 pub use clock::{MonotonicClockFn, monotonic_ns, set_monotonic_clock};
 pub use collector::{
-    CollectOutcome, ExtraRootVisitorFn, GcMode, MutatorRootSet, PendingEntombs, RootVisitor,
-    StopTheWorldRoots, collect_stop_the_world, collect_stop_the_world_with_mode, object_byte_size,
-    walk_compiled_segment,
+    CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, GcMode, MutatorRootSet,
+    PendingEntombs, RootVisitor, StopTheWorldRoots, UserDrops, collect_stop_the_world,
+    collect_stop_the_world_with_mode, object_byte_size, walk_compiled_segment,
 };
 pub use frames::{
     FRAME_ALIGN, FRAME_SITE_OFFSET, FrameSlot, INVALID_SITE_ID, MAX_FRAME_SIZE, RunningStack,
     RunningStackFn, SITE_ENTRY_WORDS, SITE_TABLE_HEADER_WORDS, SITE_TABLE_VERSION, SLOT_VALUE_BIT,
-    SiteDesc, SiteInfo, SiteRegistry, SiteTable, SiteTableError, SlotKind, encode_site_table,
-    lookup_site, register_module_sites, register_module_sites_raw, running_stack_fn,
-    set_running_stack_fn, site_registry, walk_frame_stack, walk_frame_stack_in,
+    SiteDesc, SiteHeader, SiteInfo, SiteRegistry, SiteTable, SiteTableError, SlotKind,
+    collect_frame_site_ids, encode_site_table, lookup_site, register_module_sites,
+    register_module_sites_raw, register_module_sites_raw_counted, running_stack_fn,
+    set_running_stack_fn, site_registry, unregister_module_sites, walk_frame_stack,
+    walk_frame_stack_in,
 };
 pub use heap::{
     DEFAULT_TLAB_SIZE, EXTERNAL_BYTES_GC_THRESHOLD, FinalizerQueue, Heap, INITIAL_SPACE_SIZE,
@@ -66,6 +67,10 @@ pub use layout::{
     map_index_alloc_size, read_string_bytes, read_string_object_str, read_string_str,
     realized_function_alloc_size, rust_instance_alloc_size, rust_instance_to_value,
     truncate_class_tag, truncate_enum_tag, tuple_alloc_size,
+};
+pub use package_arena::{
+    ARENA_DATA_MAX_ALIGN, ArenaAlloc, ArenaCapacity, ImageSections, PackageArenaBuilder,
+    PackageArenaSizer,
 };
 pub use proofs::{ImmediateValue, NoGc, StwGuard};
 pub use safepoint::{

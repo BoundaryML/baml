@@ -42,19 +42,18 @@ pub fn callable_throws<'db>(
     function: FunctionLoc<'db>,
 ) -> CallableThrows {
     // A seeded value from a previous compile short-circuits body inference
-    // for a clean function. `by_path(db)` is a tracked read of the
+    // for a clean function. `by_file(db)` is a tracked read of the
     // `SeededCallableThrows` input, so a later seed invalidates this memo;
     // the lookup is skipped when no seeds were injected.
     // A seed's heads are located by edge path from the seeded function's own
     // root. A seed whose path leaves that root's edges is not this compile's
     // fact and is inferred honestly below.
     if let Some(seeds) = db.seeded_callable_throws() {
-        let by_path = seeds.by_path(db);
-        if !by_path.is_empty() {
+        let by_file = seeds.by_file(db);
+        if !by_file.is_empty() {
             let file = function.file(db);
-            let path = file.path(db).display().to_string();
-            if let Some(ty) = by_path
-                .get(&path)
+            if let Some(ty) = by_file
+                .get(&file)
                 .and_then(|by_id| by_id.get(&function.id(db).as_u32()))
             {
                 let root = baml_compiler2_hir::file_package::file_package(db, file).root;

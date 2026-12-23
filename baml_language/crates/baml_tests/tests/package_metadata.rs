@@ -1,30 +1,36 @@
 //! What a compile records about a package (BEP-085): the hash of its
-//! interface, the hash of its compiled output, and the identity its manifest
-//! claims, which both hashes cover.
+//! interface, the hash of its compiled output, and what its manifest claims:
+//! which package it is, which both hashes cover, and which version, which only
+//! the second does.
 //!
 //! None of this is visible from BAML: the hashes are metadata for tooling
 //! and telemetry, so the scenarios drive the emitter directly.
 
-use baml_base::{ClaimedIdentity, Dependency, Name, SourceRoot};
+use baml_base::{ClaimedIdentity, Dependency, Name, PackageClaim, SourceRoot};
 use baml_compiler2_emit::emit_package;
-use baml_compiler2_hir_ty::package_interface::{COMPILER_VERSION, interface_digest};
+use baml_compiler2_hir_ty::package_interface::{
+    COMPILER_VERSION, export_interface, interface_digest,
+};
+use baml_compiler2_mir::lower_package;
 use baml_db::{CheckedWorld, OptLevel, ProjectDatabase, SourceRootKind, SourceRootSpec};
 use bex_vm_types::identity::{PackageInterfaceHash, PackageMetadata};
 
 const LIB: &str = "function answer() -> int {\n    42\n}\n";
 const APP: &str = "function main() -> int {\n    lib.answer()\n}\n";
 
-fn claim(name: &str, version: &str) -> ClaimedIdentity {
-    ClaimedIdentity {
-        name: Some(name.to_owned()),
+fn claim(name: &str, version: &str) -> PackageClaim {
+    PackageClaim {
+        identity: ClaimedIdentity {
+            name: Some(name.to_owned()),
+            ..ClaimedIdentity::default()
+        },
         version: Some(version.to_owned()),
-        ..ClaimedIdentity::default()
     }
 }
 
 /// A database with the stdlib, a `lib` dependency root, and an `app`
 /// workspace root that reaches it as `lib`.
-fn world(lib: &str, lib_claim: ClaimedIdentity) -> (ProjectDatabase, SourceRoot, SourceRoot) {
+fn world(lib: &str, lib_claim: PackageClaim) -> (ProjectDatabase, SourceRoot, SourceRoot) {
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
     let lib_root = db
@@ -37,7 +43,8 @@ fn world(lib: &str, lib_claim: ClaimedIdentity) -> (ProjectDatabase, SourceRoot,
         lib_root,
         std::path::Path::new("/package-metadata/lib/lib.baml"),
         lib,
-    );
+    )
+    .unwrap();
     let app_root = db
         .add_source_root(
             SourceRootSpec::new("/package-metadata/app", SourceRootKind::Workspace)
@@ -52,7 +59,8 @@ fn world(lib: &str, lib_claim: ClaimedIdentity) -> (ProjectDatabase, SourceRoot,
         app_root,
         std::path::Path::new("/package-metadata/app/main.baml"),
         APP,
-    );
+    )
+    .unwrap();
     (db, lib_root, app_root)
 }
 
@@ -158,21 +166,25 @@ fn a_signature_change_moves_both_hashes_and_the_dependents() {
 }
 
 #[test]
-fn the_claim_is_part_of_both_hashes() {
+fn the_claimed_identity_is_part_of_both_hashes() {
     let (base, base_lib, base_app) = world(LIB, claim("lib", "1.0.0"));
-    for other in [
-        claim("lib", "1.0.1"),
-        claim("renamed", "1.0.0"),
+    let lib = || claim("lib", "1.0.0").identity;
+    for identity in [
+        claim("renamed", "1.0.0").identity,
         ClaimedIdentity {
             organization: Some("acme".to_owned()),
-            ..claim("lib", "1.0.0")
+            ..lib()
         },
         ClaimedIdentity {
             registry: Some("https://packages.example.com".to_owned()),
-            ..claim("lib", "1.0.0")
+            ..lib()
         },
         ClaimedIdentity::default(),
     ] {
+        let other = PackageClaim {
+            identity,
+            version: Some("1.0.0".to_owned()),
+        };
         let (edited, edited_lib, edited_app) = world(LIB, other.clone());
         let (before, after) = (metadata(&base, base_lib), metadata(&edited, edited_lib));
         assert_ne!(
@@ -191,14 +203,84 @@ fn the_claim_is_part_of_both_hashes() {
     }
 }
 
+/// A release that leaves its package's interface alone is another compiled
+/// package, and leaves everything its dependents are compiled to as it was, on
+/// both compile paths.
 #[test]
-fn restating_the_claim_invalidates_the_interface() {
+fn a_new_version_moves_the_unit_hash_and_spares_dependents() {
+    let builds = [
+        Some("1.0.0"),
+        Some("1.0.1"),
+        // A manifest with no version.
+        None,
+    ]
+    .map(|version| {
+        let claim = PackageClaim {
+            version: version.map(str::to_owned),
+            ..claim("lib", "")
+        };
+        let (db, lib, app) = world(LIB, claim.clone());
+        let bmeta = |root| export_interface(&db, root).encode_artifact().unwrap();
+        let bcu = |root, opt| {
+            let module = lower_package(&db, root, opt).as_ref().expect("it lowers");
+            assert_eq!(
+                module.claimed_version.as_deref(),
+                if root == lib { version } else { Some("0.1.0") },
+            );
+            module.encode_artifact().unwrap()
+        };
+        let linked = CheckedWorld::collect(&db, app)
+            .expect("the world checks")
+            .compile_bcu(OptLevel::One)
+            .expect("the world links");
+        let linked_lib = linked
+            .packages
+            .iter()
+            .filter_map(|package| package.metadata.clone())
+            .find(|metadata| metadata.claimed.identity == claim.identity)
+            .expect("the program has the library");
+        let linked_app = linked.packages[linked.root as usize].metadata.clone();
+        assert_eq!(
+            linked_lib.claimed, claim,
+            "the linked path keeps the version"
+        );
+        assert_eq!(metadata(&db, lib).claimed, claim, "and so does the other");
+        let spared = (
+            bmeta(lib),
+            bmeta(app),
+            [OptLevel::Zero, OptLevel::Two].map(|opt| bcu(app, opt)),
+            metadata(&db, app),
+            linked_app.expect("the program's root has metadata"),
+        );
+        let moved = [
+            bcu(lib, OptLevel::Zero),
+            metadata(&db, lib).compilation_unit_hash.0.to_vec(),
+            linked_lib.compilation_unit_hash.0.to_vec(),
+        ];
+        (spared, moved)
+    });
+    for (index, (spared, moved)) in builds.iter().enumerate() {
+        for (other_spared, other_moved) in &builds[index + 1..] {
+            assert!(spared == other_spared, "a dependent saw the version");
+            for (this, other) in moved.iter().zip(other_moved) {
+                assert_ne!(this, other);
+            }
+        }
+    }
+}
+
+#[test]
+fn restating_the_claim_invalidates_what_it_is_part_of() {
     let (mut db, lib, _) = world(LIB, claim("lib", "1.0.0"));
-    let before = interface_digest(&db, lib);
-    db.set_claimed_identity(lib, claim("lib", "1.0.0"));
-    assert_eq!(before, interface_digest(&db, lib));
-    db.set_claimed_identity(lib, claim("lib", "2.0.0"));
-    assert_ne!(before, interface_digest(&db, lib));
+    let (interface, unit) = (interface_digest(&db, lib), metadata(&db, lib));
+    db.set_package_claim(lib, claim("lib", "1.0.0"));
+    assert_eq!(interface, interface_digest(&db, lib));
+    assert_eq!(unit, metadata(&db, lib));
+    db.set_package_claim(lib, claim("lib", "2.0.0"));
+    assert_eq!(interface, interface_digest(&db, lib));
+    assert_ne!(unit, metadata(&db, lib));
+    db.set_package_claim(lib, claim("renamed", "2.0.0"));
+    assert_ne!(interface, interface_digest(&db, lib));
 }
 
 #[test]

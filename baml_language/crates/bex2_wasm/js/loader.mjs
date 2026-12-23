@@ -10,6 +10,131 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+
+function isWasmModule(val) {
+  if (!val || typeof val !== "object") return false;
+  try {
+    WebAssembly.Module.exports(val);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Serializes JS call arguments to JSON following ECMA-262 `SerializeJSONProperty`
+ * (`toJSON(key)` invoked at most once per property/element with its string key,
+ * `undefined`/function/symbol omission in objects and `null` in arrays), while
+ * emitting JS `bigint` values as exact unquoted JSON integer tokens (matching
+ * the Wasm lean JSON decoder) and leaving ordinary strings quoted.
+ */
+function stringifyJsonWithBigInts(rawValue, key = "", seen = new Set()) {
+  let value = rawValue;
+  if (value !== null && (typeof value === "object" || typeof value === "bigint")) {
+    const toJSON = value.toJSON;
+    if (typeof toJSON === "function") {
+      value = toJSON.call(value, key);
+    }
+  }
+  if (typeof value === "bigint") return value.toString();
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (value instanceof BigInt) return value.valueOf().toString();
+  if (value instanceof Number || value instanceof String || value instanceof Boolean) {
+    return JSON.stringify(value);
+  }
+  if (seen.has(value)) throw new TypeError("Converting circular structure to JSON");
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const len = value.length;
+      const parts = new Array(len);
+      for (let i = 0; i < len; i++) {
+        const serialized = stringifyJsonWithBigInts(value[i], String(i), seen);
+        parts[i] = serialized === undefined ? "null" : serialized;
+      }
+      return `[${parts.join(",")}]`;
+    }
+    const parts = [];
+    for (const k of Object.keys(value)) {
+      const serialized = stringifyJsonWithBigInts(value[k], k, seen);
+      if (serialized !== undefined) {
+        parts.push(`${JSON.stringify(k)}:${serialized}`);
+      }
+    }
+    return `{${parts.join(",")}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/**
+ * Parses a JSON result string while preserving integer tokens outside
+ * `±Number.MAX_SAFE_INTEGER` as exact decimal strings instead of rounding them
+ * to IEEE-754 doubles.
+ */
+function parseJsonPreservingBigInts(src) {
+  if (!/\d{16}/.test(src)) return JSON.parse(src);
+  let out = "";
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+    if (ch === 34) {
+      // Quoted string: copy verbatim (handling escapes).
+      const start = i++;
+      while (i < n) {
+        const c = src.charCodeAt(i++);
+        if (c === 92) {
+          if (i < n) i++;
+        } else if (c === 34) {
+          break;
+        }
+      }
+      out += src.slice(start, i);
+      continue;
+    }
+    if (ch === 45 || (ch >= 48 && ch <= 57)) {
+      const start = i;
+      if (ch === 45) i++;
+      const digitsStart = i;
+      while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+      const digitsLen = i - digitsStart;
+      let isFloat = false;
+      if (i < n && src.charCodeAt(i) === 46) {
+        isFloat = true;
+        i++;
+        while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+      }
+      if (i < n && (src.charCodeAt(i) === 101 || src.charCodeAt(i) === 69)) {
+        isFloat = true;
+        i++;
+        if (i < n && (src.charCodeAt(i) === 43 || src.charCodeAt(i) === 45)) i++;
+        while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+      }
+      const tok = src.slice(start, i);
+      if (!isFloat && digitsLen >= 16) {
+        try {
+          const bi = BigInt(tok);
+          if (bi > MAX_SAFE_BIGINT || bi < MIN_SAFE_BIGINT) {
+            out += `"${tok}"`;
+            continue;
+          }
+        } catch {
+          // Let `JSON.parse` surface any malformed number syntax.
+        }
+      }
+      out += tok;
+      continue;
+    }
+    out += src[i++];
+  }
+  return JSON.parse(out);
+}
+
 /** Completion status codes (`baml_wasm_complete`). */
 export const Status = Object.freeze({ Data: 0, End: 1, Error: 2, Timeout: 3 });
 
@@ -109,7 +234,12 @@ function nextMacrotask(fn) {
     browserMacrotask(fn);
     return;
   }
-  setTimeout(fn, 0);
+  // On Cloudflare Workers (`workerd`), a chained 0 ms timer is immediately
+  // expired and can be re-dispatched back-to-back by the KJ event loop before
+  // polling inbound HTTP requests. Use a 1 ms delay when yielding after a full
+  // CPU tick slice so concurrent requests and I/O completions can interleave
+  // (normal sub-budget requests never hit `nextMacrotask`).
+  setTimeout(fn, isCloudflareWorkers ? 1 : 0);
 }
 
 function makeDefaultSink(stream) {
@@ -606,6 +736,60 @@ class WsQueue {
   }
 }
 
+function isBufferSource(value) {
+  return (
+    ArrayBuffer.isView(value) ||
+    value instanceof ArrayBuffer ||
+    Object.prototype.toString.call(value) === "[object ArrayBuffer]"
+  );
+}
+
+async function instantiateCompilerModule(module) {
+  try {
+    const instance = await WebAssembly.instantiate(module, {});
+    return { compiler: instance, compilerModule: module };
+  } catch {
+    // Isolate compiler instantiation failure from host startup so non-reflective
+    // exports stay usable; `reflect.Package.compile` will report the failure if called.
+    return { compiler: null, compilerModule: module };
+  }
+}
+
+async function resolveCompilerOption(raw) {
+  let value = raw;
+  if (value && typeof value.then === "function") {
+    value = await value;
+  }
+  if (value === undefined || value === null) {
+    return { compiler: null, compilerModule: null };
+  }
+  if (typeof value === "function") {
+    return { compiler: value, compilerModule: null };
+  }
+  if (isWasmModule(value)) {
+    return instantiateCompilerModule(value);
+  }
+  if (typeof Response !== "undefined" && value instanceof Response) {
+    let module;
+    if (typeof WebAssembly.compileStreaming === "function") {
+      try {
+        module = await WebAssembly.compileStreaming(value.clone());
+      } catch {
+        // Fallback when the server does not send `application/wasm` MIME type.
+        module = await WebAssembly.compile(await value.arrayBuffer());
+      }
+    } else {
+      module = await WebAssembly.compile(await value.arrayBuffer());
+    }
+    return instantiateCompilerModule(module);
+  }
+  if (isBufferSource(value)) {
+    const module = await WebAssembly.compile(value);
+    return instantiateCompilerModule(module);
+  }
+  return { compiler: value, compilerModule: null };
+}
+
 export class BamlRuntime {
   /**
    * Instantiates `source` (ArrayBuffer/Uint8Array, `WebAssembly.Module`,
@@ -613,10 +797,25 @@ export class BamlRuntime {
    * registers the statically linked program (unless `options.register === false`).
    */
   static async instantiate(source, options = {}) {
-    const rt = new BamlRuntime(options);
+    const compilerPromise =
+      options.compiler !== undefined && options.compiler !== null
+        ? resolveCompilerOption(options.compiler)
+        : Promise.resolve(null);
+    const [resolved, resolvedCompiler] = await Promise.all([
+      Promise.resolve(source),
+      compilerPromise,
+    ]);
+    let normalizedOptions = options;
+    if (resolvedCompiler !== null) {
+      normalizedOptions = {
+        ...options,
+        compiler: resolvedCompiler.compiler,
+        _compilerModule: resolvedCompiler.compilerModule,
+      };
+    }
+    const rt = new BamlRuntime(normalizedOptions);
     const imports = rt.#imports();
     let instance;
-    const resolved = await source;
     if (resolved instanceof WebAssembly.Module) {
       instance = await WebAssembly.instantiate(resolved, imports);
     } else if (typeof Response !== "undefined" && resolved instanceof Response) {
@@ -662,6 +861,7 @@ export class BamlRuntime {
   #wsHeaders;
   #fs;
   #compiler;
+  #compilerModule;
   #sockets = new Map();
   #nextSocket = 1;
   #exports = null;
@@ -676,6 +876,7 @@ export class BamlRuntime {
   #detectDeadlocks;
   #deadlineTimer = null;
   #closed = false;
+  #closeCleanupPending = false;
   #budgetNs;
 
   stats = {
@@ -723,7 +924,13 @@ export class BamlRuntime {
     this.#WebSocket = options.WebSocket ?? globalThis.WebSocket;
     this.#wsHeaders = isNode || options.WebSocket !== undefined;
     this.#fs = options.fs ?? null;
-    this.#compiler = options.compiler ?? null;
+    if (isWasmModule(options.compiler)) {
+      this.#compilerModule = options.compiler;
+      this.#compiler = null;
+    } else {
+      this.#compilerModule = isWasmModule(options._compilerModule) ? options._compilerModule : null;
+      this.#compiler = options.compiler ?? null;
+    }
     this.#budgetNs = BigInt(Math.round((options.tickBudgetMs ?? 50) * 1e6));
     this.#detectDeadlocks = options.detectDeadlocks ?? true;
   }
@@ -830,6 +1037,10 @@ export class BamlRuntime {
       },
       write(fd, ptr, len) {
         self.stats.write++;
+        // Suppress guest writes emitted by cancellation unwinds (e.g. `defer`
+        // blocks) during `close()` cleanup; pre-close buffered output has
+        // already been flushed before `#pumpCloseCleanup()` runs.
+        if (self.#closed) return;
         const p = ptr >>> 0;
         const n = len >>> 0;
         const bytes = self.#u8().slice(p, p + n);
@@ -992,7 +1203,15 @@ export class BamlRuntime {
         }
       },
       compile_package(reqPtr, reqLen, outPairPtr) {
-        const compiler = self.#compiler;
+        let compiler = self.#compiler;
+        if (!compiler && self.#compilerModule) {
+          try {
+            compiler = new WebAssembly.Instance(self.#compilerModule, {});
+            self.#compiler = compiler;
+          } catch {
+            return -2;
+          }
+        }
         if (!compiler) return -1;
         try {
           const reqBytes = new Uint8Array(
@@ -1002,8 +1221,15 @@ export class BamlRuntime {
           ).slice();
           let respBytes;
           if (typeof compiler === "function") {
-            const resp = compiler(decoder.decode(reqBytes));
-            respBytes = typeof resp === "string" ? encoder.encode(resp) : new Uint8Array(resp);
+            const resp = compiler(reqBytes);
+            if (!(resp instanceof Uint8Array || resp instanceof ArrayBuffer || ArrayBuffer.isView(resp))) {
+              return -2;
+            }
+            respBytes = new Uint8Array(
+              resp instanceof ArrayBuffer ? resp : resp.buffer,
+              resp instanceof ArrayBuffer ? 0 : resp.byteOffset,
+              resp instanceof ArrayBuffer ? resp.byteLength : resp.byteLength,
+            ).slice();
           } else if (
             compiler?.exports &&
             typeof compiler.exports.baml_compiler_compile === "function"
@@ -1013,14 +1239,26 @@ export class BamlRuntime {
             const cFree = cExp.baml_compiler_free;
             let cPtr = 0;
             let cOut = 0;
+            let keepInstance = false;
             try {
               cPtr = cAlloc(reqBytes.length) >>> 0;
-              if (reqBytes.length > 0 && cPtr === 0) return -2;
+              if (reqBytes.length > 0 && cPtr === 0) {
+                keepInstance = true;
+                return -2;
+              }
               cOut = cAlloc(8) >>> 0;
-              if (cOut === 0) return -2;
+              if (cOut === 0) {
+                keepInstance = true;
+                return -2;
+              }
               new Uint8Array(cExp.memory.buffer, cPtr, reqBytes.length).set(reqBytes);
               const rc = cExp.baml_compiler_compile(cPtr, reqBytes.length, cOut);
-              if (rc !== 0) return -2;
+              if (rc !== 0) {
+                // Normal ABI error (e.g. response allocation failure): let `finally`
+                // free our input buffers once and keep the instance usable.
+                keepInstance = true;
+                return -2;
+              }
               const dv = new DataView(cExp.memory.buffer, cOut, 8);
               const rPtr = dv.getUint32(0, true);
               const rLen = dv.getUint32(4, true);
@@ -1029,9 +1267,35 @@ export class BamlRuntime {
               } finally {
                 if (rPtr !== 0) cFree(rPtr, rLen);
               }
+              keepInstance = true;
             } finally {
-              if (cPtr !== 0) cFree(cPtr, reqBytes.length);
-              if (cOut !== 0) cFree(cOut, 8);
+              // Single cleanup path for both normal and error returns; discard the
+              // sidecar instance on any Wasm trap or cleanup failure.
+              let cleanedUp = false;
+              if (keepInstance) {
+                try {
+                  if (cPtr !== 0) cFree(cPtr, reqBytes.length);
+                  if (cOut !== 0) cFree(cOut, 8);
+                  cleanedUp = true;
+                } catch {
+                  cleanedUp = false;
+                }
+              }
+              if (!cleanedUp) {
+                self.#compiler = null;
+                if (self.#compilerModule) {
+                  // Re-instantiate asynchronously so browser main threads do not
+                  // hit V8's 8 MiB synchronous `new WebAssembly.Instance()` cap
+                  // on subsequent compiles after a sidecar trap.
+                  WebAssembly.instantiate(self.#compilerModule, {})
+                    .then((inst) => {
+                      if (!self.#closed && self.#compiler === null) {
+                        self.#compiler = inst;
+                      }
+                    })
+                    .catch(() => {});
+                }
+              }
             }
           } else {
             return -1;
@@ -1047,37 +1311,79 @@ export class BamlRuntime {
           return -2;
         }
       },
-      instantiate(op, ptr, len) {
+      instantiate(op, ptr, len, roBase, dataBase, tableBase, siteBase) {
         const id = op >>> 0;
+        const roBaseU32 = roBase >>> 0;
+        const dataBaseU32 = dataBase >>> 0;
+        const tableBaseU32 = tableBase >>> 0;
+        const siteBaseU32 = siteBase >>> 0;
+        if (self.#closed) {
+          // Runtime was closed during the same tick (e.g. from a compiler
+          // callback). Defer zero-alloc cancellation so Rust retires the
+          // reservation once the active tick releases its embedding borrow.
+          queueMicrotask(() => self.#retireCancelledOp(id));
+          return;
+        }
         const entry = { kind: "instantiate" };
         self.#ops.set(id, entry);
         const bytes = new Uint8Array(self.#exports.memory.buffer, ptr >>> 0, len >>> 0).slice();
         (async () => {
           const module = await WebAssembly.compile(bytes);
+          const scionGlobals = {
+            __baml_ro_base: roBaseU32,
+            __baml_data_base: dataBaseU32,
+            __baml_table_base: tableBaseU32,
+            __baml_site_base: siteBaseU32,
+          };
           const imports = {};
           for (const imp of WebAssembly.Module.imports(module)) {
-            const value = self.#exports[imp.name];
+            let value = self.#exports[imp.name];
+            if (value === undefined && imp.kind === "global") {
+              if (
+                imp.name === "BAML_WASM_WORKER" &&
+                typeof self.#exports.baml_wasm_worker_addr === "function"
+              ) {
+                value = new WebAssembly.Global(
+                  { value: "i32", mutable: false },
+                  self.#exports.baml_wasm_worker_addr() >>> 0,
+                );
+              } else if (Object.prototype.hasOwnProperty.call(scionGlobals, imp.name)) {
+                value = new WebAssembly.Global(
+                  { value: "i32", mutable: false },
+                  scionGlobals[imp.name],
+                );
+              }
+            }
             if (value === undefined) {
               throw new Error(`runtime module does not export \`${imp.name}\``);
             }
             (imports[imp.module] ??= {})[imp.name] = value;
           }
-          const instance = await WebAssembly.instantiate(module, imports);
-          const descriptor = instance.exports.BAML_PROGRAM?.value;
-          if (typeof descriptor !== "number") {
-            throw new Error("module does not export BAML_PROGRAM");
-          }
-          return fsCodec.encodeU32(descriptor);
+          if (self.#closed || self.#ops.get(id) !== entry) return null;
+          await WebAssembly.instantiate(module, imports);
+          return new Uint8Array([1]);
         })().then(
           (out) => {
-            if (self.#ops.get(id) !== entry) return;
+            if (out === null || self.#closed || self.#ops.get(id) !== entry) {
+              if (self.#ops.get(id) === entry) self.#ops.delete(id);
+              // Acknowledge cancellation back to Rust now that instantiation
+              // can no longer touch the reserved memory/table slots, so Rust
+              // retires the pending callback and frees its reservation even
+              // after `close()`.
+              self.#retireCancelledOp(id);
+              return;
+            }
             self.#ops.delete(id);
-            self.complete(id, Status.End, out);
+            self.#completeInstantiate(id, Status.End, out);
           },
           (e) => {
-            if (self.#ops.get(id) !== entry) return;
+            if (self.#closed || self.#ops.get(id) !== entry) {
+              if (self.#ops.get(id) === entry) self.#ops.delete(id);
+              self.#retireCancelledOp(id);
+              return;
+            }
             self.#ops.delete(id);
-            self.complete(id, Status.Error, `instantiate failed: ${e?.message ?? e}`);
+            self.#completeInstantiate(id, Status.Error, `instantiate failed: ${e?.message ?? e}`);
           },
         );
       },
@@ -1099,6 +1405,8 @@ export class BamlRuntime {
     if (o.taskStackSize !== undefined) cfg.task_stack_size = o.taskStackSize;
     if (o.timeSliceMs !== undefined) cfg.time_slice_ns = Math.round(o.timeSliceMs * 1e6);
     if (o.fuel !== undefined) cfg.fuel = o.fuel;
+    if (o.maxTurnPolls !== undefined) cfg.max_turn_polls = o.maxTurnPolls;
+    if (o.maxTickPolls !== undefined) cfg.max_tick_polls = o.maxTickPolls;
     if (o.gcStress) cfg.gc_stress = true;
     if (o.args !== undefined) cfg.args = o.args.map(String);
     try {
@@ -1157,6 +1465,61 @@ export class BamlRuntime {
       return;
     }
     this.#kick();
+  }
+
+  /**
+   * Completes a foreign `instantiate` op, ensuring that if marshaling the
+   * completion payload into Wasm linear memory throws (e.g. OOM), we still
+   * retire the pending foreign op with zero allocation so Rust releases its
+   * memory/table reservation (and isolate linear-memory OOM to this single op).
+   */
+  #completeInstantiate(op, status, data) {
+    if (this.#closed) {
+      this.#retireCancelledOp(op);
+      return;
+    }
+    this.stats.completions++;
+    let ptr = 0;
+    let len = 0;
+    try {
+      [ptr, len] = data === undefined ? [0, 0] : this.#put(data);
+    } catch (e) {
+      this.#retireCancelledOp(op);
+      if (e instanceof BamlOutOfMemory) {
+        // Isolate linear-memory allocation failure to this single
+        // `reflect.Package.compile` op rather than closing the whole runtime.
+        this.#kick();
+        return;
+      }
+      this.#failAll(e);
+      return;
+    }
+    try {
+      try {
+        this.#exports.baml_wasm_complete(op >>> 0, status >>> 0, ptr >>> 0, len >>> 0);
+      } finally {
+        this.#free(ptr, len);
+      }
+    } catch (e) {
+      this.#failAll(e);
+      return;
+    }
+    this.#kick();
+  }
+
+  /**
+   * Retires a cancelled foreign op back into Rust without waking the driver or
+   * allocating in Wasm linear memory, remaining usable after `close()` (even
+   * under OOM) so pending reservations are released once the host has ruled out
+   * further writes.
+   */
+  #retireCancelledOp(op) {
+    if (!this.#exports || typeof this.#exports.baml_wasm_complete !== "function") return;
+    try {
+      this.#exports.baml_wasm_complete(op >>> 0, Status.Error >>> 0, 0, 0);
+    } catch {
+      // Best-effort cleanup if the Wasm instance has already trapped.
+    }
   }
 
   // ── Pull-based HTTP ────────────────────────────────────────────────────
@@ -1277,12 +1640,55 @@ export class BamlRuntime {
           throw new Error("too many redirects");
         }
         resp.body?.cancel().catch(() => {});
+        const currentParsed = new URL(currentUrl);
         const nextUrl = new URL(location, currentUrl);
+        const isLoopbackHost = (u) => {
+          const h = u.hostname.toLowerCase().replace(/\.$/, "");
+          return (
+            h === "localhost" ||
+            h === "::1" ||
+            h === "[::1]" ||
+            /^\[?::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]?$/.test(h) ||
+            /^127(?:\.\d{1,3}){3}$/.test(h)
+          );
+        };
+        const isLocalListenerHost = (u) => {
+          if (isLoopbackHost(u)) return true;
+          const h = u.hostname.toLowerCase();
+          return (
+            h === "0.0.0.0" ||
+            h === "::" ||
+            h === "[::]" ||
+            h === "::ffff:0:0" ||
+            h === "[::ffff:0:0]"
+          );
+        };
+        const isLinkLocalMetadataHost = (u) => {
+          const h = u.hostname.toLowerCase();
+          return (
+            h === "169.254.169.254" ||
+            h === "169.254.170.2" ||
+            h === "169.254.170.23" ||
+            h === "::ffff:a9fe:a9fe" ||
+            h === "[::ffff:a9fe:a9fe]" ||
+            h === "::ffff:a9fe:aa02" ||
+            h === "[::ffff:a9fe:aa02]" ||
+            h === "::ffff:a9fe:aa17" ||
+            h === "[::ffff:a9fe:aa17]" ||
+            h === "fd00:ec2::23" ||
+            h === "[fd00:ec2::23]" ||
+            h === "fd00:ec2::254" ||
+            h === "[fd00:ec2::254]"
+          );
+        };
+        if (currentParsed.protocol === "https:" && nextUrl.protocol === "http:") {
+          throw new Error("refused HTTPS-to-HTTP redirect");
+        }
         if (initialOrigin !== null && nextUrl.origin !== initialOrigin) {
           headers = headers.filter(([k]) => !isCredentialHeader(k));
         }
         if (
-          resp.status === 303 ||
+          (resp.status === 303 && method !== "GET" && method !== "HEAD") ||
           ((resp.status === 301 || resp.status === 302) && method === "POST")
         ) {
           method = "GET";
@@ -1290,7 +1696,35 @@ export class BamlRuntime {
           headers = headers.filter(
             ([k]) =>
               typeof k !== "string" ||
-              !["content-length", "content-type"].includes(k.toLowerCase()),
+              ![
+                "content-length",
+                "content-type",
+                "content-encoding",
+                "content-language",
+                "content-location",
+              ].includes(k.toLowerCase()),
+          );
+        }
+        if (
+          currentParsed.protocol === "http:" &&
+          nextUrl.protocol === "http:" &&
+          isLinkLocalMetadataHost(currentParsed) &&
+          !isLoopbackHost(nextUrl) &&
+          !isLinkLocalMetadataHost(nextUrl)
+        ) {
+          throw new Error(
+            "refused redirect from link-local metadata endpoint to non-allowlisted HTTP host",
+          );
+        }
+        if (
+          currentParsed.protocol === "http:" &&
+          nextUrl.protocol === "http:" &&
+          isLocalListenerHost(currentParsed) &&
+          nextUrl.origin !== currentParsed.origin &&
+          !isLoopbackHost(nextUrl)
+        ) {
+          throw new Error(
+            "refused loopback-HTTP redirect to non-loopback HTTP host",
           );
         }
         currentUrl = nextUrl.toString();
@@ -1696,7 +2130,20 @@ export class BamlRuntime {
       let ap = 0;
       let al = 0;
       try {
-        [ap, al] = this.#put(typeof args === "string" ? args : JSON.stringify(args));
+        let normalizedArgs = args;
+        if (Array.isArray(args)) {
+          // Preserve explicit `null` for nullable parameters while trimming
+          // trailing omitted `undefined` slots so defaulted parameters take
+          // their BAML defaults instead of being JSON-encoded as `null`.
+          let end = args.length;
+          while (end > 0 && args[end - 1] === undefined) end--;
+          if (end !== args.length) normalizedArgs = args.slice(0, end);
+        }
+        const jsonArgs =
+          typeof normalizedArgs === "string"
+            ? normalizedArgs
+            : stringifyJsonWithBigInts(normalizedArgs);
+        [ap, al] = this.#put(jsonArgs);
         handle = this.#exports.baml_wasm_call(np, nl, ap, al, packed ? 2 : cli ? 1 : 0) >>> 0;
       } finally {
         this.#free(np, nl);
@@ -1716,8 +2163,28 @@ export class BamlRuntime {
 
   async call(name, args = {}, options = {}) {
     const outcome = await this.callRaw(name, args, options);
-    if (outcome.status === "returned") return JSON.parse(outcome.json);
+    if (outcome.status === "returned") return parseJsonPreservingBigInts(outcome.json);
     throw new BamlError(outcome);
+  }
+
+  #pumpCloseCleanup(remainingTurns = 16) {
+    if (!this.#exports || typeof this.#exports.baml_wasm_close !== "function") return;
+    let more = 0;
+    try {
+      more = this.#exports.baml_wasm_close() | 0;
+    } catch {
+      return;
+    }
+    // Bound cleanup turns and unref the timer so a non-terminating static
+    // initializer (`ProgramInit`) cannot loop forever or keep Node.js alive.
+    if (more === 1 && remainingTurns > 1 && !this.#closeCleanupPending) {
+      this.#closeCleanupPending = true;
+      const timer = setTimeout(() => {
+        this.#closeCleanupPending = false;
+        this.#pumpCloseCleanup(remainingTurns - 1);
+      }, 0);
+      timer?.unref?.();
+    }
   }
 
   close() {
@@ -1733,6 +2200,7 @@ export class BamlRuntime {
       for (const cancel of entry.timers ?? []) cancel();
     }
     this.#ops.clear();
+    this.#pumpCloseCleanup();
     const pending = [...this.#calls.values()];
     this.#calls.clear();
     for (const c of pending) {

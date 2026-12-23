@@ -3,247 +3,19 @@
 
 mod common;
 
+#[path = "common/native.rs"]
+mod native;
+
 use std::{
-    collections::hash_map::DefaultHasher,
-    fs::{self, OpenOptions},
-    hash::{Hash, Hasher},
-    io::{ErrorKind, Write},
-    path::{Component, Path, PathBuf},
+    fs,
+    io::ErrorKind,
+    path::Path,
     process::{Command, Output},
-    sync::OnceLock,
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::Duration,
 };
 
-const STD_CRATES: &[&str] = &[
-    "std_core",
-    "std_env",
-    "std_io",
-    "std_sys",
-    "std_process",
-    "std_fs",
-    "std_net",
-    "std_http",
-    "std_ws",
-    "std_json",
-    "std_time",
-    "std_random",
-    "std_regex",
-    "std_crypto",
-    "std_csv",
-    "std_toml",
-    "std_url",
-    "std_yaml",
-    "std_glob",
-    "std_archive",
-    "std_sap",
-];
-
-struct NativeBuiltPaths {
-    baml_cli: PathBuf,
-    runtime_lib: PathBuf,
-    #[allow(dead_code)]
-    std_lib_dir: PathBuf,
-}
-
-static NATIVE_BUILT: OnceLock<NativeBuiltPaths> = OnceLock::new();
-
-fn runtime_lib_filename() -> &'static str {
-    if cfg!(windows) {
-        "bex2_runtime.lib"
-    } else {
-        "libbex2_runtime.a"
-    }
-}
-
-fn std_lib_filename(crate_name: &str) -> String {
-    if cfg!(windows) {
-        format!("{crate_name}.lib")
-    } else {
-        format!("lib{crate_name}.a")
-    }
-}
-
-/// Cross-process lockfile guard so parallel nextest processes running the
-/// fallback `cargo build` never race while writing `libbex2_runtime.a`.
-struct BuildLock {
-    path: PathBuf,
-}
-
-impl BuildLock {
-    fn acquire(lock_path: PathBuf) -> Self {
-        if let Some(parent) = lock_path.parent() {
-            fs::create_dir_all(parent).expect("create lock directory");
-        }
-        let deadline = Instant::now() + Duration::from_secs(300);
-        let stale_after = Duration::from_secs(600);
-        loop {
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&lock_path)
-            {
-                Ok(mut file) => {
-                    let _ = writeln!(file, "pid={}", std::process::id());
-                    return Self { path: lock_path };
-                }
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                    if let Ok(meta) = fs::metadata(&lock_path)
-                        && let Ok(modified) = meta.modified()
-                        && SystemTime::now()
-                            .duration_since(modified)
-                            .is_ok_and(|age| age > stale_after)
-                    {
-                        let _ = fs::remove_file(&lock_path);
-                        continue;
-                    }
-                    assert!(
-                        Instant::now() < deadline,
-                        "timed out waiting for bex2_runtime build lock at {}",
-                        lock_path.display()
-                    );
-                    thread::sleep(Duration::from_millis(100));
-                }
-                Err(err) => {
-                    panic!(
-                        "failed to acquire build lock at {}: {err}",
-                        lock_path.display()
-                    );
-                }
-            }
-        }
-    }
-}
-
-impl Drop for BuildLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-/// Infer `(optional_target_triple, profile_name)` from `bin_dir` relative to
-/// Cargo's target directory (`target/<profile>` vs `target/<triple>/<profile>`).
-fn detect_target_and_profile(bin_dir: &Path, target_root: &Path) -> (Option<String>, String) {
-    let norm_bin = fs::canonicalize(bin_dir).unwrap_or_else(|_| bin_dir.to_path_buf());
-    let norm_root = fs::canonicalize(target_root).unwrap_or_else(|_| target_root.to_path_buf());
-
-    if let Ok(rel) = norm_bin.strip_prefix(&norm_root) {
-        let parts: Vec<String> = rel
-            .components()
-            .filter_map(|c| match c {
-                Component::Normal(s) => s.to_str().map(str::to_string),
-                _ => None,
-            })
-            .collect();
-        match parts.as_slice() {
-            [profile] => return (None, profile.clone()),
-            [triple, profile] => return (Some(triple.clone()), profile.clone()),
-            _ => {}
-        }
-    }
-
-    let profile = bin_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .expect("target profile dir name")
-        .to_string();
-    (None, profile)
-}
-
-/// Ensure `bex2_runtime` staticlib (with `entry,checks`) and all 20 `std_*`
-/// static archives are built in one unified Cargo invocation into the exact
-/// same directory as `baml-cli` so sibling auto-discovery works without extra
-/// configuration.
-fn ensure_native_built() -> &'static NativeBuiltPaths {
-    NATIVE_BUILT.get_or_init(|| {
-        let baml_cli = common::baml_cli();
-        let bin_dir = baml_cli
-            .parent()
-            .expect("CARGO_BIN_EXE_baml-cli should have a parent directory")
-            .to_path_buf();
-        let runtime_lib = bin_dir.join(runtime_lib_filename());
-        let all_std_present = || {
-            STD_CRATES
-                .iter()
-                .all(|c| bin_dir.join(std_lib_filename(c)).is_file())
-        };
-
-        let setup_prebuilt =
-            std::env::var("BAML_RUNTIME_LIB_PREBUILT").is_ok_and(|v| v == "1");
-        if !(setup_prebuilt && runtime_lib.is_file() && all_std_present()) {
-            let tmpdir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-            let target_root = tmpdir
-                .parent()
-                .expect("CARGO_TARGET_TMPDIR should sit directly under target/");
-            let (target_triple, profile_name) = detect_target_and_profile(&bin_dir, target_root);
-
-            let mut hasher = DefaultHasher::new();
-            bin_dir.hash(&mut hasher);
-            let lock_path = tmpdir.join(format!("baml-runtime-lib-{:016x}.lock", hasher.finish()));
-            let _lock = BuildLock::acquire(lock_path);
-
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-            let mut build = Command::new(&cargo);
-            build.args(["build", "-p", "bex2_runtime"]);
-            for crate_name in STD_CRATES {
-                build.args(["-p", crate_name]);
-            }
-            build.args(["--features", "bex2_runtime/entry,bex2_runtime/checks"]);
-            if let Some(triple) = &target_triple {
-                build.args(["--target", triple]);
-            }
-            match profile_name.as_str() {
-                "debug" => {}
-                "release" => {
-                    build.arg("--release");
-                }
-                other => {
-                    build.args(["--profile", other]);
-                }
-            }
-            let status = build
-                .status()
-                .expect("spawn unified cargo build for bex2_runtime + std_*");
-            assert!(
-                status.success(),
-                "unified cargo build for bex2_runtime + std_* failed for target={target_triple:?}, profile=`{profile_name}`"
-            );
-        }
-
-        assert!(
-            runtime_lib.is_file(),
-            "expected static runtime at {}",
-            runtime_lib.display()
-        );
-        for crate_name in STD_CRATES {
-            let path = bin_dir.join(std_lib_filename(crate_name));
-            assert!(
-                path.is_file(),
-                "expected static stdlib archive `{crate_name}` at {}",
-                path.display()
-            );
-        }
-
-        NativeBuiltPaths {
-            baml_cli,
-            runtime_lib,
-            std_lib_dir: bin_dir,
-        }
-    })
-}
-
-fn baml_cli_cmd(baml_cli: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new(baml_cli);
-    cmd.args(args)
-        .env("BAML_HOME", common::shared_baml_home())
-        .env("BAML_CLI_ALLOW_DIRECT", "1")
-        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
-        .env("DO_NOT_TRACK", "1")
-        .env("BAML_TELEMETRY", "off")
-        .env_remove("BAML_RUNTIME_LIB")
-        .env_remove("BAML_NATIVE_STD_LIB_DIR");
-    cmd
-}
+use native::{baml_cli_cmd, ensure_native_built, runtime_lib_filename};
 
 fn run_native_binary(bin: &Path, args: &[&str]) -> Output {
     Command::new(bin)
@@ -275,7 +47,7 @@ function main(name: string, times: int = 2, excited: bool = false) -> string thr
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",
@@ -338,7 +110,7 @@ fn pack_native_parameterless_main_owns_argv() {
 }"#,
     );
     let bin = project.path().join("args");
-    let pack = baml_cli_cmd(&built.baml_cli, &["pack", "main", "--native"])
+    let pack = baml_cli_cmd(&built.baml_cli, &["build", "main", "--native"])
         .current_dir(project.path())
         .arg("-o")
         .arg(&bin)
@@ -389,7 +161,7 @@ function greet(who: string = "world") -> string throws never {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "--file",
             script.to_str().unwrap(),
             "--native",
@@ -463,7 +235,7 @@ function echo() -> string {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "--native",
             "--project-dir",
             project.path().to_str().unwrap(),
@@ -565,7 +337,7 @@ function summarize(t: Temp, label: string = "sensor") -> Report throws never {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "summarize",
             "--native",
             "--project-dir",
@@ -602,166 +374,7 @@ function summarize(t: Temp, label: string = "sensor") -> Report throws never {
 }
 
 // ============================================================================
-// 5. CLI flag error tests
-// ============================================================================
-
-#[test]
-fn pack_native_flag_validation_errors() {
-    let baml_cli = common::baml_cli();
-
-    // `--native` + `--host-binary` rejected with usage exit code (2).
-    let out1 = baml_cli_cmd(
-        &baml_cli,
-        &[
-            "pack",
-            "main",
-            "--native",
-            "--host-binary",
-            "/tmp/fake-host",
-        ],
-    )
-    .output()
-    .expect("spawn baml-cli");
-    assert_eq!(
-        out1.status.code(),
-        Some(2),
-        "expected usage exit code 2, got {:?}\nstderr: {}",
-        out1.status.code(),
-        String::from_utf8_lossy(&out1.stderr)
-    );
-    let stderr1 = String::from_utf8_lossy(&out1.stderr);
-    assert!(stderr1.contains("--native"), "stderr: {stderr1}");
-    assert!(stderr1.contains("--host-binary"), "stderr: {stderr1}");
-
-    // `--runtime-lib` without `--native` rejected with usage exit code (2).
-    let out2 = baml_cli_cmd(
-        &baml_cli,
-        &["pack", "main", "--runtime-lib", "/tmp/libbex2_runtime.a"],
-    )
-    .output()
-    .expect("spawn baml-cli");
-    assert_eq!(
-        out2.status.code(),
-        Some(2),
-        "expected usage exit code 2, got {:?}\nstderr: {}",
-        out2.status.code(),
-        String::from_utf8_lossy(&out2.stderr)
-    );
-    let stderr2 = String::from_utf8_lossy(&out2.stderr);
-    assert!(stderr2.contains("--runtime-lib"), "stderr: {stderr2}");
-    assert!(stderr2.contains("--native"), "stderr: {stderr2}");
-
-    // `--native` + `--embed-telemetry` rejected with usage exit code (2).
-    let out3 = baml_cli_cmd(
-        &baml_cli,
-        &["pack", "main", "--native", "--embed-telemetry"],
-    )
-    .output()
-    .expect("spawn baml-cli");
-    assert_eq!(
-        out3.status.code(),
-        Some(2),
-        "expected usage exit code 2, got {:?}\nstderr: {}",
-        out3.status.code(),
-        String::from_utf8_lossy(&out3.stderr)
-    );
-    let stderr3 = String::from_utf8_lossy(&out3.stderr);
-    assert!(stderr3.contains("--embed-telemetry"), "stderr: {stderr3}");
-    assert!(stderr3.contains("--native"), "stderr: {stderr3}");
-
-    // `--std-lib-dir` without `--native` rejected with usage exit code (2).
-    let out4 = baml_cli_cmd(&baml_cli, &["pack", "main", "--std-lib-dir", "/tmp"])
-        .output()
-        .expect("spawn baml-cli");
-    assert_eq!(
-        out4.status.code(),
-        Some(2),
-        "expected usage exit code 2, got {:?}\nstderr: {}",
-        out4.status.code(),
-        String::from_utf8_lossy(&out4.stderr)
-    );
-    let stderr4 = String::from_utf8_lossy(&out4.stderr);
-    assert!(stderr4.contains("--std-lib-dir"), "stderr: {stderr4}");
-    assert!(stderr4.contains("--native"), "stderr: {stderr4}");
-}
-
-// ============================================================================
-// 5. Packed native binary running multi-worker `spawn` / `await`
-// ============================================================================
-
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-#[test]
-fn pack_native_multi_worker_spawn_await() {
-    let built = ensure_native_built();
-    let project = tempfile::tempdir().unwrap();
-    common::write_project(
-        project.path(),
-        r#"
-function par_sum(lo: int, hi: int) -> int throws never {
-    let len = hi - lo;
-    if (len <= 32) {
-        let acc = 0;
-        let i = lo;
-        while (i < hi) {
-            acc += i;
-            i += 1;
-        }
-        return acc;
-    }
-    let mid = lo + len / 2;
-    let left = spawn { par_sum(lo, mid) };
-    let right = par_sum(mid, hi);
-    (await left) + right
-}
-
-function main(n: int = 1000) -> int throws never {
-    par_sum(1, n + 1)
-}
-"#,
-    );
-
-    let out_bin = project.path().join("par_sum_bin");
-    let pack_out = baml_cli_cmd(
-        &built.baml_cli,
-        &[
-            "pack",
-            "main",
-            "--native",
-            "--project-dir",
-            project.path().to_str().unwrap(),
-            "-o",
-            out_bin.to_str().unwrap(),
-        ],
-    )
-    .output()
-    .expect("run baml pack --native");
-
-    assert!(
-        pack_out.status.success(),
-        "baml pack --native failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&pack_out.stdout),
-        String::from_utf8_lossy(&pack_out.stderr),
-    );
-    assert!(out_bin.is_file(), "native binary was not created");
-
-    let run_out = Command::new(&out_bin)
-        .args(["--n", "2000"])
-        .env("BAML_WORKERS", "4")
-        .env("BAML_TELEMETRY", "off")
-        .output()
-        .expect("run packed multi-worker binary");
-    assert!(
-        run_out.status.success(),
-        "packed binary failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&run_out.stdout),
-        String::from_utf8_lossy(&run_out.stderr),
-    );
-    // sum(1..=2000) = 2000 * 2001 / 2 = 2001000
-    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "2001000");
-}
-
-// ============================================================================
-// 6. Zero-Tokio gate: pure compute + spawn/await/sleep links ZERO Tokio symbols
+// 5. Zero-Tokio gate: pure compute + spawn/await/sleep links ZERO Tokio symbols
 // ============================================================================
 
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -790,7 +403,7 @@ function main() -> int throws never {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",
@@ -855,7 +468,7 @@ function main() -> int throws never {
 }
 
 // ============================================================================
-// 7. Async I/O E2E: concurrent fs + loopback HTTP + TCP + cancellation + GC stress
+// 6. Async I/O E2E: concurrent fs + loopback HTTP + TCP + cancellation + GC stress
 // ============================================================================
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -1042,7 +655,7 @@ function main(dir: string, http_port: int, tcp_port: int) -> string throws baml.
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",
@@ -1121,7 +734,7 @@ function main(dir: string, http_port: int, tcp_port: int) -> string throws baml.
 }
 
 // ============================================================================
-// 8. Per-capability symbol isolation: `baml.fs`-only binary excludes HTTP/WS/TLS
+// 7. Per-capability symbol isolation: `baml.fs`-only binary excludes HTTP/WS/TLS
 // ============================================================================
 
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -1145,7 +758,7 @@ function main(path: string) -> bool throws baml.errors.Io {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",
@@ -1214,7 +827,7 @@ function main(path: string) -> bool throws baml.errors.Io {
 }
 
 // ============================================================================
-// 9. BigInt JSON serialization & `class Timing { millis: bigint }` return
+// 8. BigInt JSON serialization & `class Timing { millis: bigint }` return
 // ============================================================================
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -1277,7 +890,7 @@ function echo_bigint(n: bigint) -> bigint throws never {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "--native",
             "--project-dir",
             project.path().to_str().unwrap(),
@@ -1384,7 +997,7 @@ test "unreachable test using unimplemented builtin" {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",
@@ -1482,7 +1095,7 @@ function main() -> string throws never {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",
@@ -1520,5 +1133,1358 @@ function main() -> string throws never {
         std_url_syms.is_empty(),
         "plain-string baml.http caller must NOT link std_url, found:\n{}",
         std_url_syms.join("\n")
+    );
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn pack_native_reflect_package_compile_e2e() {
+    let built = ensure_native_built();
+
+    // 1. Dynamic binary calling `reflect.Package.compile` with mounted static root package.
+    let dyn_proj = tempfile::tempdir().unwrap();
+    common::write_project(
+        dyn_proj.path(),
+        r#"
+class HostPoint {
+    x int
+    y int
+}
+
+function main() -> int {
+    let host_pkg = reflect.Package.root();
+    let dyn_pkg = reflect.Package.compile(
+        {
+            "main.baml": "const OFFSET = 3;\nfunction sum_point(p: host.HostPoint) -> int { p.x + p.y + OFFSET }",
+        },
+        packages = { "host": host_pkg },
+    );
+    let f = dyn_pkg.get_function<(HostPoint) -> int>("root.sum_point");
+    f(HostPoint { x: 19, y: 20 })
+}
+"#,
+    );
+    let dyn_bin = dyn_proj.path().join("dyn_compile");
+    let pack_out = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "build",
+            "main",
+            "--native",
+            "--project-dir",
+            dyn_proj.path().to_str().unwrap(),
+            "-o",
+            dyn_bin.to_str().unwrap(),
+        ],
+    )
+    .output()
+    .expect("pack native binary calling reflect.Package.compile");
+    assert!(
+        pack_out.status.success(),
+        "baml build --native failed for dynamic compile:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&pack_out.stdout),
+        String::from_utf8_lossy(&pack_out.stderr),
+    );
+    let run_out = run_native_binary(&dyn_bin, &[]);
+    assert!(
+        run_out.status.success(),
+        "dynamic binary failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "42");
+
+    // 2. Plain binary does NOT link `baml_native_compiler`.
+    #[cfg(unix)]
+    {
+        let plain_proj = tempfile::tempdir().unwrap();
+        common::write_project(
+            plain_proj.path(),
+            r#"
+function main() -> int throws never { 123 }
+"#,
+        );
+        let plain_bin = plain_proj.path().join("plain_no_compiler");
+        let pack_plain = baml_cli_cmd(
+            &built.baml_cli,
+            &[
+                "build",
+                "main",
+                "--native",
+                "--project-dir",
+                plain_proj.path().to_str().unwrap(),
+                "-o",
+                plain_bin.to_str().unwrap(),
+            ],
+        )
+        .output()
+        .expect("pack plain native binary");
+        assert!(
+            pack_plain.status.success(),
+            "baml build --native failed for plain binary:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&pack_plain.stdout),
+            String::from_utf8_lossy(&pack_plain.stderr),
+        );
+        let nm_out = Command::new("nm")
+            .arg(&plain_bin)
+            .output()
+            .expect("run nm on plain binary");
+        assert!(nm_out.status.success());
+        let symbols = String::from_utf8_lossy(&nm_out.stdout);
+        assert!(
+            !symbols.contains("baml_native_compiler_init"),
+            "plain binary must NOT link baml_native_compiler"
+        );
+    }
+}
+
+/// SEED-02: `baml test --native` with an active `--test-timeout` must not hang
+/// when a test lazily initializes `BexNetPoller::global()` via `baml.sys.run`.
+/// SEED-03: spawned native test fibers on 64-bit Unix have enough virtual stack
+/// headroom for deep recursion (`depth = 1500`) without hitting `StackOverflow`.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn test_native_subprocess_under_timeout_and_deep_spawn_recursion() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let cmd_snippet = r#"baml.sys.run("cmd", args = ["/C", "echo hello"], stdout = "pipe")"#;
+    #[cfg(not(windows))]
+    let cmd_snippet = r#"baml.sys.run("echo", args = ["hello"], stdout = "pipe")"#;
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    let recurse_depth = 1500;
+    #[cfg(not(all(unix, target_pointer_width = "64")))]
+    let recurse_depth = 200;
+    common::write_project(
+        project.path(),
+        &format!(
+            r#"
+function deep_recurse(n: int) -> int {{
+    if (n <= 0) {{ return 0; }}
+    let a = n + 1;
+    let b = a + 2;
+    let c = b + 3;
+    1 + deep_recurse(n - 1) + (c - c)
+}}
+
+test "subprocess under active timeout" {{
+    let out = {cmd_snippet};
+    assert.is_true(out.ok());
+    assert.is_true(out.stdout.to_string().includes("hello"))
+}}
+
+test "spawn deep recursion" {{
+    let h = spawn {{ deep_recurse({recurse_depth}) }};
+    let res = await h;
+    assert.equal(res, {recurse_depth})
+}}
+"#
+        ),
+    );
+
+    let output = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            project.path().to_str().unwrap(),
+            "--test-timeout",
+            "15s",
+        ],
+    )
+    .output()
+    .expect("run baml test --native");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "expected native subprocess + deep recursion tests to pass under active timeout\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+/// SEED-06: Specialized or conditionally-bounded `baml.ToString` impls on a
+/// generic class (e.g. `implements baml.ToString for Boxed<PkgA>` and
+/// `implements<H extends HeadDisplay> baml.ToString for Outer<H>`) must NOT
+/// be attached as unconditional `ClassObject` `$hook.to_string` entries —
+/// otherwise formatting a non-matching instantiation (`Outer<Boxed<PkgB>>`)
+/// calls the specialized method with the wrong field layout and segfaults.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn test_native_specialized_generic_to_string_does_not_crash_non_matching_instantiation() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+interface HeadDisplay {
+    function display_head(self) -> string throws never
+}
+
+class PkgA {
+    label: string,
+}
+
+class PkgB {
+    id: int,
+}
+
+class Boxed<P> {
+    pkg: P,
+    name: string,
+}
+
+implements baml.ToString for Boxed<PkgA> {
+    function to_string(self) -> string {
+        `${self.pkg.label}.${self.name}`
+    }
+}
+
+implements HeadDisplay for Boxed<PkgA> {
+    function display_head(self) -> string {
+        `${self.pkg.label}.${self.name}`
+    }
+}
+
+class Outer<H> {
+    head: H,
+}
+
+implements<H extends HeadDisplay> baml.ToString for Outer<H> {
+    function to_string(self) -> string {
+        `Outer(${self.head.display_head()})`
+    }
+}
+
+class Wrap<T> {
+    value: T,
+}
+
+implements baml.ToJson for Wrap<int> {
+    function to_json(self) -> baml.json.json throws baml.json.SerializationError {
+        baml.json.from(self.value)
+    }
+}
+
+implements baml.FromJson for Wrap<int> {
+    function from_json(j: baml.json.json) -> Wrap<int> throws baml.json.DecodeError {
+        let n = baml.json.to<int>(j);
+        Wrap<int> { value: n * 10 }
+    }
+}
+
+implements baml.ops.Equals for Wrap<int> {
+    function eq(self, other: Wrap<int>) -> bool throws never {
+        (self.value % 10) == (other.value % 10)
+    }
+    function hash(self, hasher: baml.hash.Hasher) -> void throws never {
+        (self.value % 10).hash(hasher)
+    }
+}
+
+class GenericBox<T> {
+    inner: T,
+}
+
+implements<T> baml.FromJson for GenericBox<T> {
+    function from_json(j: baml.json.json) -> GenericBox<T> throws baml.json.DecodeError {
+        GenericBox<T> { inner: baml.json.to<T>(j) }
+    }
+}
+
+test "specialized generic structural hooks fire when nested and stay safe for non-matching instantiations" {
+    let a = Boxed<PkgA> { pkg: PkgA { label: "std" }, name: "Foo" };
+    let oa = Outer<Boxed<PkgA>> { head: a };
+    assert.equal(a.to_string(), "std.Foo");
+    assert.equal(oa.to_string(), "Outer(std.Foo)");
+    // Nested matching instances inside arrays must invoke specialized & conditional ToString overrides.
+    assert.equal([a].to_string(), "[std.Foo]");
+    assert.equal([oa].to_string(), "[Outer(std.Foo)]");
+
+    // Non-matching instantiation (`PkgB` has `id: int`, NOT `label: string`)
+    // must use structural formatting instead of dispatching to `Boxed<PkgA>::to_string`.
+    let b = Boxed<PkgB> { pkg: PkgB { id: 0 }, name: "Bar" };
+    let ob = Outer<Boxed<PkgB>> { head: b };
+    let s = ob.to_string();
+    assert.is_true(s.includes("Bar"));
+    assert.is_true(s.includes("Outer"));
+    let sb = [b].to_string();
+    assert.is_true(sb.includes("Bar"));
+    assert.is_true(sb.includes("Boxed"));
+
+    // Nested ToJson: matching `Wrap<int>` uses custom hook, non-matching `Wrap<string>` uses structural fields.
+    assert.equal(baml.json.stringify([Wrap<int> { value: 7 }]), "[7]");
+    assert.equal(baml.json.stringify([Wrap<string> { value: "hi" }]), "[{\"value\":\"hi\"}]");
+
+    // Nested FromJson: matching `Wrap<int>` uses custom hook (* 10), non-matching `Wrap<string>` decodes structurally.
+    let decoded_ints = baml.json.to<Wrap<int>[]>(baml.json.parse("[7]"));
+    assert.equal(decoded_ints[0].value, 70);
+    let decoded_strs = baml.json.to<Wrap<string>[]>(baml.json.parse("[{\"value\":\"hi\"}]"));
+    assert.equal(decoded_strs[0].value, "hi");
+
+    // Unconditional generic FromJson must receive realized `T` (`int`), not `Unknown`.
+    let gb_ok = baml.json.to<GenericBox<int>>(baml.json.parse("42"));
+    assert.equal(gb_ok.inner, 42);
+    let gb_err = baml.json.to<GenericBox<int>>(baml.json.parse("\"not_an_int\"")) catch (e) {
+        baml.json.DecodeError => GenericBox<int> { inner: -1 }
+    };
+    assert.equal(gb_err.inner, -1);
+
+    // Nested Equals (eq + hash): matching `Wrap<int>` compares mod 10, non-matching `Wrap<string>` uses structural eq/hash.
+    assert.is_true([Wrap<int> { value: 1 }] == [Wrap<int> { value: 11 }]);
+    let m: map<Wrap<int>, string> = {};
+    m.set(Wrap<int> { value: 3 }, "ok");
+    assert.equal(m.get(Wrap<int> { value: 13 }), "ok");
+    assert.is_true([Wrap<string> { value: "a" }] == [Wrap<string> { value: "a" }]);
+    assert.is_true([Wrap<string> { value: "a" }] != [Wrap<string> { value: "b" }]);
+    let ms: map<Wrap<string>, int> = {};
+    ms.set(Wrap<string> { value: "k" }, 42);
+    assert.equal(ms.get(Wrap<string> { value: "k" }), 42);
+}
+"#,
+    );
+
+    let output = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            project.path().to_str().unwrap(),
+            "--test-timeout",
+            "15s",
+        ],
+    )
+    .output()
+    .expect("run baml test --native");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "expected specialized generic ToString test to pass\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn test_native_switches_virtual_dispatch_cap_and_nested_closures_under_gc_stress() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+function dense_switch(x: int) -> int {
+    match (x) {
+        10 => 100,
+        11 => 110,
+        12 => 120,
+        13 => 130,
+        14 => 140,
+        15 => 150,
+        16 => 160,
+        17 => 170,
+        _ => -1,
+    }
+}
+
+function sparse_switch(x: int) -> int {
+    match (x) {
+        1 => 10,
+        100 => 20,
+        1000 => 30,
+        5000 => 40,
+        10000 => 50,
+        25000 => 60,
+        50000 => 70,
+        100000 => 80,
+        _ => -1,
+    }
+}
+
+interface Score {
+    function score(self) -> int throws never
+}
+
+class S0 { v: int }
+class S1 { v: int }
+class S2 { v: int }
+class S3 { v: int }
+class S4 { v: int }
+class S5 { v: int }
+class S6 { v: int }
+class S7 { v: int }
+class S8 { v: int }
+class S9 { v: int }
+
+implements Score for S0 { function score(self) -> int { self.v + 0 } }
+implements Score for S1 { function score(self) -> int { self.v + 1 } }
+implements Score for S2 { function score(self) -> int { self.v + 2 } }
+implements Score for S3 { function score(self) -> int { self.v + 3 } }
+implements Score for S4 { function score(self) -> int { self.v + 4 } }
+implements Score for S5 { function score(self) -> int { self.v + 5 } }
+implements Score for S6 { function score(self) -> int { self.v + 6 } }
+implements Score for S7 { function score(self) -> int { self.v + 7 } }
+implements Score for S8 { function score(self) -> int { self.v + 8 } }
+implements Score for S9 { function score(self) -> int { self.v + 9 } }
+
+function total_score(items: Score[]) -> int {
+    let acc = 0;
+    for (let it in items) {
+        acc += it.score();
+    }
+    acc
+}
+
+function nested_closures_stress(rounds: int) -> int {
+    let total = 0;
+    let r = 0;
+    while (r < rounds) {
+        let seen: map<int, bool> = {};
+        let out: int[] = [];
+        let c1 = (x: int) -> int {
+            seen.set(x, true);
+            out.push(x);
+            x + 1
+        };
+        let c2 = (x: int) -> int { c1(x) + c1(x + 1) };
+        let c3 = (x: int) -> int { c2(x) + out.length() };
+        let c4 = (x: int) -> int {
+            let s = `round_${r}_${x}`;
+            c3(x) + s.length()
+        };
+        let c5 = (x: int) -> int { c4(x) + (if (seen.has(x)) { 1 } else { 0 }) };
+        let c6 = (x: int) -> int { c5(x) + c1(x + 10) };
+        let c7 = (x: int) -> int { c6(x) + out.length() };
+        let c8 = (x: int) -> int { c7(x) + seen.length() };
+        total += c8(r);
+        r += 1;
+    }
+    total
+}
+
+test "dense br_table, sparse bsearch, capped virtual dispatch, and nested closures under GC stress" {
+    assert.equal(dense_switch(9), -1);
+    assert.equal(dense_switch(10), 100);
+    assert.equal(dense_switch(14), 140);
+    assert.equal(dense_switch(17), 170);
+    assert.equal(dense_switch(18), -1);
+
+    assert.equal(sparse_switch(0), -1);
+    assert.equal(sparse_switch(1), 10);
+    assert.equal(sparse_switch(5000), 40);
+    assert.equal(sparse_switch(100000), 80);
+    assert.equal(sparse_switch(99999), -1);
+
+    // 10 implementors (> MAX_INLINE_NOMINAL_CASES = 8) exercises runtime fallback cleanly.
+    let items: Score[] = [
+        S0 { v: 10 },
+        S1 { v: 10 },
+        S2 { v: 10 },
+        S3 { v: 10 },
+        S4 { v: 10 },
+        S5 { v: 10 },
+        S6 { v: 10 },
+        S7 { v: 10 },
+        S8 { v: 10 },
+        S9 { v: 10 },
+    ];
+    assert.equal(total_score(items), 145);
+
+    // 8 nested mutable-capturing closures inside a loop with allocations under GC stress.
+    assert.is_true(nested_closures_stress(60) > 0)
+}
+"#,
+    );
+
+    let output = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            project.path().to_str().unwrap(),
+            "--test-timeout",
+            "30s",
+        ],
+    )
+    .env("BAML_GC_STRESS", "1")
+    .output()
+    .expect("run baml test --native under BAML_GC_STRESS=1");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "expected switch + capped virtual dispatch + nested closures GC stress test to pass\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn test_native_test_opt_levels_and_bep91_pure_cache() {
+    let built = ensure_native_built();
+    let cache_dir = tempfile::tempdir().unwrap();
+
+    // 1. Pure project: populates cache at default O0, hits cache on repeat,
+    //    separates keys by `--opt`, and invalidates immediately on source edit.
+    let pure_project = tempfile::tempdir().unwrap();
+    common::write_project(
+        pure_project.path(),
+        r#"
+function square(x: int) -> int { x * x }
+
+test "pure math" {
+    assert.equal(square(7), 49);
+}
+"#,
+    );
+
+    let count_cache_entries = || -> usize {
+        std::fs::read_dir(cache_dir.path())
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+
+    // Cold run at default --native (O0).
+    let out1 = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            pure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .output()
+    .expect("run cold native test");
+    assert!(
+        out1.status.success(),
+        "cold pure native test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert_eq!(
+        count_cache_entries(),
+        1,
+        "expected 1 cache entry after cold O0 run"
+    );
+
+    // Warm repeat run hits the existing entry.
+    let out2 = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            pure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .output()
+    .expect("run warm native test");
+    assert!(out2.status.success(), "warm cached pure test failed");
+    assert_eq!(
+        count_cache_entries(),
+        1,
+        "warm hit should reuse existing cache entry"
+    );
+
+    // Explicit --opt 2 uses a distinct cache key and passes.
+    let out_o2 = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--opt",
+            "2",
+            "--all",
+            "--project-dir",
+            pure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .output()
+    .expect("run --opt 2 native test");
+    assert!(out_o2.status.success(), "--opt 2 pure test failed");
+    assert_eq!(
+        count_cache_entries(),
+        2,
+        "expected distinct cache entry for --opt 2"
+    );
+
+    // --no-cache and BAML_NO_CACHE=1 bypass the cache cleanly.
+    let out_no_cache = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--no-cache",
+            "--all",
+            "--project-dir",
+            pure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .output()
+    .expect("run --no-cache native test");
+    assert!(out_no_cache.status.success(), "--no-cache run failed");
+
+    let out_env_no_cache = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            pure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .env("BAML_NO_CACHE", "1")
+    .output()
+    .expect("run BAML_NO_CACHE=1 native test");
+    assert!(
+        out_env_no_cache.status.success(),
+        "BAML_NO_CACHE=1 run failed"
+    );
+
+    // Changing or deleting a static archive in a fallback stdlib search dir
+    // (when no `--std-lib-dir` / `BAML_NATIVE_STD_LIB_DIR` override is set)
+    // must invalidate the warm cache key.
+    let fallback_cache = tempfile::tempdir().unwrap();
+    let fallback_toolchain = tempfile::tempdir().unwrap();
+    let host_triple = baml_cli::native_link::host_target_triple();
+    let fallback_lib_dir = fallback_toolchain.path().join("lib").join(&host_triple);
+    std::fs::create_dir_all(&fallback_lib_dir).unwrap();
+    let dummy_archive = fallback_lib_dir.join("libbaml_std_dummy_cache_probe.a");
+    std::fs::write(&dummy_archive, b"v1").unwrap();
+    let count_fallback_entries = || {
+        std::fs::read_dir(fallback_cache.path())
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let run_with_fallback = || {
+        baml_cli_cmd(
+            &built.baml_cli,
+            &[
+                "test",
+                "--native",
+                "--all",
+                "--project-dir",
+                pure_project.path().to_str().unwrap(),
+            ],
+        )
+        .env("BAML_TEST_CACHE_DIR", fallback_cache.path())
+        .env("BAML_TOOLCHAIN_DIR", fallback_toolchain.path())
+        .env_remove("BAML_NATIVE_STD_LIB_DIR")
+        .output()
+        .expect("run pure test with fallback toolchain dir")
+    };
+    assert!(run_with_fallback().status.success());
+    assert_eq!(count_fallback_entries(), 1);
+    // Warm hit with unchanged fallback dir does not write a new entry.
+    assert!(run_with_fallback().status.success());
+    assert_eq!(count_fallback_entries(), 1);
+    // Deleting the archive in the fallback dir invalidates the cache key.
+    std::fs::remove_file(&dummy_archive).unwrap();
+    assert!(run_with_fallback().status.success());
+    assert_eq!(
+        count_fallback_entries(),
+        2,
+        "deleting an archive in a fallback stdlib dir must invalidate the warm cache"
+    );
+
+    // Editing source to break the test invalidates the cache immediately.
+    common::write_project(
+        pure_project.path(),
+        r#"
+function square(x: int) -> int { x * x }
+
+test "pure math" {
+    assert.equal(square(7), 50);
+}
+"#,
+    );
+    let out_broken = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            pure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .output()
+    .expect("run broken pure test");
+    assert!(
+        !out_broken.status.success(),
+        "edited failing pure test must invalidate cache and fail"
+    );
+    assert_eq!(
+        count_cache_entries(),
+        2,
+        "failing test run must not write a new cache entry"
+    );
+
+    // 2. Impure project (reads env var): NEVER cached; observes env changes across runs.
+    let impure_cache = tempfile::tempdir().unwrap();
+    let impure_project = tempfile::tempdir().unwrap();
+    common::write_project(
+        impure_project.path(),
+        r#"
+test "reads env" {
+    let val = baml.env.get("BAML_CACHE_E2E_VAL");
+    assert.equal(val, "ok");
+}
+"#,
+    );
+
+    let impure_ok = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            impure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", impure_cache.path())
+    .env("BAML_CACHE_E2E_VAL", "ok")
+    .output()
+    .expect("run impure test with ok env");
+    assert!(
+        impure_ok.status.success(),
+        "impure test with env=ok failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&impure_ok.stdout),
+        String::from_utf8_lossy(&impure_ok.stderr)
+    );
+    let impure_entries = std::fs::read_dir(impure_cache.path())
+        .map(Iterator::count)
+        .unwrap_or(0);
+    assert_eq!(
+        impure_entries, 0,
+        "impure test must never populate pure-test cache"
+    );
+
+    let impure_bad = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            impure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", impure_cache.path())
+    .env("BAML_CACHE_E2E_VAL", "bad")
+    .output()
+    .expect("run impure test with bad env");
+    assert!(
+        !impure_bad.status.success(),
+        "impure test must re-execute and fail when env changes to bad"
+    );
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn test_native_workspace_unified_single_binary_and_cache() {
+    let built = ensure_native_built();
+    let ws = tempfile::tempdir().unwrap();
+    common::install_matching_skill(ws.path());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| {
+        let p = ws.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+
+    write(
+        "baml.workspace.toml",
+        "[dependencies]\nidentity = { path = \"packages/auth\" }\n",
+    );
+    write(
+        "apps/desk/baml.toml",
+        "[package]\nname = \"desk\"\n\n[dependencies]\nidentity = { workspace = true }\n",
+    );
+    write(
+        "apps/desk/baml_src/main.baml",
+        "function main() -> string {\n    identity.oauth.greet(\"ada\")\n}\n\n\
+         test \"desk greets\" {\n    assert.equal(main(), \"hi ada\")\n}\n",
+    );
+    write("packages/auth/baml.toml", "[package]\nname = \"auth\"\n");
+    write(
+        "packages/auth/baml_src/oauth/greet.baml",
+        "function greet(name: string) -> string {\n    \"hi \" + name\n}\n\n\
+         test \"auth works\" {\n    assert.equal(greet(\"bob\"), \"hi bob\")\n}\n",
+    );
+    write(
+        "packages/search/baml.toml",
+        "[package]\nname = \"search\"\n",
+    );
+    write(
+        "packages/search/baml_src/index.baml",
+        "function find() -> int {\n    42\n}\n\n\
+         test \"search finds\" {\n    assert.equal(find(), 42)\n}\n",
+    );
+
+    let run_ws = |extra_args: &[&str]| {
+        let mut args = vec!["test", "--native", "--all", "--workspace"];
+        args.extend_from_slice(extra_args);
+        baml_cli_cmd(&built.baml_cli, &args)
+            .current_dir(ws.path())
+            .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+            .env_remove("BAML_NO_CACHE")
+            .env_remove("BAML_GC_STRESS")
+            .env_remove("BAML_MIGRATE_STRESS")
+            .output()
+            .expect("run baml test --native --workspace")
+    };
+    let count_cache = || {
+        fs::read_dir(cache_dir.path())
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+
+    // 1. Cold unified single-binary run across all 3 workspace packages.
+    let out1 = run_ws(&["--output-format", "json"]);
+    assert!(
+        out1.status.success(),
+        "cold unified workspace native test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let report1: serde_json::Value =
+        serde_json::from_slice(&out1.stdout).expect("parse workspace JSON report");
+    assert_eq!(report1["summary"]["passed"], 3, "{report1}");
+    assert_eq!(report1["summary"]["failed"], 0, "{report1}");
+    let mut pkgs: Vec<&str> = report1["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["package"].as_str().unwrap())
+        .collect();
+    pkgs.sort_unstable();
+    assert_eq!(pkgs, ["auth", "desk", "search"]);
+    assert_eq!(
+        count_cache(),
+        3,
+        "all 3 pure workspace packages should populate per-package cache entries"
+    );
+
+    // 2. Warm re-run hits all 3 per-package cache entries (0 new entries), and
+    //    standalone `-p desk` reuses the exact same cache key as `--workspace`.
+    let out2 = run_ws(&["--output-format", "json"]);
+    assert!(out2.status.success());
+    let report2: serde_json::Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(report2["summary"]["passed"], 3, "{report2}");
+    assert_eq!(count_cache(), 3);
+
+    let out_desk_alone = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "-p",
+            "desk",
+            "--output-format",
+            "json",
+        ],
+    )
+    .current_dir(ws.path())
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .env_remove("BAML_NO_CACHE")
+    .env_remove("BAML_GC_STRESS")
+    .env_remove("BAML_MIGRATE_STRESS")
+    .output()
+    .expect("run standalone -p desk");
+    assert!(out_desk_alone.status.success());
+    assert_eq!(
+        count_cache(),
+        3,
+        "standalone `-p desk` must reuse the exact cache key populated by `--workspace`"
+    );
+
+    // 2b. Reverse order on a fresh cache: standalone `-p desk` populates 1 entry,
+    //     then `--workspace` reuses `desk`'s cached result (total 3 entries, and
+    //     `desk` reports cached empty timing while `auth` and `search` execute).
+    let cache_dir_rev = tempfile::tempdir().expect("fresh reverse cache dir");
+    let count_cache_rev = || {
+        fs::read_dir(cache_dir_rev.path())
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let out_rev_desk = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "-p",
+            "desk",
+            "--output-format",
+            "json",
+        ],
+    )
+    .current_dir(ws.path())
+    .env("BAML_TEST_CACHE_DIR", cache_dir_rev.path())
+    .env_remove("BAML_NO_CACHE")
+    .env_remove("BAML_GC_STRESS")
+    .env_remove("BAML_MIGRATE_STRESS")
+    .output()
+    .expect("run fresh -p desk");
+    assert!(
+        out_rev_desk.status.success(),
+        "fresh `-p desk` failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_rev_desk.stdout),
+        String::from_utf8_lossy(&out_rev_desk.stderr)
+    );
+    assert_eq!(count_cache_rev(), 1);
+    let desk_cache_entry = fs::read_dir(cache_dir_rev.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "json"))
+        .expect("desk Tier-1 json cache entry");
+    let desk_mtime_before = fs::metadata(&desk_cache_entry).unwrap().modified().unwrap();
+
+    let out_rev_ws = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--workspace",
+            "--output-format",
+            "json",
+        ],
+    )
+    .current_dir(ws.path())
+    .env("BAML_TEST_CACHE_DIR", cache_dir_rev.path())
+    .env_remove("BAML_NO_CACHE")
+    .env_remove("BAML_GC_STRESS")
+    .env_remove("BAML_MIGRATE_STRESS")
+    .output()
+    .expect("run --workspace after -p desk");
+    assert!(
+        out_rev_ws.status.success(),
+        "reverse `--workspace` failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_rev_ws.stdout),
+        String::from_utf8_lossy(&out_rev_ws.stderr)
+    );
+    let report_rev_ws: serde_json::Value =
+        serde_json::from_slice(&out_rev_ws.stdout).expect("parse reverse workspace JSON report");
+    assert_eq!(report_rev_ws["summary"]["passed"], 3, "{report_rev_ws}");
+    assert_eq!(
+        count_cache_rev(),
+        3,
+        "`--workspace` must reuse the exact cache key populated by `-p desk`"
+    );
+    assert_eq!(
+        fs::metadata(&desk_cache_entry).unwrap().modified().unwrap(),
+        desk_mtime_before,
+        "`desk` cache file should be read (not rewritten) by `--workspace`"
+    );
+
+    // 3. `--list` works through the unified native harness without touching cache.
+    let out_list = run_ws(&["--list"]);
+    assert!(
+        out_list.status.success(),
+        "unified --list failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_list.stdout),
+        String::from_utf8_lossy(&out_list.stderr)
+    );
+    let list_stdout = String::from_utf8_lossy(&out_list.stdout);
+    assert!(list_stdout.contains("auth"), "{list_stdout}");
+    assert!(list_stdout.contains("desk"), "{list_stdout}");
+    assert!(list_stdout.contains("search"), "{list_stdout}");
+
+    // 4. Editing one package (`search`) to fail invalidates only `search`;
+    //    `auth` and `desk` remain cached and pass while the overall run fails.
+    write(
+        "packages/search/baml_src/index.baml",
+        "function find() -> int {\n    99\n}\n\n\
+         test \"search finds\" {\n    assert.equal(find(), 42)\n}\n",
+    );
+    let out_fail = run_ws(&["--output-format", "json"]);
+    assert!(
+        !out_fail.status.success(),
+        "failing search package must fail workspace run"
+    );
+    let report_fail: serde_json::Value =
+        serde_json::from_slice(&out_fail.stdout).unwrap_or_else(|e| {
+            panic!(
+                "failed to parse step 4 JSON ({e}):\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out_fail.stdout),
+                String::from_utf8_lossy(&out_fail.stderr)
+            )
+        });
+    assert_eq!(report_fail["summary"]["passed"], 2, "{report_fail}");
+    assert_eq!(report_fail["summary"]["failed"], 1, "{report_fail}");
+
+    // 5. `--fail-fast=immediate` on a failing first package skips later packages
+    //    and reports `skipped_unknown = true`.
+    let out_ff = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--no-cache",
+            "--fail-fast=immediate",
+            "-p",
+            "search",
+            "-p",
+            "desk",
+            "--output-format",
+            "json",
+        ],
+    )
+    .current_dir(ws.path())
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .env_remove("BAML_NO_CACHE")
+    .env_remove("BAML_GC_STRESS")
+    .env_remove("BAML_MIGRATE_STRESS")
+    .output()
+    .expect("run fail-fast immediate");
+    assert!(!out_ff.status.success());
+    let report_ff: serde_json::Value = serde_json::from_slice(&out_ff.stdout).unwrap_or_else(|e| {
+        panic!(
+            "failed to parse fail-fast JSON ({e}):\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out_ff.stdout),
+            String::from_utf8_lossy(&out_ff.stderr)
+        )
+    });
+    assert_eq!(report_ff["summary"]["failed"], 1, "{report_ff}");
+    assert_eq!(report_ff["summary"]["total"], 1, "{report_ff}");
+    assert_eq!(report_ff["summary"]["skipped_unknown"], true, "{report_ff}");
+
+    // 6. Compile error in one package (`search`) still tests the other packages
+    //    and names `search` in the failure summary.
+    write(
+        "packages/search/baml_src/index.baml",
+        "function find() -> int {\n    \"not an int\"\n}\n",
+    );
+    let out_err = run_ws(&["--no-cache", "--output-format", "json"]);
+    assert!(!out_err.status.success());
+    let report_err: serde_json::Value =
+        serde_json::from_slice(&out_err.stdout).unwrap_or_else(|e| {
+            panic!(
+                "failed to parse step 6 JSON ({e}):\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out_err.stdout),
+                String::from_utf8_lossy(&out_err.stderr)
+            )
+        });
+    assert_eq!(report_err["summary"]["passed"], 2, "{report_err}");
+    assert!(
+        report_err["summary"]["messages"]
+            .to_string()
+            .contains("`search`"),
+        "{report_err}"
+    );
+
+    // 7. Isolated package with a throwing top-level initializer runs isolated
+    //    without breaking the two healthy batched packages (`auth` and `desk`).
+    write(
+        "packages/search/baml_src/index.baml",
+        "function boom() -> int {\n    throw \"init boom\"\n}\n\n\
+         let bad: int = boom();\n\n\
+         test \"search init boom\" {\n    assert.equal(bad, 1)\n}\n",
+    );
+    let cache_dir_iso = tempfile::tempdir().expect("fresh isolated-mix cache dir");
+    let out_iso = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--workspace",
+            "--output-format",
+            "json",
+        ],
+    )
+    .current_dir(ws.path())
+    .env("BAML_TEST_CACHE_DIR", cache_dir_iso.path())
+    .env_remove("BAML_NO_CACHE")
+    .env_remove("BAML_GC_STRESS")
+    .env_remove("BAML_MIGRATE_STRESS")
+    .output()
+    .expect("run workspace with two healthy + one isolated throwing-init package");
+    assert!(
+        !out_iso.status.success(),
+        "throwing-init package must fail the workspace run"
+    );
+    let report_iso: serde_json::Value =
+        serde_json::from_slice(&out_iso.stdout).unwrap_or_else(|e| {
+            panic!(
+                "failed to parse step 7 JSON ({e}):\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out_iso.stdout),
+                String::from_utf8_lossy(&out_iso.stderr)
+            )
+        });
+    assert_eq!(report_iso["summary"]["passed"], 2, "{report_iso}");
+    let iso_cache_count = fs::read_dir(cache_dir_iso.path())
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(
+        iso_cache_count, 2,
+        "the two healthy batched packages should pass and populate cache entries despite the isolated package failing"
+    );
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn test_native_tier2_per_test_scc_cache_and_mixed_purity() {
+    let built = ensure_native_built();
+    let ws = tempfile::tempdir().expect("create temp workspace");
+    common::install_matching_skill(ws.path());
+    let cache_dir = tempfile::tempdir().expect("create temp cache dir");
+
+    let write = |rel: &str, body: &str| {
+        let p = ws.path().join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, body).unwrap();
+    };
+    let count_tier1 = || {
+        fs::read_dir(cache_dir.path())
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let count_tier2 = || {
+        fs::read_dir(cache_dir.path().join("by_test"))
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let run_test = |project: &Path, env_val: Option<&str>| {
+        let mut cmd = baml_cli_cmd(
+            &built.baml_cli,
+            &[
+                "test",
+                "--native",
+                "--all",
+                "--project-dir",
+                project.to_str().unwrap(),
+                "--output-format",
+                "json",
+            ],
+        );
+        cmd.env("BAML_TEST_CACHE_DIR", cache_dir.path())
+            .env_remove("BAML_NO_CACHE")
+            .env_remove("BAML_GC_STRESS")
+            .env_remove("BAML_MIGRATE_STRESS");
+        if let Some(v) = env_val {
+            cmd.env("BAML_TIER2_E2E_ENV", v);
+        }
+        cmd.output().expect("run baml test --native")
+    };
+
+    // Part A: Pure package with two tests in the same file.
+    let pure_dir = ws.path().join("pure_pkg");
+    write("pure_pkg/baml.toml", "[package]\nname = \"pure_pkg\"\n");
+    write(
+        "pure_pkg/baml_src/main.baml",
+        "function helper_a() -> int { 10 }\n\
+         function helper_b() -> int { 20 }\n\
+         function unused() -> int { 1 }\n\n\
+         test \"test_a\" {\n    assert.equal(helper_a(), 10)\n}\n\n\
+         test \"test_b\" {\n    assert.equal(helper_b(), 20)\n}\n",
+    );
+
+    let out1 = run_test(&pure_dir, None);
+    assert!(
+        out1.status.success(),
+        "cold pure run failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert_eq!(count_tier1(), 1);
+    assert_eq!(count_tier2(), 2, "both pure tests populate Tier-2 entries");
+
+    // Comment + unused helper edit misses Tier-1, hits 100% Tier-2 (no new by_test entries,
+    // and cached leaves report `duration_ms: null`).
+    write(
+        "pure_pkg/baml_src/main.baml",
+        "// edited comment\n\
+         function helper_a() -> int { 10 }\n\
+         function helper_b() -> int { 20 }\n\
+         function unused() -> int { 999 }\n\n\
+         test \"test_a\" {\n    assert.equal(helper_a(), 10)\n}\n\n\
+         test \"test_b\" {\n    assert.equal(helper_b(), 20)\n}\n",
+    );
+    let out2 = run_test(&pure_dir, None);
+    assert!(
+        out2.status.success(),
+        "comment-edited pure run failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let r2: serde_json::Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(r2["summary"]["passed"], 2, "{r2}");
+    assert_eq!(
+        count_tier2(),
+        2,
+        "comment/unused-helper edit must reuse both existing Tier-2 entries"
+    );
+    for t in r2["tests"].as_array().unwrap() {
+        assert!(
+            t["duration_ms"].is_null(),
+            "100% Tier-2 cache hit should omit execution timing: {t}"
+        );
+    }
+
+    // Editing `helper_a` invalidates ONLY `test_a`; `test_b` stays cached (`duration_ms: null`)
+    // while `test_a` re-executes and picks up the failure.
+    write(
+        "pure_pkg/baml_src/main.baml",
+        "function helper_a() -> int { 11 }\n\
+         function helper_b() -> int { 20 }\n\
+         function unused() -> int { 999 }\n\n\
+         test \"test_a\" {\n    assert.equal(helper_a(), 10)\n}\n\n\
+         test \"test_b\" {\n    assert.equal(helper_b(), 20)\n}\n",
+    );
+    let out3 = run_test(&pure_dir, None);
+    assert!(!out3.status.success(), "edited helper_a must fail test_a");
+    let r3: serde_json::Value = serde_json::from_slice(&out3.stdout).unwrap();
+    assert_eq!(r3["summary"]["passed"], 1, "{r3}");
+    assert_eq!(r3["summary"]["failed"], 1, "{r3}");
+    let test_b = r3["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "root::test_b")
+        .expect("root::test_b in report");
+    assert_eq!(test_b["status"], "pass");
+    assert!(
+        test_b["duration_ms"].is_null(),
+        "unchanged test_b in the same file must come from Tier-2 cache: {test_b}"
+    );
+    assert_eq!(
+        count_tier2(),
+        2,
+        "failing test_a must not overwrite or create a Tier-2 cache entry"
+    );
+
+    // Part B: Mixed package with an unused I/O helper + one pure test + one impure env test.
+    let mixed_cache = tempfile::tempdir().expect("mixed cache dir");
+    let mixed_dir = ws.path().join("mixed_pkg");
+    write("mixed_pkg/baml.toml", "[package]\nname = \"mixed_pkg\"\n");
+    write(
+        "mixed_pkg/baml_src/main.baml",
+        "function unused_io() -> string? {\n    baml.env.get(\"UNUSED\")\n}\n\n\
+         function add(a: int, b: int) -> int { a + b }\n\n\
+         test \"pure_math\" {\n    assert.equal(add(3, 4), 7)\n}\n\n\
+         test \"impure_env\" {\n    assert.equal(baml.env.get(\"BAML_TIER2_E2E_ENV\"), \"ok\")\n}\n",
+    );
+    let run_mixed = |env_val: &str| {
+        baml_cli_cmd(
+            &built.baml_cli,
+            &[
+                "test",
+                "--native",
+                "--all",
+                "--project-dir",
+                mixed_dir.to_str().unwrap(),
+                "--output-format",
+                "json",
+            ],
+        )
+        .env("BAML_TEST_CACHE_DIR", mixed_cache.path())
+        .env("BAML_TIER2_E2E_ENV", env_val)
+        .env_remove("BAML_NO_CACHE")
+        .env_remove("BAML_GC_STRESS")
+        .env_remove("BAML_MIGRATE_STRESS")
+        .output()
+        .expect("run mixed native test")
+    };
+
+    let m1 = run_mixed("ok");
+    assert!(
+        m1.status.success(),
+        "cold mixed run failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&m1.stdout),
+        String::from_utf8_lossy(&m1.stderr)
+    );
+    let mixed_tier1 = fs::read_dir(mixed_cache.path())
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                .count()
+        })
+        .unwrap_or(0);
+    let mixed_tier2 = fs::read_dir(mixed_cache.path().join("by_test"))
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(
+        mixed_tier1, 0,
+        "impure package must never write Tier-1 entry"
+    );
+    assert_eq!(
+        mixed_tier2, 1,
+        "only the pure test inside the mixed package should populate Tier-2"
+    );
+
+    // Re-running with a changed env var MUST still execute `impure_env` (and fail it),
+    // while `pure_math` is replayed from Tier-2 cache (`duration_ms: null`).
+    let m2 = run_mixed("changed");
+    assert!(
+        !m2.status.success(),
+        "impure_env must observe updated env var"
+    );
+    let mr2: serde_json::Value = serde_json::from_slice(&m2.stdout).unwrap();
+    assert_eq!(mr2["summary"]["passed"], 1, "{mr2}");
+    assert_eq!(mr2["summary"]["failed"], 1, "{mr2}");
+    let pure_math = mr2["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "root::pure_math")
+        .expect("root::pure_math in report");
+    assert_eq!(pure_math["status"], "pass");
+    assert!(
+        pure_math["duration_ms"].is_null(),
+        "pure_math in mixed package should replay from Tier-2 cache: {pure_math}"
     );
 }

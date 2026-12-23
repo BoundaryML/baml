@@ -36,11 +36,13 @@ baml_project_root = { workspace = true }
 baml_type = { workspace = true, features = [ "salsa" ] }
 bex_vm_types = { workspace = true }
 borsh = { workspace = true }
+hex = { workspace = true }
 ignore = { workspace = true }
 indexmap = { workspace = true }
 rayon = { workspace = true }
 salsa = { workspace = true }
 serde = { workspace = true }
+sha2 = { workspace = true }
 text-size = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }

@@ -30,10 +30,8 @@ pub use quanta::{CalibrationStatus as CalibrationOutcome, ClockSource as Source}
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 fn next_id() -> NonZeroU64 {
-    // `fetch_update` is deprecated for `try_update`, which needs Rust 1.95; the MSRV is older.
-    #[allow(deprecated)]
     let raw = NEXT_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .expect("clock identity space exhausted");
     NonZeroU64::new(raw).expect("clock identities start at one")
 }

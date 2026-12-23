@@ -10,7 +10,7 @@ use std::{
 
 use ptr_meta::Pointee;
 
-use crate::AbiSlot;
+use crate::{AbiAtomicPtr, AbiSlot};
 
 /// A non-null pointer to a `T`, stored in 8 bytes on every target (see
 /// [`AbiSlot`]), so that a struct holding one has the same layout on wasm32 as
@@ -25,6 +25,58 @@ impl<T: ?Sized> Clone for ThinPtr<T> {
     }
 }
 impl<T: ?Sized> Copy for ThinPtr<T> {}
+
+/// An `Option<ThinPtr<T>>` that any thread replaces whole: what an arena
+/// holds of something that is made after the arena is. Unlike a
+/// [`ThinPtr`], it may be absent; all zeroes is `None`. Stored in 8 bytes on
+/// every target via [`AbiAtomicPtr`].
+#[repr(transparent)]
+pub struct AtomicOptionThinPtr<T: ?Sized> {
+    address: AbiAtomicPtr<()>,
+    points_at: PhantomData<ThinPtr<T>>,
+}
+
+impl<T: ?Sized> AtomicOptionThinPtr<T> {
+    /// Pointing at nothing.
+    pub const fn none() -> Self {
+        Self {
+            address: AbiAtomicPtr::null(),
+            points_at: PhantomData,
+        }
+    }
+
+    /// What it points at now.
+    pub fn load(&self) -> Option<ThinPtr<T>> {
+        let address = self.address.load(Ordering::Acquire);
+        NonNull::new(address).map(ThinPtr::from_nn)
+    }
+
+    /// Replaces `current` with `new`, or gives back what is there if it is
+    /// not `current`.
+    pub fn replace(
+        &self,
+        current: Option<ThinPtr<T>>,
+        new: ThinPtr<T>,
+    ) -> Result<(), Option<ThinPtr<T>>> {
+        self.replace_option(current, Some(new))
+    }
+
+    /// Replaces `current` with `new` (which may be `None`), or gives back what
+    /// is there if it is not `current`.
+    pub fn replace_option(
+        &self,
+        current: Option<ThinPtr<T>>,
+        new: Option<ThinPtr<T>>,
+    ) -> Result<(), Option<ThinPtr<T>>> {
+        let current = current.map_or(ptr::null_mut(), |pointer| pointer.addr().as_ptr());
+        let new = new.map_or(ptr::null_mut(), |pointer| pointer.addr().as_ptr());
+        self.address
+            .compare_exchange(current, new, Ordering::AcqRel, Ordering::Acquire)
+            .map(drop)
+            .map_err(|found| NonNull::new(found).map(ThinPtr::from_nn))
+    }
+}
+
 impl<T: ?Sized> PartialEq for ThinPtr<T> {
     /// Whether the two point at the same place.
     fn eq(&self, other: &Self) -> bool {
@@ -243,6 +295,17 @@ impl<T> ThinArc<T> {
     }
 }
 
+impl ThinArc<[u8]> {
+    /// `len` zeros. `None` if there is not enough memory.
+    #[expect(unsafe_code)]
+    pub fn try_zeroed(len: usize) -> Option<Self> {
+        let layout = Layout::array::<u8>(len).ok()?;
+        // SAFETY: the layout is that of `len` bytes, and all are written.
+        unsafe { Self::try_new_with(len, layout, |bytes| bytes.cast::<u8>().write_bytes(0, len)) }
+            .ok()
+    }
+}
+
 impl<T: Pointee + ?Sized> ThinArc<T> {
     /// The count past which [`Clone::clone`] aborts the process.
     const MAX_STRONG: u64 = u64::MAX / 2;
@@ -263,15 +326,33 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
         layout: Layout,
         init: impl FnOnce(*mut T),
     ) -> Self {
-        let (inner_layout, _) = Layout::new::<ThinArcHeader<T::Metadata>>()
-            .extend(layout)
-            .expect("an allocation is at most `isize::MAX` bytes");
+        // SAFETY: the caller keeps the same contract.
+        unsafe { Self::try_new_with(metadata, layout, init) }
+            .unwrap_or_else(|layout| alloc::handle_alloc_error(layout))
+    }
+
+    /// [`new_with`](Self::new_with) that returns the layout if there is not
+    /// enough memory for it.
+    ///
+    /// # Safety
+    ///
+    /// As for [`new_with`](Self::new_with).
+    #[expect(unsafe_code)]
+    unsafe fn try_new_with(
+        metadata: T::Metadata,
+        layout: Layout,
+        init: impl FnOnce(*mut T),
+    ) -> Result<Self, Layout> {
+        let Ok((inner_layout, _)) = Layout::new::<ThinArcHeader<T::Metadata>>().extend(layout)
+        else {
+            return Err(layout);
+        };
         // What `repr(C)` gives a `ThinArcInner<T>`: the header, the data at
         // its alignment, then padding up to the alignment of the whole.
         let inner_layout = inner_layout.pad_to_align();
         // SAFETY: the layout includes the count, so its size is not zero.
         let Some(start) = NonNull::new(unsafe { alloc::alloc(inner_layout) }) else {
-            alloc::handle_alloc_error(inner_layout)
+            return Err(inner_layout);
         };
         let allocation = Allocation {
             start,
@@ -291,7 +372,7 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
         }
         // The data is written, so from here the count owns the allocation.
         mem::forget(allocation);
-        Self(ThinPtr::from_nn(start))
+        Ok(Self(ThinPtr::from_nn(start)))
     }
 
     /// Allocates a bitwise copy of `value` with a reference count of one.

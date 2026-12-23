@@ -233,16 +233,7 @@ impl Command for CodeQualityArgs {
         if session.is_empty() {
             bail!("no .baml files found in {}", session.root().display());
         }
-        let only = self
-            .paths
-            .iter()
-            // Canonical, as the project loader stores source paths, so a
-            // symlink or `..` in the argument still matches.
-            .map(|path| {
-                std::fs::canonicalize(path)
-                    .with_context(|| format!("path not found: {}", path.display()))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let only = requested(&session.db, &self.paths)?;
         reporter.spin("Measuring", format!("{} file(s)", session.file_count()));
         let view = View::new(session, &only);
         reporter.finish(
@@ -290,6 +281,33 @@ impl CodeQualityArgs {
     }
 }
 
+/// The requested paths, spelled as the project keeps its files, so a symlink or
+/// `..` in one still matches.
+fn requested(db: &ProjectDatabase, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    paths
+        .iter()
+        .map(|path| {
+            std::fs::metadata(path)
+                .and_then(|_| without_parents(&std::path::absolute(path)?))
+                .map(|path| db.location(&path))
+                .with_context(|| format!("path not found: {}", path.display()))
+        })
+        .collect()
+}
+
+/// `path` up to its last `..` as the file system resolves it, and as it is
+/// written after that. The parent of a link is that of its target, which
+/// dropping `link/..` from the path would miss.
+fn without_parents(path: &Path) -> std::io::Result<PathBuf> {
+    let parts: Vec<std::path::Component> = path.components().collect();
+    let is_parent = |part: &std::path::Component| *part == std::path::Component::ParentDir;
+    let Some(last) = parts.iter().rposition(is_parent) else {
+        return Ok(path.to_path_buf());
+    };
+    let resolved = std::fs::canonicalize(parts[..=last].iter().collect::<PathBuf>())?;
+    Ok(resolved.join(parts[last + 1..].iter().collect::<PathBuf>()))
+}
+
 /// The measured project, narrowed to the requested paths.
 pub(crate) struct View {
     session: ProjectSession,
@@ -301,8 +319,9 @@ impl View {
         let db = &session.db;
         let files = session.package.files(db).clone();
         let mut metrics = project_metrics(db, &files);
-        let keep =
-            |file: SourceFile| only.is_empty() || only.iter().any(|p| file.path(db).starts_with(p));
+        let keep = |file: SourceFile| {
+            only.is_empty() || only.iter().any(|p| db.file_location(file).starts_with(p))
+        };
         metrics.functions.retain(|f| keep(f.file));
         metrics.files.retain(|f| keep(f.file));
         Self { session, metrics }
@@ -317,9 +336,9 @@ impl View {
     }
 
     fn path(&self, file: SourceFile) -> String {
-        let path = file.path(self.db());
+        let path = self.db().file_location(file);
         path.strip_prefix(self.root())
-            .unwrap_or(&path)
+            .unwrap_or(path)
             .display()
             .to_string()
     }
@@ -373,7 +392,7 @@ impl View {
     /// terminal supports one.
     fn location(&self, painter: &Painter, f: &FunctionMetrics) -> String {
         painter.location(
-            &f.file.path(self.db()),
+            self.db().file_location(f.file),
             &self.path(f.file),
             &self.line(f).to_string(),
         )
@@ -736,6 +755,52 @@ mod tests {
         String::from_utf8(out)
             .unwrap()
             .replace(std::path::MAIN_SEPARATOR, "/")
+    }
+
+    /// A link in the package is a file of it, and is asked for as one.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_measured_when_it_is_asked_for() {
+        let dir = project(&[("main.baml", MAIN)]);
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("target.baml");
+        std::fs::write(&target, "function linked() -> int { 1 }\n").unwrap();
+        let link = dir.path().join("baml_src/linked.baml");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let session = ProjectSession::open(Some(dir.path()), None, "baml codequality").unwrap();
+        let only = requested(&session.db, &[link]).unwrap();
+        let view = View::new(session, &only);
+        let files: Vec<String> = view
+            .metrics
+            .files
+            .iter()
+            .map(|file| view.path(file.file))
+            .collect();
+        assert_eq!(files, ["baml_src/linked.baml"]);
+    }
+
+    /// `link/../main.baml` is beside the link's target, and not the project's
+    /// own file of that name.
+    #[cfg(unix)]
+    #[test]
+    fn the_parent_of_a_link_is_that_of_its_target() {
+        let dir = project(&[("main.baml", MAIN)]);
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(outside.path().join("sub")).unwrap();
+        std::fs::write(outside.path().join("main.baml"), "").unwrap();
+        let link = dir.path().join("baml_src/link");
+        std::os::unix::fs::symlink(outside.path().join("sub"), &link).unwrap();
+
+        let session = ProjectSession::open(Some(dir.path()), None, "baml codequality").unwrap();
+        let own = session.root().join("baml_src/main.baml");
+        let ask = |path: PathBuf| requested(&session.db, &[path]).unwrap().remove(0);
+        assert_eq!(
+            ask(link.join("../main.baml")),
+            outside.path().canonicalize().unwrap().join("main.baml")
+        );
+        assert_eq!(ask(dir.path().join("baml_src/../baml_src/main.baml")), own);
+        assert!(requested(&session.db, &[link.join("../missing.baml")]).is_err());
     }
 
     const MAIN: &str = "\

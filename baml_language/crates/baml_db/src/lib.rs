@@ -17,7 +17,9 @@
 pub mod check;
 pub mod db;
 pub mod discovery;
+pub mod dynamic;
 pub mod manifest;
+pub mod outside;
 pub mod program;
 pub use baml_project_root as project_resolution;
 pub mod stdlib_prefix;
@@ -36,11 +38,18 @@ pub use check::{
     collect_compiler2_diagnostics, collect_compiler2_diagnostics_narrowed, collect_diagnostics,
     collect_package_level_diagnostics, prime_file_indexes_parallel, prime_inference_parallel,
 };
-pub use db::{EventCallback, ProjectDatabase, SourceRootError, SourceRootSpec, canonicalize_lossy};
-pub use discovery::{discover_baml_files, discover_baml_files_in_tree};
+pub use db::{
+    EventCallback, LocatedDb, ProjectDatabase, SourceRootError, SourceRootSpec, canonicalize_lossy,
+    locate_under,
+};
+pub use discovery::{
+    discover_baml_files, discover_baml_files_in_tree, discover_rust_files,
+    discover_rust_files_in_tree, is_rust_file,
+};
+pub use outside::{home_of, home_of_folder, outside_suffix, outside_suffix_of_folder, relative};
 pub use program::{
-    CheckedWorld, CompileProgramError, EmittedPackage, NoCache, PackageCache, ProgramPackage,
-    ProgramPackages, SerializedArtifacts, SerializedProgram, WorldHasErrors,
+    CheckedRoot, CheckedWorld, CompileProgramError, EmittedPackage, NoCache, PackageCache,
+    ProgramPackage, ProgramPackages, SerializedArtifacts, SerializedProgram, WorldHasErrors,
 };
 pub use project_resolution::{
     BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, find_baml_project_root,

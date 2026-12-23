@@ -1621,7 +1621,9 @@ builtin function intrinsic_fn() -> int
         let db = make_db();
         let builtin = baml_compiler2_hir::compiler2_all_files(&db)
             .into_iter()
-            .find(|file| file.path(&db) == std::path::Path::new("<builtin>/baml/http/http.baml"))
+            .find(|file| {
+                db.file_location(*file) == std::path::Path::new("<builtin>/baml/http/http.baml")
+            })
             .expect("expected builtin http file");
 
         let index = file_semantic_index(&db, builtin);
@@ -2336,7 +2338,7 @@ function target() -> int { 1 }
 //rust:async
 rust "http" function top_get(url: string) -> string
 
-//rust:gc
+//rust:allow_object_writes
 rust function top_bare() -> int
 
 builtin function top_intrinsic() -> int
@@ -2381,14 +2383,17 @@ class PlainClass {
         assert_eq!(top_get.rust_crate.as_deref(), Some("http"));
         assert_eq!(
             top_get.directives,
-            RustDirectives::NONE.with(RustDirective::Async)
+            RustDirectives::NONE
+                .with(RustDirective::Async)
+                .with(RustDirective::ObjectWrites),
+            "an async function may also write objects"
         );
 
         let top_bare = function_data(&db, find_function_loc(&db, file, "top_bare"));
         assert_eq!(top_bare.rust_crate, None);
         assert_eq!(
             top_bare.directives,
-            RustDirectives::NONE.with(RustDirective::Gc)
+            RustDirectives::NONE.with(RustDirective::ObjectWrites)
         );
 
         let top_intrinsic = function_data(&db, find_function_loc(&db, file, "top_intrinsic"));
@@ -2592,45 +2597,40 @@ mod item_layer {
             .collect()
     }
 
-    fn first_seen_namespace_order(files: &[&str]) -> Vec<Vec<String>> {
-        let mut expected = Vec::new();
-        for namespace in files {
-            let path = vec![namespace.to_string()];
-            if !expected.contains(&path) {
-                expected.push(path);
-            }
-        }
-        expected
+    /// The distinct namespaces of `files`, sorted: a root holds its files in
+    /// path order, and a namespace is first seen at its least file.
+    fn path_namespace_order(files: &[&str]) -> Vec<Vec<String>> {
+        let distinct: std::collections::BTreeSet<&str> = files.iter().copied().collect();
+        distinct
+            .into_iter()
+            .map(|namespace| vec![namespace.to_string()])
+            .collect()
     }
 
+    /// The order a loader discovers files in is the file system's, so a
+    /// package's namespaces must not follow it.
     #[test]
-    fn package_namespace_iteration_preserves_file_discovery_order() {
+    fn package_namespace_iteration_follows_path_order_whatever_the_discovery_order() {
         let namespaces = [
             "zulu", "alpha", "quebec", "bravo", "papa", "charlie", "oscar", "delta", "november",
             "echo", "mike", "foxtrot", "lima", "golf", "kilo", "hotel", "juliet", "india", "alpha",
             "zulu", "golf",
         ];
-        let expected = first_seen_namespace_order(&namespaces);
-        assert_eq!(namespace_iteration_order(&namespaces), expected);
+        let expected = path_namespace_order(&namespaces);
         assert_eq!(
             expected.len(),
             18,
             "duplicate namespace paths must be removed"
         );
+        assert_eq!(namespace_iteration_order(&namespaces), expected);
 
         let mut reversed = namespaces;
         reversed.reverse();
-        assert_eq!(
-            namespace_iteration_order(&reversed),
-            first_seen_namespace_order(&reversed)
-        );
+        assert_eq!(namespace_iteration_order(&reversed), expected);
 
         let mut rotated = namespaces;
         rotated.rotate_left(7);
-        assert_eq!(
-            namespace_iteration_order(&rotated),
-            first_seen_namespace_order(&rotated)
-        );
+        assert_eq!(namespace_iteration_order(&rotated), expected);
     }
 
     #[test]

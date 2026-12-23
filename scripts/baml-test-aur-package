@@ -20,7 +20,7 @@ def main():
     args = parser.parse_args()
     if os.geteuid() != 0 or 'ID=arch\n' not in Path("/etc/os-release").read_text():
         parser.error("run as root inside an ephemeral Arch Linux container")
-    environment = dict(os.environ, DO_NOT_TRACK="1", BAML_TELEMETRY="off", BAML_WRAPPER_BCS_TELEMETRY="off", BOUNDARY_API_KEY="local")
+    environment = dict(os.environ, DO_NOT_TRACK="1", BAML_WRAPPER_BCS_TELEMETRY="off", BOUNDARY_API_KEY="local")
 
     def run(*command, capture=False, check=True):
         return subprocess.run(command, env=environment, check=check, capture_output=capture, text=True)

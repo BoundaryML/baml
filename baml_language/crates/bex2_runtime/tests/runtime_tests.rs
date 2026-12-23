@@ -47,12 +47,12 @@ use bex2_runtime::{
     cli_entry::run_packed_cli,
     json::{parse_json_value, stringify_json_value},
     native_abi::{
-        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v6_4a2e8c1b,
+        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v7_91d3f05e,
         baml_native_rt_alloc_instance_by_class, baml_native_rt_alloc_rust_class_by_class,
-        baml_native_rt_array_new, baml_native_rt_array_push, baml_native_rt_async_drop,
+        baml_native_rt_array_new_typed, baml_native_rt_array_push, baml_native_rt_async_drop,
         baml_native_rt_async_poll, baml_native_rt_async_root_get, baml_native_rt_async_root_push,
         baml_native_rt_async_start, baml_native_rt_enter_native, baml_native_rt_exit_native,
-        baml_native_rt_get_root, baml_native_rt_map_new, baml_native_rt_map_set,
+        baml_native_rt_get_root, baml_native_rt_map_new_typed, baml_native_rt_map_set,
         baml_native_rt_pop_roots_to, baml_native_rt_push_root, baml_native_rt_root_mark,
         baml_native_rt_throw_panic, baml_rt_init_static_metadata,
     },
@@ -237,11 +237,13 @@ fn meta() -> &'static TestMeta {
                     kind: StaticPackageKind::Ordinary,
                     name: "test".to_owned(),
                     version: "0.0.0".to_owned(),
+                    ..Default::default()
                 },
                 StaticPackageDesc {
                     kind: StaticPackageKind::Language(StaticLangPackage::Baml),
                     name: "baml".to_owned(),
                     version: "0.0.0".to_owned(),
+                    ..Default::default()
                 },
             ],
             classes: vec![
@@ -628,7 +630,9 @@ static COUNT_OWNED_DROP_VTABLE: RustPayloadVTable = RustPayloadVTable {
     type_id: std::any::TypeId::of::<()>,
     drop_fn: count_owned_drop,
     clone_fn: None,
+    share_fn: None,
     traced: None,
+    drops_user_code: false,
 };
 
 #[test]
@@ -2565,7 +2569,9 @@ fn array_pop_does_not_keep_popped_element_alive_past_gc() {
         type_id: std::any::TypeId::of::<()>,
         drop_fn: drop_elem,
         clone_fn: None,
+        share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
 
     POPPED_DROPS.store(0, Ordering::SeqCst);
@@ -2754,7 +2760,9 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
         type_id: std::any::TypeId::of::<u64>,
         drop_fn: drop_u64,
         clone_fn: None,
+        share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
 
     let m = meta();
@@ -2942,9 +2950,13 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
         .expect("read bex2_runtime/src/native_abi.rs");
     let native_rt_rs = std::fs::read_to_string(manifest_dir.join("../baml_native_rt/src/lib.rs"))
         .expect("read baml_native_rt/src/lib.rs");
+    let native_rt_os_thread_rs =
+        std::fs::read_to_string(manifest_dir.join("../baml_native_rt/src/api/os_thread.rs"))
+            .expect("read baml_native_rt/src/api/os_thread.rs");
 
     let exported = extract_fn_names(&native_abi_rs, "pub unsafe extern \"C\" fn ");
     let mut expected = extract_fn_names(&native_rt_rs, "fn ");
+    expected.extend(extract_fn_names(&native_rt_os_thread_rs, "fn "));
     // Cranelift's BEP-092 async poll loop calls these two hooks directly.
     expected.insert("baml_native_rt_async_poll".to_owned());
     expected.insert("baml_native_rt_async_drop".to_owned());
@@ -2980,7 +2992,7 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
         !abi_exported.is_empty() && abi_exported == abi_imported,
         "NB-76 baml_abi_* link symbol mismatch: exported={abi_exported:?}, imported={abi_imported:?}"
     );
-    assert_eq!(baml_abi_v6_4a2e8c1b, 0);
+    assert_eq!(baml_abi_v7_91d3f05e, 0);
 }
 
 #[test]
@@ -3228,6 +3240,17 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
     assert!(nbs_exc.is_panic());
     assert!(!nbs_ctx.is_null());
 
+    unsafe { baml_rt_trap(w.as_mut(), RtTrap::Unreachable as u8, 0, 0) };
+    let (unr_exc, unr_ctx) = w.take_exception().expect("Unreachable trap must throw");
+    assert!(unr_exc.is_panic());
+    assert!(!unr_ctx.is_null());
+    let unr_raw = value_as_raw_ptr(unr_exc);
+    let unr_msg = unsafe { (*instance_slots_ptr(unr_raw).add(0)).get_relaxed() };
+    assert_eq!(
+        unsafe { read_str(unr_msg) },
+        Some("unreachable code executed")
+    );
+
     // 2. Throw inside a catch handler chains `ctx.cause = handling_ctx`, surviving STW GC.
     let e1 = w.alloc_string_val("first error");
     let (e1h, e1p) = value_to_parts(e1);
@@ -3325,7 +3348,7 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
 fn wave5_nb75_throw_panic_sets_user_panic_exception() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
     let msg = "native rust panic boom";
-    unsafe { baml_native_rt_throw_panic(w.as_mut(), msg.as_ptr(), msg.len()) };
+    unsafe { baml_native_rt_throw_panic(w.as_mut(), msg.as_ptr(), msg.len(), false) };
     assert!(
         w.has_exception(),
         "baml_native_rt_throw_panic must set exception"
@@ -3488,11 +3511,13 @@ fn wave5_nb92_builders_with_scoped_marks_keep_root_stack_o_1() {
 
     // Build a 400-element array and a 400-entry map with scoped root reclamation + mid-loop GC.
     let mut arr_val = Value::NULL;
-    unsafe { baml_native_rt_array_new(w.as_mut(), 400, &raw mut arr_val) };
+    unsafe { baml_native_rt_array_new_typed(w.as_mut(), ptr::null(), 400, &raw mut arr_val) };
     let arr_slot = unsafe { baml_native_rt_push_root(w.as_mut(), &raw const arr_val) };
 
     let mut map_val = Value::NULL;
-    unsafe { baml_native_rt_map_new(w.as_mut(), 400, &raw mut map_val) };
+    unsafe {
+        baml_native_rt_map_new_typed(w.as_mut(), ptr::null(), ptr::null(), 400, &raw mut map_val);
+    }
     let map_slot = unsafe { baml_native_rt_push_root(w.as_mut(), &raw const map_val) };
 
     let mut peak_roots = 0usize;
@@ -4028,6 +4053,7 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
             kind: StaticPackageKind::Ordinary,
             name: "map_hook_test".to_owned(),
             version: "0.0.0".to_owned(),
+            ..Default::default()
         }],
         root_package_idx: 0,
         types: vec![StaticTypeDesc::Int],
@@ -4360,6 +4386,7 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
             kind: StaticPackageKind::Ordinary,
             name: "nb52_test".to_owned(),
             version: "0.0.0".to_owned(),
+            ..Default::default()
         }],
         root_package_idx: 0,
         types: vec![StaticTypeDesc::Class(0, vec![])],
@@ -4825,6 +4852,7 @@ fn make_hooked_class(
             kind: StaticPackageKind::Ordinary,
             name: pkg.to_owned(),
             version: "0.0.0".to_owned(),
+            ..Default::default()
         }],
         root_package_idx: 0,
         types: vec![StaticTypeDesc::Class(0, vec![])],

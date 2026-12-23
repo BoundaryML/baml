@@ -567,11 +567,20 @@ impl Embedding {
     /// Runs the driver, advancing calls between driver passes, until no task
     /// is ready (`Idle`) or total `budget_ns` has elapsed (`Yielded`).
     pub fn run(&mut self, budget_ns: Option<u64>) -> DriverStatus {
+        self.run_or_stop(budget_ns, &|| false)
+    }
+
+    /// Runs scheduled tasks until idle, `budget_ns` expires, or `stop()` returns
+    /// `true`.
+    pub fn run_or_stop(&mut self, budget_ns: Option<u64>, stop: &dyn Fn() -> bool) -> DriverStatus {
         let deadline = match budget_ns {
             Some(b) if b > 0 => Some(monotonic_now_ns().saturating_add(b)),
             _ => None,
         };
         loop {
+            if stop() {
+                return DriverStatus::Yielded;
+            }
             let remaining = match (budget_ns, deadline) {
                 (Some(0), _) => Some(0),
                 (Some(_), Some(dl)) => {
@@ -586,9 +595,10 @@ impl Embedding {
             let status = {
                 // SAFETY: the worker lives for the process.
                 let worker = unsafe { &mut *self.worker };
-                self.scheduler.run_until_idle(worker, remaining)
+                self.scheduler
+                    .run_until_idle_or_stop(worker, remaining, stop)
             };
-            if matches!(status, DriverStatus::Yielded) {
+            if stop() || matches!(status, DriverStatus::Yielded) {
                 return DriverStatus::Yielded;
             }
             if let Some(dl) = deadline
@@ -597,7 +607,7 @@ impl Embedding {
                 return DriverStatus::Yielded;
             }
             let (progressed, yielded) = self.advance_with_deadline(deadline);
-            if yielded {
+            if stop() || yielded {
                 return DriverStatus::Yielded;
             }
             if !progressed {
@@ -783,6 +793,53 @@ impl Embedding {
         self.calls.contains_key(&id.0)
     }
 
+    /// Cancels every active call (including running root tasks and any in-flight
+    /// resumable `FromJson`/`ToJson`/`ToString` hook roots and scheduler pins)
+    /// and drives one bounded cancellation-cleanup turn so parked native async
+    /// operations (such as dynamic module `_finish` loads) run their drop hooks.
+    ///
+    /// Returns `true` if the cleanup turn yielded and more cancellation work
+    /// remains queued.
+    pub fn cancel_all_calls(&mut self) -> bool {
+        let cancel_job = |scheduler: &Scheduler, job: Job| {
+            if let Some(hook) = job.hook {
+                scheduler.cancel_root_task(hook);
+            }
+            if let Some(pin) = job.pin {
+                scheduler.unpin_values(pin);
+            }
+        };
+        let calls: Vec<Call> = self.calls.drain().map(|(_, c)| c).collect();
+        for call in calls {
+            self.scheduler.unpin_values(call.args_pin);
+            match call.phase {
+                Phase::ParseArgs { job: Some(job), .. }
+                | Phase::RenderingResult { job, .. }
+                | Phase::RenderingContext { job, .. } => cancel_job(&self.scheduler, job),
+                Phase::RenderingError { job, context_pin } => {
+                    cancel_job(&self.scheduler, job);
+                    if let Some(pin) = context_pin {
+                        self.scheduler.unpin_values(pin);
+                    }
+                }
+                Phase::Running(root_id) => {
+                    self.scheduler.cancel_root_task(root_id);
+                }
+                Phase::ParseArgs { job: None, .. } | Phase::Finished(_) => {}
+            }
+        }
+        // Drain only ready cancelled tasks (bounded by a small budget so a
+        // misbehaving shielded loop can never hang `close()`), without polling
+        // timers/I/O or running unrelated/detached tasks after `close()`.
+        // SAFETY: `&mut self` grants exclusive access to the embedding's worker.
+        let worker = unsafe { &mut *self.worker };
+        matches!(
+            self.scheduler
+                .run_cancelled_until_idle(worker, Some(10_000_000)),
+            DriverStatus::Yielded
+        )
+    }
+
     /// The outcome of call `id`. A finished call's record is removed once its
     /// outcome has been returned.
     pub fn call_outcome(&mut self, id: CallId) -> CallOutcome {
@@ -806,6 +863,10 @@ impl Embedding {
             }
             if worker.heap().old_owned_since_major() > 0 {
                 worker.collect_major(0);
+            }
+            if !worker.heap().user_drops.is_empty() {
+                let heap = std::sync::Arc::clone(worker.heap());
+                worker.in_native(|| heap.user_drops.run());
             }
         }
         outcome
@@ -1386,6 +1447,159 @@ fn cli_value_node(raw: &str, ty: *const TypeObject) -> Result<JsonVal, String> {
         }
         _ => Ok(json_or_string()),
     }
+}
+
+/// Returns `true` if `argv` requests `--help` / `-h` for a parameterized target
+/// (matching native `cli_entry::parse_cli_arguments` semantics).
+///
+/// Parameterless targets own their entire argv via `baml.sys.argv()`, so this
+/// returns `false` when `func.param_count == 0`.
+///
+/// # Safety
+/// `func` must point to valid static export-table descriptors.
+pub unsafe fn cli_requests_help(func: &ExportedFunc, argv: &[String]) -> bool {
+    if func.param_count == 0 || func.params_ptr.is_null() {
+        return false;
+    }
+    let param_count = usize::try_from(func.param_count).unwrap_or(0);
+    let params = unsafe { std::slice::from_raw_parts(func.params_ptr.get(), param_count) };
+    let index = |name: &str| params.iter().position(|p| param_name(p) == name);
+    let mut i = 0;
+    while i < argv.len() {
+        let arg = &argv[i];
+        if arg == "--help" || arg == "-h" {
+            return true;
+        }
+        if arg == "--json-args" {
+            if argv.get(i + 1).is_some_and(|v| !v.starts_with("--")) {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if arg.starts_with("--json-args=") {
+            i += 1;
+            continue;
+        }
+        if let Some(body) = arg.strip_prefix("--") {
+            if body.contains('=') {
+                i += 1;
+                continue;
+            }
+            if let Some(idx) = index(body) {
+                let bool_like = !params[idx].ty.get().is_null()
+                    && is_bool_like(unsafe { &(*params[idx].ty.get()).ty });
+                let next = argv.get(i + 1);
+                if bool_like && next.is_none_or(|n| n.starts_with("--")) {
+                    i += 1;
+                } else if next.is_some_and(|n| !n.starts_with("--")) {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Formats per-target CLI usage text matching native `cli_entry::print_func_usage`.
+///
+/// # Safety
+/// `func` must point to valid static export-table descriptors.
+pub unsafe fn format_func_usage(
+    prog_name: &str,
+    subcommand: Option<&str>,
+    func: &ExportedFunc,
+) -> String {
+    use std::fmt::Write as _;
+
+    let name_len = usize::try_from(func.name_len).unwrap_or(0);
+    let fname = unsafe {
+        std::str::from_utf8(std::slice::from_raw_parts(func.name_ptr.get(), name_len)).unwrap_or("")
+    };
+    let doc = if func.doc_len == 0 || func.doc_ptr.is_null() {
+        ""
+    } else {
+        let doc_len = usize::try_from(func.doc_len).unwrap_or(0);
+        unsafe {
+            std::str::from_utf8(std::slice::from_raw_parts(func.doc_ptr.get(), doc_len))
+                .unwrap_or("")
+        }
+    };
+    let mut out = String::new();
+    if let Some(sub) = subcommand {
+        let _ = writeln!(
+            out,
+            "Usage: {prog_name} {sub} [OPTIONS]  (function: {fname})"
+        );
+    } else {
+        let _ = writeln!(out, "Usage: {prog_name} [OPTIONS]  (function: {fname})");
+    }
+    if !doc.is_empty() {
+        let _ = writeln!(out, "\n{doc}");
+    }
+    let params = if func.param_count == 0 || func.params_ptr.is_null() {
+        &[]
+    } else {
+        let param_count = usize::try_from(func.param_count).unwrap_or(0);
+        unsafe { std::slice::from_raw_parts(func.params_ptr.get(), param_count) }
+    };
+    if !params.is_empty() {
+        let _ = writeln!(out, "\nOptions:");
+        for p in params {
+            let pname = param_name(p);
+            let ty_desc = if p.ty.get().is_null() {
+                "any"
+            } else {
+                match unsafe { &(*p.ty.get()).ty } {
+                    RealizedTy::Null => "null",
+                    RealizedTy::Bool => "bool",
+                    RealizedTy::Int => "int",
+                    RealizedTy::Float => "float",
+                    RealizedTy::String => "string",
+                    RealizedTy::Uint8Array => "uint8array",
+                    RealizedTy::Bigint => "bigint",
+                    RealizedTy::Class(..) => "json-object",
+                    RealizedTy::Enum(..) | RealizedTy::EnumVariant(..) => "enum",
+                    RealizedTy::Interface(..) => "interface",
+                    RealizedTy::List(..) => "json-array",
+                    RealizedTy::Map { .. } => "json-map",
+                    RealizedTy::Tuple(..) => "json-tuple",
+                    RealizedTy::Union(members) => {
+                        if members.len() == 2 && members.iter().any(RealizedTy::is_null) {
+                            "optional"
+                        } else {
+                            "union"
+                        }
+                    }
+                    RealizedTy::Literal(..) => "literal",
+                    RealizedTy::Function { .. } => "function",
+                    RealizedTy::Future(..) => "future",
+                    RealizedTy::Unknown
+                    | RealizedTy::Resource
+                    | RealizedTy::PromptAst
+                    | RealizedTy::TypeAlias(..) => "json",
+                    RealizedTy::Never => "never",
+                    RealizedTy::Type => "type",
+                }
+            };
+            let opt = if p.has_default != 0 {
+                " [default]"
+            } else {
+                " (required)"
+            };
+            let _ = writeln!(out, "  --{pname} <{ty_desc}>{opt}");
+        }
+    }
+    let _ = write!(
+        out,
+        "\n  --json-args <JSON>  Pass all parameters as a JSON object\n  -h, --help          Show this help message"
+    );
+    out
 }
 
 /// Parses packed-executable style arguments into one JSON node per

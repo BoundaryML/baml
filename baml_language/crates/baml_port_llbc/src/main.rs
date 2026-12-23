@@ -52,6 +52,7 @@ mod noted;
 mod os;
 mod outline;
 mod overflow;
+mod owned;
 mod par;
 mod parts;
 mod passes;
@@ -312,18 +313,14 @@ fn main() -> Result<()> {
             (data?, sources, ahead)
         }
         Cmd::Fill => {
-            let baml_cli = cli.checker.as_deref().unwrap_or(Path::new("baml-cli"));
-            return match fill::fill(&cli.out, baml_cli)? {
-                fill::Filled::Crate(_) | fill::Filled::Nothing => Ok(()),
-                fill::Filled::Ice(diags) => anyhow::bail!(
-                    "the BAML compiler failed on {}",
-                    diags
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                ),
-            };
+            let baml_cli = cli.checker.as_deref().unwrap_or(Path::new("baml"));
+            fill::restart(&cli.out)?;
+            let errors = checks::check(baml_cli, &cli.out)?;
+            if let Some(error) = errors.first() {
+                bail!("BAML rejects the port: {error}");
+            }
+            fill::fill(&cli.out)?;
+            return Ok(());
         }
         Cmd::ListFiles {
             file,
@@ -443,6 +440,8 @@ fn check(
     let Some(baml_cli) = baml_cli else {
         return Ok(());
     };
+    checks::add_skill(baml_cli, out)?;
+    fill::restart(out)?;
     let errors = checks::check(baml_cli, out)?;
     stages.done("check");
     if !errors.is_empty() {
@@ -452,13 +451,8 @@ fn check(
             layout.describe(&errors)
         );
     }
-    let rust = match fill::fill(out, baml_cli)? {
-        fill::Filled::Crate(rust) => rust,
-        fill::Filled::Nothing => return Ok(()),
-        fill::Filled::Ice(errors) => bail!(
-            "the BAML compiler failed on parts of the port:\n{}",
-            layout.describe(&errors)
-        ),
+    let Some(rust) = fill::fill(out)? else {
+        return Ok(());
     };
     stages.done("fill");
     match ahead {
@@ -471,7 +465,7 @@ fn check(
         }
         None => times.keep()?,
     }
-    let errors = checks::rust_check(&out.join("baml_native"))?;
+    let errors = checks::rust_check(baml_cli, out)?;
     stages.done("rust check");
     if !errors.is_empty() {
         bail!(

@@ -98,7 +98,7 @@ class Bigint {
     /// (-2n).pow(3n)      // -8n
     /// (10n).pow(100n)    // a very large number
     /// ```
-    //rust:gc
+    //rust:allow_object_writes
     rust "std_core" function pow(self, exp: bigint) -> bigint throws never
 
     /// Returns the largest `n` such that `base ** n <= self`: the logarithm of

@@ -171,7 +171,7 @@ pub fn load_fixture(fixtures_root: &Path, fixture: &str) -> LoadedFixture {
     for file_path in &baml_files {
         let content = fs::read_to_string(file_path)
             .unwrap_or_else(|_| panic!("failed to read {}", file_path.display()));
-        db.add_or_update_file_in(root, file_path, &content);
+        db.add_or_update_file_in(root, file_path, &content).unwrap();
     }
 
     let source_files = db.workspace_files();
@@ -197,8 +197,8 @@ pub fn load_fixture(fixtures_root: &Path, fixture: &str) -> LoadedFixture {
     let user_baml_files: Vec<UserBamlFile> = source_files
         .iter()
         .map(|sf| {
-            let path = sf.path(&db);
-            let rel = path.strip_prefix(&canonical).unwrap_or(&path).to_path_buf();
+            let path = db.file_location(*sf);
+            let rel = path.strip_prefix(&canonical).unwrap_or(path).to_path_buf();
             (rel, sf.text(&db).to_string())
         })
         .collect();

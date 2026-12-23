@@ -928,16 +928,17 @@ fn arm_fields(
         }
         Fields::Named(n) => {
             let names: Vec<&Ident> = n.named.iter().filter_map(|f| f.ident.as_ref()).collect();
+            let binds: Vec<Ident> = (0..names.len()).map(|i| format_ident!("f{}", i)).collect();
             let convs: Vec<TokenStream> = n
                 .named
                 .iter()
-                .map(|f| {
-                    let fid = f.ident.as_ref().unwrap();
-                    let e = conv(&f.ty, quote!(#fid));
-                    crate::emit::field_init(fid, &e)
-                })
+                .zip(&binds)
+                .map(|(f, b)| conv(&f.ty, quote!(#b)))
                 .collect();
-            (quote!( { #(#names),* } ), quote!( { #(#convs),* } ))
+            (
+                quote!( { #(#names: #binds),* } ),
+                quote!( { #(#names: #convs),* } ),
+            )
         }
     }
 }

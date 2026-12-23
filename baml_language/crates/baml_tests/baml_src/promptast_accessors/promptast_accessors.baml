@@ -104,6 +104,28 @@ test "message_metadata_survives_prompt_assembly" {
     assert.equal(pa_message_metadata_survives_assembly(), expected)
 }
 
+// Every message keeps its own role's metadata, not just the first one's.
+function pa_each_role_keeps_its_metadata() -> json {
+    let cc = ai.ContextClient { name: "c", provider: "openai", default_role: "user", allowed_roles: ["system", "user"] };
+    let ctx = ai.Context { client: cc, tags: {}, _output_format: ai.internal.build_output_format(string.type()) };
+    let system = ai.Role { name: "system", metadata: { "cache_control": { "type": "ephemeral" } } };
+    let user = ai.Role { name: "user", metadata: { "priority": 3 } };
+    let render = prompt`${system}Rules${user}Hello`;
+    let out: json[] = [];
+    for (let m in render(ctx).messages()) {
+        out.push({ "role": m.role, "metadata": baml.json.from(m.metadata) })
+    }
+    out
+}
+
+test "each_role_keeps_its_metadata" {
+    let expected: json = [
+        { "role": "system", "metadata": { "cache_control": { "type": "ephemeral" } } },
+        { "role": "user", "metadata": { "priority": 3 } },
+    ];
+    assert.equal(pa_each_role_keeps_its_metadata(), expected)
+}
+
 // Every media kind interpolated into a prompt must survive as its own
 // structural part, interleaved with the surrounding text runs.
 function pa_message_parts_preserve_media() -> string {

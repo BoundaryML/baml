@@ -30,7 +30,6 @@ use crate::{
     attach_function_metadata, build_line_starts, builtin_emit_function, compile_lambdas,
     emit::compile_mir_function,
     refs::{ImportTables, LocalTables, Own, PackageRefs},
-    relative_source_path,
 };
 
 /// One package after its code pass: every body compiled into the code
@@ -136,7 +135,7 @@ fn file_metadata(
     files
         .iter()
         .map(|&file| {
-            let source_file = relative_source_path(db, file);
+            let source_file = baml_compiler2_hir::file_package::artifact_source_path(db, file);
             let line_starts: Arc<[u32]> = build_line_starts(file.text(db)).into();
             (file, (source_file, line_starts))
         })

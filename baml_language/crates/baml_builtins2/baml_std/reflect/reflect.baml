@@ -454,7 +454,7 @@ class Package {
 
     /// The program's root package: the one the host loaded, whichever
     /// package the call is written in.
-    //rust:gc
+    //rust:allow_object_writes
     rust function root() -> Package throws never
 
     /// Compiles `files` into an isolated package, resolving its dependencies
@@ -486,7 +486,7 @@ class Package {
     ) -> CompileArtifact throws root.errors.CompilationError
 
     //baml:dispatches none
-    //rust:gc
+    //rust:allow_object_writes
     //rust:async
     rust function _finish(artifact: CompileArtifact, packages: map<string, Package>) -> Package
         throws unknown
@@ -510,7 +510,7 @@ class Package {
 
     /// The exported class called `name`, or `null` if the package exports
     /// none.
-    //rust:gc
+    //rust:allow_object_writes
     rust function find_class(self, name: string) -> root.Class? throws never
 
     /// The exported enum called `name`. A name the package exports as some
@@ -531,7 +531,7 @@ class Package {
     }
 
     /// The exported enum called `name`, or `null` if the package exports none.
-    //rust:gc
+    //rust:allow_object_writes
     rust function find_enum(self, name: string) -> root.Enum? throws never
 
     /// The exported interface called `name`. A name the package exports as
@@ -553,7 +553,7 @@ class Package {
 
     /// The exported interface called `name`, or `null` if the package exports
     /// none.
-    //rust:gc
+    //rust:allow_object_writes
     rust function find_interface(self, name: string) -> root.Interface? throws never
 
     /// A package that exports everything this one does, plus `types` under
@@ -579,7 +579,7 @@ class Package {
 
     /// (internal) Internal native backing `with_types`; every type is a `type`
     /// value.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _with_types(self, types: map<string, root.Type>) -> Package
         throws root.errors.CompilationError
     /// Extract an exported function through an ordinary function-type contract.
@@ -614,29 +614,29 @@ class Package {
     ///
     /// - `reflect.errors.CompilationError` if the function exists but is not
     ///   an `F`, or is an unspecialized generic.
-    //rust:gc
+    //rust:allow_object_writes
     rust function find_function<F>(self, name: string) -> F? throws root.errors.CompilationError
 
     /// Exported class types, keyed by package-local name.
-    //rust:gc
+    //rust:allow_object_writes
     rust function classes(self) -> map<string, root.Class> throws never
 
     /// Exported enum types, keyed by package-local name.
-    //rust:gc
+    //rust:allow_object_writes
     rust function enums(self) -> map<string, root.Enum> throws never
 
     /// Exported interface types, keyed by package-local name.
-    //rust:gc
+    //rust:allow_object_writes
     rust function interfaces(self) -> map<string, root.Interface> throws never
 
     /// Exported free-function signatures, keyed by package-local name.
-    //rust:gc
+    //rust:allow_object_writes
     rust function functions(self) -> map<string, root.Function> throws never
 
     /// Global variables, keyed by package-local
     /// name, with their current values. Each value is the global itself,
     /// shared with every reader: changing its contents is visible everywhere.
-    //rust:gc
+    //rust:allow_object_writes
     rust function globals(self) -> map<string, unknown> throws never
 
     /// The value of the global variable called
@@ -647,7 +647,7 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package has no global called `name`.
     /// - `reflect.errors.TypeMismatch` if the global's value is not a `T`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function get_global<T>(self, name: string) -> T
         throws root.errors.NotFound | root.errors.TypeMismatch
 
@@ -658,7 +658,7 @@ class Package {
     /// # Throws
     ///
     /// - `reflect.errors.TypeMismatch` if the global's value is not a `T`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function find_global<T>(self, name: string) -> T? throws root.errors.TypeMismatch
 
     /// Bundled tests as directly invocable zero-argument callables.
@@ -686,7 +686,7 @@ class Package {
     }
 
     /// Diagnostics produced while compiling this package.
-    //rust:gc
+    //rust:allow_object_writes
     rust function diagnostics(self) -> Diagnostic[] throws never
 }
 
@@ -694,7 +694,7 @@ class Package {
 /// package. This is the dependency-free counterpart of `string.from`: its VM
 /// implementation shares the same renderer without importing `baml`.
 //baml:dispatches to_string
-//rust:gc
+//rust:allow_object_writes
 //rust:async
 rust function _render_cause(value: unknown) -> string throws never
 
@@ -703,7 +703,7 @@ rust function _render_cause(value: unknown) -> string throws never
 /// Usage:
 ///   let sig = reflect.signature(f)
 ///   sig.returns.to_string()
-//rust:gc
+//rust:allow_object_writes
 rust function signature(f: AnyFunction) -> Signature throws never
 
 /// Calls `f` with `args`, every argument keyed by parameter name (a nameless
@@ -718,7 +718,7 @@ rust function signature(f: AnyFunction) -> Signature throws never
 /// and throws `unknown` (which covers `InvalidArgumentError` and
 /// `reflect.errors.CompilationError`).
 //baml:dispatches none
-//rust:gc
+//rust:allow_object_writes
 //rust:async
 rust function call_any<R, E>(
     f: AnyFunction<Returns = R, Throws = E>,

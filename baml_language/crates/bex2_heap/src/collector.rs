@@ -17,7 +17,10 @@
 use std::{
     ffi::c_void,
     ptr::{self, NonNull},
-    sync::{OnceLock, atomic::Ordering},
+    sync::{
+        Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[cfg(feature = "checks")]
@@ -25,8 +28,8 @@ use bex2_heap_types::ValueHeaderFlags;
 use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CellObject,
     ClassObject, ClosureObject, EnumVariantObject, FutureObject, HostClosureObject,
-    ImplRuleTableObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, Object,
-    ObjectHeader, ObjectHeaderFlags, ObjectLayout, PackageArena, RealizedFunctionObject,
+    ImplRuleTableObject, InstanceObject, MapEntriesObject, MapEntry, MapIndexObject, MapObject,
+    Object, ObjectHeader, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject,
     RustInstanceData, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
     ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value, write_header,
 };
@@ -65,8 +68,14 @@ pub enum GcMode {
 pub use bex2_heap_types::RootVisitor;
 
 /// Optional callback invoked during Stop-The-World GC to trace additional roots
-/// outside registered [`crate::Mutator`]s (e.g., suspended scheduler tasks).
+/// outside registered [`crate::Mutator`]s (e.g., runtime globals).
 pub type ExtraRootVisitorFn = unsafe fn(context: *const c_void, visitor: &mut dyn RootVisitor);
+
+/// Like [`ExtraRootVisitorFn`], additionally receiving the coordinator's live
+/// [`StackMaps`] table (including dynamically grafted native scion stack maps)
+/// so suspended task stacks can be traced with the exact same table as running workers.
+pub type ExtraStackMapRootVisitorFn =
+    unsafe fn(context: *const c_void, stack_maps: &StackMaps, visitor: &mut dyn RootVisitor);
 
 /// Per-[`crate::Mutator`] root slice collected while all mutators are stopped.
 pub struct MutatorRootSet {
@@ -85,6 +94,7 @@ pub struct StopTheWorldRoots<'a> {
     pub stack_maps: &'a StackMaps,
     pub mutators: &'a [MutatorRootSet],
     pub extra_visitors: &'a [(ExtraRootVisitorFn, *const c_void)],
+    pub extra_stack_map_visitors: &'a [(ExtraStackMapRootVisitorFn, *const c_void)],
 }
 
 /// Compile-time verification that every non-droppable GC-managed layout has
@@ -141,6 +151,64 @@ enum DeferredDrop {
 // SAFETY: Every variant holds thread-safe owned resources (`SharedStr`/`ThinArc`,
 // `RealizedTy<TypeHead>`, `RustInstanceData`) dropped after STW resumes.
 unsafe impl Send for DeferredDrop {}
+
+impl DeferredDrop {
+    fn runs_user_code(&self) -> bool {
+        let vtable = match self {
+            Self::RustInstance(data) => data.vtable(),
+            _ => None,
+        };
+        vtable.is_some_and(|vtable| vtable.drops_user_code)
+    }
+}
+
+/// Dead structs of users, whose `Drop` runs between two turns of a task. Then no
+/// function on that thread can hold a lock that it waits for.
+#[derive(Default)]
+pub struct UserDrops {
+    waiting: Mutex<Vec<DeferredDrop>>,
+    has_waiting: AtomicBool,
+    running: Mutex<()>,
+}
+
+impl UserDrops {
+    fn add(&self, drops: Vec<DeferredDrop>) {
+        if !drops.is_empty() {
+            let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+            waiting.extend(drops);
+            self.has_waiting.store(true, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        !self.has_waiting.load(Ordering::Acquire)
+    }
+
+    /// Runs them, unless another worker does that already. The caller has to be
+    /// [`in_native`](crate::Mutator::in_native).
+    pub fn run(&self) {
+        if let Ok(turn) = self.running.try_lock() {
+            self.run_all(&turn);
+        }
+    }
+
+    /// Runs them, and waits for those that another worker runs.
+    pub fn finish(&self) {
+        self.run_all(&self.running.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    fn run_all(&self, _turn: &MutexGuard<'_, ()>) {
+        while !self.is_empty() {
+            let drops = {
+                let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+                self.has_waiting.store(false, Ordering::Release);
+                std::mem::take(&mut *waiting)
+            };
+            drop(drops);
+        }
+    }
+}
 
 /// Overwrites the first 16 bytes of a dead heap object with a freed
 /// [`TombstoneObject`] (`header = Tombstone`, `reserved = [0; 6]`, `forward = None`).
@@ -256,9 +324,15 @@ impl PendingEntombs {
         self.drops.is_empty()
     }
 
-    /// Drops every extracted dead resource outside the STW pause.
-    pub fn entomb_all(self, _heap: &Heap) {
-        drop(self.drops);
+    /// Drops every extracted dead resource outside the STW pause, except those
+    /// that have to wait in [`Heap::user_drops`].
+    pub fn entomb_all(self, heap: &Heap) {
+        let (user, others): (Vec<_>, Vec<_>) = self
+            .drops
+            .into_iter()
+            .partition(DeferredDrop::runs_user_code);
+        heap.user_drops.add(user);
+        drop(others);
     }
 }
 
@@ -502,13 +576,14 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
         let arenas_guard = heap.arenas.lock().unwrap();
         for entry in arenas_guard.iter() {
             let arena_ref = unsafe { entry.arena.as_ref().get() };
-            let data_base = unsafe { PackageArena::data_ptr(entry.arena) };
+            // The contents are cells, so a pointer into them may be written through.
+            let contents = arena_ref.contents.as_ptr().cast::<u8>().cast_mut();
             for &pkg_ptr in &entry.packages {
                 let pkg_ref = unsafe { pkg_ptr.as_ref() };
                 if let Some(consts) = pkg_ref.global_consts.entries(arena_ref) {
-                    for (_, val_ref) in consts {
+                    for MapEntry { value: val_ref, .. } in consts {
                         let val_addr = (&raw const *val_ref) as usize;
-                        let val_ptr = data_base.with_addr(val_addr).cast::<Value>();
+                        let val_ptr = contents.with_addr(val_addr).cast::<Value>();
                         unsafe { visitor.visit_value(val_ptr, false) };
                     }
                 }
@@ -560,6 +635,9 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
     set_gc_root_origin("extra_visitor");
     for &(visitor_fn, ctx) in roots.extra_visitors {
         unsafe { visitor_fn(ctx, visitor) };
+    }
+    for &(visitor_fn, ctx) in roots.extra_stack_map_visitors {
+        unsafe { visitor_fn(ctx, roots.stack_maps, visitor) };
     }
 
     // 4. Queued pending finalizers awaiting execution on `run_finalizer_queue`
@@ -1459,7 +1537,7 @@ fn collect_minor_stw(
                 {
                     let class = unsafe { *old_ptr.as_ref().class() };
                     let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
-                    if let Some(idx) = unsafe { *real_class.as_ref().cleanup() } {
+                    if let Some(idx) = unsafe { real_class.as_ref().cleanup().get() } {
                         dead_cleanups.push((idx, addr));
                     }
                 }
@@ -1962,7 +2040,7 @@ fn collect_major_stw(
             {
                 let class = unsafe { *old_ptr.as_ref().class() };
                 let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
-                if let Some(idx) = unsafe { *real_class.as_ref().cleanup() } {
+                if let Some(idx) = unsafe { real_class.as_ref().cleanup().get() } {
                     dead_cleanups.push((idx, addr));
                 }
             }
@@ -2419,18 +2497,11 @@ fn verify_immix_bitmaps_after_major(heap: &Heap, _stw: &StwGuard<'_>) {
             );
             let first_l = (addr - blk.start_addr) >> crate::immix::IMMIX_LINE_SHIFT;
             let last_l = (addr + size - 1 - blk.start_addr) >> crate::immix::IMMIX_LINE_SHIFT;
-            for (l, &mark) in blk
-                .line_mark_table
-                .iter()
-                .enumerate()
-                .take(last_l + 1)
-                .skip(first_l)
-            {
-                assert_eq!(
-                    mark, 1,
-                    "gc_verifier: object at {addr:#x} size={size} touches unmarked line {l}"
-                );
-            }
+            let unmarked = (first_l..=last_l).find(|&l| blk.line_mark_table[l] != 1);
+            assert_eq!(
+                unmarked, None,
+                "gc_verifier: object at {addr:#x} size={size} touches an unmarked line"
+            );
         });
     }
 }

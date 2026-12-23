@@ -28,6 +28,7 @@ baml_fmt = { workspace = true }
 baml_ide = { workspace = true }
 baml_lsp_server = { workspace = true }
 baml_mir_linker = { workspace = true }
+baml_native_plan = { workspace = true }
 baml_parser = { workspace = true }
 baml_query_btel = { workspace = true }
 baml_release = { workspace = true }
@@ -35,6 +36,7 @@ baml_rust_workspace = { workspace = true }
 baml_sdkgen_types = { workspace = true }
 baml_test_impact = { workspace = true }
 baml_version = { workspace = true }
+baml_wasm = { workspace = true }
 bcs_api = { workspace = true, features = [ "auth", "aws-crypto", "cloud" ] }
 bex_engine = { workspace = true }
 bex_events = { workspace = true }
@@ -52,10 +54,13 @@ sdkgen_swift = { workspace = true }
 sdkgen_typescript_shared = { workspace = true }
 sys_native = { workspace = true, features = [ "bundle-http" ] }
 anyhow = { workspace = true }
+base64 = { workspace = true }
 clap = { workspace = true, features = [ "color", "env", "wrap_help" ] }
 console = { workspace = true }
 dunce = { workspace = true }
+flate2 = { workspace = true }
 gix = { workspace = true }
+glob = { workspace = true }
 hex = { workspace = true }
 indicatif = { workspace = true }
 jiff = { workspace = true }
@@ -74,6 +79,7 @@ text-size = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
 webbrowser = { workspace = true }
 
@@ -97,6 +103,7 @@ btel-core = { workspace = true }
 insta = { workspace = true }
 prost = { workspace = true }
 pulldown-cmark = { workspace = true }
+tar = { workspace = true }
 wiremock = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
@@ -104,6 +111,7 @@ libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 find-msvc-tools = { workspace = true }
+junction = { workspace = true }
 
 [[bin]]
 name = "baml-cli"

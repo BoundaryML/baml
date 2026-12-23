@@ -9,11 +9,19 @@ use baml_bcu::{FuncId, LocalTypeDecl};
 use baml_mir_linker::LinkedMirProgram;
 pub(crate) use baml_native_plan::static_meta::{
     RuntimeTable, instance_value_header, nominal_type_tag, prepare_static_metadata,
+    prepare_static_metadata_with_surfaces,
+};
+use baml_native_plan::{
+    debug_info::DebugTableBuilder,
+    reach::{CompiledFuncKey, format_baml_fn_qualified_name, func_display_name_includes_pkg},
 };
 use bex2_abi::{
-    EXPORT_TABLE_VERSION, ExportTable, ExportTypePatch, ExportedFunc, ExportedGlobal,
-    ExportedParam, ExportedType, OBJECT_HEADER_LAYOUT_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE,
-    PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, StaticRuntimeTables, UnwindTable,
+    COMPILED_FN_SYMBOL_CODE_SIZE_OFFSET, COMPILED_FN_SYMBOL_NAME_LEN_OFFSET,
+    COMPILED_FN_SYMBOL_NAME_PTR_OFFSET, COMPILED_FN_SYMBOL_SIZE,
+    COMPILED_FN_SYMBOL_START_PC_OFFSET, EXPORT_TABLE_VERSION, ExportTable, ExportTypePatch,
+    ExportedFunc, ExportedGlobal, ExportedParam, ExportedType, NativeFnDebug,
+    OBJECT_HEADER_LAYOUT_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
+    PackDispatch, PackTarget, PcRangeDebug, StaticRuntimeTables, UnwindTable,
 };
 use bex2_heap_types::{ObjectLayout, SmallStringObject};
 use cranelift_module::{DataDescription, DataId, FuncId as CraneliftFuncId, Linkage, Module};
@@ -39,6 +47,14 @@ pub(crate) struct FuncStackMaps {
     pub func_id: CraneliftFuncId,
     /// `(return_address_offset_in_func, encoded_slot_words)` sorted by offset.
     pub sites: Vec<(u32, Vec<u32>)>,
+}
+
+/// Collected per-function `MachSrcLoc` ranges + MIR source-location table.
+#[derive(Debug, Clone)]
+pub(crate) struct FuncDebugInfo {
+    /// Sorted `(start_off, end_off, source_loc_idx)` ranges relative to function start.
+    pub src_ranges: Vec<(u32, u32, u32)>,
+    pub source_locs: Vec<crate::lower::MirSourceLoc>,
 }
 
 /// The byte offset of field `$f` of a `$T`, or of the `$T` at index `$i` of
@@ -208,6 +224,7 @@ impl PendingExportPatch {
 /// `SmallStringObject`s, raw byte blobs, Borsh `StaticProgramMetadata`,
 /// `__baml_static_fn_ptrs`, writable `.bss` runtime pointer tables,
 /// `StaticRuntimeTables`, export tables, pack dispatch, global count, unwind table).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_all_rodata<M: Module>(
     module: &mut M,
     program: &LinkedMirProgram,
@@ -215,6 +232,8 @@ pub(crate) fn emit_all_rodata<M: Module>(
     pack: Option<&PackMode>,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
+    fn_code_sizes: &FxHashMap<CraneliftFuncId, u32>,
+    fn_debug_maps: &FxHashMap<CraneliftFuncId, FuncDebugInfo>,
 ) -> EmitResult<()> {
     let mut raw_bytes = RawBytesPool::new();
 
@@ -222,6 +241,8 @@ pub(crate) fn emit_all_rodata<M: Module>(
     emit_raw_byte_blobs(module, reach, symbols)?;
     emit_static_metadata_blob(module, symbols)?;
     emit_static_fn_ptrs(module, symbols)?;
+    emit_fn_symtab(module, program, reach, symbols, fn_code_sizes)?;
+    emit_fn_debug_info(module, program, reach, symbols, fn_debug_maps)?;
     emit_bss_pointer_tables(module, symbols)?;
 
     let (exported_funcs, export_patches) =
@@ -245,10 +266,10 @@ pub(crate) fn emit_all_rodata<M: Module>(
 
 /// Link-time ABI guard symbol defined by `bex2_runtime/src/native_abi.rs` (`NB-76`).
 ///
-/// Emits a read-only pointer anchor referencing `baml_abi_v6_4a2e8c1b` so linking
+/// Emits a read-only pointer anchor referencing `baml_abi_v7_91d3f05e` so linking
 /// a `program.o` produced by `baml_cranelift` against an ABI-mismatched
 /// `libbex2_runtime.a` fails at link time.
-const NATIVE_ABI_GUARD_SYMBOL: &str = "baml_abi_v6_4a2e8c1b";
+const NATIVE_ABI_GUARD_SYMBOL: &str = "baml_abi_v7_91d3f05e";
 
 fn emit_abi_guard_ref<M: Module>(module: &mut M) -> EmitResult<()> {
     let guard_sym = module.declare_data(NATIVE_ABI_GUARD_SYMBOL, Linkage::Import, false, false)?;
@@ -318,8 +339,12 @@ fn emit_static_metadata_blob<M: Module>(
     module: &mut M,
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
-    let bytes = symbols.static_meta_plan.meta_bytes.as_slice().into();
-    define_bytes(module, symbols.static_meta_data, bytes)
+    let bytes = symbols.static_meta_plan().meta_bytes.as_slice().into();
+    define_bytes(
+        module,
+        symbols.static_meta_data.expect("static_meta_data"),
+        bytes,
+    )
 }
 
 /// Emits `__baml_static_fn_ptrs` (relocated compiled function pointer table).
@@ -327,7 +352,7 @@ fn emit_static_fn_ptrs<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> 
     let Some(did) = symbols.static_fn_ptrs_data else {
         return Ok(());
     };
-    let fn_ptrs = &symbols.static_meta_plan.fn_ptrs;
+    let fn_ptrs = &symbols.static_meta_plan().fn_ptrs;
     let mut w = StructWriter::new(fn_ptrs.len() * 8);
     for (i, &cl_id) in fn_ptrs.iter().enumerate() {
         w.write_func_ptr(i * 8, cl_id);
@@ -335,12 +360,145 @@ fn emit_static_fn_ptrs<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> 
     w.define(module, did, 8)
 }
 
+/// Emits `__baml_fn_symtab` (`[CompiledFnSymbol; N]`) and one packed UTF-8 name
+/// blob `__baml_fn_symtab_names` for lock-free, async-signal-safe crash backtrace
+/// symbolication and cross-platform live `StackTrace` capture.
+fn emit_fn_symtab<M: Module>(
+    module: &mut M,
+    program: &LinkedMirProgram,
+    reach: &ReachableSet,
+    symbols: &CompiledSymbols,
+    fn_code_sizes: &FxHashMap<CraneliftFuncId, u32>,
+) -> EmitResult<()> {
+    let Some(symtab_did) = symbols.fn_symtab_data else {
+        return Ok(());
+    };
+    let mut name_blob: Vec<u8> = Vec::new();
+    let mut spans: Vec<(CraneliftFuncId, u32, usize, u32)> = Vec::with_capacity(reach.funcs.len());
+    for spec in &reach.funcs {
+        let cl_id = symbols.internal_func_id(spec.id);
+        let code_size = fn_code_sizes.get(&cl_id).copied().unwrap_or(0);
+        let root_fid = match &spec.key {
+            CompiledFuncKey::TopLevel(fid)
+            | CompiledFuncKey::RustValue(fid)
+            | CompiledFuncKey::Lambda { root: fid, .. } => *fid,
+        };
+        let (pkg_idx, lf) = program.func(root_fid);
+        let pkg_name = program.package(*pkg_idx).display_name.as_str();
+        let qualified = format_baml_fn_qualified_name(
+            pkg_name,
+            &spec.display_name,
+            func_display_name_includes_pkg(&lf.key),
+        );
+        let offset = name_blob.len();
+        name_blob.extend_from_slice(qualified.as_bytes());
+        let name_len = u32::try_from(qualified.len()).unwrap_or(u32::MAX);
+        spans.push((cl_id, code_size, offset, name_len));
+    }
+
+    let names_did = if name_blob.is_empty() {
+        None
+    } else {
+        let did = module.declare_data("__baml_fn_symtab_names", Linkage::Local, false, false)?;
+        define_bytes(module, did, name_blob.into_boxed_slice())?;
+        Some(did)
+    };
+
+    let mut w = StructWriter::new(spans.len() * COMPILED_FN_SYMBOL_SIZE);
+    for (i, &(cl_id, code_size, name_off, name_len)) in spans.iter().enumerate() {
+        let base = i * COMPILED_FN_SYMBOL_SIZE;
+        w.write_func_ptr(base + COMPILED_FN_SYMBOL_START_PC_OFFSET, cl_id);
+        w.write_u32(base + COMPILED_FN_SYMBOL_CODE_SIZE_OFFSET, code_size);
+        w.write_u32(base + COMPILED_FN_SYMBOL_NAME_LEN_OFFSET, name_len);
+        if let Some(did) = names_did
+            && name_len > 0
+        {
+            w.write_data_ptr_offset(
+                base + COMPILED_FN_SYMBOL_NAME_PTR_OFFSET,
+                did,
+                i64::try_from(name_off).expect("name offset fits i64"),
+            );
+        }
+    }
+    w.define(module, symtab_did, 8)
+}
+
+/// Emits `__baml_debug_info` (8-byte LE payload length prefix + Borsh
+/// [`bex2_abi::NativeDebugInfo`]) parallel to `__baml_fn_symtab` for accurate
+/// source-file, line-number, and inline-scope `baml.errors.StackTrace` capture.
+fn emit_fn_debug_info<M: Module>(
+    module: &mut M,
+    program: &LinkedMirProgram,
+    reach: &ReachableSet,
+    symbols: &CompiledSymbols,
+    fn_debug_maps: &FxHashMap<CraneliftFuncId, FuncDebugInfo>,
+) -> EmitResult<()> {
+    let Some(debug_did) = symbols.fn_debug_data else {
+        return Ok(());
+    };
+    let mut builder = DebugTableBuilder::new();
+    let mut funcs = Vec::with_capacity(reach.funcs.len());
+    for spec in &reach.funcs {
+        let cl_id = symbols.internal_func_id(spec.id);
+        let mir_fn = spec.key.resolve(program);
+        let default_chain =
+            builder.intern_site_chain(program, spec, &mir_fn.inline_scopes, None, mir_fn.span);
+        let mut ranges: Vec<PcRangeDebug> = Vec::new();
+        if let Some(info) = fn_debug_maps.get(&cl_id) {
+            let loc_chains: Vec<u32> = info
+                .source_locs
+                .iter()
+                .map(|loc| {
+                    builder.intern_site_chain(
+                        program,
+                        spec,
+                        &mir_fn.inline_scopes,
+                        loc.inline,
+                        loc.span,
+                    )
+                })
+                .collect();
+            for &(start_off, end_off, loc_idx) in &info.src_ranges {
+                let Some(&chain_idx) = loc_chains.get(loc_idx as usize) else {
+                    continue;
+                };
+                if let Some(last) = ranges.last_mut()
+                    && last.chain_idx == chain_idx
+                    && last.end_off == start_off
+                {
+                    last.end_off = end_off;
+                } else {
+                    ranges.push(PcRangeDebug {
+                        start_off,
+                        end_off,
+                        chain_idx,
+                    });
+                }
+            }
+        }
+        funcs.push(NativeFnDebug {
+            default_chain,
+            ranges,
+        });
+    }
+    let payload = borsh::to_vec(&builder.into_native(funcs))
+        .expect("failed to Borsh-serialize NativeDebugInfo");
+    let mut blob = Vec::with_capacity(8 + payload.len());
+    let payload_len = u64::try_from(payload.len()).expect("debug info fits u64");
+    blob.extend_from_slice(&payload_len.to_le_bytes());
+    blob.extend_from_slice(&payload);
+    let mut desc = DataDescription::new();
+    desc.define(blob.into_boxed_slice());
+    desc.set_align(8);
+    Ok(module.define_data(debug_did, &desc)?)
+}
+
 /// Zero-initializes all writable `.bss` pointer tables populated at startup by
 /// `baml_rt_init_static_metadata`.
 fn emit_bss_pointer_tables<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> EmitResult<()> {
     for t in RuntimeTable::ALL {
         if let Some(did) = symbols.table(t) {
-            define_zeroed(module, did, symbols.static_meta_plan.table_len(t) * 8)?;
+            define_zeroed(module, did, symbols.static_meta_plan().table_len(t) * 8)?;
         }
     }
 
@@ -378,7 +536,7 @@ fn emit_static_runtime_tables<M: Module>(
     export_patches: &[PendingExportPatch],
 ) -> EmitResult<()> {
     type T = StaticRuntimeTables;
-    let plan = &symbols.static_meta_plan;
+    let plan = symbols.static_meta_plan();
     let mut w = StructWriter::array::<T>(1);
 
     for t in RuntimeTable::ALL {
@@ -413,7 +571,11 @@ fn emit_static_runtime_tables<M: Module>(
         w.write_data_ptr(at!(T, enum_symbol_slots_ptr), did);
     }
 
-    w.define(module, symbols.static_tables_data, 8)
+    w.define(
+        module,
+        symbols.static_tables_data.expect("static_tables_data"),
+        8,
+    )
 }
 
 /// Emits `baml_export_table` (`ExportTable`, plus writable `.data` arrays for
@@ -574,7 +736,11 @@ fn emit_export_table<M: Module>(
         table.write_usize(at!(ExportTable, global_count), roots.globals.len());
     }
 
-    table.define(module, symbols.export_table_data, 8)?;
+    table.define(
+        module,
+        symbols.export_table_data.expect("export_table_data"),
+        8,
+    )?;
     Ok((exported_funcs, patches))
 }
 
@@ -649,7 +815,11 @@ fn emit_pack_dispatch<M: Module>(
         w.write_data_ptr(at!(D, targets_ptr), t_did);
         w.write_usize(at!(D, target_count), targets.len());
     }
-    w.define(module, symbols.pack_dispatch_data, 8)
+    w.define(
+        module,
+        symbols.pack_dispatch_data.expect("pack_dispatch_data"),
+        8,
+    )
 }
 
 /// Emits `baml_global_count` (`usize` = `program.globals.len()`).
@@ -660,12 +830,20 @@ fn emit_global_count<M: Module>(
 ) -> EmitResult<()> {
     let mut w = StructWriter::new(8);
     w.write_usize(0, program.globals.len());
-    w.define(module, symbols.global_count_data, 8)
+    w.define(
+        module,
+        symbols.global_count_data.expect("global_count_data"),
+        8,
+    )
 }
 
 /// Emits `baml_unwind_table`, an empty `UnwindTable`.
 fn emit_unwind_table<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> EmitResult<()> {
-    StructWriter::array::<UnwindTable>(1).define(module, symbols.unwind_table_data, 8)
+    StructWriter::array::<UnwindTable>(1).define(
+        module,
+        symbols.unwind_table_data.expect("unwind_table_data"),
+        8,
+    )
 }
 
 /// Emits `baml_stack_maps` in the exact binary format decoded by
@@ -700,5 +878,5 @@ pub(crate) fn emit_stack_maps<M: Module>(
             Word::Func(func_id) => w.write_func_ptr(i * 8, func_id),
         }
     }
-    w.define(module, symbols.stack_maps_data, 8)
+    w.define(module, symbols.stack_maps_data.expect("stack_maps_data"), 8)
 }

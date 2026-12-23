@@ -195,6 +195,124 @@ pub enum ProjectionStep<H: Head = DefaultCompilerHead> {
     Opaque,
 }
 
+/// How two heads, or two packages, stand in the order a written normal form
+/// uses.
+///
+/// `A` is what an order has to show for an answer nothing fixes. An order
+/// that never gives one, as a runtime's is, sets it to
+/// [`Infallible`](std::convert::Infallible), and then every answer is
+/// [`Relation::Known`] by its type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relation<A> {
+    /// The rules for type tags order the two this way in every program that
+    /// holds both: the language's packages first, one package's heads by
+    /// name, and a dependency before its dependent.
+    ///
+    /// The linker does not assign tags by all of these rules yet. It places
+    /// a program's root before its dependencies, and one package's types by
+    /// kind and then declaration. Until it does, a union written in this
+    /// order is not known to be in the order a runtime gives it.
+    Known(std::cmp::Ordering),
+    /// Nothing fixes the order of the two. The answer is a deterministic
+    /// choice and no more: the same question has the same answer, and no
+    /// runtime is bound by it.
+    Arbitrary(std::cmp::Ordering, A),
+}
+
+impl<A> Relation<A> {
+    /// The order, whichever kind it is.
+    pub fn ordering(&self) -> std::cmp::Ordering {
+        match self {
+            Relation::Known(ordering) | Relation::Arbitrary(ordering, _) => *ordering,
+        }
+    }
+}
+
+/// The order a context writes heads in, where [`Head`]'s own `Ord` is not
+/// that order.
+///
+/// A head's `Ord` is whatever its representation compares cheaply, such as an
+/// id a session assigned, and the algebra uses it only to keep its own
+/// working forms sorted. A context that writes types to something that
+/// outlives the session supplies this instead, and every union
+/// [`TypeContext::normalize`] returns is in it.
+///
+/// `relation` is a total order: `Equal` exactly when the two heads are equal,
+/// antisymmetric and transitive, [`Relation::Arbitrary`] answers included.
+///
+/// A head that is a qualified name does not implement this itself. Its
+/// context says how two packages stand ([`PackageOrder`]) and [`ByPackage`]
+/// is the head order that follows.
+pub trait HeadOrder<H: Head> {
+    /// What an answer nothing fixes carries; see [`Relation`].
+    type Arbitrary;
+
+    fn relation(&self, a: &H, b: &H) -> Relation<Self::Arbitrary>;
+}
+
+/// A [`HeadOrder`] as the algebra uses one: the order alone, whatever the
+/// order has to say about how it is known. Every `HeadOrder` is one.
+pub trait WrittenOrder<H: Head> {
+    fn ordering(&self, a: &H, b: &H) -> std::cmp::Ordering;
+}
+
+impl<H: Head, O: HeadOrder<H> + ?Sized> WrittenOrder<H> for O {
+    fn ordering(&self, a: &H, b: &H) -> std::cmp::Ordering {
+        self.relation(a, b).ordering()
+    }
+}
+
+/// How a context orders two packages, for heads that are qualified names.
+///
+/// This is the whole of what such a context decides. Two heads of one
+/// package are in the order of their own names in every program, and
+/// [`ByPackage`] says so once.
+///
+/// `relation` is a total order over packages: `Known(Equal)` exactly when
+/// the two are the same package.
+pub trait PackageOrder<P> {
+    /// What an answer nothing fixes carries; see [`Relation`].
+    type Arbitrary;
+
+    fn relation(&self, a: &P, b: &P) -> Relation<Self::Arbitrary>;
+}
+
+impl<P, O: PackageOrder<P> + ?Sized> PackageOrder<P> for &O {
+    type Arbitrary = O::Arbitrary;
+
+    fn relation(&self, a: &P, b: &P) -> Relation<Self::Arbitrary> {
+        (**self).relation(a, b)
+    }
+}
+
+/// The order of qualified names under a [`PackageOrder`]: by package, and
+/// within one package by namespace and then name.
+#[derive(Debug, Clone, Copy)]
+pub struct ByPackage<O>(pub O);
+
+impl<P, O> HeadOrder<crate::QualifiedTypeName<P>> for ByPackage<O>
+where
+    crate::QualifiedTypeName<P>: Head,
+    O: PackageOrder<P>,
+{
+    type Arbitrary = O::Arbitrary;
+
+    fn relation(
+        &self,
+        a: &crate::QualifiedTypeName<P>,
+        b: &crate::QualifiedTypeName<P>,
+    ) -> Relation<Self::Arbitrary> {
+        match self.0.relation(a.key(), b.key()) {
+            Relation::Known(std::cmp::Ordering::Equal) => Relation::Known(
+                a.namespace()
+                    .cmp(b.namespace())
+                    .then_with(|| a.name().cmp(b.name())),
+            ),
+            relation @ (Relation::Known(_) | Relation::Arbitrary(..)) => relation,
+        }
+    }
+}
+
 /// Semantic lookups the type algebra needs, supplied by the caller over its own
 /// registries.
 ///
@@ -351,6 +469,12 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     // `where Self: Sized`: there are no `dyn TypeContext` callers, so the bound
     // costs nothing. Do not override them — a context supplies only the facts.
 
+    /// The order this context writes heads in, when that is not the head's
+    /// own `Ord`. `None` writes unions in the head's own order.
+    fn head_order(&self) -> Option<&dyn WrittenOrder<H>> {
+        None
+    }
+
     /// Normalize `ty` to its canonical form and render it back as a [`Ty`].
     ///
     /// Two types are [`Self::equivalent`] iff their canonical forms are structurally
@@ -428,12 +552,11 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     where
         Self: Sized,
     {
-        // Reflexivity fast path: structurally identical spellings canonicalize
-        // to the same form (canonicalization is deterministic and attr-erasure
-        // applies to both sides), and `is_subtype_of` starts with a `self == sup`
-        // fast path — so the two allocation-heavy canonicalization walks below
-        // would only rediscover `true`.
-        if sub == sup {
+        // Fast structural subtyping before running two canonicalization walks:
+        // handles reflexivity, `Never`/`Error`/`Unknown`, primitive literals vs
+        // their base types, enum variants vs their enum, and membership in a
+        // top-level union in zero allocations.
+        if fast_is_subtype_direct(sub, sup) {
             return true;
         }
         // Definite-mismatch filter. Unlike `equivalent`, differing heads do NOT
@@ -617,10 +740,100 @@ impl<H: SpelledHead> TypeContext<H> for NoFacts {
     }
 }
 
+/// `C` with every alias left as its name.
+///
+/// A type normalized under it keeps the aliases it names, in the order `C`
+/// writes heads in. That is how a type whose recursion has no exact
+/// spelling is written: see `mu::canonicalize_mu_with_render`.
+struct Unaliased<'a, C>(&'a C);
+
+impl<H: Head, C: TypeContext<H>> TypeContext<H> for Unaliased<'_, C> {
+    fn well_known(&self, head: WellKnownHead) -> Option<H> {
+        self.0.well_known(head)
+    }
+    fn alias_def(&self, _name: &H) -> Option<Ty<H>> {
+        None
+    }
+    fn implements_interface(&self, concrete: &Ty<H>, interface: &Interface<H>) -> bool {
+        self.0.implements_interface(concrete, interface)
+    }
+    fn type_var_bound(&self, param: &ParamTy) -> Vec<Interface<H>> {
+        self.0.type_var_bound(param)
+    }
+    fn interface_requires(&self, sub: &Interface<H>, sup: &Interface<H>) -> bool {
+        self.0.interface_requires(sub, sup)
+    }
+    fn enum_variants(&self, name: &H) -> Option<Vec<Name>> {
+        self.0.enum_variants(name)
+    }
+    fn associated_type_bound(&self, interface: &Interface<H>, assoc: Name) -> Vec<Interface<H>> {
+        self.0.associated_type_bound(interface, assoc)
+    }
+    fn project(
+        &self,
+        base: &Ty<H>,
+        interface: &Interface<H>,
+        member: &Name,
+        fuel: u32,
+    ) -> ProjectionStep<H> {
+        self.0.project(base, interface, member, fuel)
+    }
+    fn head_order(&self) -> Option<&dyn WrittenOrder<H>> {
+        self.0.head_order()
+    }
+}
+
 /// Free-function form of [`TypeContext::normalize`], for a context held by value.
 /// Pending removal once every caller uses the method form.
 pub fn normalize<H: Head, C: TypeContext<H>>(ty: &Ty<H>, ctx: &C) -> Ty<H> {
     ctx.normalize(ty)
+}
+
+/// `members` in the order `ctx` writes the members of a union in, each left
+/// as it is.
+///
+/// For a set of types that has no order of its own and is written as a
+/// union without being normalized, such as a function's throw set: it must
+/// not follow the order the set happens to iterate in, and normalizing it
+/// would also merge members the set keeps apart.
+pub fn in_written_order<H: Head, C: TypeContext<H>>(
+    members: impl IntoIterator<Item = Ty<H>>,
+    ctx: &C,
+) -> Vec<Ty<H>> {
+    let mut keyed: Vec<(NormalTy<H>, Ty<H>)> = members
+        .into_iter()
+        .map(|member| {
+            let (normal, _) = NormalTy::canonical_bottom_up(&member, ctx, &mut HashSet::new());
+            (normal, member)
+        })
+        .collect();
+    let Some(order) = ctx.head_order() else {
+        keyed.sort();
+        return keyed.into_iter().map(|(_, member)| member).collect();
+    };
+    // Two members can have one normal form, as an alias and its target do.
+    // Those are told apart as they are spelled, each head read as its place
+    // among the heads of all the members in `order`.
+    let mut heads: Vec<H> = Vec::new();
+    for (_, member) in &keyed {
+        member.visit_heads(&mut |head| heads.push(head.clone()));
+    }
+    heads.sort_by(|a, b| order.ordering(a, b));
+    heads.dedup();
+    let place = |head: &H| {
+        heads
+            .binary_search_by(|probe| order.ordering(probe, head))
+            .unwrap_or_else(|_| unreachable!("every head of a member was gathered"))
+    };
+    let mut keyed: Vec<(NormalTy<H>, Ty<usize>, Ty<H>)> = keyed
+        .into_iter()
+        .map(|(normal, member)| (normal, member.map_heads(&mut |head| place(head)), member))
+        .collect();
+    keyed.sort_by(|(a, a_spelled, _), (b, b_spelled, _)| {
+        a.cmp_written(b, order)
+            .then_with(|| a_spelled.cmp(b_spelled))
+    });
+    keyed.into_iter().map(|(_, _, member)| member).collect()
 }
 
 /// Free-function form of [`TypeContext::equivalent`], for a context held by value.
@@ -640,6 +853,61 @@ pub fn is_subtype<H: Head, C: TypeContext<H>>(sub: &Ty<H>, sup: &Ty<H>, ctx: &C)
 /// actual key payloads. The written type is not replaced by its normalization.
 pub fn is_string_key<H: Head, C: TypeContext<H>>(key: &Ty<H>, ctx: &C) -> bool {
     ctx.is_subtype(key, &Ty::string())
+}
+
+/// True when `ty` can normalize to `Unknown` (and thus must NOT take the
+/// fast `sub <: Error => true` shortcut, because canonical subtyping rejects
+/// `Unknown <: Error` before accepting `Error` targets).
+fn can_normalize_to_unknown<H: Head>(ty: &Ty<H>) -> bool {
+    matches!(
+        ty,
+        Ty::Unknown
+            | Ty::Union(_)
+            | Ty::TypeAlias(_)
+            | Ty::GenericTypeAlias(..)
+            | Ty::AssociatedTypeProjection { .. }
+            | Ty::TypeVar(_)
+    )
+}
+
+/// Zero-allocation fast path for provable direct subtyping (`sub <: sup`)
+/// without running `NormalTy::canonical` on either side.
+///
+/// Only ever returns `true` when `sub <: sup` holds unconditionally under every
+/// `TypeContext`; returns `false` whenever context facts, alias expansion,
+/// normalization, or variance checks are needed.
+fn fast_is_subtype_direct<H: Head>(sub: &Ty<H>, sup: &Ty<H>) -> bool {
+    if sub == sup {
+        return true;
+    }
+    if matches!(sub, Ty::Never) || matches!(sup, Ty::Unknown) {
+        return true;
+    }
+    if matches!(sub, Ty::Unknown) {
+        return matches!(
+            sup,
+            Ty::Union(members) if members.iter().any(|m| fast_is_subtype_direct(sub, m))
+        );
+    }
+    if matches!(sub, Ty::Error) {
+        return true;
+    }
+    if matches!(sup, Ty::Error) {
+        return !can_normalize_to_unknown(sub);
+    }
+    match (sub, sup) {
+        (Ty::Literal(Literal::Int(_), _), Ty::Int)
+        | (Ty::Literal(Literal::Bigint(_), _), Ty::Bigint)
+        | (Ty::Literal(Literal::Float(_), _), Ty::Float)
+        | (Ty::Literal(Literal::String(_), _), Ty::String)
+        | (Ty::Literal(Literal::Bool(_), _), Ty::Bool) => return true,
+        (Ty::EnumVariant(e1, _), Ty::Enum(e2)) if e1 == e2 => return true,
+        _ => {}
+    }
+    if let Ty::Union(members) = sup {
+        return members.iter().any(|m| fast_is_subtype_direct(sub, m));
+    }
+    false
 }
 
 /// True only when `a` and `b` provably canonicalize to different forms, judged
@@ -736,8 +1004,16 @@ impl<H: Head> NormalTy<H> {
         if saw_mu && t.contains_mu() {
             mu::canonicalize_mu_with_render(t, ctx).1
         } else {
-            t.into_ty()
+            t.in_written_order(ctx).into_ty()
         }
+    }
+
+    /// `ty` normalized with every alias left as its name ([`Unaliased`]), so
+    /// with no recursion to resolve.
+    fn render_unaliased<C: TypeContext<H>>(ty: &Ty<H>, ctx: &C) -> Ty<H> {
+        let (t, saw_mu) = Self::canonical_bottom_up(ty, &Unaliased(ctx), &mut HashSet::new());
+        debug_assert!(!saw_mu, "a type with no alias expanded has no binder");
+        t.in_written_order(ctx).into_ty()
     }
 
     /// The shared pre-automaton pipeline: named intermediate -> strict binder
@@ -819,7 +1095,7 @@ impl<H: Head> NormalTy<H> {
 /// ([`NormalTy::is_disjoint_from`]), and no subtyping rule or canonical form
 /// relates two categories ([`heads_definitely_differ`]). Same-category pairs
 /// are decided by the structural arms, not by this.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
     Int,
     Bigint,
@@ -2367,6 +2643,258 @@ impl<H: Head> NormalTy<H> {
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// WRITTEN ORDER
+// ═══════════════════════════════════════════════════════════════════════════
+
+impl<H: Head> NormalTy<H> {
+    /// This form with every union in the order `ctx` writes heads in.
+    ///
+    /// The algebra keeps a union sorted by the derived `Ord`, which compares
+    /// heads by their own `Ord`. That is what makes equal forms equal, and it
+    /// is the order of nothing outside the call. This is the last step before
+    /// a form is rendered, and nothing compares its result as a normal form.
+    fn in_written_order<C: TypeContext<H>>(self, ctx: &C) -> Self {
+        match ctx.head_order() {
+            Some(order) => self.order_unions(order),
+            None => self,
+        }
+    }
+
+    fn order_unions(self, order: &dyn WrittenOrder<H>) -> Self {
+        let all = |tys: Vec<NormalTy<H>>| -> Vec<NormalTy<H>> {
+            tys.into_iter().map(|ty| ty.order_unions(order)).collect()
+        };
+        let boxed = |ty: Box<NormalTy<H>>| Box::new(ty.order_unions(order));
+        match self {
+            NormalTy::Int
+            | NormalTy::Bigint
+            | NormalTy::Float
+            | NormalTy::String
+            | NormalTy::Bool
+            | NormalTy::Null
+            | NormalTy::Uint8Array
+            | NormalTy::Type
+            | NormalTy::Resource
+            | NormalTy::PromptAst
+            | NormalTy::Literal(_)
+            | NormalTy::Enum(_)
+            | NormalTy::EnumVariant(..)
+            | NormalTy::RecVar(_)
+            | NormalTy::TypeVar(_)
+            | NormalTy::OpaqueAlias(_)
+            | NormalTy::Never
+            | NormalTy::Unknown
+            | NormalTy::Error => self,
+            // A binder renders as its display, which the automaton wrote in
+            // this order already, and never as its body.
+            NormalTy::Mu { .. } => self,
+            NormalTy::Class(head, args) => NormalTy::Class(head, all(args)),
+            NormalTy::OpaqueGenericAlias(head, args) => {
+                NormalTy::OpaqueGenericAlias(head, all(args))
+            }
+            NormalTy::Interface(head, args, bindings) => NormalTy::Interface(
+                head,
+                all(args),
+                bindings
+                    .into_iter()
+                    .map(|(name, ty)| (name, ty.order_unions(order)))
+                    .collect(),
+            ),
+            NormalTy::List(inner) => NormalTy::List(boxed(inner)),
+            NormalTy::Map { key, value } => NormalTy::Map {
+                key: boxed(key),
+                value: boxed(value),
+            },
+            NormalTy::Union(members) => {
+                let mut members = all(members);
+                members.sort_by(|a, b| a.cmp_written(b, order));
+                NormalTy::Union(members)
+            }
+            NormalTy::Tuple(elements) => NormalTy::Tuple(all(elements)),
+            NormalTy::Function {
+                params,
+                ret,
+                throws,
+            } => NormalTy::Function {
+                params: params
+                    .into_iter()
+                    .map(|param| NormalParam {
+                        name: param.name,
+                        ty: param.ty.order_unions(order),
+                        mode: param.mode,
+                    })
+                    .collect(),
+                ret: boxed(ret),
+                throws: boxed(throws),
+            },
+            NormalTy::Future(value, error) => NormalTy::Future(boxed(value), boxed(error)),
+            NormalTy::AssociatedTypeProjection {
+                base,
+                interface,
+                member,
+            } => NormalTy::AssociatedTypeProjection {
+                base: boxed(base),
+                interface: boxed(interface),
+                member,
+            },
+        }
+    }
+
+    /// The derived `Ord` with every head compared by `order` in place of its
+    /// own `Ord`: two forms of different shapes, or without heads, compare as
+    /// they always do. The answer does not depend on the order either form
+    /// keeps the members of its unions in, a binder's body included.
+    fn cmp_written(&self, other: &Self, order: &dyn WrittenOrder<H>) -> std::cmp::Ordering {
+        let heads = |a: &H, b: &H| order.ordering(a, b);
+        let each = |a: &[NormalTy<H>], b: &[NormalTy<H>]| Self::cmp_all_written(a, b, order);
+        match (self, other) {
+            (NormalTy::Class(a, a_args), NormalTy::Class(b, b_args))
+            | (NormalTy::OpaqueGenericAlias(a, a_args), NormalTy::OpaqueGenericAlias(b, b_args)) => {
+                heads(a, b).then_with(|| each(a_args, b_args))
+            }
+            (
+                NormalTy::Interface(a, a_args, a_bindings),
+                NormalTy::Interface(b, b_args, b_bindings),
+            ) => heads(a, b)
+                .then_with(|| each(a_args, b_args))
+                .then_with(|| {
+                    a_bindings
+                        .iter()
+                        .zip(b_bindings)
+                        .map(|((a_name, a_ty), (b_name, b_ty))| {
+                            a_name
+                                .cmp(b_name)
+                                .then_with(|| a_ty.cmp_written(b_ty, order))
+                        })
+                        .find(|ordering| ordering.is_ne())
+                        .unwrap_or_else(|| a_bindings.len().cmp(&b_bindings.len()))
+                }),
+            (NormalTy::Enum(a), NormalTy::Enum(b))
+            | (NormalTy::OpaqueAlias(a), NormalTy::OpaqueAlias(b)) => heads(a, b),
+            (NormalTy::EnumVariant(a, a_variant), NormalTy::EnumVariant(b, b_variant)) => {
+                heads(a, b).then_with(|| a_variant.cmp(b_variant))
+            }
+            (NormalTy::List(a), NormalTy::List(b)) => a.cmp_written(b, order),
+            (
+                NormalTy::Map {
+                    key: a_key,
+                    value: a_value,
+                },
+                NormalTy::Map {
+                    key: b_key,
+                    value: b_value,
+                },
+            ) => a_key
+                .cmp_written(b_key, order)
+                .then_with(|| a_value.cmp_written(b_value, order)),
+            (NormalTy::Tuple(a), NormalTy::Tuple(b)) => each(a, b),
+            // A union's members are a set, kept here in the algebra's order
+            // or in `order`'s, by whoever built the form. Neither may
+            // decide this answer, so each side is read in `order`'s.
+            (NormalTy::Union(a), NormalTy::Union(b)) => {
+                let written = |members: &'_ [NormalTy<H>]| -> Vec<NormalTy<H>> {
+                    let mut members = members.to_vec();
+                    members.sort_by(|a, b| a.cmp_written(b, order));
+                    members
+                };
+                each(&written(a), &written(b))
+            }
+            (
+                NormalTy::Function {
+                    params: a_params,
+                    ret: a_ret,
+                    throws: a_throws,
+                },
+                NormalTy::Function {
+                    params: b_params,
+                    ret: b_ret,
+                    throws: b_throws,
+                },
+            ) => a_params
+                .iter()
+                .zip(b_params)
+                .map(|(a, b)| {
+                    a.name
+                        .cmp(&b.name)
+                        .then_with(|| a.ty.cmp_written(&b.ty, order))
+                        .then_with(|| a.mode.cmp(&b.mode))
+                })
+                .find(|ordering| ordering.is_ne())
+                .unwrap_or_else(|| a_params.len().cmp(&b_params.len()))
+                .then_with(|| a_ret.cmp_written(b_ret, order))
+                .then_with(|| a_throws.cmp_written(b_throws, order)),
+            (NormalTy::Future(a_value, a_error), NormalTy::Future(b_value, b_error)) => a_value
+                .cmp_written(b_value, order)
+                .then_with(|| a_error.cmp_written(b_error, order)),
+            (
+                NormalTy::AssociatedTypeProjection {
+                    base: a_base,
+                    interface: a_interface,
+                    member: a_member,
+                },
+                NormalTy::AssociatedTypeProjection {
+                    base: b_base,
+                    interface: b_interface,
+                    member: b_member,
+                },
+            ) => a_base
+                .cmp_written(b_base, order)
+                .then_with(|| a_interface.cmp_written(b_interface, order))
+                .then_with(|| a_member.cmp(b_member)),
+            (NormalTy::Mu { body: a, .. }, NormalTy::Mu { body: b, .. }) => a.cmp_written(b, order),
+            // Two forms of different shapes compare by shape alone, and a
+            // form without a head has nothing for `order` to say: both are
+            // the derived order.
+            (
+                NormalTy::Int
+                | NormalTy::Bigint
+                | NormalTy::Float
+                | NormalTy::String
+                | NormalTy::Bool
+                | NormalTy::Null
+                | NormalTy::Uint8Array
+                | NormalTy::Type
+                | NormalTy::Resource
+                | NormalTy::PromptAst
+                | NormalTy::Literal(_)
+                | NormalTy::RecVar(_)
+                | NormalTy::TypeVar(_)
+                | NormalTy::Never
+                | NormalTy::Unknown
+                | NormalTy::Error
+                | NormalTy::Class(..)
+                | NormalTy::Interface(..)
+                | NormalTy::Enum(_)
+                | NormalTy::EnumVariant(..)
+                | NormalTy::OpaqueAlias(_)
+                | NormalTy::OpaqueGenericAlias(..)
+                | NormalTy::List(_)
+                | NormalTy::Map { .. }
+                | NormalTy::Union(_)
+                | NormalTy::Tuple(_)
+                | NormalTy::Function { .. }
+                | NormalTy::Future(..)
+                | NormalTy::AssociatedTypeProjection { .. }
+                | NormalTy::Mu { .. },
+                _,
+            ) => self.cmp(other),
+        }
+    }
+
+    fn cmp_all_written(
+        a: &[NormalTy<H>],
+        b: &[NormalTy<H>],
+        order: &dyn WrittenOrder<H>,
+    ) -> std::cmp::Ordering {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| a.cmp_written(b, order))
+            .find(|ordering| ordering.is_ne())
+            .unwrap_or_else(|| a.len().cmp(&b.len()))
+    }
+}
+
 impl<H: Head> NormalTy<H> {
     fn into_tys(tys: Vec<NormalTy<H>>) -> Box<[Ty<H>]> {
         tys.into_iter().map(NormalTy::into_ty).collect()
@@ -2640,13 +3168,18 @@ impl<H: Head> NormalTy<H> {
         } else {
             vec![false; n]
         };
+        let cats: Vec<Option<Category>> = members.iter().map(Self::head_category).collect();
         let mut keep = vec![true; n];
         for i in 0..n {
             if members[i].is_sentinel() || open[i] {
                 continue;
             }
+            let cat_i = cats[i];
             for j in 0..n {
                 if i == j || !keep[j] || members[j].is_sentinel() || open[j] {
+                    continue;
+                }
+                if !Self::can_possibly_be_subtype(&members[i], cat_i, &members[j], cats[j]) {
                     continue;
                 }
                 if !members[i].is_subtype_of(&members[j], ctx, assumptions) {
@@ -2666,6 +3199,37 @@ impl<H: Head> NormalTy<H> {
             .filter(|&i| keep[i])
             .map(|i| members[i].clone())
             .collect()
+    }
+
+    /// Cheap O(1) filter for `absorb_subtypes`: returns `false` only when
+    /// `sub <: sup` is provably impossible from their canonical heads alone.
+    ///
+    /// Concrete categories never relate across different categories (literals
+    /// share their base's category, enum variants share `Category::Enum`), and
+    /// distinct nominal class/enum heads never subtype each other. Whenever
+    /// either side has no concrete category (`Interface`, `Unknown`, `Never`,
+    /// `TypeVar`, `AssociatedTypeProjection`, `Mu`, `Union`), this returns
+    /// `true` and falls back to full `is_subtype_of`.
+    fn can_possibly_be_subtype(
+        sub: &Self,
+        sub_cat: Option<Category>,
+        sup: &Self,
+        sup_cat: Option<Category>,
+    ) -> bool {
+        let (Some(ca), Some(cb)) = (sub_cat, sup_cat) else {
+            return true;
+        };
+        if ca != cb {
+            return false;
+        }
+        match (sub, sup) {
+            (Self::Class(a, _), Self::Class(b, _))
+            | (Self::Enum(a), Self::Enum(b))
+            | (Self::EnumVariant(a, _), Self::Enum(b))
+            | (Self::Enum(a), Self::EnumVariant(b, _))
+            | (Self::EnumVariant(a, _), Self::EnumVariant(b, _)) => a == b,
+            _ => true,
+        }
     }
 }
 
@@ -3005,7 +3569,7 @@ impl InternedCanonicalCache {
         sup: &interned::ClosedTy,
         ctx: &C,
     ) -> bool {
-        if sub == sup {
+        if fast_is_subtype_interned_direct(sub.as_ty(), sup.as_ty()) {
             return true;
         }
         if !matches!(
@@ -3375,6 +3939,59 @@ impl NormalTy<DefaultCompilerHead, Named> {
     }
 }
 
+/// Interned counterpart of [`can_normalize_to_unknown`].
+fn interned_can_normalize_to_unknown(ty: &interned::Ty) -> bool {
+    use interned::InferTy as K;
+    matches!(
+        ty.kind(),
+        K::Unknown
+            | K::Union(_)
+            | K::TypeAlias(_)
+            | K::GenericTypeAlias(..)
+            | K::AssociatedTypeProjection { .. }
+            | K::TypeVar(_)
+            | K::InferVar { .. }
+    )
+}
+
+/// Zero-allocation fast path for provable direct subtyping on interned types.
+fn fast_is_subtype_interned_direct(sub: &interned::Ty, sup: &interned::Ty) -> bool {
+    use interned::InferTy as K;
+    if sub == sup {
+        return true;
+    }
+    if matches!(sub.kind(), K::Never) || matches!(sup.kind(), K::Unknown) {
+        return true;
+    }
+    if matches!(sub.kind(), K::Unknown) {
+        return matches!(
+            sup.kind(),
+            K::Union(members) if members.iter().any(|m| fast_is_subtype_interned_direct(sub, m))
+        );
+    }
+    if matches!(sub.kind(), K::Error) {
+        return true;
+    }
+    if matches!(sup.kind(), K::Error) {
+        return !interned_can_normalize_to_unknown(sub);
+    }
+    match (sub.kind(), sup.kind()) {
+        (K::Literal(Literal::Int(_), _), K::Int)
+        | (K::Literal(Literal::Bigint(_), _), K::Bigint)
+        | (K::Literal(Literal::Float(_), _), K::Float)
+        | (K::Literal(Literal::String(_), _), K::String)
+        | (K::Literal(Literal::Bool(_), _), K::Bool) => return true,
+        (K::EnumVariant(e1, _), K::Enum(e2)) if e1 == e2 => return true,
+        _ => {}
+    }
+    if let K::Union(members) = sup.kind() {
+        return members
+            .iter()
+            .any(|m| fast_is_subtype_interned_direct(sub, m));
+    }
+    false
+}
+
 /// [`TypeContext::is_subtype`] for interned types: the subset relation,
 /// entered without materializing plain trees. Pointer identity is the
 /// reflexivity fast path.
@@ -3383,7 +4000,7 @@ pub fn is_subtype_interned<C: TypeContext>(
     sup: &interned::ClosedTy,
     ctx: &C,
 ) -> bool {
-    if sub == sup {
+    if fast_is_subtype_interned_direct(sub.as_ty(), sup.as_ty()) {
         return true;
     }
     if !matches!(
@@ -3440,7 +4057,7 @@ pub fn normalize_interned<C: TypeContext>(ty: &interned::ClosedTy, ctx: &C) -> i
     interned::ClosedTy::closed_by_construction(if saw_mu && t.contains_mu() {
         interned::Ty::from_plain(&mu::canonicalize_mu_with_render(t, ctx).1)
     } else {
-        t.into_interned()
+        t.in_written_order(ctx).into_interned()
     })
 }
 
@@ -3474,5 +4091,5 @@ pub fn canonical_union_interned<C: TypeContext>(
     } else {
         t
     };
-    interned::ClosedTy::closed_by_construction(t.into_interned())
+    interned::ClosedTy::closed_by_construction(t.in_written_order(ctx).into_interned())
 }

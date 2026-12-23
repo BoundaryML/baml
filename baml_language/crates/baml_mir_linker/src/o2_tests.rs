@@ -10,7 +10,7 @@ use baml_bcu::{
         StatementKind, Terminator, TyTemplate, UnaryOp,
     },
 };
-use baml_type::{Freshness, Literal, WireName, wire::Locator};
+use baml_type::{Freshness, Literal, WireName};
 
 use crate::{PackageIdx, PackageKind, link, optimize, testing::*};
 
@@ -91,7 +91,7 @@ fn is_not(v: &Rvalue) -> bool {
 
 /// Adds each `(name, arity, body)` as a free function of `module`.
 fn push_free_fns<const N: usize>(
-    module: &mut baml_bcu::BcuModule,
+    module: &mut baml_bcu::BcuModuleTables,
     fns: [(&str, usize, MirFunctionBody); N],
 ) {
     for (name, arity, body) in fns {
@@ -198,6 +198,7 @@ fn values_folds_arithmetic_wrapping_concat_and_preserves_div_zero() {
             ("f_diamond", 1, f_diamond),
         ],
     );
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // f_wrap folds all the way to single block returning 42!
@@ -289,6 +290,7 @@ fn values_dead_store_elimination_and_operand_prefix_materialization() {
         &mut module,
         [("big", 1, callee_body), ("caller", 1, caller_body)],
     );
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let caller = func_body(&program, 1);
@@ -379,6 +381,7 @@ fn redundancy_cse_negated_branch_and_return_threading() {
         &mut module,
         [("f_cse", 2, f_cse), ("f_branch_ret", 1, f_branch_ret)],
     );
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // CSE: only ONE `a + b` addition remains (plus the final `t3 + t4`).
@@ -469,6 +472,7 @@ fn loops_hoist_thread_local_refuse_escaping_and_rotate() {
             ("hoist_refused", 1, f_hoist_refused),
         ],
     );
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // In `hoist_ok`: `Len` was hoisted to the preheader before rotation, so it appears ONCE,
@@ -636,6 +640,7 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
             ("f_finalized", 1, f_finalized),
         ],
     );
+    let module = module.finish().unwrap();
     let prog1 = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // 1. Nested non-escaping Outer & Inner both eliminated!
@@ -773,6 +778,7 @@ fn loops_refuses_hoist_when_clobbered_or_trapping_after_barrier() {
             ("f_unresolved_generic", 1, f_unresolved_generic),
         ],
     );
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // In `f_trap_barrier`, `100 / d` stayed in the header (duplicated by rotation, NOT hoisted).
@@ -845,6 +851,7 @@ fn p0_unnamed_return_and_params_preserved_in_copy_prop_and_branch_fold() {
             ("f_neg_branch_ret", 1, f_neg_branch_ret),
         ],
     );
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // f0: `_0 = copy _1` survives.
@@ -948,6 +955,7 @@ fn p0_narrow_move_and_settle_mismatched_constant_stay_narrow() {
     );
 
     push_free_fns(&mut module, [("f_narrow", 1, f_narrow)]);
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let b = func_body(&program, 0);
@@ -1065,6 +1073,7 @@ fn p1_rvalue_can_trap_index_in_len_and_binop_blocks_hoist() {
     );
 
     push_free_fns(&mut module, [("f_index_trap", 1, f_index_trap)]);
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let b = func_body(&program, 0);
@@ -1163,6 +1172,7 @@ fn p2_scalar_replace_self_referential_reconstruct_and_media_refusal() {
         &mut module,
         [("f_swap", 2, f_swap), ("f_media", 1, f_media)],
     );
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // 1. `f_swap`: Point eliminated AND `_0 = _2 - _1` (swapped, NOT `_2 - _2`)!
@@ -1238,6 +1248,7 @@ fn p2_effects_bounds_proof_and_package_init_skipped() {
     });
     module.init_func = Some(init_id);
 
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // Bounds proof: only ONE `Drop(Place::Index { .. })` survives (the out-of-bounds `xs[5]`).
@@ -1300,9 +1311,7 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
 
     let pkg_meta = meta("pkg");
     let mut pkg_mod = module(&pkg_meta, &["main.baml"]);
-    pkg_mod
-        .dependencies
-        .push(Locator::Prelude(LangPackage::Baml));
+    pkg_mod.dependencies.add_language(LangPackage::Baml);
 
     // Local funcs first in SymbolTable (0: holder_cleanup, 1: f_eq, 2: f_fin, 3: f_push),
     // then imports (4: baml.ops.equals_equals, 5: baml.Array.push).
@@ -1410,6 +1419,8 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
         assert_eq!(pkg_mod.funcs.push_import(FuncKey::Free(import)), expected);
     }
 
+    let baml_mod = baml_mod.finish().unwrap();
+    let pkg_mod = pkg_mod.finish().unwrap();
     let inputs = [
         package(
             "baml",
@@ -1450,5 +1461,181 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
         lens_in("f_push"),
         1,
         "baml.Array.push before loop must keep local array thread-local via EFFECTS table"
+    );
+}
+
+#[test]
+fn prune_inactive_function_bodies_and_optimize_with_active() {
+    let meta = meta("pkg");
+    let mut m = module(&meta, &["main.baml"]);
+
+    // f0: active leaf helper `() -> int { 21 }`
+    let f_helper = body(
+        vec![tmp(RuntimeTy::Int)],
+        vec![block(
+            0,
+            vec![assign(0, Rvalue::Use(int(21)))],
+            Terminator::Return,
+        )],
+    );
+    // f1: active caller `() -> int { helper() + helper() }` -> inlines helper and folds to 42.
+    let f_main = body(
+        vec![
+            tmp(RuntimeTy::Int),
+            tmp(RuntimeTy::Int),
+            tmp(RuntimeTy::Int),
+        ],
+        vec![
+            block(0, vec![], call(FuncId::new(0), Vec::new(), 1, 1)),
+            block(1, vec![], call(FuncId::new(0), Vec::new(), 2, 2)),
+            block(
+                2,
+                vec![assign(0, bin(BinOp::Add, copy(1), copy(2)))],
+                Terminator::Return,
+            ),
+        ],
+    );
+    // f2: unreachable dead function `() -> int { 1 + 2 }`
+    let f_dead = body(
+        vec![tmp(RuntimeTy::Int)],
+        vec![block(
+            0,
+            vec![assign(0, bin(BinOp::Add, int(1), int(2)))],
+            Terminator::Return,
+        )],
+    );
+
+    push_free_fns(
+        &mut m,
+        [
+            ("helper", 0, f_helper),
+            ("main", 0, f_main),
+            ("dead", 0, f_dead),
+        ],
+    );
+    let m = m.finish().unwrap();
+    let inputs = [ordinary("pkg", &[], &meta, &m)];
+    let mut program = link(&inputs, PackageIdx::new(0)).expect("link");
+
+    let active = [true, true, false];
+    let pruned = crate::prune_inactive_function_bodies(&mut program, &active);
+    assert_eq!(pruned, 1, "exactly the dead function body should be pruned");
+    assert!(
+        func_body(&program, 2).blocks.is_empty() && func_body(&program, 2).locals.is_empty(),
+        "dead function blocks/locals must be cleared"
+    );
+    assert_eq!(
+        program.funcs.len(),
+        3,
+        "FuncId table indices must stay intact"
+    );
+
+    crate::optimize_with_active(&mut program, OptLevel::Two, false, Some(&active));
+    program.validate().expect("validated after active-only O2");
+
+    // `main` must still inline `helper` and constant-fold `21 + 21` to `42`.
+    let main_body = func_body(&program, 1);
+    assert!(
+        main_body
+            .blocks
+            .iter()
+            .all(|b| !matches!(b.terminator, Some(Terminator::Call { .. }))),
+        "active caller must inline active callee"
+    );
+    assert!(
+        main_body.blocks[0].statements.iter().any(|s| matches!(
+            s.kind,
+            StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::Use(Operand::Constant(Constant::Int(42))),
+            }
+        )),
+        "active caller must fold 21 + 21 to 42, got: {:?}",
+        main_body.blocks
+    );
+    assert!(
+        func_body(&program, 2).blocks.is_empty(),
+        "pruned function remains empty after optimize_with_active"
+    );
+}
+
+#[test]
+fn dead_store_bitset_liveness_across_word_boundaries_and_unwind() {
+    let meta = meta("pkg");
+    let mut m = module(&meta, &["main.baml"]);
+
+    // 132 locals: spans 3 64-bit bitset words (word 0: 0..63, word 1: 64..127, word 2: 128..131).
+    let mut locals = vec![tmp(RuntimeTy::Int), named("p", RuntimeTy::Int)];
+    for i in 2..132 {
+        locals.push(named(&format!("v{i}"), RuntimeTy::Int));
+    }
+
+    // bb0 (unwind -> bb2):
+    //   _63  = 111   // DEAD overwrite (overwritten by _63 = p + 1)
+    //   _63  = p + 1 // LIVE (read in bb1)
+    //   _64  = 222   // DEAD overwrite across word boundary 0 -> 1
+    //   _64  = p + 2 // LIVE (read in bb1)
+    //   _127 = 333   // DEAD (never read)
+    //   _128 = 444   // LIVE ONLY via unwind handler bb2! Must NOT be killed even though overwritten below.
+    //   _128 = p / 0 // potentially trapping, overwrites _128 on normal path
+    //   goto bb1
+    // bb1:
+    //   _0 = _63 + _64
+    //   return
+    // bb2 (unwind handler):
+    //   _0 = _128
+    //   return
+    let mut bb0 = block(
+        0,
+        vec![
+            assign(63, Rvalue::Use(int(111))),
+            assign(63, bin(BinOp::Add, copy(1), int(1))),
+            assign(64, Rvalue::Use(int(222))),
+            assign(64, bin(BinOp::Add, copy(1), int(2))),
+            assign(127, Rvalue::Use(int(333))),
+            assign(128, Rvalue::Use(int(444))),
+            assign(128, bin(BinOp::Div, copy(1), int(0))),
+        ],
+        goto(1),
+    );
+    bb0.unwind = Some(baml_bcu::mir::BlockId(2));
+
+    let bb1 = block(
+        1,
+        vec![assign(0, bin(BinOp::Add, copy(63), copy(64)))],
+        Terminator::Return,
+    );
+    let bb2 = block(
+        2,
+        vec![assign(0, Rvalue::Use(copy(128)))],
+        Terminator::Return,
+    );
+
+    let f = body(locals, vec![bb0, bb1, bb2]);
+    push_free_fns(&mut m, [("f", 1, f)]);
+    let m = m.finish().unwrap();
+    let program = link_and_optimize(&meta, &m, OptLevel::Two);
+    let b = func_body(&program, 0);
+
+    let has_const = |k: i64| {
+        b.blocks.iter().any(|blk| {
+            blk.statements.iter().any(|s| {
+                matches!(
+                    &s.kind,
+                    StatementKind::Assign {
+                        value: Rvalue::Use(Operand::Constant(Constant::Int(v))),
+                        ..
+                    } if *v == k
+                )
+            })
+        })
+    };
+
+    assert!(!has_const(111), "dead overwrite at bit 63 must be removed");
+    assert!(!has_const(222), "dead overwrite at bit 64 must be removed");
+    assert!(!has_const(333), "dead store at bit 127 must be removed");
+    assert!(
+        has_const(444),
+        "store at bit 128 live along unwind edge must be preserved"
     );
 }

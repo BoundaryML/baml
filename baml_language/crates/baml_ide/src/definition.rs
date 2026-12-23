@@ -632,7 +632,7 @@ function get(url: string) -> string {
 "#,
         );
         let loc = test.goto_definition().expect("stdlib function resolves");
-        let path = loc.file.path(&test.db);
+        let path = test.db.file_location(loc.file);
         assert!(
             path.to_string_lossy().starts_with("<builtin>/"),
             "definition lives in the stdlib sources, got: {}",
@@ -652,7 +652,7 @@ function example() -> int {
 "#,
         );
         let loc = test.goto_definition().expect("operator resolves");
-        let path = loc.file.path(&test.db);
+        let path = test.db.file_location(loc.file);
         assert!(
             path.to_string_lossy().contains("ops/"),
             "the impl method lives in the ops sources, got: {}",

@@ -125,8 +125,8 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                         if rust.directives.has(baml_base::RustDirective::Async) {
                             parts.push(Cow::Borrowed("async"));
                         }
-                        if rust.directives.has(baml_base::RustDirective::Gc) {
-                            parts.push(Cow::Borrowed("gc"));
+                        if rust.directives.has(baml_base::RustDirective::ObjectWrites) {
+                            parts.push(Cow::Borrowed("allow_object_writes"));
                         }
                         write!(self.f, " rust({})", parts.join(", "))?;
                     }

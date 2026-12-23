@@ -15,7 +15,7 @@ use rustc_hash::FxHashMap;
 use crate::content;
 
 /// The directories of a port's output that hold Rust sources.
-const ROOTS: [&str; 2] = ["rust", "baml_native"];
+const ROOTS: [&str; 2] = ["rust", "baml_src"];
 /// What Cargo builds into, which is not a source.
 const BUILT: &str = "target";
 

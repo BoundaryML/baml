@@ -26,7 +26,7 @@ use baml_db::{
 use baml_tests::engine::TestDbExt;
 use baml_type::{
     DeclName, ParamTy, TypeName, WireName,
-    wire::{DepSlot, Locator},
+    wire::{DepSlot, Dependencies, Locator},
 };
 
 const LIBRARY: &str = r#"
@@ -206,7 +206,7 @@ fn named(wire: &BcuMeta) -> PackageInterface<TypeName> {
                     name.name().clone(),
                 ),
                 Some(index) => TypeName::new(
-                    locator_spelling(&wire.dependencies[index]),
+                    slot_spelling(&wire.dependencies, DepSlot::of_dependency_index(index)),
                     name.namespace().clone(),
                     name.name().clone(),
                 ),
@@ -218,26 +218,39 @@ fn named(wire: &BcuMeta) -> PackageInterface<TypeName> {
 /// The name a dependency-table entry is spelled by in these forges: its
 /// direct edge, a language package's fixed name, or a digest-based spelling
 /// for transitive dependencies.
-fn locator_spelling(locator: &Locator) -> Name {
-    match locator {
+fn slot_spelling(table: &Dependencies, slot: DepSlot) -> Name {
+    match table.get(slot).expect("a slot of the table") {
         Locator::Prelude(language) => Name::new(language.manifest_name()),
-        Locator::Direct { edge, .. } => edge.clone(),
-        Locator::Transitive { digest } => Name::new(baml_bcu::mangle_package_id(None, digest)),
+        Locator::Package { digest, .. } => match table.direct_edge(slot) {
+            Some(edge) => edge.clone(),
+            None => Name::new(baml_bcu::mangle_package_id(None, digest, None)),
+        },
     }
+}
+
+/// A table of direct dependencies: each edge of the owner's, with the
+/// interface digest its package is checked against.
+fn direct(edges: &[(&str, [u8; 32])]) -> Dependencies {
+    let mut table = Dependencies::default();
+    for (edge, digest) in edges {
+        table.add_direct(Name::new(*edge), *digest);
+    }
+    table
 }
 
 /// Rows spelled by edge name, back onto a dependency table: `own` (and
 /// `Local`) spells the exporting package itself; an edge the table lacks
 /// joins it as a prelude entry — the forges name language packages only.
-fn slotted(own: &str, mut table: Vec<Locator>, rows: PackageInterface<TypeName>) -> BcuMeta {
+fn slotted(own: &str, mut table: Dependencies, rows: PackageInterface<TypeName>) -> BcuMeta {
     let rows = rows
         .try_map_heads::<_, std::convert::Infallible>(&mut |name: &TypeName| {
             if name.is_local() || name.package().as_str() == own {
                 return Ok(WireName::own(name.namespace().clone(), name.name().clone()));
             }
-            let index = table
-                .iter()
-                .position(|locator| &locator_spelling(locator) == name.package())
+            let slot = table
+                .slots()
+                .skip(1)
+                .find(|slot| &slot_spelling(&table, *slot) == name.package())
                 .unwrap_or_else(|| {
                     let language =
                         baml_base::LangPackage::from_manifest_name(name.package().as_str())
@@ -247,11 +260,10 @@ fn slotted(own: &str, mut table: Vec<Locator>, rows: PackageInterface<TypeName>)
                                     name.package()
                                 )
                             });
-                    table.push(Locator::Prelude(language));
-                    table.len() - 1
+                    table.add_language(language)
                 });
             Ok(WireName::qualified(
-                DepSlot::of_dependency_index(index),
+                slot,
                 name.namespace().clone(),
                 name.name().clone(),
             ))
@@ -263,6 +275,8 @@ fn slotted(own: &str, mut table: Vec<Locator>, rows: PackageInterface<TypeName>)
         dependencies: table,
         rows,
     }
+    // Only an interface in deterministic form decodes.
+    .in_deterministic_form()
 }
 
 /// The message mounting `blob` as `app` is refused with.
@@ -1902,10 +1916,7 @@ fn view_world(reexports: &[(&str, ReExport<TypeName>)]) -> Result<ProjectDatabas
     // library's interface as mounted here.
     let blob = encode_wire(&slotted(
         "view",
-        vec![Locator::Direct {
-            edge: Name::new("app"),
-            digest: interface_digest(&db, lib),
-        }],
+        direct(&[("app", interface_digest(&db, lib))]),
         interface,
     ));
     let view = db
@@ -2005,9 +2016,9 @@ fn a_re_export_resolves_to_the_defining_declaration() {
     );
     assert_no_diagnostic_errors(&db);
 
-    // On the wire the consumer identifies the transitive declaration's package
-    // purely by its content digest (`Locator::Transitive { digest }`), never by
-    // a spelling or intermediate route.
+    // On the wire the consumer locates the transitive declaration's package by
+    // the route it reached it through, the view's own edge to the library, and
+    // checks it against the library's interface digest.
     let wire = export_interface(&db, workspace);
     let lib_digest = baml_artifact::payload_digest(
         baml_artifact::ArtifactKind::PackageInterface,
@@ -2015,19 +2026,20 @@ fn a_re_export_resolves_to_the_defining_declaration() {
     )
     .expect("library blob digest");
     assert!(
-        wire.dependencies.iter().any(
-            |locator| matches!(locator, Locator::Direct { edge, .. } if edge.as_str() == "view")
-        ),
+        wire.dependencies
+            .own
+            .iter()
+            .any(|edge| edge.name.as_str() == "view"),
         "the view is a direct entry"
     );
-    let lib_slot = DepSlot::of_dependency_index(
-        wire.dependencies
-            .iter()
-            .position(|locator| {
-                matches!(locator, Locator::Transitive { digest } if *digest == lib_digest)
-            })
-            .expect("the library is identified by its transitive content digest"),
-    );
+    let lib_slot = wire
+        .dependencies
+        .slots()
+        .find(|slot| {
+            wire.dependencies.direct_edge(*slot).is_none()
+                && wire.dependencies.get(*slot).and_then(Locator::digest) == Some(lib_digest)
+        })
+        .expect("the library is an entry reached through the view");
     let entry_head = WireName::qualified(lib_slot, Vec::new(), Name::new("Entry"));
     for function in ["f", "g"] {
         let row = wire
@@ -2059,7 +2071,7 @@ fn a_self_re_export_is_refused() {
 /// mount does not have is refused the same way.
 #[test]
 fn a_blob_compiled_against_another_interface_is_refused_at_the_mount() {
-    let refusal = |table: Vec<Locator>| -> String {
+    let refusal = |table: Dependencies| -> String {
         let mut db = ProjectDatabase::new();
         db.workspace(std::path::Path::new("/hir-ty-package-interface-stale-view"));
         let lib = db
@@ -2102,35 +2114,73 @@ fn a_blob_compiled_against_another_interface_is_refused_at_the_mount() {
         }
     };
 
-    let stale = refusal(vec![Locator::Direct {
-        edge: Name::new("app"),
-        digest: [7; 32],
-    }]);
+    let stale = refusal(direct(&[("app", [7; 32])]));
     assert!(
-        stale.starts_with("dependency `app` serves interface ")
-            && stale.ends_with(&format!(
-                "but the interface was compiled against {}",
-                "07".repeat(32)
-            )),
+        stale.starts_with("dependency slot 1: the package found has interface digest ")
+            && stale.ends_with(&format!("and the compile read {}", "07".repeat(32))),
         "{stale}"
     );
 
-    // Slot 1 names an edge the view does not have; the binder stops there
-    // (slot 2 carries `app`, so the rows have a slot to spell it by).
+    // Slot 2 names an edge the view does not have; the binder stops there
+    // (slot 1 carries `app`, so the rows have a slot to spell it by).
     assert_eq!(
-        refusal(vec![
-            Locator::Direct {
-                edge: Name::new("nope"),
-                digest: [7; 32],
-            },
-            Locator::Direct {
-                edge: Name::new("app"),
-                digest: [7; 32],
-            },
-        ]),
-        "dependency slot 1 is located by edge `nope`, which the package it is located through does \
-         not have"
+        refusal(direct(&[("nope", [7; 32]), ("app", [7; 32])])),
+        "dependency slot 2: edge `nope` names no package"
     );
+}
+
+/// A mount whose dependency has changed since it was compiled is refused by
+/// who binds it. A package that can merely reach the mount still exports: it
+/// follows the mount's edges without reading a row.
+#[test]
+fn a_package_beside_a_stale_mount_still_exports() {
+    use baml_base::{Dependency, SourceRootKind};
+    use baml_db::SourceRootSpec;
+    let at = |path: &str| std::path::PathBuf::from(format!("/stale-mount/{path}"));
+    let edge = |name: &str, root| Dependency {
+        name: Name::new(name),
+        root,
+    };
+    let base = |db: &mut ProjectDatabase, text: &str| {
+        let root = db
+            .add_source_root(SourceRootSpec::new(at("base"), SourceRootKind::Dependency))
+            .unwrap();
+        db.add_or_update_file_in(root, &at("base/base.baml"), text)
+            .unwrap();
+        root
+    };
+    let compiled = "class Token { value: int }\n";
+    let blob = {
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        let base = base(&mut db, compiled);
+        let spec = SourceRootSpec::new(at("mount"), SourceRootKind::Dependency)
+            .depending_on(vec![edge("base", base)]);
+        let mount = db.add_source_root(spec).unwrap();
+        let text = "function make() -> base.Token { base.Token { value: 1 } }\n";
+        db.add_or_update_file_in(mount, &at("mount/mount.baml"), text)
+            .unwrap();
+        export_interface(&db, mount).encode_artifact().unwrap()
+    };
+
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let base = base(&mut db, compiled);
+    let spec = SourceRootSpec::new(at("mount"), SourceRootKind::Dependency)
+        .depending_on(vec![edge("base", base)])
+        .served_from(blob);
+    let mount = db.add_source_root(spec).expect("the mount is current");
+    let spec = SourceRootSpec::new(at("app"), SourceRootKind::Workspace)
+        .depending_on(vec![edge("mount", mount)]);
+    let app = db.add_source_root(spec).unwrap();
+    db.add_or_update_file_in(app, &at("app/main.baml"), "function f() -> int { 1 }\n")
+        .unwrap();
+    let before = export_interface(&db, app);
+
+    let edited = "class Token { value: int, more: int }\n";
+    db.add_or_update_file_in(base, &at("base/base.baml"), edited)
+        .unwrap();
+    assert_eq!(before, export_interface(&db, app));
 }
 
 #[test]

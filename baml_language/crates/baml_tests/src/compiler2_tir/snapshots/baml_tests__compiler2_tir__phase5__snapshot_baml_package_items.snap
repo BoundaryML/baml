@@ -47,6 +47,9 @@ namespace baml.crypto:
   class DecryptionFailure { methods: [] }
   type GenerateKey
   type Hasher
+  class HmacSha256 { methods: [new, mac, _update, _finish] }
+  class InvalidKey { methods: [] }
+  class RsaSha256 { methods: [from_pkcs8_pem, sign] }
   class Sha256 { methods: [new, _update, _finish] }
   class XChaCha20Poly1305 { methods: [new, _encrypt, _decrypt] }
 namespace baml.csv:
@@ -178,10 +181,12 @@ namespace baml.http:
   class _ServerState { methods: [] }
   class _SseState { methods: [next, close] }
   class _TlsKeys { methods: [] }
+  class _Upgraded { methods: [] }
   function _default_connect_timeout
   function _default_timeout
   function _fetch
   function _render_url_single
+  function _run_websocket
   function _send
   function _send_sse
   function _timeout_nanos
@@ -298,6 +303,7 @@ namespace baml.panics:
   type Panic
   class SdkPanic { methods: [] }
   class StackOverflow { methods: [] }
+  class Todo { methods: [] }
   class Unreachable { methods: [] }
   class UserPanic { methods: [] }
 namespace baml.path:
@@ -362,6 +368,7 @@ namespace baml.sync:
   function atomic<R, E>
 namespace baml.sys:
   class HostInfo { methods: [] }
+  class OsThread { methods: [new, main, is_current, run] }
   class ProcessExit { methods: [ok] }
   type ProcessInput
   class ProcessOutput { methods: [ok] }
@@ -372,6 +379,9 @@ namespace baml.sys:
   class WritePipe { methods: [close, _write_some, _flush] }
   class _ProcessOptions { methods: [] }
   class _SubprocessState { methods: [wait, kill, close] }
+  function _os_thread_eq
+  function _os_thread_hash
+  function _os_thread_spawn
   function _run
   function _shell
   function _sleep
@@ -455,6 +465,7 @@ namespace baml.url:
 namespace baml.ws:
   class CloseEvent { methods: [] }
   class WebSocket { methods: [send, next, close] }
+  function _accept_upgraded
   function _connect
   function connect
 namespace baml.yaml:

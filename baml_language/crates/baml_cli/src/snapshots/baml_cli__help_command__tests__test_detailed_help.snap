@@ -111,13 +111,35 @@ Execution options:
 
           [possible values: tiered, immediate, off]
 
+      --no-cache
+          Bypass the BEP-91 pure-test result cache and re-execute tests.
+
+          Can also be disabled via `BAML_NO_CACHE=1`.
+
 Build options:
       --native
           Compile and run tests natively via Cranelift (AOT) instead of the VM
 
-      --allow-todo
-          Continue building native Rust extensions even when fresh `todo!()` scaffolds were just
-          written (requires `--native`)
+      --opt <LEVEL>
+          Optimization level for MIR and native codegen (`0`, `1`, or `2`).
+
+          Defaults to `0` for `--native` (fastest compile/test loop) and `2` otherwise.
+
+          [possible values: 0, 1, 2]
+
+      --recipe <RECIPE>
+          Compile and run tests inside a recipe environment [possible values: cloudflare-workers,
+          node-wasm]
+
+Rust options:
+      --strict
+          Fail if a Rust function is still a `baml_todo!`
+
+      --locked
+          Fail if `Cargo.lock` would have to change
+
+      --offline
+          Compile without the network, with the Rust libraries that are already here
 
 Shutdown options:
       --shutdown-timeout <DURATION>
@@ -172,8 +194,7 @@ PROFILES:
   Profile includes establish the initial candidates; direct CLI includes narrow
   them. Excludes accumulate and always win. Direct scalar options override
   profile scalar options. Profile args cannot contain --profile, --no-profile,
-  --project-dir, --package, --workspace, --agent-skill-check, --features,
-  --output-format, or --help.
+  --project-dir, --package, --workspace, --features, --output-format, or --help.
   With no default profile, all tests are selected.
 
 WORKSPACES:

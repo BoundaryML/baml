@@ -157,6 +157,8 @@ impl FnCx<'_, '_> {
             Operand::FrameAddr(off) => self.frame_addr(off),
             Operand::Worker => self.worker(),
             Operand::DataAddr { segment, offset } => self.inst(Inst::DataAddr { segment, offset }),
+            Operand::ArenaRoAddr { id, addend } => self.inst(Inst::ArenaRoAddr { id, addend }),
+            Operand::ArenaDataAddr { id, addend } => self.inst(Inst::ArenaDataAddr { id, addend }),
             Operand::FuncTableIndex(fid) => self.inst(Inst::FuncTableIndex(fid)),
             Operand::IncomingFp => unreachable!("IncomingFp is only a tail-call argument"),
         }
@@ -216,6 +218,9 @@ impl FnCx<'_, '_> {
         };
         let next = self.block();
         let on_exception = effects.may_throw.then(|| self.exc_block(self.unwind));
+        if self.cur_debug_chain != u32::MAX {
+            self.f.set_block_debug_chain(self.cur, self.cur_debug_chain);
+        }
         self.term(Terminator::Safepoint(Box::new(SafepointCall {
             callee,
             args: ops,

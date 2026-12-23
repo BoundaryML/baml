@@ -43,7 +43,7 @@ pub fn file_throw_facts(
     db: &dyn baml_compiler2_hir::Db,
     file: baml_base::SourceFile,
 ) -> FileThrowFacts {
-    // `seeds.by_path(db)` is a *tracked* read of the `SeededThrowFacts` input:
+    // `seeds.by_file(db)` is a *tracked* read of the `SeededThrowFacts` input:
     // databases that seed (e.g. `ProjectDatabase`) hold the input from
     // construction (empty until seeded), so this memo records a dependency on
     // the seed map and a later `set_seeded_throw_facts` reliably invalidates it.
@@ -53,7 +53,7 @@ pub fn file_throw_facts(
     // root. A seed whose path leaves that root's edges is not this compile's
     // fact and is re-derived honestly below.
     if let Some(seeds) = db.seeded_throw_facts()
-        && let Some(facts) = seeds.by_path(db).get(&file.path(db).display().to_string())
+        && let Some(facts) = seeds.by_file(db).get(&file)
         && let Some(facts) = resolve_seeded_facts(db, pkg_info.root, facts)
     {
         return FileThrowFacts(facts);

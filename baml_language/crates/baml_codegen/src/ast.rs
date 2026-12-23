@@ -72,7 +72,7 @@ pub enum Item {
     Alias(String, Ty),
     Class(String, Fields<Ty>),
     /// An opaque Rust type: from the named standard-library package, or with
-    /// `None` from the package's own `baml_native` crates (BEP-092).
+    /// `None` from the package's own Rust.
     RustClass {
         package: Option<String>,
         name: String,
@@ -129,7 +129,7 @@ pub enum Body {
     /// No body: an interface method that implementors must define.
     Declared,
     /// Implemented in Rust: by the named standard-library package, or with
-    /// `None` by the package's own `baml_native` crates (BEP-092).
+    /// `None` by the package's own Rust.
     Rust(Option<String>),
     /// Implemented in Rust by the package's own crates, as an `async`
     /// function that may suspend the task (`//rust:async`).

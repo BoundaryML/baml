@@ -32,6 +32,7 @@
 #[cfg(not(stackless))]
 pub mod deque;
 pub mod future;
+pub mod os_thread;
 pub mod park;
 pub mod pkg_init;
 pub mod scheduler;
@@ -44,6 +45,7 @@ pub mod switch;
 pub mod sync;
 pub(crate) mod sync_primitives;
 pub mod task;
+pub mod task_report;
 #[cfg(stackless)]
 pub mod task_stack;
 
@@ -83,6 +85,8 @@ pub use pkg_init::{
     call_program_init_in_task, ensure_package_initialized, task_await_future, task_io_wait,
     task_program_init_once, task_sleep_ns, task_spawn_simple, task_yield,
 };
+#[cfg(not(stackless))]
+pub use scheduler::StackfulInitOutcome;
 pub use scheduler::{
     BexScheduler, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn, DiagnosticWriterFn,
     ExternalPumpFn, IoPollerOps, IoWakeCallbackFn, NATIVE_ASYNC_DONE, NATIVE_ASYNC_THREW,
@@ -112,13 +116,15 @@ pub use stackless::{
     StacklessConfig, baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow,
     baml_rt_channel_wait, baml_rt_collect_garbage, baml_rt_io_wait, baml_rt_net_wait,
     baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_sync_atomic_wait, baml_rt_yield,
+    call_on_thread_stack,
 };
 #[cfg(not(stackless))]
 pub use switch::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
     baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
     baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
-    baml_rt_task_boot_trampoline, baml_rt_yield, enter_task, return_to_scheduler,
+    baml_rt_task_boot_trampoline, baml_rt_yield, call_on_thread_stack, enter_task,
+    return_to_scheduler,
 };
 pub use sync::{
     AtomicLockTable, AtomicWaitTicket, CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode,
@@ -139,6 +145,7 @@ pub use task::{
     TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB,
     pack_state_gen, pack_task_handle, unpack_state_gen, unpack_task_handle,
 };
+pub use task_report::{StuckTask, TaskReport, Waiting, WaitsOn};
 #[cfg(stackless)]
 pub use task_stack::{
     BexStackArenaPool, BexTaskStack, DEFAULT_TASK_STACK_USABLE, LOCAL_STACK_CACHE_CAP,
@@ -1131,5 +1138,146 @@ pub unsafe extern "C" fn baml_rt_task_id_to_string(
     let s = w.alloc_string_val(&text);
     if !out.is_null() {
         unsafe { *out = s };
+    }
+}
+
+// ── baml.sys.OsThread methods ───────────────────────────────────────────────
+
+/// `baml.sys.OsThread.spawn(name: string? = null, stack_size: int? = null) -> OsThread throws InvalidArgument`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_spawn(
+    worker: *mut OSWorker,
+    os_thread_cls: *const u8,
+    name_hdr: u64,
+    name_pay: u64,
+    stack_hdr: u64,
+    stack_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let name_val = value_from_parts(name_hdr, name_pay);
+    let stack_val = value_from_parts(stack_hdr, stack_pay);
+
+    let name_opt = if name_val.is_null() {
+        None
+    } else if let Some(s) = unsafe { bex2_heap::read_string_str(name_val) } {
+        Some(s.to_owned())
+    } else {
+        w.throw_error(RtError::InvalidArgument(
+            "OsThread.spawn: name must be a string or null",
+        ));
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+        return;
+    };
+
+    let stack_opt = if stack_val.is_null() {
+        None
+    } else if let Some(sz) = stack_val.as_int() {
+        if sz <= 0 {
+            w.throw_error(RtError::InvalidArgument(
+                "OsThread.spawn: stack_size must be positive",
+            ));
+            if !out.is_null() {
+                unsafe { *out = Value::NULL };
+            }
+            return;
+        }
+        Some(usize::try_from(sz).unwrap_or(usize::MAX))
+    } else {
+        w.throw_error(RtError::InvalidArgument(
+            "OsThread.spawn: stack_size must be an int or null",
+        ));
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+        return;
+    };
+
+    match w.in_native(|| os_thread::spawn_os_thread(name_opt.as_deref(), stack_opt)) {
+        Ok(handle) => {
+            let inst = w.alloc_rust_arc(raw_class_ptr(os_thread_cls), handle);
+            if !out.is_null() {
+                unsafe { *out = inst };
+            }
+        }
+        Err(err) => {
+            let msg = format!("OsThread.spawn failed: {err}");
+            w.throw_error(RtError::InvalidArgument(&msg));
+            if !out.is_null() {
+                unsafe { *out = Value::NULL };
+            }
+        }
+    }
+}
+
+/// `baml.sys.OsThread.main() -> OsThread throws InvalidArgument`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_main(
+    worker: *mut OSWorker,
+    os_thread_cls: *const u8,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    match os_thread::main_thread() {
+        Some(handle) => {
+            let inst = w.alloc_rust_arc(raw_class_ptr(os_thread_cls), handle);
+            if !out.is_null() {
+                unsafe { *out = inst };
+            }
+        }
+        None => {
+            w.throw_error(RtError::InvalidArgument(
+                "OsThread.main is unavailable in this host environment",
+            ));
+            if !out.is_null() {
+                unsafe { *out = Value::NULL };
+            }
+        }
+    }
+}
+
+/// `baml.sys.OsThread.is_current(self) -> bool throws never`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_is_current(thread_hdr: u64, thread_pay: u64) -> u8 {
+    let val = value_from_parts(thread_hdr, thread_pay);
+    let Some(handle) = extract_rust_handle_arc::<os_thread::OsThreadHandle>(val) else {
+        return 0;
+    };
+    u8::from(handle.is_current())
+}
+
+/// `baml.sys.OsThread.eq(self, other: OsThread) -> bool throws never` (identity via `Arc::ptr_eq`).
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_eq(
+    a_hdr: u64,
+    a_pay: u64,
+    b_hdr: u64,
+    b_pay: u64,
+) -> u8 {
+    let a = extract_rust_handle_arc::<os_thread::OsThreadHandle>(value_from_parts(a_hdr, a_pay));
+    let b = extract_rust_handle_arc::<os_thread::OsThreadHandle>(value_from_parts(b_hdr, b_pay));
+    u8::from(matches!((a, b), (Some(x), Some(y)) if Arc::ptr_eq(&x, &y)))
+}
+
+/// `baml.sys.OsThread._hash_bytes(self) -> uint8array` (domain-tagged LE bytes of `Arc::as_ptr`).
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_hash(
+    worker: *mut OSWorker,
+    thread_hdr: u64,
+    thread_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = value_from_parts(thread_hdr, thread_pay);
+    let addr = extract_rust_handle_arc::<os_thread::OsThreadHandle>(val)
+        .map_or(0u64, |h| Arc::as_ptr(&h) as usize as u64);
+    let mut buf = [0u8; 16];
+    buf[..8].copy_from_slice(b"OsThread");
+    buf[8..].copy_from_slice(&addr.to_le_bytes());
+    let bytes_val = w.alloc_bytes_val(&buf);
+    if !out.is_null() {
+        unsafe { *out = bytes_val };
     }
 }

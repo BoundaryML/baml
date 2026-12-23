@@ -212,7 +212,19 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// the transitive dependency's `.bmeta` payload digest (dropping route `via`
 /// and `edge`) so `.bmeta` and `.bcu` bind and unify diamond dependencies by
 /// content hash.
-pub const FORMAT_VERSION: u32 = 49;
+/// Version 50: `baml.panics.Todo` renumbers the `WellKnownType`s after it.
+/// Version 51: a dependency table is `Dependencies { own, entries }` and an
+/// entry is `Locator::Package { digest, edges }`. Each slot, the artifact's
+/// own included, lists the edges it was followed out by, sorted by name; a
+/// package is found by an edge to its slot and checked by the digest.
+/// `Direct` and `Transitive` are gone, and the digest is no longer how a
+/// package is found, so two packages with one interface are two entries.
+/// Version 52: the version a package claims moves from `BcuMeta` to
+/// `BcuModule`, so a release with the same interface keeps its `.bmeta`.
+/// Version 53: `WellKnownType::OsThread` and `baml.sys.OsThread` heap ops
+/// (`OsThreadIsCurrent`, `OsThreadEq`, `OsThreadHash`, `OsThreadSpawn`,
+/// `OsThreadMain`) added to `baml_bcu`.
+pub const FORMAT_VERSION: u32 = 53;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

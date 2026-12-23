@@ -1,5 +1,9 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
+
 pub mod bindings;
 #[cfg(not(test))]
 mod glue;
@@ -21,6 +25,12 @@ mod test_backing {
     impl ::baml_native_rt::RustClassBacking for crate::crypto::Sha256 {
         type Marker = crate::bindings::crypto::Sha256::Instance;
     }
+    impl ::baml_native_rt::RustClassBacking for crate::crypto::HmacSha256 {
+        type Marker = crate::bindings::crypto::HmacSha256::Instance;
+    }
+    impl ::baml_native_rt::RustClassBacking for crate::crypto::RsaSha256 {
+        type Marker = crate::bindings::crypto::RsaSha256::Instance;
+    }
 }
 
 use std::sync::PoisonError;
@@ -29,7 +39,9 @@ use aes_gcm_siv::aead::{self, Aead, AeadCore, KeyInit, Payload, array::typenum::
 use sha2::Digest as _;
 
 use crate::bindings::{
-    Bytes, Gc, GcThrow, Panic, Root, crypto::DecryptionFailure, errors::InvalidArgument,
+    Bytes, Gc, GcThrow, Panic, Root, Str,
+    crypto::{DecryptionFailure, InvalidKey},
+    errors::InvalidArgument,
 };
 
 pub mod crypto {
@@ -40,6 +52,8 @@ pub mod crypto {
     pub struct ChaCha20Poly1305(pub(crate) chacha20poly1305::ChaCha20Poly1305);
     pub struct XChaCha20Poly1305(pub(crate) chacha20poly1305::XChaCha20Poly1305);
     pub struct Sha256(pub(crate) Mutex<sha2::Sha256>);
+    pub struct HmacSha256(pub(crate) Mutex<hmac::Hmac<sha2::Sha256>>);
+    pub struct RsaSha256(pub(crate) rsa::pkcs1v15::SigningKey<sha2::Sha256>);
 }
 
 /// Per-algorithm display name and RFC length caps shared by `seal` and `open`.
@@ -292,5 +306,92 @@ impl crate::bindings::crypto::Sha256::Rust for crate::crypto::Sha256 {
             .unwrap_or_else(PoisonError::into_inner)
             .finalize_reset();
         Ok(gc.alloc_bytes(&digest[..]))
+    }
+}
+
+/// Minimum RSA modulus size in bytes for RSASSA-PKCS1-v1_5 with SHA-256:
+/// 11 bytes of minimum PKCS#1 v1.5 padding + 19 bytes SHA-256 `DigestInfo` prefix
+/// + 32 bytes SHA-256 digest = 62 bytes.
+const RSA_SHA256_MIN_MODULUS_BYTES: usize = 62;
+
+fn build_hmac_sha256(key: &[u8]) -> hmac::Hmac<sha2::Sha256> {
+    <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(key)
+        .expect("HMAC-SHA256 accepts keys of any length")
+}
+
+fn parse_rsa_pkcs8_pem(pem: &str) -> Result<rsa::pkcs1v15::SigningKey<sha2::Sha256>, String> {
+    let private_key = <rsa::RsaPrivateKey as rsa::pkcs8::DecodePrivateKey>::from_pkcs8_pem(pem)
+        .map_err(|e| format!("RSA-SHA256: invalid PKCS#8 PEM private key: {e}"))?;
+    private_key
+        .validate()
+        .map_err(|e| format!("RSA-SHA256: invalid RSA private key: {e}"))?;
+    let modulus_bytes = rsa::traits::PublicKeyParts::size(&private_key);
+    if modulus_bytes < RSA_SHA256_MIN_MODULUS_BYTES {
+        return Err(format!(
+            "RSA-SHA256: RSA modulus too small ({modulus_bytes} bytes, need at least \
+             {RSA_SHA256_MIN_MODULUS_BYTES} bytes)"
+        ));
+    }
+    Ok(rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new(private_key))
+}
+
+impl crate::bindings::crypto::HmacSha256::Rust for crate::crypto::HmacSha256 {
+    fn new<'s>(
+        gc: &mut Gc<'s>,
+        key: Root<'s, Bytes>,
+    ) -> Result<Root<'s, crate::bindings::crypto::HmacSha256::Instance>, Panic<'s>> {
+        let mac = build_hmac_sha256(&gc.bytes(&key));
+        Ok(crate::bindings::crypto::HmacSha256::instance(
+            gc,
+            crate::crypto::HmacSha256(std::sync::Mutex::new(mac)),
+        ))
+    }
+
+    fn _update<'s>(&self, gc: &mut Gc<'s>, data: Root<'s, Bytes>) -> Result<(), Panic<'s>> {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        hmac::Mac::update(&mut *guard, &gc.bytes(&data));
+        Ok(())
+    }
+
+    fn _finish<'s>(&self, gc: &mut Gc<'s>) -> Result<Root<'s, Bytes>, Panic<'s>> {
+        let digest = {
+            let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            hmac::Mac::finalize_reset(&mut *guard).into_bytes()
+        };
+        Ok(gc.alloc_bytes(&digest[..]))
+    }
+}
+
+impl crate::bindings::crypto::RsaSha256::Rust for crate::crypto::RsaSha256 {
+    fn from_pkcs8_pem<'s>(
+        gc: &mut Gc<'s>,
+        pem: Root<'s, Str>,
+    ) -> Result<
+        Root<'s, crate::bindings::crypto::RsaSha256::Instance>,
+        GcThrow<'s, Root<'s, InvalidKey::Instance>>,
+    > {
+        let parsed = parse_rsa_pkcs8_pem(gc.str(&pem));
+        match parsed {
+            Ok(key) => Ok(crate::bindings::crypto::RsaSha256::instance(
+                gc,
+                crate::crypto::RsaSha256(key),
+            )),
+            Err(message) => Err(GcThrow::Error(
+                gc.alloc_owned(InvalidKey::Owned { message }),
+            )),
+        }
+    }
+
+    fn sign<'s>(
+        &self,
+        gc: &mut Gc<'s>,
+        data: Root<'s, Bytes>,
+    ) -> Result<Root<'s, Bytes>, Panic<'s>> {
+        let signature = {
+            let sig: rsa::pkcs1v15::Signature =
+                rsa::signature::Signer::sign(&self.0, &gc.bytes(&data));
+            rsa::signature::SignatureEncoding::to_bytes(&sig)
+        };
+        Ok(gc.alloc_bytes(&signature))
     }
 }

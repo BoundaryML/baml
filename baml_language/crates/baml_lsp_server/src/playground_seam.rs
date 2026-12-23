@@ -261,18 +261,10 @@ impl PlaygroundSeam {
             let mut files: Vec<PlaygroundSourceFile> = db
                 .root_files(entry.root)
                 .into_iter()
-                .map(|file| {
-                    let path = file.path(db);
-                    let relative_path = path
-                        .strip_prefix(&entry.path)
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .into_owned();
-                    PlaygroundSourceFile {
-                        path: path.to_string_lossy().into_owned(),
-                        relative_path,
-                        content: file.text(db).clone(),
-                    }
+                .map(|file| PlaygroundSourceFile {
+                    path: db.file_location(file).to_string_lossy().into_owned(),
+                    relative_path: file.path(db).to_string(),
+                    content: file.text(db).clone(),
                 })
                 .collect();
             files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
@@ -728,8 +720,8 @@ impl PlaygroundSeam {
         // against this root: the process serves every project at once and
         // never changes directory.
         let sys_ops = Arc::new(self.platform.for_root(root));
-        // Playground runs record to the project's `.baml/btel`, like `baml run`.
-        let recording_root = root.to_path_buf();
+        // Playground runs record to the home's `.baml/btel`, like `baml run`.
+        let recording_root = bex_events::history::path::history_home(root);
         let candidate = tokio::task::spawn_blocking(move || {
             construct_engine_candidate(*program, sys_ops, revision, Some(&recording_root))
         })

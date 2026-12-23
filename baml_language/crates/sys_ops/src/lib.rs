@@ -99,60 +99,6 @@ mod json_defs;
 pub mod output_format;
 
 // ============================================================================
-// Blanket IO LLM implementation
-// ============================================================================
-
-/// Look up an LLM function by name via the canonical
-/// [`sys_types::resolve_name`] rule. The suffix-scan step handles
-/// functions declared inside a user namespace (e.g. `lorem/`) — the
-/// synthesized companion passes the bare BAML identifier, not the FQN,
-/// so without it a namespaced LLM function fails to resolve. Returns the
-/// full `ResolveOutcome` (rather than collapsing to `Option`) so callers
-/// can distinguish ambiguity from a true not-found in their error
-/// messages: both still abort the sysop as an `InvalidArgument`, but the
-/// distinction matters for diagnosing synthesis / name-resolution bugs.
-fn lookup_llm_function<'a>(
-    function_name: &str,
-    llm_functions: &'a std::collections::HashMap<String, LlmFunctionInfo>,
-) -> sys_types::ResolveOutcome<'a, LlmFunctionInfo> {
-    sys_types::resolve_name(llm_functions, function_name)
-}
-
-/// Format a `lookup_llm_function` miss as a sysop error message,
-/// distinguishing ambiguous from not-found.
-fn llm_function_lookup_error(
-    function_name: &str,
-    outcome: &sys_types::ResolveOutcome<'_, LlmFunctionInfo>,
-) -> VmRustFnError {
-    match outcome {
-        sys_types::ResolveOutcome::Found(_, _) => {
-            // Unreachable in practice — caller only invokes this on a miss.
-            // We still produce a coherent error rather than panicking so
-            // a future refactor can't accidentally trip on this.
-            VmInternalError::BridgeFailure {
-                message: format!(
-                    "llm_function_lookup_error called with a Found \
-                     outcome for `{function_name}`"
-                ),
-            }
-            .into()
-        }
-        sys_types::ResolveOutcome::NotFound => VmBamlError::InvalidArgument {
-            message: format!("LLM function not found: {function_name}"),
-        }
-        .into(),
-        sys_types::ResolveOutcome::Ambiguous => VmBamlError::InvalidArgument {
-            message: format!(
-                "LLM function name `{function_name}` is ambiguous: two or more \
-                 namespaced functions end with `.{function_name}`. Pass a fully \
-                 qualified name (e.g. `<pkg>.<ns>.{function_name}`) to disambiguate."
-            ),
-        }
-        .into(),
-    }
-}
-
-// ============================================================================
 // `baml.json.schema` — provider-neutral JSON Schema lowering
 // ============================================================================
 
@@ -1448,18 +1394,6 @@ pub fn build_output_format_op(
     SysOpOutput::ok(std::sync::Arc::new(content))
 }
 
-/// Look up an LLM function's declared return type by name.
-pub fn get_return_type_op(
-    function_name: &str,
-    ctx: &SysOpContext,
-) -> SysOpOutput<::sys_types::SapTy> {
-    let outcome = lookup_llm_function(function_name, &ctx.llm_functions);
-    let sys_types::ResolveOutcome::Found(_, info) = outcome else {
-        return SysOpOutput::err(llm_function_lookup_error(function_name, &outcome));
-    };
-    SysOpOutput::ok(info.return_type.clone())
-}
-
 // ============================================================================
 // IoSysOpsBuilder — Compose an io::SysOps table by overriding namespaces
 // ============================================================================
@@ -1796,6 +1730,7 @@ impl io::IoClassHttpServer for DefaultIoOps {
         _state: io::owned::http::ServerState,
         _handler: bex_external_types::Handle,
         _websocket: bex_external_types::Handle,
+        _run_websocket: bex_external_types::Handle,
         _tls_keys: Option<io::owned::http::TlsKeys>,
         _allow_tls1_2: bool,
         _tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,
@@ -1866,6 +1801,18 @@ impl io::IoNamespaceWs for DefaultIoOps {
         _url: String,
         _headers: indexmap::IndexMap<String, String>,
         _timeout_nanos: Arc<num_bigint::BigInt>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<io::owned::ws::WebSocket> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "websocket".to_string(),
+            message: "Operation not supported on this platform".to_string(),
+        })
+    }
+    fn _accept_upgraded(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _conn: BexExternalValue,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::ws::WebSocket> {
         SysOpOutput::err(VmPanic::HostUnavailable {
@@ -2261,83 +2208,6 @@ impl io::IoNamespaceAiInternal for DefaultIoOps {
         ctx: &SysOpContext,
     ) -> SysOpOutput<bool> {
         reaches_media_op(&t, ctx)
-    }
-    fn get_return_type(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        function_name: String,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<::sys_types::SapTy> {
-        get_return_type_op(&function_name, ctx)
-    }
-    fn _gcp_access_token(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _credentials_json: Option<String>,
-        _scope: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "gcp-credentials".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn _gcp_project_id(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _credentials_json: Option<String>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "gcp-credentials".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn _gcp_quota_project_id(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _credentials_json: Option<String>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "gcp-credentials".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn _aws_sign_request(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _request: BexExternalValue,
-        _service: String,
-        _region: Option<String>,
-        _profile: Option<String>,
-        _access_key_id: Option<String>,
-        _secret_access_key: Option<String>,
-        _session_token: Option<String>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<BexExternalValue> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "aws-credentials".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn _aws_resolve_region(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _region: Option<String>,
-        _profile: Option<String>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "aws-credentials".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
     }
 }
 
@@ -2807,10 +2677,7 @@ impl Default for IoSysOpsBuilder {
 use ::bex_heap::{BexExternalValue, BexHeap};
 use ::std::sync::Arc;
 // Re-export io::SysOps as the primary SysOps type.
-use ::sys_types::{
-    CallId, LlmFunctionInfo, SysOpContext, SysOpOutput, VmBamlError, VmInternalError, VmPanic,
-    VmRustFnError,
-};
+use ::sys_types::{CallId, SysOpContext, SysOpOutput, VmBamlError, VmPanic};
 pub use io::SysOps;
 
 /// Builder for composing a [`SysOps`] table by overriding namespaces.

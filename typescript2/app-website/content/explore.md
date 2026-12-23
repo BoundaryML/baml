@@ -76,8 +76,8 @@ Just want to install it and run something? Install the toolchain and run a proje
 brew install baml
 # or: curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s
 
+baml skill add
 baml init
-baml agent install
 baml run main
 ```
 
@@ -371,10 +371,6 @@ Teams can move one function at a time. BAML can call into the host application t
 
 Design proposal: [BEP-030](https://beps.boundaryml.com/beps/30).
 
-### Recursive self-improvement
-
-Boundary runs thousands of simulated agents against BAML to find places where the language, errors, CLI, and skill are difficult to use. Agent Tries BAML measures these attempts, and its arena compares which version of the BAML skill helps agents succeed faster.
-
 ### Supply-chain tradeoff
 
 BAML does not yet have a package manager. That removes one familiar source of dependency and supply-chain risk, but it also means reusable package distribution is still being designed.
@@ -502,8 +498,8 @@ irm https://pkg.boundaryml.com/install.ps1 | iex
 Then initialize a project, install the version-matched agent skill, and run its entry point:
 
 ```sh
+baml skill add
 baml init
-baml agent install
 baml run main
 ```
 

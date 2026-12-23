@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>BAML reflect.Package.compile — Browser Wasm Demo</title>
+    <style>
+      :root {
+        --bg: #0f1117;
+        --panel: #161a23;
+        --panel-2: #1d2330;
+        --border: #2a3244;
+        --text: #e6ebf5;
+        --muted: #93a0b8;
+        --accent: #7c6cff;
+        --accent-hover: #9082ff;
+        --ok: #34d399;
+        --err: #f87171;
+        --warn: #fbbf24;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--sans);
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 14px 20px;
+        border-bottom: 1px solid var(--border);
+        background: var(--panel);
+        flex-wrap: wrap;
+      }
+      .title-group h1 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      .title-group p {
+        margin: 3px 0 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 12px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-family: var(--mono);
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--warn);
+      }
+      .dot.ready { background: var(--ok); }
+      .dot.error { background: var(--err); }
+
+      .toolbar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 20px;
+        border-bottom: 1px solid var(--border);
+        background: #121620;
+        flex-wrap: wrap;
+      }
+      .toolbar label {
+        font-size: 12px;
+        color: var(--muted);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      select, input[type="text"] {
+        background: var(--panel-2);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 6px 10px;
+        font-size: 12px;
+        font-family: var(--mono);
+      }
+      button {
+        background: var(--accent);
+        color: #fff;
+        border: none;
+        border-radius: 6px;
+        padding: 7px 14px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.15s;
+      }
+      button:hover:not(:disabled) { background: var(--accent-hover); }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      .spacer { flex: 1; }
+      .hint {
+        font-size: 11px;
+        color: var(--muted);
+        font-family: var(--mono);
+      }
+
+      main {
+        flex: 1;
+        display: grid;
+        grid-template-columns: 1.15fr 0.85fr;
+        min-height: 0;
+      }
+      @media (max-width: 900px) {
+        main { grid-template-columns: 1fr; }
+      }
+      .pane {
+        display: flex;
+        flex-direction: column;
+        min-height: 520px;
+      }
+      .pane + .pane {
+        border-left: 1px solid var(--border);
+      }
+      .pane-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 14px;
+        font-size: 12px;
+        color: var(--muted);
+        background: var(--panel);
+        border-bottom: 1px solid var(--border);
+        font-family: var(--mono);
+      }
+      textarea#editor {
+        flex: 1;
+        width: 100%;
+        resize: none;
+        border: none;
+        outline: none;
+        padding: 16px;
+        background: #0d1017;
+        color: #eef2ff;
+        font-family: var(--mono);
+        font-size: 13px;
+        line-height: 1.55;
+        tab-size: 2;
+      }
+      .output-body {
+        flex: 1;
+        padding: 14px 16px;
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .card-title {
+        padding: 7px 12px;
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+        background: var(--panel-2);
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .card pre {
+        margin: 0;
+        padding: 12px;
+        font-family: var(--mono);
+        font-size: 12.5px;
+        line-height: 1.5;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .badge-ok { color: var(--ok); }
+      .badge-err { color: var(--err); }
+      .diag {
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+        font-family: var(--mono);
+        font-size: 12px;
+      }
+      .diag:last-child { border-bottom: none; }
+      .diag-head { color: var(--err); font-weight: 600; }
+      .diag-meta { color: var(--muted); font-size: 11px; margin-top: 2px; }
+      .diag-label { color: var(--warn); margin-top: 6px; }
+      .fn-list {
+        list-style: none;
+        margin: 0;
+        padding: 8px 12px;
+        font-family: var(--mono);
+        font-size: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .fn-list li {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        cursor: pointer;
+        padding: 4px 6px;
+        border-radius: 4px;
+      }
+      .fn-list li:hover { background: var(--panel-2); }
+      .fn-name { color: #a5b4fc; font-weight: 600; }
+      .fn-sig { color: var(--muted); font-size: 11.5px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="title-group">
+        <h1>BAML <code>reflect.Package.compile</code> in Browser WebAssembly</h1>
+        <p>Compiles &amp; executes BAML live in your browser using <code>playground.wasm</code> + sidecar <code>playground.compiler.wasm</code></p>
+      </div>
+      <div class="status-pill" id="status-pill">
+        <span class="dot" id="status-dot"></span>
+        <span id="status-text">Loading Wasm runtime…</span>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <label>
+        Preset
+        <select id="preset-select"></select>
+      </label>
+      <label>
+        Entry
+        <input id="entry-input" type="text" value="main" size="14" />
+      </label>
+      <label>
+        Args (JSON)
+        <input id="args-input" type="text" value="{}" size="24" />
+      </label>
+      <button id="run-btn" disabled>Run in Wasm</button>
+      <span class="spacer"></span>
+      <span class="hint">Cmd/Ctrl + Enter to run</span>
+    </div>
+
+    <main>
+      <section class="pane">
+        <div class="pane-header">
+          <span>user.baml</span>
+          <span id="editor-meta">Host package mounted as <code>host</code></span>
+        </div>
+        <textarea id="editor" spellcheck="false"></textarea>
+      </section>
+
+      <section class="pane">
+        <div class="pane-header">
+          <span>Execution Output</span>
+          <span id="timing-meta">—</span>
+        </div>
+        <div class="output-body" id="output-body">
+          <div class="card">
+            <div class="card-title"><span>Ready</span></div>
+            <pre>Waiting for Wasm runtime initialization…</pre>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

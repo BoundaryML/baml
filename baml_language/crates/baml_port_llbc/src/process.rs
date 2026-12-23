@@ -127,11 +127,11 @@ pub(crate) fn fill(spec: &mut Spec) {
     let throwing = [
         (
             "os_spawn",
-            "crate::port_process::command(&__p0, &__p1, __p2.as_deref(), &__p3, __p4, [(&__p5, __p6.as_deref()), (&__p7, __p8.as_deref()), (&__p9, __p10.as_deref())]).and_then(|mut c| c.spawn()).map(|c| crate::rstd::Process(crate::port_process::shared(c)))",
+            "crate::port_process::command(&__p0, &__p1, __p2.as_deref(), &__p3, __p4, [(&__p5, __p6.as_deref()), (&__p7, __p8.as_deref()), (&__p9, __p10.as_deref())]).and_then(|mut c| c.spawn()).map(|c| ::std::sync::Arc::new(crate::port_handles::rstd::Process(crate::port_process::shared(c))))",
         ),
         (
             "os_wait",
-            "crate::port_process::blocking(&__p0.0, |c| c.wait()).await.map(crate::port_process::status)",
+            "crate::port_process::blocking(baml, &__p0.0, |c| c.wait()).await.map(crate::port_process::status)",
         ),
         (
             "os_kill",
@@ -139,29 +139,29 @@ pub(crate) fn fill(spec: &mut Spec) {
         ),
         (
             "os_pipe_read",
-            "crate::port_process::blocking(&__p0.0, move |p| crate::port_os::read(p, __p1)).await",
+            "crate::port_process::blocking(baml, &__p0.0, move |p| crate::port_os::read(p, __p1)).await",
         ),
         (
             "os_pipe_write",
-            "{ let bytes = __p1.to_vec(); crate::port_process::blocking(&__p0.0, move |p| ::std::io::Write::write(p, &bytes)).await }.map(|n| ::baml_bindings::BigInt::from_i128(n as i128))",
+            "{ let bytes = __p1.to_vec(); crate::port_process::blocking(baml, &__p0.0, move |p| ::std::io::Write::write(p, &bytes)).await }.map(|n| crate::port_bindings::BigInt::from_i128(n as i128))",
         ),
     ];
     let plain = [
         (
             "os_child_stdin",
-            "crate::port_process::with(&__p0.0, |c| c.stdin.take()).map(|p| ::std::sync::Arc::new(crate::rstd::WritePipe(crate::port_process::shared(p))))",
+            "crate::port_process::with(&__p0.0, |c| c.stdin.take()).map(|p| ::std::sync::Arc::new(crate::port_handles::rstd::WritePipe(crate::port_process::shared(p))))",
         ),
         (
             "os_child_stdout",
-            "crate::port_process::with(&__p0.0, |c| c.stdout.take()).map(|p| ::std::sync::Arc::new(crate::rstd::ReadPipe(crate::port_process::shared(::std::boxed::Box::new(p)))))",
+            "crate::port_process::with(&__p0.0, |c| c.stdout.take()).map(|p| ::std::sync::Arc::new(crate::port_handles::rstd::ReadPipe(crate::port_process::shared(::std::boxed::Box::new(p)))))",
         ),
         (
             "os_child_stderr",
-            "crate::port_process::with(&__p0.0, |c| c.stderr.take()).map(|p| ::std::sync::Arc::new(crate::rstd::ReadPipe(crate::port_process::shared(::std::boxed::Box::new(p)))))",
+            "crate::port_process::with(&__p0.0, |c| c.stderr.take()).map(|p| ::std::sync::Arc::new(crate::port_handles::rstd::ReadPipe(crate::port_process::shared(::std::boxed::Box::new(p)))))",
         ),
         (
             "os_child_id",
-            "::baml_bindings::BigInt::from_i128(crate::port_process::with(&__p0.0, |c| c.id()).into())",
+            "crate::port_bindings::BigInt::from_i128(crate::port_process::with(&__p0.0, |c| c.id()).into())",
         ),
         ("os_close_read", "crate::port_process::close(&__p0.0)"),
         ("os_close_write", "crate::port_process::close(&__p0.0)"),
@@ -179,6 +179,7 @@ pub(crate) fn fill(spec: &mut Spec) {
 pub(crate) const PRELUDE: &str = r#"
 #[doc(hidden)]
 pub mod port_process {
+    use crate::port_bindings::BamlStr;
     use ::std::io;
     use ::std::process::{Command, ExitStatus, Stdio};
     use ::std::sync::{Arc, Mutex};
@@ -198,15 +199,21 @@ pub mod port_process {
     }
 
     /// [`with`] on a thread that may wait.
-    pub async fn blocking<T: Send + 'static, R: Send + 'static>(
+    pub fn blocking<T, R, F>(
+        baml: &crate::port_bindings::AsyncBaml<'_>,
         handle: &Shared<T>,
-        f: impl FnOnce(&mut T) -> R + Send + 'static,
-    ) -> R {
+        f: F,
+    ) -> impl Future<Output = R> + use<T, R, F>
+    where
+        T: Send + 'static,
+        R: Send + 'static,
+        F: FnOnce(&mut T) -> R + Send + 'static,
+    {
         let handle = Arc::clone(handle);
-        ::baml_bindings::spawn_blocking(move || with(&handle, f)).await
+        baml.spawn_blocking(move || with(&handle, f))
     }
 
-    fn stdio((kind, file): (&str, Option<&crate::rstd::File>)) -> io::Result<Stdio> {
+    fn stdio((kind, file): (&str, Option<&crate::port_handles::rstd::File>)) -> io::Result<Stdio> {
         Ok(match kind {
             "null" => Stdio::null(),
             "piped" => Stdio::piped(),
@@ -220,15 +227,15 @@ pub mod port_process {
 
     pub fn command(
         program: &str,
-        args: &[impl AsRef<str>],
+        args: &[BamlStr],
         dir: Option<&str>,
-        env: &[(String, Option<String>)],
+        env: &[(BamlStr, Option<BamlStr>)],
         clear: bool,
-        [stdin, stdout, stderr]: [(&str, Option<&crate::rstd::File>); 3],
+        [stdin, stdout, stderr]: [(&str, Option<&crate::port_handles::rstd::File>); 3],
     ) -> io::Result<Command> {
         let mut command = Command::new(program);
         command
-            .args(args.iter().map(AsRef::as_ref))
+            .args(args.iter().map(BamlStr::as_str))
             .stdin(stdio(stdin)?)
             .stdout(stdio(stdout)?)
             .stderr(stdio(stderr)?);
@@ -240,23 +247,23 @@ pub mod port_process {
         }
         for (name, value) in env {
             match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
+                Some(value) => command.env(name.as_str(), value.as_str()),
+                None => command.env_remove(name.as_str()),
             };
         }
         Ok(command)
     }
 
-    pub fn status(s: ExitStatus) -> ::baml_bindings::rstd::ExitStatus::Owned {
+    pub fn status(s: ExitStatus) -> crate::port_bindings::root::rstd::ExitStatus {
         #[cfg(unix)]
         let signal = ::std::os::unix::process::ExitStatusExt::signal(&s);
         #[cfg(not(unix))]
         let signal: Option<i32> = None;
-        ::baml_bindings::rstd::ExitStatus::Owned {
+        crate::port_bindings::root::rstd::ExitStatus {
             code: s.code().map(Into::into),
             signal: signal.map(Into::into),
-            text: s.to_string(),
-            debug: format!("{s:?}"),
+            text: s.to_string().into(),
+            debug: format!("{s:?}").into(),
         }
     }
 }

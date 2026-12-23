@@ -59,7 +59,7 @@ impl std::error::Error for ExtractNativeBuiltinsError {}
 const EXTRA_IO_PACKAGES: &[&str] = &["ai", "reflect"];
 
 /// Whether `items` declare a rust function that lowers to an IO builtin
-/// (`//rust:async` without `//rust:gc`), at the top level or in a class.
+/// (`//rust:async` without `//rust:allow_object_writes`), at the top level or in a class.
 fn declares_io_builtin(items: &[Item]) -> bool {
     let is_io = |f: &FunctionDef| matches!(f.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Io)));
     items.iter().any(|item| match item {
@@ -158,7 +158,7 @@ fn extract_scoped(
 
         // Lower the tree to AST items.
         let (items, diags, _) =
-            baml_compiler2_ast::lower_tree::lower_file(&parsed.tree, None, None);
+            baml_compiler2_ast::lower_tree::lower_file_with_stdlib(&parsed.tree, None, None, true);
         for ld in &diags {
             let d = ld.to_diagnostic(FileId::new(0));
             let location = d
@@ -609,7 +609,7 @@ fn extract_builtin_binding(
 /// from `rust function` to `//baml:trust_me_bro` inline MIR heap ops.
 fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, bool)> {
     match path {
-        // Legacy IO sys-ops (`//rust:async` without `//rust:gc`).
+        // Legacy IO sys-ops (`//rust:async` without `//rust:allow_object_writes`).
         "baml.future._task_report"
         | "baml.future._task_stack"
         | "baml.host._call_host_value"
@@ -618,7 +618,7 @@ fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, 
         | "baml.sys._sleep"
         | "baml.sys.collect_garbage" => Some((BuiltinPipeline::Io, VmUsage::None, false)),
 
-        // Legacy VM natives with `//rust:gc` + `//rust:async` (`may_yield = true`).
+        // Legacy VM natives with `//rust:allow_object_writes` + `//rust:async` (`may_yield = true`).
         "baml.Array.join"
         | "baml.Map.has"
         | "baml.Map.set"
@@ -641,7 +641,7 @@ fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, 
         | "baml.ops.equals_equals"
         | "baml.ops.__dispatch_binary" => Some((BuiltinPipeline::Vm, VmUsage::MutRef, true)),
 
-        // Legacy VM natives with `//rust:gc` (`may_yield = false`).
+        // Legacy VM natives with `//rust:allow_object_writes` (`may_yield = false`).
         "baml.Array.push"
         | "baml.Array.pop"
         | "baml.Array.remove_at"
@@ -699,10 +699,10 @@ fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, 
 }
 
 /// How a `rust function`'s glue reaches the VM, from its `//rust:`
-/// directives: `//rust:gc` takes the VM mutably, and `//rust:gc` with
+/// directives: `//rust:allow_object_writes` takes the VM mutably, and `//rust:allow_object_writes` with
 /// `//rust:async` may yield to it.
 fn rust_binding(func: &FunctionDef) -> (VmUsage, bool) {
-    let gc = func.directives.has(RustDirective::Gc);
+    let gc = func.directives.has(RustDirective::ObjectWrites);
     let vm_usage = if gc { VmUsage::MutRef } else { VmUsage::None };
     (vm_usage, gc && func.directives.has(RustDirective::Async))
 }
@@ -1009,17 +1009,26 @@ mod tests {
         // method, url, headers, body, timeout, connect_timeout
         assert_eq!(request.fields().len(), 6);
 
-        // The structural prompt lives in the ai package.
+        // The structural prompt lives in the ai package as a pure-BAML class,
+        // while `ai.OutputFormat` remains a rust class.
         let (_ai_vm, _ai_io, ai_class_defs) = extract_native_builtins_for("ai").unwrap();
         let prompt = ai_class_defs
             .iter()
             .find(|c| c.name == "Prompt")
             .expect("missing ai.Prompt");
         assert_eq!(prompt.namespace_prefix, "ai");
-        assert!(prompt.fields().is_empty());
+        assert_eq!(prompt.fields().len(), 1);
+        assert_eq!(prompt.fields()[0].name, "_messages");
+
+        let output_format = ai_class_defs
+            .iter()
+            .find(|c| c.name == "OutputFormat")
+            .expect("missing ai.OutputFormat");
+        assert_eq!(output_format.namespace_prefix, "ai");
+        assert!(output_format.fields().is_empty());
         assert!(matches!(
-            prompt.body,
-            crate::types::NativeClassBody::RustType(baml_base::RustPayloadKind::Prompt)
+            output_format.body,
+            crate::types::NativeClassBody::RustType(baml_base::RustPayloadKind::OutputFormat)
         ));
     }
 
@@ -1136,7 +1145,7 @@ mod tests {
 
         assert_eq!(deep_copy.vm_usage, VmUsage::MutRef);
 
-        // A free function pins `//rust:gc` being read.
+        // A free function pins `//rust:allow_object_writes` being read.
         let to_string_primitive = vm_builtins
             .iter()
             .find(|b| b.path == "baml._to_string_primitive")

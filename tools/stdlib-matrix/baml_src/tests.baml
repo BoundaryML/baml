@@ -1314,8 +1314,8 @@ test "the last round cannot ask for another lookup" {
     // mechanism: it is what the model is shown. This has already been lost once
     // to a careless edit, leaving a comment describing a function that no
     // longer existed, so it is worth a test that costs nothing.
-    let step = ai.wire.render_output_format(ai.internal.get_return_type("session_step"));
-    let last = ai.wire.render_output_format(ai.internal.get_return_type("session_final"));
+    let step = ai.wire.render_output_format(session_step@spec("").output_type());
+    let last = ai.wire.render_output_format(session_final@spec("").output_type());
     assert.is_true(step.includes("any of these schemas"));
     assert.is_true(step.includes("lookups"));
     assert.is_true(!last.includes("any of these schemas"));

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use baml_project_root::{BAML_SRC_DIR, BAML_TOML};
+use baml_project_root::{BAML_SRC_DIR, BAML_TOML, find_baml_home};
 
 use crate::{
     ids::BoundaryId,
@@ -99,31 +99,22 @@ pub fn list_boundary_dirs(search_roots: &[PathBuf]) -> Vec<PathBuf> {
     dirs
 }
 
+/// Where baml keeps the history of runs for `path`: the `.baml` of its home.
 #[must_use]
-pub fn resolve_project_root(path: impl AsRef<Path>) -> PathBuf {
+pub fn history_home(path: impl AsRef<Path>) -> PathBuf {
     let path = path.as_ref();
-    let mut nearest_baml_src_owner = None;
-    for ancestor in path.ancestors() {
-        if ancestor.join(BAML_TOML).is_file() {
-            return ancestor.to_path_buf();
-        }
-        if nearest_baml_src_owner.is_none() && ancestor.join(BAML_SRC_DIR).is_dir() {
-            nearest_baml_src_owner = Some(ancestor.to_path_buf());
-        }
-    }
-    nearest_baml_src_owner.unwrap_or_else(|| path.to_path_buf())
+    find_baml_home(path).unwrap_or_else(|| path.to_path_buf())
 }
 
 fn candidate_history_roots(root: &Path) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    let root = resolve_project_root(root);
-    roots.push(root.join(".baml").join(HISTORY_DIR_NAME));
-    collect_nested_history_roots(&root, 0, &mut roots);
+    let mut roots = vec![history_home(root).join(".baml").join(HISTORY_DIR_NAME)];
+    collect_nested_history_roots(root, 0, &mut roots);
     roots.sort();
     roots.dedup();
     roots
 }
 
+/// The homes of projects below `root`, for an editor opened above them.
 fn collect_nested_history_roots(root: &Path, depth: usize, roots: &mut Vec<PathBuf>) {
     if depth > 4 {
         return;
@@ -140,11 +131,11 @@ fn collect_nested_history_roots(root: &Path, depth: usize, roots: &mut Vec<PathB
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("");
-        if matches!(name, ".git" | "node_modules" | "target" | ".next") {
+        if matches!(name, ".git" | "node_modules" | "target" | ".next" | ".baml") {
             continue;
         }
         if path.join(BAML_TOML).is_file() || path.join(BAML_SRC_DIR).is_dir() {
-            roots.push(path.join(".baml").join(HISTORY_DIR_NAME));
+            roots.push(history_home(&path).join(".baml").join(HISTORY_DIR_NAME));
         }
         collect_nested_history_roots(&path, depth + 1, roots);
     }
@@ -210,8 +201,8 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         fs::write(nested.join("main.baml"), "function Test() -> int { 1 }\n").unwrap();
 
-        assert_eq!(resolve_project_root(&root), root);
-        assert_eq!(resolve_project_root(&nested), root);
+        assert_eq!(history_home(&root), root);
+        assert_eq!(history_home(&nested), root);
     }
 
     #[test]
@@ -221,7 +212,7 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         fs::write(root.join("baml.toml"), "[package]\nname = \"root\"\n").unwrap();
 
-        assert_eq!(resolve_project_root(&nested), root);
+        assert_eq!(history_home(&nested), root);
     }
 
     #[test]
@@ -241,7 +232,23 @@ mod tests {
         let child = root.join("child");
         fs::create_dir_all(&child).unwrap();
 
-        assert_eq!(resolve_project_root(&child), child);
+        assert_eq!(history_home(&child), child);
+    }
+
+    #[test]
+    fn history_is_kept_at_the_top_of_a_workspace() {
+        let top = temp_dir("workspace-home");
+        let package = top.join("packages/a");
+        fs::create_dir_all(package.join("baml_src")).unwrap();
+        fs::write(top.join("baml.workspace.toml"), "").unwrap();
+        fs::write(package.join("baml.toml"), "[package]\nname = \"a\"\n").unwrap();
+
+        assert_eq!(history_home(&package), top);
+        assert_eq!(history_home(package.join("baml_src")), top);
+        assert_eq!(
+            candidate_history_roots(&top),
+            vec![top.join(".baml").join(HISTORY_DIR_NAME)]
+        );
     }
 
     #[test]

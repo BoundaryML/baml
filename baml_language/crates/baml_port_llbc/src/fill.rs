@@ -1,25 +1,26 @@
-//! Turns the BEP-092 scaffold of a port into the crate that implements its
+//! Turns the starter code of a port's Rust into the code that implements its
 //! `rust function`s and `rust class`es, from the `shim.json` the port wrote.
 //!
-//! The port owns the `default` binding crate: each run regenerates its
-//! scaffold with `baml-cli pack --native --codegen-only`, so the signatures
-//! always match the BAML side, and then replaces every `todo!()` body and
-//! unit `struct` the scaffold has with the shim's.
+//! The port owns `lib.rs` and `Cargo.toml`: each run has `baml check` write
+//! them anew, so the signatures always match the BAML side, and then replaces
+//! every `baml_todo!` and every struct without fields with the shim's.
 
 use crate::patch::Krate;
-use crate::shim::{Outlined, PRELUDE, Spec};
+use crate::shim::{HANDLES, Outlined, PRELUDE, Spec};
 use anyhow::{Context, Result, bail};
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
-/// The binding crate a package's `rust function`s go to by default.
-const CRATE: &str = "default";
+/// The package's crate root and its manifest, in the port's output.
+pub(crate) const LIB: &str = "baml_src/lib.rs";
+pub(crate) const MANIFEST: &str = "Cargo.toml";
+/// The directory of the types crates, whose names end with the package's.
+const GENERATED: &str = ".baml/rust/generated";
 
 /// `(first line, last line, key)`; a key is a `Spec` key.
 type KeyLines = (usize, usize, String);
@@ -50,7 +51,7 @@ impl RustLayout {
     }
 
     /// The outline at `line` of `file`, whose path rustc gives in full or
-    /// relative to the native workspace.
+    /// relative to the output.
     pub(crate) fn outline_at(&self, file: &Path, line: usize) -> Option<&str> {
         let (_, spans) = self.outlines.iter().find(|(f, _)| file.ends_with(f))?;
         Self::find(spans, line)
@@ -61,52 +62,56 @@ impl RustLayout {
     }
 }
 
-/// What a fill made: the filled crate, or the BAML functions the compiler
-/// could not generate code for.
-pub(crate) enum Filled {
-    Crate(RustLayout),
-    /// The port keeps nothing in Rust, so there is no binding crate.
-    Nothing,
-    Ice(Vec<crate::checks::Diag>),
+/// Has the next `baml check` write the starter code anew.
+pub(crate) fn restart(out: &Path) -> Result<()> {
+    for file in [LIB, MANIFEST] {
+        match std::fs::remove_file(out.join(file)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("removing the port's {file}"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
-pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
+/// Fills the starter code in `out`, which it has none of when the port keeps
+/// nothing in Rust.
+pub(crate) fn fill(out: &Path) -> Result<Option<RustLayout>> {
     let spec: Spec = serde_json::from_str(
         &std::fs::read_to_string(out.join("shim.json")).context("reading shim.json")?,
     )?;
-    let native = out.join("baml_native");
-    let krate = native.join("crates").join(CRATE);
-    if krate.exists() {
-        std::fs::remove_dir_all(&krate)?;
-    }
-    if let Err(text) = scaffold(out, baml_cli)? {
-        let ices: Vec<_> = text.lines().filter_map(crate::checks::parse_ice).collect();
-        if !ices.is_empty() {
-            return Ok(Filled::Ice(ices));
-        }
-        bail!(
-            "`baml-cli pack --native --codegen-only` failed in {}:\n{text}",
-            out.display()
-        );
-    }
-    let lib = krate.join("src/lib.rs");
+    let lib = out.join(LIB);
     if spec.functions.is_empty() && spec.types.is_empty() && !lib.exists() {
-        return Ok(Filled::Nothing);
+        return Ok(None);
     }
     let text =
         std::fs::read_to_string(&lib).with_context(|| format!("reading {}", lib.display()))?;
     let mut ast = syn::parse_file(&text)?;
-    let mut missing = vec![];
-    fill_items(&spec, &mut ast.items, &mut vec![], &mut missing)?;
-    if !missing.is_empty() {
-        bail!("the shim has no body for {}", missing.join(", "));
-    }
-    let types = format!(
-        "#[doc(hidden)] pub mod port_types {{ {} }}",
-        spec.conversions.concat()
+    let filled = fill_items(&spec, &mut ast)?;
+    let types = types_crate(&ast)?;
+    let types_file = out.join(GENERATED).join(&types).join("src/lib.rs");
+    let types_file = std::fs::read_to_string(&types_file)
+        .with_context(|| format!("reading {}", types_file.display()))?;
+    let readers = crate::owned::readers(&syn::parse_file(&types_file)?, filled.is_async);
+    let mut own = format!(
+        "#[doc(hidden)] pub use ::{types} as port_bindings;
+         #[doc(hidden)] pub mod port_types {{ {} }}
+         {}",
+        spec.conversions.concat(),
+        filled.handles.items(HANDLES)
     );
     let bodies = prettyplease::unparse(&ast);
-    let types = prettyplease::unparse(&syn::parse_file(&types)?);
+    own.push_str(&readers);
+    let own = prettyplease::unparse(&syn::parse_file(&own)?);
+    let io = if [&bodies, &own]
+        .iter()
+        .any(|text| text.contains("port_io::"))
+    {
+        crate::shim::IO_ERRORS
+    } else {
+        ""
+    };
     let os = if bodies.contains("port_os::") {
         crate::os::PRELUDE
     } else {
@@ -124,7 +129,7 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
         (true, Some(_)) => crate::shim::BLOCK_ON_TOKIO,
         (true, None) => crate::shim::BLOCK_ON,
     };
-    let filled = format!("{bodies}{PRELUDE}{os}{process}{futures}{types}");
+    let filled = format!("{bodies}{PRELUDE}{io}{os}{process}{futures}{own}");
     std::fs::write(&lib, &filled)?;
     let mut outlines = spec.outlines.clone();
     for (file, fns) in &mut outlines {
@@ -137,7 +142,7 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
     };
     locate(&syn::parse_file(&filled)?.items, &mut vec![], &mut layout);
     let lock = spec.lock.as_ref().map(|lock| out.join(lock));
-    depend(&native, Path::new(".."), &spec.crates, lock.as_deref())?;
+    depend(out, &spec.crates, lock.as_deref())?;
     if !futures.is_empty()
         && let Some(tokio) = tokio
     {
@@ -146,45 +151,73 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
         tokio.features.push("rt-multi-thread".into());
         tokio.features.sort();
         tokio.features.dedup();
-        add_dependencies(&krate.join("Cargo.toml"), &up(3), [&tokio])?;
+        add_dependencies(&out.join(MANIFEST), Path::new(""), [&tokio])?;
     }
-    Ok(Filled::Crate(layout))
+    Ok(Some(layout))
 }
 
-/// Has `baml_cli` write the scaffold of the BAML project in `out`, and
-/// gives what it says if it fails.
-pub(crate) fn scaffold(out: &Path, baml_cli: &Path) -> Result<Result<(), String>> {
-    let output = Command::new(baml_cli)
-        .current_dir(out)
-        .args(["pack", "--native", "--codegen-only"])
-        .output()
-        .with_context(|| format!("running {}", baml_cli.display()))?;
-    if output.status.success() {
-        return Ok(Ok(()));
-    }
-    Ok(Err(String::from_utf8_lossy(&output.stdout).into_owned()
-        + &String::from_utf8_lossy(&output.stderr)))
+/// The types crate that the starter code uses.
+fn types_crate(ast: &syn::File) -> Result<String> {
+    let used = ast.items.iter().find_map(|item| match item {
+        syn::Item::Macro(m) if m.mac.path.segments.last()?.ident == "link" => {
+            Some(m.mac.path.segments.first()?.ident.to_string())
+        }
+        _ => None,
+    });
+    used.context("the starter code links no types crate")
 }
 
-/// Has the binding crate of the scaffold `native` depend on `crates`, whose
-/// copies are in the port's output, which is `out` from `native`. The
-/// workspace starts from the lock file `lock` if it has none.
-pub(crate) fn depend(
-    native: &Path,
-    out: &Path,
-    crates: &[Krate],
-    lock: Option<&Path>,
-) -> Result<()> {
-    let krate = native.join("crates").join(CRATE);
-    add_dependencies(&krate.join("Cargo.toml"), &up(2).join(out), crates)?;
-    add_patches(&native.join("Cargo.toml"), out, crates)?;
-    configure(native)?;
+/// Has the project in `project` depend on `crates`, whose copies are where
+/// they are in a port's output. It starts from the lock file `lock` if it has
+/// none.
+///
+/// A release build compiles what `cfg(debug_assertions)` has, as the build
+/// that was ported did: the port reads the fields and calls the functions of
+/// that one.
+pub(crate) fn depend(project: &Path, crates: &[Krate], lock: Option<&Path>) -> Result<()> {
+    let manifest = project.join(MANIFEST);
+    add_dependencies(&manifest, Path::new(""), crates)?;
+    add_patches(&manifest, crates)?;
+    edit(&manifest, |doc| {
+        // The copies are libraries, which build as those of a registry do.
+        let workspace = table(doc, "workspace")?;
+        workspace.insert(
+            "exclude",
+            toml_edit::value(toml_edit::Array::from_iter([crate::patch::DIR])),
+        );
+        let mut release = toml_edit::Table::new();
+        release.insert("debug-assertions", toml_edit::value(true));
+        let mut profile = toml_edit::Table::new();
+        profile.set_implicit(true);
+        profile.insert("release", toml_edit::Item::Table(release));
+        doc.insert("profile", toml_edit::Item::Table(profile));
+        Ok(())
+    })?;
     if let Some(lock) = lock
-        && !native.join("Cargo.lock").exists()
+        && !project.join("Cargo.lock").exists()
     {
-        std::fs::copy(lock, native.join("Cargo.lock"))?;
+        std::fs::copy(lock, project.join("Cargo.lock"))?;
     }
     Ok(())
+}
+
+fn edit(
+    manifest: &Path,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
+) -> Result<()> {
+    let text = std::fs::read_to_string(manifest)
+        .with_context(|| format!("reading {}", manifest.display()))?;
+    let mut doc = text.parse()?;
+    edit(&mut doc)?;
+    std::fs::write(manifest, doc.to_string())?;
+    Ok(())
+}
+
+fn table<'d>(doc: &'d mut toml_edit::DocumentMut, name: &str) -> Result<&'d mut toml_edit::Table> {
+    doc.entry(name)
+        .or_insert_with(toml_edit::table)
+        .as_table_mut()
+        .with_context(|| format!("`{name}` is not a table in the manifest"))
 }
 
 /// Starts a part of a patched file that holds outlines, and [`OUTLINES_END`]
@@ -325,14 +358,6 @@ fn lines(s: proc_macro2::Span) -> (usize, usize) {
 
 /// Records the line range of every key `fill_items` filled.
 fn locate(items: &[syn::Item], modules: &mut Vec<String>, layout: &mut RustLayout) {
-    let type_key = |modules: &[String], ident: &syn::Ident| {
-        modules
-            .iter()
-            .cloned()
-            .chain([ident.unraw().to_string()])
-            .collect::<Vec<_>>()
-            .join("::")
-    };
     for item in items {
         match item {
             syn::Item::Mod(m) => {
@@ -349,39 +374,18 @@ fn locate(items: &[syn::Item], modules: &mut Vec<String>, layout: &mut RustLayou
                     .functions
                     .push((lo, hi, format!("port_types.{}", f.sig.ident)));
             }
-            syn::Item::Struct(s) if !modules.is_empty() => {
+            syn::Item::Struct(s) if modules.first().is_some_and(|m| m == HANDLES) => {
                 let (lo, hi) = lines(s.span());
-                layout.types.push((lo, hi, type_key(modules, &s.ident)));
+                let ns = &modules[1..];
+                layout.types.push((lo, hi, type_key(ns, &s.ident)));
             }
             syn::Item::Impl(imp) => {
-                let Some((_, p, _)) = &imp.trait_ else {
-                    continue;
-                };
-                if let Some(ns) = functions_ns(p) {
-                    for it in &imp.items {
-                        let syn::ImplItem::Fn(f) = it else { continue };
-                        let key = ns
-                            .iter()
-                            .cloned()
-                            .chain([f.sig.ident.unraw().to_string()])
-                            .collect::<Vec<_>>()
-                            .join(".");
+                let Some(ns) = namespace(imp) else { continue };
+                for it in &imp.items {
+                    if let syn::ImplItem::Fn(f) = it {
                         let (lo, hi) = lines(f.span());
-                        layout.functions.push((lo, hi, key));
+                        layout.functions.push((lo, hi, fn_key(&ns, &f.sig.ident)));
                     }
-                } else if p.segments.last().is_some_and(|s| s.ident == "Methods")
-                    && let syn::Type::Path(tp) = &*imp.self_ty
-                {
-                    // `impl ::baml_bindings::a::X::Methods for crate::a::X {}`
-                    let segs: Vec<String> = tp
-                        .path
-                        .segments
-                        .iter()
-                        .skip_while(|s| s.ident == "crate")
-                        .map(|s| s.ident.unraw().to_string())
-                        .collect();
-                    let (lo, hi) = lines(imp.span());
-                    layout.types.push((lo, hi, segs.join("::")));
                 }
             }
             _ => {}
@@ -389,81 +393,165 @@ fn locate(items: &[syn::Item], modules: &mut Vec<String>, layout: &mut RustLayou
     }
 }
 
-fn fill_items(
-    spec: &Spec,
-    items: &mut [syn::Item],
-    modules: &mut Vec<String>,
-    missing: &mut Vec<String>,
-) -> Result<()> {
-    for item in items {
-        match item {
-            syn::Item::Mod(m) => {
-                let Some((_, content)) = &mut m.content else {
-                    continue;
-                };
-                modules.push(m.ident.unraw().to_string());
-                fill_items(spec, content, modules, missing)?;
-                modules.pop();
+fn fn_key(ns: &[String], name: &syn::Ident) -> String {
+    let name = name.unraw().to_string();
+    let path = ns.iter().chain([&name]).map(String::as_str);
+    path.collect::<Vec<_>>().join(".")
+}
+
+fn type_key(ns: &[String], name: &syn::Ident) -> String {
+    let name = name.unraw().to_string();
+    let path = ns.iter().chain([&name]).map(String::as_str);
+    path.collect::<Vec<_>>().join("::")
+}
+
+/// The handles of a port, in a module for each namespace, which can have the
+/// name of a crate, and of the class of another.
+#[derive(Default)]
+struct Handles {
+    here: Vec<String>,
+    inside: BTreeMap<String, Handles>,
+}
+
+impl Handles {
+    fn add(&mut self, ns: &[String], definition: &str) {
+        match ns {
+            [] => self.here.push(definition.to_owned()),
+            [first, rest @ ..] => {
+                let inside = self.inside.entry(first.clone()).or_default();
+                inside.add(rest, definition);
             }
-            // The root `Functions` is the scaffold's own implementor.
-            syn::Item::Struct(s) if modules.is_empty() && s.ident == "Functions" => {}
-            syn::Item::Struct(s) if matches!(s.fields, syn::Fields::Unit) => {
-                let key = modules
-                    .iter()
-                    .cloned()
-                    .chain([s.ident.unraw().to_string()])
-                    .collect::<Vec<_>>()
-                    .join("::");
-                match spec.types.get(&key) {
-                    Some(def) => *item = syn::parse_str(def)?,
-                    None => missing.push(key),
+        }
+    }
+
+    /// The module `name` of them.
+    fn items(&self, name: &str) -> String {
+        let inside = self.inside.iter().map(|(name, h)| h.items(name));
+        format!(
+            "#[doc(hidden)] pub mod {} {{ {} {} }}",
+            crate::shim::ident(name),
+            self.here.concat(),
+            inside.collect::<String>()
+        )
+    }
+}
+
+/// What the starter code was filled with.
+struct FilledItems {
+    handles: Handles,
+    /// Whether some binding is `async`.
+    is_async: bool,
+}
+
+/// Puts the bodies of `spec` in the starter code `ast`, whose struct for each
+/// `rust class` becomes a name of the handle.
+fn fill_items(spec: &Spec, ast: &mut syn::File) -> Result<FilledItems> {
+    let mut filled = FilledItems {
+        handles: Handles::default(),
+        is_async: false,
+    };
+    let mut missing = vec![];
+    // The key of each class, by the struct the starter code has for it.
+    let mut classes: BTreeMap<String, String> = BTreeMap::new();
+    for item in &mut ast.items {
+        let syn::Item::Impl(imp) = item else { continue };
+        let Some(ns) = namespace(imp) else { continue };
+        for it in &mut imp.items {
+            match it {
+                syn::ImplItem::Type(t) => {
+                    // A class of another namespace is named too, by a name
+                    // that the namespace has no class of.
+                    let key = type_key(&ns, &t.ident);
+                    if let (Some(definition), syn::Type::Path(of)) = (spec.types.get(&key), &t.ty)
+                        && let Some(of) = of.path.get_ident()
+                    {
+                        filled.handles.add(&ns, definition);
+                        classes.insert(of.to_string(), key);
+                    }
                 }
-            }
-            syn::Item::Impl(imp) => {
-                let Some(ns) = imp.trait_.as_ref().and_then(|(_, p, _)| functions_ns(p)) else {
-                    continue;
-                };
-                for it in &mut imp.items {
-                    let syn::ImplItem::Fn(f) = it else { continue };
-                    let key = ns
-                        .iter()
-                        .cloned()
-                        .chain([f.sig.ident.unraw().to_string()])
-                        .collect::<Vec<_>>()
-                        .join(".");
+                syn::ImplItem::Fn(f) => {
+                    let key = fn_key(&ns, &f.sig.ident);
                     let Some(body) = spec.functions.get(&key) else {
                         missing.push(key);
                         continue;
                     };
-                    let mut lets = String::new();
-                    for (i, arg) in f.sig.inputs.iter().enumerate() {
-                        let syn::FnArg::Typed(pt) = arg else {
-                            bail!("{key} takes `self`");
-                        };
-                        let syn::Pat::Ident(pi) = &*pt.pat else {
-                            bail!("{key} has a pattern parameter");
-                        };
-                        writeln!(lets, "let __p{i} = {};", pi.ident)?;
-                    }
+                    filled.is_async |= crate::owned::is_async(&f.sig);
+                    let lets = crate::owned::parameters(&f.sig).map_err(anyhow::Error::msg)?;
+                    let body = if crate::owned::is_async(&f.sig) && !throws(&f.sig) {
+                        format!("::core::result::Result::Ok({{ {body} }})")
+                    } else {
+                        body.clone()
+                    };
                     f.block = syn::parse_str(&format!("{{\n{lets}{body}\n}}"))
                         .with_context(|| format!("parsing the body of {key}:\n{body}"))?;
                 }
+                _ => {}
             }
+        }
+    }
+    for item in &mut ast.items {
+        match item {
+            syn::Item::Struct(s) if matches!(s.fields, syn::Fields::Unit) => {
+                let Some(key) = classes.get(&s.ident.to_string()) else {
+                    missing.push(s.ident.to_string());
+                    continue;
+                };
+                let path = key.split("::").map(crate::shim::ident);
+                let path = path.collect::<Vec<_>>().join("::");
+                let name = &s.ident;
+                *item = syn::parse_str(&format!("use crate::{HANDLES}::{path} as {name};"))?;
+            }
+            // Every function has a body.
+            syn::Item::Use(u) => leave_out(&mut u.tree, "baml_todo"),
             _ => {}
         }
     }
-    Ok(())
+    if !missing.is_empty() {
+        bail!("the shim has nothing for {}", missing.join(", "));
+    }
+    Ok(filled)
 }
 
-/// The namespace of `::baml_bindings::a::b::Functions`: `[a, b]`.
-fn functions_ns(p: &syn::Path) -> Option<Vec<String>> {
-    let segs: Vec<String> = p
-        .segments
-        .iter()
-        .map(|s| s.ident.unraw().to_string())
-        .collect();
-    match segs.as_slice() {
-        [first, ns @ .., last] if first == "baml_bindings" && last == "Functions" => {
+/// Whether the `async` binding `sig` throws anything: its `Throws` then says
+/// what.
+fn throws(sig: &syn::Signature) -> bool {
+    struct Throws(bool);
+    impl Visit<'_> for Throws {
+        fn visit_path_segment(&mut self, s: &syn::PathSegment) {
+            self.0 |= s.ident == "Throws" && !s.arguments.is_empty();
+            syn::visit::visit_path_segment(self, s);
+        }
+    }
+    let mut throws = Throws(false);
+    throws.visit_return_type(&sig.output);
+    throws.0
+}
+
+/// Leaves `name` out of the import `tree`.
+fn leave_out(tree: &mut syn::UseTree, name: &str) {
+    match tree {
+        syn::UseTree::Path(p) => leave_out(&mut p.tree, name),
+        syn::UseTree::Group(g) => {
+            let kept = std::mem::take(&mut g.items).into_iter();
+            g.items = kept
+                .filter(|t| !matches!(t, syn::UseTree::Name(n) if n.ident == name))
+                .collect();
+            for tree in &mut g.items {
+                leave_out(tree, name);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The namespace of `impl impls::root::a::b::Namespace for Package`: `[a, b]`.
+fn namespace(imp: &syn::ItemImpl) -> Option<Vec<String>> {
+    let (_, path, _) = imp.trait_.as_ref()?;
+    let segs = path.segments.iter().map(|s| s.ident.unraw().to_string());
+    match segs.collect::<Vec<_>>().as_slice() {
+        [impls, root, ns @ .., last]
+            if impls == "impls" && root == "root" && last == "Namespace" =>
+        {
             Some(ns.to_vec())
         }
         _ => None,
@@ -485,12 +573,6 @@ fn up(depth: usize) -> PathBuf {
     std::iter::repeat_n("..", depth).collect()
 }
 
-/// `path`, which is relative to the port's output, from a directory that
-/// the output is `out` from.
-fn from_out(out: &Path, path: &Path) -> String {
-    out.join(path).display().to_string()
-}
-
 /// Adds `crates` to the manifest, from whose directory the port's output is
 /// `out`.
 fn add_dependencies<'k>(
@@ -498,23 +580,20 @@ fn add_dependencies<'k>(
     out: &Path,
     crates: impl IntoIterator<Item = &'k Krate>,
 ) -> Result<()> {
-    let mut doc: toml_edit::DocumentMut = std::fs::read_to_string(manifest)?.parse()?;
-    let deps = doc
-        .entry("dependencies")
-        .or_insert_with(toml_edit::table)
-        .as_table_mut()
-        .context("`dependencies` is not a table in the manifest")?;
-    for k in crates {
-        let mut t = dep_table(k);
-        if k.member {
-            t.insert("path", from_out(out, &k.path).into());
-        } else {
-            t.insert("version", format!("={}", k.version).into());
+    edit(manifest, |doc| {
+        let deps = table(doc, "dependencies")?;
+        for k in crates {
+            let mut t = dep_table(k);
+            if k.member {
+                let path = out.join(&k.path).display().to_string();
+                t.insert("path", path.into());
+            } else {
+                t.insert("version", format!("={}", k.version).into());
+            }
+            deps.insert(&k.name, toml_edit::value(t));
         }
-        deps.insert(&k.name, toml_edit::value(t));
-    }
-    std::fs::write(manifest, doc.to_string())?;
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Makes the crate of the patched `file` depend on the crates its outlines
@@ -581,33 +660,16 @@ fn add_named_crates(out: &Path, file: &Path, fns: &mut [Outlined], crates: &[Kra
     add_dependencies(&manifest, &up(own.path.components().count()), missing)
 }
 
-/// Has every build in the workspace `native` cap lints at warnings, as Cargo
-/// does for the crates of a registry: their copies are local packages, whose
-/// lints a `deny` in a manifest, or one newer than the crate, would make
-/// errors. And has a release build compile what `cfg(debug_assertions)` has,
-/// as the build that was ported did: the port reads the fields and calls the
-/// functions of that one. Cargo reads the configuration of the directories
-/// above the one it runs in, which for `baml pack` is in the workspace's
-/// target directory.
-fn configure(native: &Path) -> Result<()> {
-    let dir = native.join(".cargo");
-    std::fs::create_dir_all(&dir)?;
-    let config = "[target.'cfg(all())']\nrustflags = [\"--cap-lints\", \"warn\"]\n\n[profile.release]\ndebug-assertions = true\n";
-    std::fs::write(dir.join("config.toml"), config)?;
-    Ok(())
-}
-
 /// Has the workspace of `manifest`, from whose directory the port's output
 /// is `out`, take the copies for the packages they are of.
-fn add_patches(manifest: &Path, out: &Path, crates: &[Krate]) -> Result<()> {
-    let mut doc: toml_edit::DocumentMut = std::fs::read_to_string(manifest)?.parse()?;
+fn add_patches(manifest: &Path, crates: &[Krate]) -> Result<()> {
     // The bindings name each copy as a crate of the registry; a member of
     // the ported workspace can name one in its repository.
     let mut sources: BTreeMap<&str, toml_edit::Table> = BTreeMap::new();
     for k in crates.iter().filter(|k| !k.member) {
         let mut t = toml_edit::InlineTable::new();
         t.insert("package", k.package.as_str().into());
-        t.insert("path", from_out(out, &k.path).into());
+        t.insert("path", k.path.display().to_string().into());
         for source in std::iter::once("crates-io").chain(k.git.as_deref()) {
             let table = sources.entry(source).or_default();
             table.insert(&k.name, toml_edit::value(t.clone()));
@@ -618,9 +680,10 @@ fn add_patches(manifest: &Path, out: &Path, crates: &[Krate]) -> Result<()> {
     for (source, table) in sources {
         patch.insert(source, toml_edit::Item::Table(table));
     }
-    doc.insert("patch", toml_edit::Item::Table(patch));
-    std::fs::write(manifest, doc.to_string())?;
-    Ok(())
+    edit(manifest, |doc| {
+        doc.insert("patch", toml_edit::Item::Table(patch));
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -675,48 +738,74 @@ mod tests {
         assert_eq!(none, source);
     }
 
-    #[test]
-    fn bodies_and_handles_replace_the_scaffold() {
+    const STARTER: &str = r#"
+        use baml_port::{Arc, baml_todo, impls};
+        baml_port::link!(pub struct Package);
+        pub struct RootAH;
+        pub struct K;
+        impl impls::root::a::Namespace for Package {
+            type H = RootAH;
+            type K = K;
+            fn f(r#type: i64) -> i64 { baml_todo!("root.a.f") }
+            async fn g<'s>(baml: &mut AsyncBaml<'s>) -> Result<(), Throws> { baml_todo!("root.a.g") }
+        }
+        impl impls::root::b::Namespace for Package {
+            type H = RootAH;
+        }
+    "#;
+
+    fn starter_spec() -> Spec {
         let mut spec = Spec::default();
         spec.functions.insert("a.f".into(), "__p0 + 1".into());
-        spec.types.insert(
-            "a::H".into(),
-            "pub struct H(pub ::std::sync::Mutex<::core::option::Option<u8>>);".into(),
-        );
-        let mut ast: syn::File = syn::parse_str(
-            r#"
-            pub mod a { pub struct H; }
-            impl ::baml_bindings::a::Functions for Functions {
-                type H = crate::a::H;
-                fn f(r#type: i64) -> i64 { todo!("implement port.a.f") }
-            }
-            "#,
-        )
-        .unwrap();
-        let mut missing = vec![];
-        fill_items(&spec, &mut ast.items, &mut vec![], &mut missing).unwrap();
-        assert!(missing.is_empty());
+        spec.functions.insert("a.g".into(), "wait().await".into());
+        for (key, name) in [("a::H", "H"), ("a::K", "K")] {
+            spec.types
+                .insert(key.into(), format!("pub struct {name}(pub u8);"));
+        }
+        spec
+    }
+
+    #[test]
+    fn bodies_and_handles_replace_the_starter_code() {
+        let mut ast: syn::File = syn::parse_str(STARTER).unwrap();
+        let filled = fill_items(&starter_spec(), &mut ast).unwrap();
+        assert!(filled.is_async);
+        assert_eq!(types_crate(&ast).unwrap(), "baml_port");
         let text = prettyplease::unparse(&ast);
-        assert!(text.contains("let __p0 = r#type;"), "{text}");
-        assert!(text.contains("__p0 + 1"), "{text}");
-        assert!(
-            text.contains("pub struct H(pub ::std::sync::Mutex"),
-            "{text}"
-        );
+        for part in [
+            "let __p0 = crate::port_own::Own::own(r#type);",
+            "__p0 + 1",
+            "::core::result::Result::Ok({ wait().await })",
+            "use crate::port_handles::a::H as RootAH;",
+            "use baml_port::{Arc, impls};",
+        ] {
+            assert!(text.contains(part), "no `{part}` in {text}");
+        }
+        let handles = filled.handles.items(HANDLES);
+        let handles: syn::File = syn::parse_str(&handles).unwrap();
+        let handles = prettyplease::unparse(&handles);
+        assert_eq!(handles.matches("pub struct H").count(), 1, "{handles}");
+        let mut spec = starter_spec();
+        spec.functions.remove("a.f");
+        spec.types.remove("a::K");
+        let mut ast: syn::File = syn::parse_str(STARTER).unwrap();
+        let missing = fill_items(&spec, &mut ast).err().unwrap().to_string();
+        assert_eq!(missing, "the shim has nothing for a.f, K");
     }
 
     #[test]
     fn locate_finds_functions_and_handles_by_line() {
         let text = "\
-impl ::baml_bindings::a::Functions for Functions {
+impl impls::root::a::Namespace for Package {
     fn f(x: i64) -> i64 {
         x
     }
 }
-pub mod a {
-    pub struct H;
+pub mod port_handles {
+    pub mod a {
+        pub struct H;
+    }
 }
-impl ::baml_bindings::a::H::Methods for crate::a::H {}
 ";
         let mut layout = RustLayout::default();
         locate(
@@ -726,7 +815,6 @@ impl ::baml_bindings::a::H::Methods for crate::a::H {}
         );
         assert_eq!(layout.function_at(3), Some("a.f"));
         assert_eq!(layout.function_at(1), None);
-        assert_eq!(layout.type_at(7), Some("a::H"));
-        assert_eq!(layout.type_at(9), Some("a::H"));
+        assert_eq!(layout.type_at(8), Some("a::H"));
     }
 }

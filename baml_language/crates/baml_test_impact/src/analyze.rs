@@ -64,7 +64,7 @@ use baml_base::{LangPackage, Name, SourceFile, SourceRoot, SourceRootKind, line_
 use baml_compiler2_ast::{AstSourceMap, EffectTags, FunctionOrigin};
 use baml_compiler2_hir::{
     body::BodyOwnerId,
-    file_package::{file_package, root_relative_path},
+    file_package::file_package,
     item_data::{
         class_data, class_source_map, enum_data, enum_source_map, file_classes, file_enums,
         file_functions, file_impls, file_interfaces, file_lets, file_type_aliases, function_data,
@@ -147,6 +147,9 @@ struct Node {
     flags: Flags,
     /// What the calls in the node's code do outside the engine.
     effects: NodeEffects,
+    /// Effects of non-stdlib external-package functions referenced as values
+    /// (not direct calls) by this node; joined when resolving `Hole::Indirect`.
+    external_values: NodeEffects,
     /// The interface methods the node implements, by name: the node's code
     /// answers a virtual call to one.
     implements: BTreeSet<String>,
@@ -376,7 +379,8 @@ impl ImpactGraph {
             .map(|n| n.key.clone())
             .collect();
         let mut writes_mutable = reads_mutable.clone();
-        let effects = effect_names(&self.resolve(own, reach));
+        let resolved = self.resolve(own, reach);
+        let effects = effect_names(&resolved);
         let io = io_of_effects(effects.iter().map(String::as_str));
         let (external_read, external_write) = (io.reads_external, io.writes_external);
         if external_write || external_read {
@@ -408,6 +412,7 @@ impl ImpactGraph {
                 filled_indirect = true;
                 for &n in reach {
                     out.join(&self.nodes[n].effects);
+                    out.join(&self.nodes[n].external_values);
                 }
             }
             let calls: Vec<String> = out.calls.difference(&filled_calls).cloned().collect();
@@ -653,7 +658,7 @@ impl<'db> Builder<'db> {
             .package
             .files(db)
             .iter()
-            .map(|&file| (path_key(&root_relative_path(db, file)), file))
+            .map(|&file| (file.path(db).to_string(), file))
             .collect();
         files.sort_by(|a, b| a.0.cmp(&b.0));
         let mut key_counts: FxHashMap<String, usize> = FxHashMap::default();
@@ -918,7 +923,7 @@ impl<'db> Builder<'db> {
             candidates.push((seg, vec![Target::Impl(item)]));
         }
         let tree = baml_parser::typed_tree(db, file);
-        let file_key = baml_compiler2_ast::init_test_key_from_path(&root_relative_path(db, file));
+        let file_key = baml_compiler2_ast::init_test_key_from_path(file.path(db).as_path());
         for (index, decl) in baml_compiler2_ast::lower_tree::test_decls(&tree)
             .into_iter()
             .enumerate()
@@ -1122,6 +1127,7 @@ impl<'db> Builder<'db> {
             edges: Vec::new(),
             flags: Flags::default(),
             effects: NodeEffects::default(),
+            external_values: NodeEffects::default(),
             implements: BTreeSet::new(),
             mutable_global: false,
             ordinal: 0,
@@ -1232,6 +1238,9 @@ impl<'db> Builder<'db> {
                     &mut edges[node][kind],
                     flags.entry(node).or_default(),
                 );
+                if kind == EdgeKind::Value as usize {
+                    self.record_external_value_resolution(node, resolution);
+                }
             }
         }
         for (&expr, path) in &inference.path_resolutions {
@@ -1242,6 +1251,9 @@ impl<'db> Builder<'db> {
                     self.add_type(&segment.ty, &mut edges[node][TYPE], node_flags);
                     if let Some(resolution) = &segment.resolution {
                         self.add_resolution(resolution, &mut edges[node][kind], node_flags);
+                        if kind == EdgeKind::Value as usize {
+                            self.record_external_value_resolution(node, resolution);
+                        }
                     }
                 }
             }
@@ -1367,6 +1379,31 @@ impl<'db> Builder<'db> {
         }
     }
 
+    fn record_external_value_resolution(
+        &mut self,
+        node: usize,
+        resolution: &MemberResolution<'db>,
+    ) {
+        let func = match resolution {
+            MemberResolution::Free { func } => Some(*func),
+            MemberResolution::Method { callee, .. } => match callee {
+                MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. } => Some(*func),
+                MethodCallee::Virtual { .. } => None,
+            },
+            _ => None,
+        };
+        let Some(func) = func else { return };
+        let root = match func {
+            DeclRef::Source(src) => src.file(self.db).source_root(self.db),
+            DeclRef::External(ext) => ext.package(self.db),
+        };
+        if root == self.package || root.kind(self.db) == SourceRootKind::Stdlib {
+            return;
+        }
+        let eff = baml_compiler2_hir_ty::effects::function_ref_value_effects(self.db, func);
+        self.nodes[node].external_values.absorb(&eff);
+    }
+
     /// The methods of every standard-library `implements` block for the
     /// class or enum `name`. A virtual call lands in one of them only on a
     /// value of that type, and whatever produced the value names the type,
@@ -1406,10 +1443,8 @@ impl<'db> Builder<'db> {
         if root == self.package {
             // Every location of this package was given a node when its file
             // was read, and every file is read before edges are built.
-            self.incomplete.insert(format!(
-                "a declaration in `{}` has no node",
-                path_key(&root_relative_path(db, file))
-            ));
+            self.incomplete
+                .insert(format!("a declaration in `{}` has no node", file.path(db)));
         } else if root.kind(db) == SourceRootKind::Stdlib {
             if let Some(node) = self.stdlib_node(target) {
                 edges.insert(node);
@@ -1476,6 +1511,7 @@ impl<'db> Builder<'db> {
             edges: Vec::new(),
             flags: Flags::default(),
             effects: NodeEffects::default(),
+            external_values: NodeEffects::default(),
             implements: BTreeSet::new(),
             mutable_global: false,
             ordinal: 0,
@@ -1718,13 +1754,6 @@ fn segment(kind: NodeKind, name: String, span: TextRange) -> Segment {
         header_end: None,
         site: None,
     }
-}
-
-fn path_key(path: &std::path::Path) -> String {
-    path.components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 fn target_file(db: &dyn baml_compiler2_hir::Db, target: Target<'_>) -> SourceFile {

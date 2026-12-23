@@ -163,11 +163,9 @@ pub struct FunctionIdAllocator {
 
 impl FunctionIdAllocator {
     pub fn allocate(&self) -> Result<FunctionId, FunctionIdExhausted> {
-        // `fetch_update` is deprecated for `try_update`, which needs Rust 1.95; the MSRV is older.
-        #[allow(deprecated)]
         let previous = self
             .last
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
                 last.checked_add(1)
             })
             .map_err(|_| FunctionIdExhausted)?;

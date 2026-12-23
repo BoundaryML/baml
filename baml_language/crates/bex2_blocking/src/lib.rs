@@ -16,6 +16,10 @@
 
 #![allow(unsafe_code, clippy::missing_safety_doc)]
 
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
+
 #[cfg(not(target_family = "wasm"))]
 use std::{
     any::Any,

@@ -150,12 +150,8 @@ impl<'db> SemanticIndexBuilder<'db> {
         for ns in &pkg_info.namespace_path {
             self.push_scope(ScopeKind::Namespace, Some(ns.clone()), file_range);
         }
-        let file_name = self
-            .file
-            .path(self.db)
-            .file_name()
-            .map(|n| Name::new(n.to_string_lossy()));
-        self.push_scope(ScopeKind::File, file_name, file_range);
+        let file_name = Name::new(self.file.path(self.db).file_name());
+        self.push_scope(ScopeKind::File, Some(file_name), file_range);
 
         // Walk AST items
         for item in items {
@@ -1655,11 +1651,8 @@ impl<'db> SemanticIndexBuilder<'db> {
     }
 
     fn validate_phase1_builtin_contracts(&mut self, items: &[ast::Item]) {
-        let is_builtin_file = self
-            .file
-            .path(self.db)
-            .to_string_lossy()
-            .starts_with("<builtin>/");
+        let is_builtin_file =
+            self.file.source_root(self.db).kind(self.db) == baml_base::SourceRootKind::Stdlib;
         for item in items {
             self.validate_item_phase1(item, is_builtin_file);
         }

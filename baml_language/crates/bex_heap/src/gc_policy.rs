@@ -322,11 +322,9 @@ impl AllocationBudget {
         if delta == 0 {
             return false;
         }
-        // `fetch_update` is deprecated for `try_update`, which needs Rust 1.95; the MSRV is older.
-        #[allow(deprecated)]
         let old = self
             .spent
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
                 Some(old.saturating_add(delta))
             })
             .unwrap_or_else(|_| unreachable!("the update never declines"));

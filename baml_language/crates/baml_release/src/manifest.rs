@@ -67,6 +67,11 @@ pub struct ToolchainManifest {
     /// deserializable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sdks: Option<BTreeMap<String, SdkPackage>>,
+    /// Target-only compilation library archives (`target -> {url, sha256}`),
+    /// such as `wasm32-unknown-unknown`, fetched on demand into
+    /// `<toolchain>/lib/<target>/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_libs: Option<BTreeMap<String, Artifact>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +103,11 @@ impl ToolchainManifest {
         if let Some(sdks) = &self.sdks {
             for (language, package) in sdks {
                 validate_sdk(language, package)?;
+            }
+        }
+        if let Some(target_libs) = &self.target_libs {
+            for (target, artifact) in target_libs {
+                validate_artifact(&format!("target_libs/{target}"), artifact)?;
             }
         }
         Ok(())
@@ -200,7 +210,38 @@ mod tests {
             baml_bridge_pypi: None,
             cffi,
             sdks: None,
+            target_libs: None,
         }
+    }
+
+    #[test]
+    fn target_libs_map_round_trips_and_validates() {
+        let mut manifest = manifest_with(None);
+        manifest.target_libs = Some(BTreeMap::from([(
+            "wasm32-unknown-unknown".to_string(),
+            artifact(),
+        )]));
+        manifest.validate().unwrap();
+
+        let json = serde_json::to_string(&manifest).unwrap();
+        assert!(json.contains("\"target_libs\""), "{json}");
+        let back: ToolchainManifest = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.target_libs.as_ref().unwrap().len(), 1);
+        back.validate().unwrap();
+    }
+
+    #[test]
+    fn target_libs_invalid_artifact_is_rejected() {
+        let mut manifest = manifest_with(None);
+        manifest.target_libs = Some(BTreeMap::from([(
+            "wasm32-unknown-unknown".to_string(),
+            Artifact {
+                url: "https://example.com/wasm.tar.gz".to_string(),
+                sha256: "bad".to_string(),
+            },
+        )]));
+        let err = manifest.validate().unwrap_err();
+        assert!(format!("{err}").contains("invalid SHA-256"), "{err}");
     }
 
     #[test]

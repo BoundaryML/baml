@@ -2656,6 +2656,7 @@ impl io::IoClassHttpServer for NativeSysOps {
         state: owned::http::ServerState,
         handler: bex_external_types::Handle,
         websocket: bex_external_types::Handle,
+        _run_websocket: bex_external_types::Handle,
         tls_keys: Option<owned::http::TlsKeys>,
         allow_tls1_2: bool,
         tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,
@@ -2706,6 +2707,7 @@ impl io::IoClassHttpServer for NativeSysOps {
         _state: owned::http::ServerState,
         _handler: bex_external_types::Handle,
         _websocket: bex_external_types::Handle,
+        _run_websocket: bex_external_types::Handle,
         _tls_keys: Option<owned::http::TlsKeys>,
         _allow_tls1_2: bool,
         _tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,
@@ -3167,22 +3169,24 @@ impl io::IoNamespaceWs for NativeSysOps {
             message: "Operation not supported on this platform".to_string(),
         })
     }
-}
 
-// ============================================================================
-// Provider auth (GCP OAuth2 tokens, AWS SigV4)
-// ============================================================================
-
-/// Surface a `sys_auth` failure as the matching `baml.errors.*` class: a bad or
-/// missing credential is an `AccessError` (retrying will not help), a transport
-/// failure while resolving one is `Io`.
-fn auth_error(err: sys_auth::AuthError) -> VmBamlError {
-    match err {
-        sys_auth::AuthError::Access(message) => VmBamlError::AccessError { message },
-        sys_auth::AuthError::Io(message) => VmBamlError::Io { message },
+    /// This engine's `baml.http.Server` builds the socket of an accepted
+    /// upgrade itself, so it never makes the `_Upgraded` this takes.
+    fn _accept_upgraded(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _conn: BexExternalValue,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<owned::ws::WebSocket> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "websocket".to_string(),
+            message: "baml.ws._accept_upgraded is internal to the native HTTP server".to_string(),
+        })
     }
 }
 
+// ============================================================================
 impl io::IoNamespaceAiInternal for NativeSysOps {
     fn render_output_format(
         &self,
@@ -3212,136 +3216,6 @@ impl io::IoNamespaceAiInternal for NativeSysOps {
         ctx: &SysOpContext,
     ) -> SysOpOutput<bool> {
         sys_ops::reaches_media_op(&t, ctx)
-    }
-
-    fn get_return_type(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        function_name: String,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<::sys_types::SapTy> {
-        sys_ops::get_return_type_op(&function_name, ctx)
-    }
-
-    fn _gcp_access_token(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        credentials_json: Option<String>,
-        scope: String,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        let runtime_io = ctx.runtime_io.clone();
-        SysOpOutput::async_op(async move {
-            sys_auth::access_token(runtime_io, credentials_json, &scope)
-                .await
-                .map_err(|e| auth_error(e).into())
-        })
-    }
-
-    fn _gcp_project_id(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        credentials_json: Option<String>,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        let runtime_io = ctx.runtime_io.clone();
-        SysOpOutput::async_op(async move {
-            sys_auth::project_id(runtime_io, credentials_json)
-                .await
-                .map_err(|e| auth_error(e).into())
-        })
-    }
-
-    fn _gcp_quota_project_id(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        credentials_json: Option<String>,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        let runtime_io = ctx.runtime_io.clone();
-        SysOpOutput::async_op(async move {
-            Ok(sys_auth::quota_project_id(runtime_io, credentials_json).await)
-        })
-    }
-
-    fn _aws_sign_request(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        request: BexExternalValue,
-        service: String,
-        region: Option<String>,
-        profile: Option<String>,
-        access_key_id: Option<String>,
-        secret_access_key: Option<String>,
-        session_token: Option<String>,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<BexExternalValue> {
-        // `baml.http.Request` crosses the sys-op boundary untyped (the
-        // generated marshaller only maps classes from the sysop's own
-        // namespace), so decode it here. The type checker guarantees the shape,
-        // so a failure here is a marshalling bug; it is reported as an
-        // `AccessError` because that is what the op's declared contract allows.
-        let mut request = match owned::http::Request::from_external(request) {
-            Ok(request) => request,
-            Err(e) => {
-                return SysOpOutput::err(VmBamlError::AccessError {
-                    message: format!(
-                        "ai.internal._aws_sign_request: argument is not a baml.http.Request: {e:?}"
-                    ),
-                });
-            }
-        };
-        let runtime_io = ctx.runtime_io.clone();
-        SysOpOutput::async_op(async move {
-            let opts = sys_auth::AwsSignOptions {
-                region,
-                profile,
-                access_key_id,
-                secret_access_key,
-                session_token,
-                service,
-            };
-            let headers: Vec<(String, String)> = request
-                .headers
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            let signed = sys_auth::sign_request(
-                runtime_io,
-                &request.method,
-                &request.url,
-                &headers,
-                request.body.as_bytes(),
-                &opts,
-            )
-            .await
-            .map_err(auth_error)?;
-            for (name, value) in signed {
-                request.headers.insert(name, value);
-            }
-            Ok(sys_ops::io::AsBexExternalValue::into_bex_external_value(
-                request,
-            ))
-        })
-    }
-
-    fn _aws_resolve_region(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        region: Option<String>,
-        profile: Option<String>,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        let runtime_io = ctx.runtime_io.clone();
-        SysOpOutput::async_op(async move {
-            Ok(sys_auth::resolve_region(runtime_io, region, profile).await)
-        })
     }
 }
 

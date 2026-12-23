@@ -10,19 +10,21 @@
 //!   [`AsyncTcpStream`] (zero extra buffering or copy).
 
 #[cfg(unix)]
-use std::os::fd::RawFd;
+use std::os::fd::{BorrowedFd, RawFd};
 use std::{
     future::Future,
     io,
     net::{
         IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, SocketAddrV6, ToSocketAddrs,
     },
-    pin::Pin,
+    pin::{Pin, pin},
     sync::Arc,
     task::{Context, Poll},
+    time::Duration,
 };
 
 use bex2_netpoll::{Interest, OwnedPollHandle, PollDescriptor, PollMode};
+use futures::future::{Either, select};
 #[cfg(feature = "hyper")]
 use hyper::rt::{Read, ReadBufCursor, Write};
 
@@ -413,6 +415,36 @@ pub struct AsyncTcpWriteHalf {
     inner: Arc<SocketInner>,
 }
 
+/// How long the address family resolved first has to connect before the other
+/// is tried too: the default of hyper-util's `HttpConnector`, and of reqwest.
+const FALLBACK_DELAY: Duration = Duration::from_millis(300);
+
+/// Tries `addrs` one after another, each within an equal share of `limit`.
+/// Returns the first error if none connects.
+async fn connect_in_turn<T, F: Future<Output = io::Result<T>>>(
+    addrs: Vec<SocketAddr>,
+    limit: Option<Duration>,
+    open: &impl Fn(SocketAddr) -> F,
+) -> io::Result<T> {
+    let share = limit.map(|limit| limit / u32::try_from(addrs.len()).unwrap_or(u32::MAX).max(1));
+    let mut first_err = None;
+    for addr in addrs {
+        let result = match share {
+            Some(share) => crate::timeout(share, open(addr))
+                .await
+                .unwrap_or_else(|elapsed| Err(io::Error::new(io::ErrorKind::TimedOut, elapsed))),
+            None => open(addr).await,
+        };
+        match result {
+            Ok(stream) => return Ok(stream),
+            Err(e) => first_err = first_err.or(Some(e)),
+        }
+    }
+    Err(first_err.unwrap_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "no socket addresses resolved")
+    }))
+}
+
 impl AsyncTcpStream {
     #[inline]
     fn from_inner(inner: Arc<SocketInner>) -> Self {
@@ -428,17 +460,44 @@ impl AsyncTcpStream {
     /// Connects asynchronously to `addr` (`"host:port"`), offloading DNS lookup via
     /// [`bex2_blocking`] only when `addr` is not already a literal IP:port.
     pub async fn connect(addr: &str) -> io::Result<Self> {
-        let addrs = resolve_socket_addrs(addr).await?;
-        let mut last_err = None;
-        for sock_addr in addrs {
-            match Self::connect_addr(sock_addr).await {
-                Ok(stream) => return Ok(stream),
-                Err(e) => last_err = Some(e),
-            }
+        Self::connect_with_limit(addr, None).await
+    }
+
+    /// [`Self::connect`], trying a host's addresses as hyper-util's
+    /// `HttpConnector` does: the family resolved first, then, after
+    /// 300ms or a failure, the other one alongside it. Each
+    /// address of a family gets an equal share of `limit`, so one that never
+    /// answers leaves time for the next. The caller bounds the whole connect.
+    pub async fn connect_with_limit(addr: &str, limit: Option<Duration>) -> io::Result<Self> {
+        Self::connect_any(resolve_socket_addrs(addr).await?, limit, Self::connect_addr).await
+    }
+
+    /// Connects to the first of `addrs` that answers, opening each with `open`.
+    /// Public for this crate's tests, which have no unreachable address to use.
+    #[doc(hidden)]
+    pub async fn connect_any<T, F: Future<Output = io::Result<T>>>(
+        addrs: Vec<SocketAddr>,
+        limit: Option<Duration>,
+        open: impl Fn(SocketAddr) -> F,
+    ) -> io::Result<T> {
+        let prefers_v6 = addrs.first().is_some_and(SocketAddr::is_ipv6);
+        let (preferred, fallback): (Vec<_>, Vec<_>) = addrs
+            .into_iter()
+            .partition(|addr| addr.is_ipv6() == prefers_v6);
+        if fallback.is_empty() {
+            return connect_in_turn(preferred, limit, &open).await;
         }
-        Err(last_err.unwrap_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "no socket addresses resolved")
-        }))
+
+        let preferred = pin!(connect_in_turn(preferred, limit, &open));
+        let fallback = pin!(connect_in_turn(fallback, limit, &open));
+        let (result, other) = match select(preferred, crate::sleep(FALLBACK_DELAY)).await {
+            Either::Left((result, _)) => (result, Either::Right(fallback)),
+            Either::Right(((), preferred)) => select(preferred, fallback).await.factor_first(),
+        };
+        match result {
+            Ok(stream) => Ok(stream),
+            Err(_) => other.await,
+        }
     }
 
     /// Connects asynchronously to a literal [`SocketAddr`] (zero blocking-pool hops!).
@@ -574,6 +633,51 @@ impl AsyncTcpStream {
 
     #[cfg(windows)]
     pub fn set_nodelay(&self, _nodelay: bool) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
+    }
+
+    /// Has the kernel probe the connection once it is idle for `time`, every
+    /// `interval`, and fail it after `retries` unanswered probes. OpenBSD only
+    /// has system-wide settings for these, so there it just turns probes on.
+    #[cfg(unix)]
+    #[cfg_attr(target_os = "openbsd", allow(unused_variables))]
+    pub fn set_keepalive(
+        &self,
+        time: Duration,
+        interval: Duration,
+        retries: u32,
+    ) -> io::Result<()> {
+        let guard = self.inner.handle.try_acquire()?;
+        // SAFETY: `guard` keeps the descriptor open while it is borrowed.
+        let fd = unsafe { BorrowedFd::borrow_raw(guard.raw_fd() as RawFd) };
+        let socket = socket2::SockRef::from(&fd);
+        #[cfg(target_os = "openbsd")]
+        return socket.set_keepalive(true);
+        #[cfg(not(target_os = "openbsd"))]
+        socket.set_tcp_keepalive(
+            &socket2::TcpKeepalive::new()
+                .with_time(time)
+                .with_interval(interval)
+                .with_retries(retries),
+        )
+    }
+
+    /// Whether [`Self::set_keepalive`] is in effect.
+    #[cfg(unix)]
+    pub fn keepalive(&self) -> io::Result<bool> {
+        let guard = self.inner.handle.try_acquire()?;
+        // SAFETY: `guard` keeps the descriptor open while it is borrowed.
+        let fd = unsafe { BorrowedFd::borrow_raw(guard.raw_fd() as RawFd) };
+        socket2::SockRef::from(&fd).keepalive()
+    }
+
+    #[cfg(windows)]
+    pub fn set_keepalive(
+        &self,
+        _time: Duration,
+        _interval: Duration,
+        _retries: u32,
+    ) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
@@ -1725,5 +1829,49 @@ impl Drop for UdpRecvFromFuture<'_> {
                 .handle
                 .clear_waker(PollMode::Read, self.registered_waker);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    const V6: &str = "[::1]:1";
+    const V4: &str = "127.0.0.1:1";
+
+    /// Polls `fut` on this thread; futures here never wait on the scheduler.
+    fn now<F: Future>(fut: F) -> F::Output {
+        match pin!(fut).poll(&mut Context::from_waker(std::task::Waker::noop())) {
+            Poll::Ready(out) => out,
+            Poll::Pending => panic!("the connect waited"),
+        }
+    }
+
+    #[test]
+    fn a_failed_family_falls_back_to_the_other_at_once() {
+        let tried = Mutex::new(Vec::new());
+        let addrs = [V6, "[::2]:1", V4].map(|a| a.parse().unwrap()).to_vec();
+        let connected = now(AsyncTcpStream::connect_any(addrs, None, |addr| {
+            tried.lock().unwrap().push(addr.to_string());
+            std::future::ready(if addr.is_ipv4() {
+                Ok(addr)
+            } else {
+                Err(io::ErrorKind::NetworkUnreachable.into())
+            })
+        }));
+        assert_eq!(connected.unwrap().to_string(), V4);
+        assert_eq!(*tried.lock().unwrap(), [V6, "[::2]:1", V4]);
+    }
+
+    #[test]
+    fn the_first_error_is_reported() {
+        let addrs = ["127.0.0.1:1", "127.0.0.2:1"].map(|a| a.parse().unwrap());
+        let err = now(AsyncTcpStream::connect_any(addrs.to_vec(), None, |addr| {
+            std::future::ready(Err::<(), _>(io::Error::other(addr.to_string())))
+        }))
+        .unwrap_err();
+        assert_eq!(err.to_string(), "127.0.0.1:1");
     }
 }

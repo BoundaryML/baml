@@ -72,7 +72,8 @@ fn workspace_db() -> (ProjectDatabase, SourceRoot) {
 /// root, and `source` as `test.baml` in it.
 pub fn setup_test_db(source: &str) -> ProjectDatabase {
     let (mut db, root) = workspace_db();
-    db.add_or_update_file_in(root, Path::new("test.baml"), source);
+    db.add_or_update_file_in(root, Path::new("test.baml"), source)
+        .expect("a fixture's files are within its package");
     db
 }
 
@@ -115,7 +116,8 @@ pub fn compile_source(source: &str) -> Program {
 /// Compile BAML source with a specific optimization level.
 pub fn compile_source_with_opt(source: &str, opt: OptLevel) -> Program {
     let (mut db, root) = workspace_db();
-    db.add_or_update_file_in(root, Path::new("test.baml"), source);
+    db.add_or_update_file_in(root, Path::new("test.baml"), source)
+        .expect("a fixture's files are within its package");
     checked_world(&ProjectDiagnostics::collect(&db), root)
         .compile(opt)
         .expect("compile should succeed for valid test source")
@@ -129,7 +131,8 @@ pub fn compile_source_with_opt(source: &str, opt: OptLevel) -> Program {
 /// a prefix — only the per-package `PackageInterface` derivation is skipped.
 pub fn setup_test_db_with_prefix(prefix: &StdlibPrefix, source: &str) -> ProjectDatabase {
     let (mut db, root) = workspace_db_with_prefix(prefix);
-    db.add_or_update_file_in(root, Path::new("test.baml"), source);
+    db.add_or_update_file_in(root, Path::new("test.baml"), source)
+        .expect("a fixture's files are within its package");
     db
 }
 
@@ -155,7 +158,8 @@ pub fn setup_multi_file_db_with_prefix(
         files
             .iter()
             .map(|(path, content)| (Path::new(*path), *content)),
-    );
+    )
+    .expect("a fixture's files are within its package");
     db
 }
 
@@ -256,7 +260,8 @@ pub fn compile_multi_file_with_prefix(
         files
             .iter()
             .map(|(path, content)| (Path::new(*path), *content)),
-    );
+    )
+    .expect("a fixture's files are within its package");
     // The stdlib's check is the prefix's: `build_stdlib_prefix` emits only a
     // stdlib that checked clean, so only the test's own files are checked.
     let user_files: std::collections::HashSet<SourceFile> =
@@ -422,6 +427,7 @@ impl TestDbExt for ProjectDatabase {
                 )
             });
         self.add_or_update_file_in(root, path, text)
+            .expect("a fixture's files are within its package")
     }
 }
 

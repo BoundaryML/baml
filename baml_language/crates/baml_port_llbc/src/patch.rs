@@ -332,7 +332,7 @@ fn returns_opaque(sig: &syn::Signature) -> bool {
 const ALIAS: &str = "__baml_port_";
 
 /// The patched copies live in `out/rust`.
-const DIR: &str = "rust";
+pub(crate) const DIR: &str = "rust";
 
 /// The directory, in the copy of the workspace, of the copies of packages that
 /// are for one program.
@@ -598,6 +598,11 @@ impl Build<'_> {
         let target = target.with_context(|| format!("`{}` has no target", unit.name))?;
         let rel = target.src_path.as_std_path().strip_prefix(&unit.root)?;
         let dir = self.out.join(copy);
+        // Cargo caps the lints of a registry's crates, and the copies are none.
+        edit_manifest(&dir.join("Cargo.toml"), |doc| {
+            doc.remove("lints");
+            Ok(())
+        })?;
         if unit.bin.is_some() {
             let path = rel.to_str().context("a source path is not UTF-8")?;
             make_lib(&dir.join("Cargo.toml"), &unit.name, path)?;
@@ -897,10 +902,6 @@ fn stand_alone(manifest: &Path, original: &Path, versions: &BTreeMap<&Path, Stri
             if let Some(table) = of_target.as_table_like_mut() {
                 dependencies(table)?;
             }
-        }
-        // The copies' lint levels are dropped where they are set in source.
-        if doc.get("lints").is_some_and(inherits) {
-            doc.remove("lints");
         }
         Ok(())
     })
@@ -1907,15 +1908,22 @@ fn public() -> syn::Visibility {
     syn::Visibility::Public(syn::token::Pub::default())
 }
 
-/// Drops `deny` and `forbid` lint levels.
 /// `#[non_exhaustive]` only stops other crates from building or fully
 /// matching a type, which is what the bindings do to cross it by value.
 fn strip_non_exhaustive(attrs: &mut Vec<syn::Attribute>) {
     attrs.retain(|a| !a.path().is_ident("non_exhaustive"));
 }
 
+/// Drops `deny` and `forbid` lint levels, also those set for some `cfg`.
 fn strip_lint_levels(attrs: &mut Vec<syn::Attribute>) {
-    attrs.retain(|a| !(a.path().is_ident("deny") || a.path().is_ident("forbid")));
+    let is_level = |path: &syn::Path| path.is_ident("deny") || path.is_ident("forbid");
+    attrs.retain(|a| match &a.meta {
+        syn::Meta::List(l) if l.path.is_ident("cfg_attr") => {
+            let set = metas(&l.tokens);
+            set.len() < 2 || !set.iter().skip(1).all(|m| is_level(m.path()))
+        }
+        m => !is_level(m.path()),
+    });
 }
 
 /// The configuration a crate compiles in: the host's `rustc --print cfg`
@@ -2328,13 +2336,13 @@ mod tests {
         }
         std::fs::write(
             dir.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nedition = \"2024\"\nversion = \"0.2.1\"\n[workspace.dependencies]\nsys = { path = \"crates/sys\", version = \"0.2.1\", features = [\"a\"] }\nlog = \"0.4\"\n[workspace.lints.rust]\nunused = \"deny\"\n",
+            "[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nedition = \"2024\"\nversion = \"0.2.1\"\n[workspace.dependencies]\nsys = { path = \"crates/sys\", version = \"0.2.1\", features = [\"a\"] }\nlog = \"0.4\"\n",
         )
         .unwrap();
         let manifest = member.join("Cargo.toml");
         std::fs::write(
             &manifest,
-            "[package]\nname = \"api\"\nversion.workspace = true\nedition.workspace = true\n[dependencies]\nsys = { workspace = true, features = [\"b\"], optional = true }\nlog.workspace = true\nother = { path = \"../../x\" }\nbitflags = \"2\"\n[target.'cfg(unix)'.build-dependencies]\nsys.workspace = true\n[lints]\nworkspace = true\n",
+            "[package]\nname = \"api\"\nversion.workspace = true\nedition.workspace = true\n[dependencies]\nsys = { workspace = true, features = [\"b\"], optional = true }\nlog.workspace = true\nother = { path = \"../../x\" }\nbitflags = \"2\"\n[target.'cfg(unix)'.build-dependencies]\nsys.workspace = true\n",
         )
         .unwrap();
         let versions = BTreeMap::from([(&*sys, "0.2.1".to_owned()), (&*other, "1.5.0".to_owned())]);
@@ -2360,7 +2368,6 @@ mod tests {
         let of_target = &doc["target"]["cfg(unix)"]["build-dependencies"]["sys"];
         assert_eq!(of_target["version"].as_str(), Some("0.2.1"));
         assert!(of_target.get("path").is_none());
-        assert!(doc.get("lints").is_none());
     }
 
     #[test]

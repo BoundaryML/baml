@@ -1,19 +1,20 @@
 //! The Rust half of the boundary: for each bound function, the body of its
-//! BEP-092 binding, and for each bound type, the handle that carries it.
+//! binding, and for each bound type, the handle that carries it.
 //!
 //! The bodies call the original items in patched copies of their crates
 //! (see `patch.rs`), converting each argument from its binding type and the
 //! result back. They are written to `shim.json` at port time, when the LLBC
-//! is at hand, and spliced into the scaffold `baml-cli pack --native
-//! --codegen-only` writes (see `fill.rs`), whose signatures they assume:
-//! a top-level `string` parameter is `&str`, a `rust class` parameter is
-//! `&Class` at top level and `Arc<Class>` inside a container, and every
-//! other value is owned.
+//! is at hand, and spliced into the starter code `baml check` writes (see
+//! `fill.rs`), whose signatures they assume: a `rust class` is an `Arc` of its
+//! handle where the signature names it, also in an option or a tuple, and a
+//! `RustObject` inside anything else. A `string` parameter is a `&str`, and
+//! every other value is owned (see `owned.rs`).
 
 use crate::boundary::{self, Access, Boundary};
 use crate::cx::{Adt, Apart, Cx, StdError, StdNumber, Time};
 use crate::inst::{FnInst, TypeInst};
 use crate::outline::{self, Exit, Outline, Pass};
+use crate::owned::TYPES;
 use crate::patch::{Krate, Sources};
 use crate::visit::VisitOnce;
 use anyhow::Result;
@@ -29,7 +30,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-/// What `fill` needs to turn the scaffold into a working crate.
 /// A generated function that holds the statements of an outline.
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Outlined {
@@ -54,6 +54,7 @@ impl Outlined {
     }
 }
 
+/// What `fill` needs to turn the starter code into a working crate.
 #[derive(Serialize, Deserialize, Default)]
 pub(crate) struct Spec {
     /// Handle definitions, keyed by module path (`a::b::Name`).
@@ -68,7 +69,7 @@ pub(crate) struct Spec {
     pub outlines: BTreeMap<std::path::PathBuf, Vec<Outlined>>,
     /// The patched crates the bodies call into.
     pub crates: Vec<Krate>,
-    /// A lock file to start the native workspace from, relative to the
+    /// A lock file for the port to start from, relative to the
     /// port's output directory.
     pub lock: Option<std::path::PathBuf>,
 }
@@ -293,9 +294,9 @@ pub(crate) fn spec(
 }
 
 /// Whether the BAML class of a field's owner reaches itself through a field
-/// of type `t` with no list between them. BEP-092 boxes such a field. A
-/// handle is a class of its own, whatever its type holds.
-fn boxed(cx: &Cx, owner: TypeDeclId, t: &Ty) -> bool {
+/// of type `t` with no list between them. The class's struct boxes what does.
+/// A handle is a class of its own, whatever its type holds.
+fn reaches(cx: &Cx, owner: TypeDeclId, t: &Ty) -> bool {
     fn holds(cx: &Cx, t: &Ty, target: TypeDeclId, seen: &mut BTreeSet<TypeDeclId>) -> bool {
         let TyKind::Adt(r) = t.kind() else {
             return false;
@@ -304,7 +305,7 @@ fn boxed(cx: &Cx, owner: TypeDeclId, t: &Ty) -> bool {
             return false;
         }
         match cx.adt(r) {
-            Adt::Box | Adt::Option | Adt::Tuple => {
+            Adt::Box | Adt::Shared | Adt::Option | Adt::Tuple => {
                 r.generics.types.iter().any(|t| holds(cx, t, target, seen))
             }
             Adt::Struct(_) | Adt::UnitEnum(_) | Adt::DataEnum(_) => {
@@ -711,7 +712,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                     _ => "__apart.0, __apart.1".to_owned(),
                 }
             } else {
-                let r = self.result(out, "__r", true)?;
+                let r = self.result(out, "__r", false)?;
                 format!("{{ let __r: {} = {call}; {r} }}", self.ty(out)?)
             };
             if b.outs.is_empty() && apart.is_some_and(|(_, _, how)| how == Apart::Unit) {
@@ -743,7 +744,7 @@ impl<'c, 'a> Gen<'c, 'a> {
             format!(
                 "let __r: {} = {call};\nmatch __r {{ ::core::option::Option::None => ::core::result::Result::Ok(::core::option::Option::None), ::core::option::Option::Some(::core::result::Result::Ok(__v)) => ::core::result::Result::Ok(::core::option::Option::Some({})), ::core::option::Option::Some(::core::result::Result::Err(__e)) => ::core::result::Result::Err({}) }}",
                 self.ty(out)?,
-                self.result(ok, "__v", true)?,
+                self.result(ok, "__v", false)?,
                 self.thrown(error)?
             )
         } else {
@@ -759,11 +760,11 @@ impl<'c, 'a> Gen<'c, 'a> {
         // then, as for any call, and the future need not be `Send`.
         let texts = sig.inputs.iter().enumerate().filter_map(|(i, t)| {
             let text = self.cx.ty(t, &d.generics) == baml_codegen::Ty::String;
-            text.then(|| format!("let __p{i} = __p{i}.as_str();\n"))
+            text.then(|| format!("let __p{i}: &str = &__p{i};\n"))
         });
         let texts: String = texts.collect();
         Ok(format!(
-            "::baml_bindings::spawn_blocking(move || {{\n{texts}{body}\n}}).await"
+            "baml.spawn_blocking(move || {{\n{texts}{body}\n}}).await"
         ))
     }
 
@@ -782,19 +783,29 @@ impl<'c, 'a> Gen<'c, 'a> {
                     let class = self.binding_class(r.id, Some(v));
                     format!("{class}: ::core::convert::Into<E>")
                 });
+                let class = |made: &str, _: &str| format!("::core::convert::Into::into({made})");
                 Ok((
                     format!(
                         "<E>(v: {}) -> E where {}",
                         self.adt_ty(r)?,
                         into.collect::<Vec<_>>().join(", ")
                     ),
-                    self.variants_to_binding(r.id, vs)?,
+                    self.variants_to_binding(r.id, vs, class)?,
                 ))
             });
         }
+        if let TyKind::Adt(r) = t.kind()
+            && (matches!(self.cx.adt(r), Adt::Vec | Adt::Option | Adt::Tuple)
+                || self.cx.std_entries(r).is_some())
+        {
+            return Err(format!(
+                "it throws a {}, which no binding can",
+                self.cx.ty_str(t)
+            ));
+        }
         Ok(format!(
-            "::baml_bindings::OwnedThrow::Error({})",
-            self.result(t, "__e", false)?
+            "{TYPES}::Throws::Error({})",
+            self.result(t, "__e", true)?
         ))
     }
 
@@ -854,7 +865,7 @@ impl<'c, 'a> Gen<'c, 'a> {
             ),
             Exit::Always(t) => (self.ty(t)?, None),
         };
-        let results = |v: &str, nested: bool| -> Result<String, String> {
+        let results = |v: &str| -> Result<String, String> {
             let [one] = o.results.as_slice() else {
                 let t = self.fresh();
                 let names: Vec<String> = (0..o.results.len()).map(|i| format!("{t}_{i}")).collect();
@@ -862,7 +873,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                     .results
                     .iter()
                     .zip(&names)
-                    .map(|(r, name)| self.set_local(&r.ty, name, true))
+                    .map(|(r, name)| self.set_local(&r.ty, name))
                     .collect::<Result<Vec<_>, _>>()?;
                 return Ok(format!(
                     "{{ let ({}) = {v}; ({}) }}",
@@ -870,17 +881,15 @@ impl<'c, 'a> Gen<'c, 'a> {
                     parts.join(", ")
                 ));
             };
-            self.set_local(&one.ty, v, nested)
+            self.set_local(&one.ty, v)
         };
-        // Beside new values, what it returns is part of a tuple.
-        let nested = !b.outs.is_empty();
         let value = |v: &str| -> Result<String, String> {
             Ok(match &o.exit {
                 Exit::Finishes | Exit::ReturnsUnit if o.results.is_empty() => v.to_owned(),
-                Exit::Finishes => results(v, nested)?,
-                Exit::ReturnsUnit => format!("{v}.map(|x| {})", results("x", true)?),
-                Exit::Returns(t) => format!("{v}.map(|x| {})", self.result(t, "x", true)?),
-                Exit::Always(t) => self.result(t, v, nested)?,
+                Exit::Finishes => results(v)?,
+                Exit::ReturnsUnit => format!("{v}.map(|x| {})", results("x")?),
+                Exit::Returns(t) => format!("{v}.map(|x| {})", self.result(t, "x", false)?),
+                Exit::Always(t) => self.result(t, v, false)?,
             })
         };
         let news = b.outs.join(", ");
@@ -904,7 +913,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                         "::core::option::Option::None, ".to_owned(),
                     ),
                 };
-                let error = some(&self.result(e, "__e", true)?);
+                let error = some(&self.result(e, "__e", false)?);
                 (
                     format!("::core::result::Result<{ret}, {}>", self.ty(e)?),
                     rest.map(|rest| format!("::core::result::Result::Ok({rest})")),
@@ -990,7 +999,7 @@ impl<'c, 'a> Gen<'c, 'a> {
         match kind {
             RefKind::Mut => {
                 let value = b.temp(&self.top(t, v)?);
-                b.outs.push(self.result(t, &value, true)?);
+                b.outs.push(self.result(t, &value, false)?);
                 Ok(format!("&mut {value}"))
             }
             RefKind::Shared => {
@@ -1012,9 +1021,10 @@ impl<'c, 'a> Gen<'c, 'a> {
         let TyKind::Adt(r) = t.kind() else {
             return Err(format!("lent type {}", self.cx.ty_str(t)));
         };
-        if self.handle(r).is_some() {
+        if let Some(h) = self.handle(r) {
+            let held = Self::held(&h, old);
             return Ok(format!(
-                "*{old}.0.lock().expect(\"handle poisoned\") = ::core::option::Option::Some({new});"
+                "*{held}.0.lock().expect(\"handle poisoned\") = ::core::option::Option::Some({new});"
             ));
         }
         let arg = |i: usize| &r.generics.types[TypeVarId::new(i)];
@@ -1055,8 +1065,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                         let local = format!("v_{}", i.index());
                         pat.push(format!("{}: {local}", rust_field(f, i)));
                         let name = binding_ident(&crate::cx::positional_or_named(f, i));
-                        let deref = if boxed(self.cx, r.id, &f.ty) { "*" } else { "" };
-                        body += &self.give_back(&f.ty, &format!("(&{deref}old.{name})"), &local)?;
+                        body += &self.give_back(&f.ty, &format!("(&old.{name})"), &local)?;
                     }
                     Ok((
                         format!(
@@ -1079,9 +1088,9 @@ impl<'c, 'a> Gen<'c, 'a> {
 
     /// The binding value of a local an outline sets, `v` of type `t`; see
     /// [`outline::SetLocal::crossing_ty`].
-    fn set_local(&self, t: &Ty, v: &str, nested: bool) -> Result<String, String> {
+    fn set_local(&self, t: &Ty, v: &str) -> Result<String, String> {
         let Some((ok, error)) = self.cx.result_args(t) else {
-            return self.result(t, v, nested);
+            return self.result(t, v, false);
         };
         let how = if self.cx.is_unit(ok) {
             Apart::Unit
@@ -1099,15 +1108,15 @@ impl<'c, 'a> Gen<'c, 'a> {
     fn apart_arms(&self, ok: &Ty, error: &Ty, how: Apart) -> Result<String, String> {
         let some = "::core::option::Option::Some";
         let none = "::core::option::Option::None";
-        let error = self.result(error, "__e", true)?;
+        let error = self.result(error, "__e", false)?;
         let (value, empty) = match how {
             Apart::Unit => (String::new(), String::new()),
             Apart::Nullable => (
-                format!(", {}", self.result(ok, "__v", true)?),
+                format!(", {}", self.result(ok, "__v", false)?),
                 format!(", {none}"),
             ),
             Apart::Value | Apart::Inner => (
-                format!(", {some}({})", self.result(ok, "__v", true)?),
+                format!(", {some}({})", self.result(ok, "__v", false)?),
                 format!(", {none}"),
             ),
         };
@@ -1320,15 +1329,19 @@ impl<'c, 'a> Gen<'c, 'a> {
             .chain([&name])
             .map(|s| baml_codegen::escape(s))
             .collect();
-        Some(format!("crate::{}", path.join("::")))
+        let path = path.iter().map(|s| ident(s)).collect::<Vec<_>>();
+        Some(format!("crate::{HANDLES}::{}", path.join("::")))
     }
 
-    /// A handle of type `r` that holds `v`.
+    /// A handle of type `r` that holds `v`; `nested` in anything but an option
+    /// or a tuple.
     fn made(&self, r: &TypeDeclRef, v: &str, nested: bool) -> Option<String> {
         let h = self.handle(r)?;
-        let made = format!("{h}(::std::sync::Mutex::new(::core::option::Option::Some({v})))");
+        let made = format!(
+            "::std::sync::Arc::new({h}(::std::sync::Mutex::new(::core::option::Option::Some({v}))))"
+        );
         Some(if nested {
-            format!("::std::sync::Arc::new({made})")
+            format!("{TYPES}::rust_object({made})")
         } else {
             made
         })
@@ -1338,7 +1351,12 @@ impl<'c, 'a> Gen<'c, 'a> {
         self.cx.mentions_rust_type(t)
     }
 
-    /// Takes the value out of the handle `h`, a `&Class` or `Arc<Class>`.
+    /// The handle `v` of the class `h`, however it is held.
+    fn held(h: &str, v: &str) -> String {
+        format!("crate::port_shim::held::<{h}>(&{v})")
+    }
+
+    /// Takes the value out of the handle `h`.
     fn take(h: &str) -> String {
         format!("{h}.0.lock().expect(\"handle poisoned\").take().expect(\"handle was moved\")")
     }
@@ -1415,7 +1433,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                         self.result(e, &self.copied(e, "x")?, true)?
                     ));
                 } else if *kind == RefKind::Mut {
-                    b.outs.push(self.result(inner, &t, true)?);
+                    b.outs.push(self.result(inner, &t, false)?);
                 }
                 Ok(match (inner.kind(), kind) {
                     (TyKind::Slice(..), RefKind::Shared) => format!("&{t}[..]"),
@@ -1451,14 +1469,10 @@ impl<'c, 'a> Gen<'c, 'a> {
         }
     }
 
-    /// A top-level parameter by value: a `string` arrives as `&str`, a
-    /// `rust class` as `&Class`.
+    /// A top-level parameter by value: a `string` arrives as `&str`.
     fn top(&self, t: &Ty, v: &str) -> Result<String, String> {
         match t.kind() {
             TyKind::Scalar(ScalarTy::Char) => Ok(format!("crate::port_shim::char_of({v})")),
-            TyKind::Adt(r) if self.cx.adt(r) == Adt::String => {
-                Ok(format!("::std::string::String::from({v})"))
-            }
             TyKind::Adt(r) if self.cx.is_arguments(r) => {
                 Ok(format!("::core::format_args!(\"{{}}\", {v})"))
             }
@@ -1469,7 +1483,10 @@ impl<'c, 'a> Gen<'c, 'a> {
     /// A value nested in a container (or an owned top-level one).
     fn nested(&self, t: &Ty, v: &str) -> Result<String, String> {
         Ok(match t.kind() {
-            _ if self.cx.static_ref(t).is_some() => Self::static_ref(v),
+            _ if let Some(r) = self.cx.static_ref(t) => {
+                let handle = self.handle(r).ok_or("a type without a handle")?;
+                Self::static_ref(&Self::held(&handle, v))
+            }
             TyKind::Ref(region, inner, RefKind::Shared) => match inner.kind() {
                 TyKind::Adt(r) if self.cx.adt(r) == Adt::Str => {
                     if *region == Region::Static {
@@ -1479,7 +1496,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                     }
                 }
                 TyKind::Adt(r) if let Some(path) = self.cx.os_text(r) => {
-                    format!("&**__arena.keep({}::from({v}))", owned_os_text(path))
+                    format!("&**__arena.keep({}::from(&*{v}))", owned_os_text(path))
                 }
                 TyKind::Slice(e, _) => format!(
                     "&**__arena.keep({v}.into_iter().map(|x| {}).collect::<::std::vec::Vec<_>>())",
@@ -1507,13 +1524,13 @@ impl<'c, 'a> Gen<'c, 'a> {
                 format!("::core::format_args!(\"{{}}\", *__arena.keep({v}))")
             }
             TyKind::Adt(r) => {
-                if self.handle(r).is_some() {
-                    return Ok(Self::take(v));
+                if let Some(handle) = self.handle(r) {
+                    return Ok(Self::take(&Self::held(&handle, v)));
                 }
                 let arg = |i: usize| &r.generics.types[charon_lib::ast::TypeVarId::new(i)];
                 match self.cx.adt(r) {
                     Adt::Unit => "()".into(),
-                    Adt::String => v.to_owned(),
+                    Adt::String => format!("::std::string::String::from({v})"),
                     Adt::Tuple => {
                         let n = r.generics.types.iter().count();
                         let t = self.fresh();
@@ -1534,7 +1551,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                     Adt::Option => format!("{v}.map(|x| {})", self.nested(arg(0), "x")?),
                     Adt::Box => match arg(0).kind() {
                         TyKind::Adt(s) if self.cx.adt(s) == Adt::Str => {
-                            format!("::std::boxed::Box::<str>::from({v})")
+                            format!("::std::boxed::Box::<str>::from(&*{v})")
                         }
                         TyKind::Adt(s) if self.cx.os_text(s).is_some() => {
                             format!("{}.into()", self.nested(arg(0), v)?)
@@ -1547,7 +1564,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                     },
                     Adt::Shared => {
                         let owned = match arg(0).kind() {
-                            TyKind::Adt(s) if self.cx.adt(s) == Adt::Str => v.to_owned(),
+                            TyKind::Adt(s) if self.cx.adt(s) == Adt::Str => format!("&*{v}"),
                             TyKind::Slice(e, _) => format!(
                                 "{v}.into_iter().map(|x| {}).collect::<::std::vec::Vec<_>>()",
                                 self.nested(e, "x")?
@@ -1560,7 +1577,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                         "::std::process::ExitCode::from(<u8>::try_from({v}).expect(\"exit code out of range\"))"
                     ),
                     _ if let Some(path) = self.cx.os_text(r) => {
-                        format!("{}::from({v})", owned_os_text(path))
+                        format!("{}::from(&*{v})", owned_os_text(path))
                     }
                     _ if let Some(t) = self.cx.cow_text(r) => {
                         let owned = match t.kind() {
@@ -1573,7 +1590,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                     }
                     _ if let Some(e) = self.cx.std_error(r) => match e {
                         StdError::Io => format!(
-                            "{{ let __io = {v}; crate::port_shim::io_error(&__io.kind, __io.message, __io.code) }}"
+                            "{{ let __io = {v}; crate::port_shim::io_error(&__io.kind, &__io.message, __io.code) }}"
                         ),
                         StdError::ParseInt => {
                             format!("crate::port_shim::parse_int_error(&{v}.message)")
@@ -1641,9 +1658,7 @@ impl<'c, 'a> Gen<'c, 'a> {
     /// The binding value of a copy of what `v`, a reference to a `t`, names.
     fn borrowed(&self, t: &Ty, v: &str, nested: bool) -> Result<String, String> {
         Ok(match t.kind() {
-            TyKind::Adt(r) if self.cx.adt(r) == Adt::Str => {
-                format!("::std::string::String::from({v})")
-            }
+            TyKind::Adt(r) if self.cx.adt(r) == Adt::Str => text(v),
             TyKind::Adt(r) if self.cx.os_text(r).is_some() => {
                 format!("crate::port_shim::os_text({v})")
             }
@@ -1660,9 +1675,9 @@ impl<'c, 'a> Gen<'c, 'a> {
         Ok(match t.kind() {
             TyKind::Scalar(ScalarTy::Bool) => v.to_owned(),
             TyKind::Scalar(ScalarTy::Float(_)) => format!("({v} as f64)"),
-            TyKind::Scalar(ScalarTy::Char) => format!("{v}.to_string()"),
+            TyKind::Scalar(ScalarTy::Char) => text(&format!("{v}.to_string()")),
             TyKind::Scalar(ScalarTy::Integer(_)) if crate::cx::ty_is_big(t) => format!(
-                "::baml_bindings::BigInt::from_i128(<i128>::try_from({v}).expect(\"integer out of range\"))"
+                "{TYPES}::BigInt::from_i128(<i128>::try_from({v}).expect(\"integer out of range\"))"
             ),
             TyKind::Scalar(ScalarTy::Integer(_)) => {
                 format!("<i64>::try_from({v}).expect(\"integer out of range\")")
@@ -1678,13 +1693,13 @@ impl<'c, 'a> Gen<'c, 'a> {
                 let arg = |i: usize| &r.generics.types[charon_lib::ast::TypeVarId::new(i)];
                 match self.cx.adt(r) {
                     Adt::Unit => "()".into(),
-                    Adt::String => v.to_owned(),
+                    Adt::String => text(v),
                     Adt::Tuple => {
                         let n = r.generics.types.iter().count();
                         let t = self.fresh();
                         let names: Vec<String> = (0..n).map(|i| format!("{t}_{i}")).collect();
                         let parts = (0..n)
-                            .map(|i| self.result(arg(i), &names[i], true))
+                            .map(|i| self.result(arg(i), &names[i], nested))
                             .collect::<Result<Vec<_>, _>>()?;
                         format!(
                             "{{ let ({},) = {v}; ({},) }}",
@@ -1696,11 +1711,11 @@ impl<'c, 'a> Gen<'c, 'a> {
                         "{v}.into_iter().map(|x| {}).collect::<::std::vec::Vec<_>>()",
                         self.result(arg(0), "x", true)?
                     ),
-                    Adt::Option => format!("{v}.map(|x| {})", self.result(arg(0), "x", true)?),
+                    Adt::Option => {
+                        format!("{v}.map(|x| {})", self.result(arg(0), "x", nested)?)
+                    }
                     Adt::Box => match arg(0).kind() {
-                        TyKind::Adt(s) if self.cx.adt(s) == Adt::Str => {
-                            format!("::std::string::String::from({v})")
-                        }
+                        TyKind::Adt(s) if self.cx.adt(s) == Adt::Str => text(&format!("&*{v}")),
                         TyKind::Adt(s) if self.cx.os_text(s).is_some() => {
                             format!("crate::port_shim::os_text(&*{v})")
                         }
@@ -1720,18 +1735,19 @@ impl<'c, 'a> Gen<'c, 'a> {
                         format!("crate::port_shim::os_text(&{v})")
                     }
                     _ if let Some(t) = self.cx.cow_text(r) => match t.kind() {
-                        TyKind::Adt(s) if self.cx.adt(s) == Adt::Str => format!("{v}.into_owned()"),
+                        TyKind::Adt(s) if self.cx.adt(s) == Adt::Str => text(&format!("&*{v}")),
                         _ => format!("crate::port_shim::os_text(&*{v})"),
                     },
                     _ if let Some(e) = self.cx.std_error(r) => match e {
-                        StdError::Io => format!(
-                            "{{ let __io = {v}; ::baml_bindings::rstd::IoError::Owned {{ kind: ::std::format!(\"{{:?}}\", __io.kind()), message: ::std::string::ToString::to_string(&__io), code: __io.raw_os_error().map(Into::into) }} }}"
-                        ),
+                        StdError::Io => {
+                            format!("{{ let __io = {v}; crate::port_io::given(&__io) }}")
+                        }
                         StdError::ParseInt => format!(
-                            "::baml_bindings::rstd::ParseIntError::Owned {{ message: ::std::string::ToString::to_string(&{v}) }}"
+                            "{SUPPORT}::ParseIntError {{ message: {} }}",
+                            text(&format!("::std::string::ToString::to_string(&{v})"))
                         ),
                         StdError::TryFromInt => format!(
-                            "::baml_bindings::rstd::TryFromIntError::Owned {{ too_small: {v} == crate::port_shim::try_from_int_error(true) }}"
+                            "{SUPPORT}::TryFromIntError {{ too_small: {v} == crate::port_shim::try_from_int_error(true) }}"
                         ),
                     },
                     _ if let Some((key, value)) = self.cx.std_entries(r) => {
@@ -1753,7 +1769,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                             "(__w(__r.start), __w(__r.end))"
                         };
                         let (class, narrow) = if crate::cx::ty_is_big(bound) {
-                            ("BigRange", "::baml_bindings::BigInt::from_i128")
+                            ("BigRange", "crate::port_bindings::BigInt::from_i128")
                         } else {
                             (
                                 "Range",
@@ -1761,7 +1777,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                             )
                         };
                         format!(
-                            "{{ let __r = {v}; {wide} let (__a, __b): (i128, i128) = {ends}; let __n = {narrow}; ::baml_bindings::rstd::{class}::Owned {{ start: __n(__a), end: __n(__b) }} }}"
+                            "{{ let __r = {v}; {wide} let (__a, __b): (i128, i128) = {ends}; let __n = {narrow}; {SUPPORT}::{class} {{ start: __n(__a), end: __n(__b) }} }}"
                         )
                     }
                     _ if self.cx.is_ordering(r) => ordering(v, ORDERING.0, ORDERING.1),
@@ -1779,7 +1795,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                             Time::System => ("Instant", "system_time_ns"),
                         };
                         format!(
-                            "::baml_bindings::baml::time::{class}::Owned {{ _nanoseconds: crate::port_shim::{f}({v}) }}"
+                            "{TYPES}::baml::time::{class} {{ _nanoseconds: crate::port_shim::{f}({v}) }}"
                         )
                     }
                     Adt::Foreign(_) if self.cx.conventions.lists.contains(&r.id) => {
@@ -1821,7 +1837,8 @@ impl Gen<'_, '_> {
                 format!("let __h = &{};", self.top(&of, "__p0")?)
             };
             return Ok(format!(
-                "{guard}\nif __p1 {{ ::std::format!(\"{alternate}\", __h) }} else {{ ::std::format!(\"{plain}\", __h) }}"
+                "{guard}\nlet __f = if __p1 {{ ::std::format!(\"{alternate}\", __h) }} else {{ ::std::format!(\"{plain}\", __h) }};\n{}",
+                text("__f")
             ));
         }
         if *a == Access::Drop {
@@ -1980,7 +1997,7 @@ impl Gen<'_, '_> {
             Adt::Shared => format!("::core::clone::Clone::clone({v})"),
             _ if let Some(e) = self.cx.std_error(r) => match e {
                 StdError::Io => format!(
-                    "crate::port_shim::io_error(&::std::format!(\"{{:?}}\", {v}.kind()), ::std::string::ToString::to_string({v}), {v}.raw_os_error().map(Into::into))"
+                    "crate::port_shim::io_error(&::std::format!(\"{{:?}}\", {v}.kind()), &::std::string::ToString::to_string({v}), {v}.raw_os_error().map(Into::into))"
                 ),
                 StdError::ParseInt | StdError::TryFromInt => {
                     format!("::core::clone::Clone::clone({v})")
@@ -2117,8 +2134,7 @@ impl Gen<'_, '_> {
     }
 
     /// The binding type of the BAML class, enum or union `name`, declared in
-    /// the namespace of `id`. The binding crate re-exports every type a
-    /// `rust function` signature reaches.
+    /// the namespace of `id`.
     fn binding_path(&self, id: TypeDeclId, name: &str) -> String {
         let path: Vec<String> = self
             .cx
@@ -2128,78 +2144,46 @@ impl Gen<'_, '_> {
             .chain([name])
             .map(baml_codegen::escape)
             .collect();
-        format!("::baml_bindings::{}", path.join("::"))
+        let path = path.iter().map(|s| ident(s)).collect::<Vec<_>>();
+        format!("{TYPES}::root::{}", path.join("::"))
     }
 
-    /// The `Owned` struct of the class of variant `v` of `id`, or of `id`.
+    /// The struct of the class of variant `v` of `id`, or of `id`.
     fn binding_class(&self, id: TypeDeclId, v: Option<&Variant>) -> String {
         let name = self.cx.type_name(id);
         let class = match v {
             Some(v) => format!("{name}_{}", v.name),
             None => name,
         };
-        let path = format!("{}::Owned", self.binding_path(id, &class));
-        let handles = self.handles_in(id, v);
-        if handles.is_empty() {
-            return path;
-        }
-        let args = handles.into_values();
-        let args: Vec<String> = args.map(|h| format!("::std::sync::Arc<{h}>")).collect();
-        format!("{path}::<{}>", args.join(", "))
+        self.binding_path(id, &class)
     }
 
-    /// The handles a value of `id`, or of its variant `v`, holds, in the order
-    /// of the type parameters its binding has for them.
-    fn handles_in(
-        &self,
-        id: TypeDeclId,
-        v: Option<&Variant>,
-    ) -> BTreeMap<(Vec<String>, String), String> {
-        fn visit(
-            g: &Gen,
-            t: &Ty,
-            seen: &mut BTreeSet<TypeDeclId>,
-            out: &mut BTreeMap<(Vec<String>, String), String>,
-        ) {
-            if let Some(r) = g.cx.static_ref(t)
-                && let Some(handle) = g.handle(r)
-                && let Some(name) = g.cx.rust_type_name(r)
-            {
-                out.insert((g.cx.ns_of(r.id), name), handle);
-                return;
-            }
-            match t.kind() {
-                TyKind::Ref(_, t, _) | TyKind::Array(t, ..) | TyKind::Slice(t, _) => {
-                    visit(g, t, seen, out);
-                }
-                TyKind::Adt(r) => {
-                    if let Some(handle) = g.handle(r)
-                        && let Some(name) = g.cx.rust_type_name(r)
-                    {
-                        out.insert((g.cx.ns_of(r.id), name), handle);
-                        return;
-                    }
-                    for t in &r.generics.types {
-                        visit(g, t, seen, out);
-                    }
-                    if g.by_value.contains(&r.id) && seen.insert(r.id) {
-                        for t in boundary::field_types(g.cx, r.id) {
-                            visit(g, &t, seen, out);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut out = BTreeMap::new();
-        let fields = match v {
-            Some(v) => v.fields.iter().map(|f| f.ty.clone()).collect(),
-            None => boundary::field_types(self.cx, id),
+    /// `v`, the field of type `t` of the class of `owner`, with what its
+    /// struct boxes in a box or, unless `boxes`, out of it.
+    fn reboxed(&self, owner: TypeDeclId, t: &Ty, v: &str, boxes: bool) -> String {
+        let TyKind::Adt(r) = t.kind() else {
+            return v.to_owned();
         };
-        for t in fields {
-            visit(self, &t, &mut BTreeSet::new(), &mut out);
+        if !reaches(self.cx, owner, t) {
+            return v.to_owned();
         }
-        out
+        let args = &r.generics.types;
+        match self.cx.adt(r) {
+            Adt::Box | Adt::Shared => self.reboxed(owner, &args[TypeVarId::new(0)], v, boxes),
+            Adt::Option => {
+                let some = self.reboxed(owner, &args[TypeVarId::new(0)], "x", boxes);
+                format!("{v}.map(|x| {some})")
+            }
+            Adt::Tuple => {
+                let s = self.fresh();
+                let parts = args.iter().enumerate();
+                let parts = parts.map(|(i, t)| self.reboxed(owner, t, &format!("{s}.{i}"), boxes));
+                let parts = parts.collect::<Vec<_>>().join(", ");
+                format!("{{ let {s} = {v}; ({parts},) }}")
+            }
+            _ if boxes => format!("::std::boxed::Box::new({v})"),
+            _ => format!("*{v}"),
+        }
     }
 
     /// The Rust value of the by-value type `r` built from its binding `v`.
@@ -2271,18 +2255,18 @@ impl Gen<'_, '_> {
                         };
                         let _ = write!(
                             tries,
-                            "let u = match <{class}>::try_from(u) {{ ::core::result::Result::Ok({s}) => return {name}({s}{arena}), ::core::result::Result::Err(u) => u }};",
+                            "let u = match crate::port_own::Member::<{class}>::member(u) {{ ::core::result::Result::Ok({s}) => return {name}({s}{arena}), ::core::result::Result::Err(u) => u }};",
                         );
                     }
-                    // BEP-092 gives a union an enum of its own at each use.
+                    // A union with others has an enum of its own.
                     let members = vs.iter().map(|v| {
                         let class = self.binding_class(r.id, Some(v));
-                        format!("{class}: ::core::convert::TryFrom<U, Error = U>")
+                        format!("crate::port_own::Member<{class}>")
                     });
-                    let members = members.collect::<Vec<_>>().join(", ");
+                    let members = members.collect::<Vec<_>>().join(" + ");
                     (
                         format!(
-                            "{} where {members}",
+                            "{} where U: {members}",
                             self.to_rust_signature(r, "U", "u: U")?
                         ),
                         format!(
@@ -2308,12 +2292,13 @@ impl Gen<'_, '_> {
         for (i, f) in fs.iter_enumerated() {
             let local = format!("{s}_{}", i.index());
             let name = crate::cx::positional_or_named(f, i);
-            let deref = if boxed(self.cx, owner, &f.ty) {
-                "*"
-            } else {
-                ""
-            };
-            let _ = write!(lets, "let {local} = {deref}{s}.{};", binding_ident(&name));
+            let value = self.reboxed(
+                owner,
+                &f.ty,
+                &format!("{s}.{}", binding_ident(&name)),
+                false,
+            );
+            let _ = write!(lets, "let {local} = {value};");
             fields.push(format!(
                 "{}: {}",
                 rust_field(f, i),
@@ -2363,11 +2348,18 @@ impl Gen<'_, '_> {
                     } else {
                         let from = classes
                             .iter()
-                            .map(|c| format!("::core::convert::From<{c}>"))
+                            .map(|c| format!("crate::port_own::Member<{c}>"))
                             .collect::<Vec<_>>();
                         format!("<U: {}>(v: {rust}) -> U", from.join(" + "))
                     };
-                    (signature, self.variants_to_binding(r.id, vs)?)
+                    let member = |made: &str, class: &str| {
+                        if classes.len() == 1 {
+                            made.to_owned()
+                        } else {
+                            format!("crate::port_own::Member::<{class}>::of({made})")
+                        }
+                    };
+                    (signature, self.variants_to_binding(r.id, vs, member)?)
                 }
                 _ => return Err(format!("type {}", self.cx.item_key(r.id))),
             })
@@ -2375,11 +2367,12 @@ impl Gen<'_, '_> {
     }
 
     /// What `v`, an `id` with the variants `vs`, makes of the class of its
-    /// variant.
+    /// variant, which `given` turns into what is asked for.
     fn variants_to_binding(
         &self,
         id: TypeDeclId,
         vs: &charon_lib::ast::IndexVec<VariantId, Variant>,
+        given: impl Fn(&str, &str) -> String,
     ) -> Result<String, String> {
         let rust = self.item_path(id)?;
         let mut arms = vec![];
@@ -2398,10 +2391,10 @@ impl Gen<'_, '_> {
             let signature = format!("({}) -> {class}", params.join(", "));
             let made = format!("{class} {{ {fields} }}");
             let name = self.variant_conversion("to_binding", id, var, &signature, &made);
+            let made = given(&format!("{name}({})", locals.join(", ")), &class);
             arms.push(format!(
-                "{rust}::{} {{ {pat} }} => {name}({}).into()",
-                ident(&var.name),
-                locals.join(", "),
+                "{rust}::{} {{ {pat} }} => {made}",
+                ident(&var.name)
             ));
         }
         Ok(format!("match v {{ {} }}", arms.join(", ")))
@@ -2421,10 +2414,8 @@ impl Gen<'_, '_> {
             let local = format!("{s}_{}", i.index());
             pat.push(format!("{}: {local}", rust_field(f, i)));
             let name = crate::cx::positional_or_named(f, i);
-            let mut made = self.result(&f.ty, &local, true)?;
-            if boxed(self.cx, owner, &f.ty) {
-                made = format!("::std::boxed::Box::new({made})");
-            }
+            let made = self.result(&f.ty, &local, true)?;
+            let made = self.reboxed(owner, &f.ty, &made, true);
             fields.push(format!("{}: {made}", binding_ident(&name)));
         }
         Ok((pat.join(", "), fields.join(", ")))
@@ -2441,7 +2432,7 @@ fn rust_field(f: &Field, i: FieldId) -> String {
     }
 }
 
-/// The identifier BEP-092 gives a BAML field or variant.
+/// The identifier a binding has for a BAML field or variant.
 fn binding_ident(name: &str) -> String {
     ident(&baml_codegen::escape(name))
 }
@@ -2522,12 +2513,23 @@ pub(crate) fn source_path(cx: &Cx, id: impl Into<ItemId>) -> String {
         .join("::")
 }
 
+/// The module of a port's crate that has its handles.
+pub(crate) const HANDLES: &str = "port_handles";
+
+/// The classes of `support/std.baml`, in the types crate.
+pub(crate) const SUPPORT: &str = "crate::port_bindings::root::rstd";
+
+/// The BAML string of the text `v`, a `&str` or a `String`.
+fn text(v: &str) -> String {
+    format!("{TYPES}::BamlStr::from({v})")
+}
+
 const EXIT_CODE: &str = "std::process::ExitCode";
 
 /// `cmp::Ordering`, and the enum a binding has for `baml.ops.Ordering`.
 const ORDERING: (&str, &str) = (
     "::core::cmp::Ordering",
-    "::baml_bindings::baml::ops::Ordering",
+    "crate::port_bindings::baml::ops::Ordering",
 );
 
 /// The ordering `v` of the enum `from`, as one of the enum `to`.
@@ -2537,7 +2539,6 @@ fn ordering(v: &str, from: &str, to: &str) -> String {
     format!("match {v} {{ {arms} }}")
 }
 
-/// The prelude every filled binding crate gets.
 /// What runs the future of an `async fn` kept in Rust to its end, on the
 /// thread that calls it: a tokio runtime of the shim's own when the port has
 /// tokio, whose reactor and timers such a future can need, and else the
@@ -2588,6 +2589,24 @@ pub mod port_futures {
 }
 "#;
 
+/// What gives BAML an `io::Error`, for a port that has a class for them.
+pub(crate) const IO_ERRORS: &str = r#"
+#[doc(hidden)]
+pub mod port_io {
+    use crate::port_bindings::root::rstd::IoError;
+
+    /// `e` as `port_shim::io_error` takes it.
+    pub fn given(e: &::std::io::Error) -> IoError {
+        IoError {
+            kind: ::std::format!("{:?}", e.kind()).into(),
+            message: e.to_string().into(),
+            code: e.raw_os_error().map(Into::into),
+        }
+    }
+}
+"#;
+
+/// The prelude every filled crate gets.
 pub(crate) const PRELUDE: &str = r#"
 #[doc(hidden)]
 pub mod port_shim {
@@ -2598,6 +2617,34 @@ pub mod port_shim {
             (Some(c), None) => c,
             _ => panic!("expected a single character, got {s:?}"),
         }
+    }
+
+    /// What can hold the handle `H`: the signature of a binding names it, and
+    /// anything else has it as an object.
+    pub trait Held<H> {
+        fn held(&self) -> ::std::sync::Arc<H>;
+    }
+
+    impl<H> Held<H> for ::std::sync::Arc<H> {
+        fn held(&self) -> ::std::sync::Arc<H> {
+            ::std::sync::Arc::clone(self)
+        }
+    }
+
+    impl<H: Send + Sync + 'static> Held<H> for crate::port_bindings::RustObject {
+        fn held(&self) -> ::std::sync::Arc<H> {
+            self.get().expect("an object of another class")
+        }
+    }
+
+    impl<H, T: Held<H> + ?Sized> Held<H> for &T {
+        fn held(&self) -> ::std::sync::Arc<H> {
+            (**self).held()
+        }
+    }
+
+    pub fn held<H>(v: &impl Held<H>) -> ::std::sync::Arc<H> {
+        v.held()
     }
 
     /// Keeps what a call borrows until it ends.
@@ -2650,7 +2697,7 @@ pub mod port_shim {
     /// The `io::Error` BAML holds as its code, or the name of its kind and its
     /// message when it has none.
     /// An unstable kind, which has no name here, becomes `Other`.
-    pub fn io_error(kind: &str, message: String, code: Option<i64>) -> ::std::io::Error {
+    pub fn io_error(kind: &str, message: &str, code: Option<i64>) -> ::std::io::Error {
         if let Some(code) = code.and_then(|c| i32::try_from(c).ok()) {
             return ::std::io::Error::from_raw_os_error(code);
         }
@@ -2675,25 +2722,25 @@ pub mod port_shim {
         ::std::io::Error::new(kind, message)
     }
 
-    fn nanos(ns: &::baml_bindings::BigInt) -> i128 {
+    fn nanos(ns: &crate::port_bindings::BigInt) -> i128 {
         ns.to_i128().expect("time out of range")
     }
 
-    fn big(ns: u128) -> ::baml_bindings::BigInt {
-        ::baml_bindings::BigInt::from_i128(i128::try_from(ns).expect("time out of range"))
+    fn big(ns: u128) -> crate::port_bindings::BigInt {
+        crate::port_bindings::BigInt::from_i128(i128::try_from(ns).expect("time out of range"))
     }
 
-    pub fn duration(ns: &::baml_bindings::BigInt) -> ::core::time::Duration {
+    pub fn duration(ns: &crate::port_bindings::BigInt) -> ::core::time::Duration {
         let ns = u128::try_from(nanos(ns)).expect("negative duration");
         ::core::time::Duration::from_nanos_u128(ns)
     }
 
-    pub fn duration_ns(d: ::core::time::Duration) -> ::baml_bindings::BigInt {
+    pub fn duration_ns(d: ::core::time::Duration) -> crate::port_bindings::BigInt {
         big(d.as_nanos())
     }
 
     /// BAML holds a time as nanoseconds since the Unix epoch.
-    pub fn system_time(ns: &::baml_bindings::BigInt) -> ::std::time::SystemTime {
+    pub fn system_time(ns: &crate::port_bindings::BigInt) -> ::std::time::SystemTime {
         let ns = nanos(ns);
         let d = ::core::time::Duration::from_nanos_u128(ns.unsigned_abs());
         if ns < 0 {
@@ -2703,17 +2750,17 @@ pub mod port_shim {
         }
     }
 
-    pub fn system_time_ns(t: ::std::time::SystemTime) -> ::baml_bindings::BigInt {
+    pub fn system_time_ns(t: ::std::time::SystemTime) -> crate::port_bindings::BigInt {
         match t.duration_since(::std::time::UNIX_EPOCH) {
             Ok(d) => big(d.as_nanos()),
-            Err(e) => ::baml_bindings::BigInt::from_i128(
+            Err(e) => crate::port_bindings::BigInt::from_i128(
                 -i128::try_from(e.duration().as_nanos()).expect("time out of range"),
             ),
         }
     }
 
     /// An `Instant` as far in the past as the wall clock says `ns` is.
-    pub fn instant(ns: &::baml_bindings::BigInt) -> ::std::time::Instant {
+    pub fn instant(ns: &crate::port_bindings::BigInt) -> ::std::time::Instant {
         let now = ::std::time::Instant::now();
         let age = ::std::time::SystemTime::now()
             .duration_since(system_time(ns))
@@ -2721,15 +2768,15 @@ pub mod port_shim {
         now.checked_sub(age).unwrap_or(now)
     }
 
-    pub fn instant_ns(t: ::std::time::Instant) -> ::baml_bindings::BigInt {
+    pub fn instant_ns(t: ::std::time::Instant) -> crate::port_bindings::BigInt {
         system_time_ns(::std::time::SystemTime::now() - t.elapsed())
     }
 
     /// `s` as a BAML string, which must be UTF-8.
-    pub fn os_text<T: AsRef<::std::ffi::OsStr> + ?Sized>(s: &T) -> String {
+    pub fn os_text<T: AsRef<::std::ffi::OsStr> + ?Sized>(s: &T) -> crate::port_bindings::BamlStr {
         let s = s.as_ref();
         s.to_str()
-            .map(str::to_owned)
+            .map(crate::port_bindings::BamlStr::from)
             .unwrap_or_else(|| panic!("non-UTF-8 OS string {s:?} can't cross into BAML"))
     }
 }

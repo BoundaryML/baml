@@ -485,7 +485,8 @@ fn resolve_ref_to_interface_loc<'db>(
     let Tir2Ty::Interface(qtn, ..) = lowered else {
         return None;
     };
-    match baml_compiler2_hir_ty::facts::Facts::new(db).definition_of(&qtn) {
+    match baml_compiler2_hir_ty::facts::Facts::judging(db, FxHashMap::default()).definition_of(&qtn)
+    {
         Some(baml_compiler2_hir::contributions::Definition::Interface(loc)) => Some(loc),
         _ => None,
     }
@@ -2974,7 +2975,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             catch_rethrow_locals: Vec::new(),
             exit_block: BlockId(0), // placeholder; overwritten in lower_function_body
             tables,
-            facts: baml_compiler2_hir_ty::facts::Facts::with_bounds(db, generic_param_bounds),
+            facts: baml_compiler2_hir_ty::facts::Facts::with_bounds(
+                db,
+                pkg_id,
+                generic_param_bounds,
+            ),
             lambda_param_tir_types: FxHashMap::default(),
             match_scrutinee: None,
             tested_pattern_values: HashMap::new(),
@@ -3050,7 +3055,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             catch_rethrow_locals: Vec::new(),
             exit_block: BlockId(0), // placeholder; overwritten in lower_let_body_inner
             tables,
-            facts: baml_compiler2_hir_ty::facts::Facts::new(db),
+            facts: baml_compiler2_hir_ty::facts::Facts::new(db, pkg_id),
             lambda_param_tir_types: FxHashMap::default(),
             match_scrutinee: None,
             tested_pattern_values: HashMap::new(),
@@ -16798,9 +16803,9 @@ pub fn global_runtime_type<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) ->
     }
     let value = baml_compiler2_hir_ty::globals::global_value_type(db, binding)?;
     // A global's type is written outside any generic scope: no bounds.
-    let facts = baml_compiler2_hir_ty::facts::Facts::with_bounds(db, FxHashMap::default());
-    let normalized = baml_type::normalize::normalize(&value, &facts);
     let root = file_package(db, binding.file(db)).root;
+    let facts = baml_compiler2_hir_ty::facts::Facts::new(db, root);
+    let normalized = baml_type::normalize::normalize(&value, &facts);
     Some(RuntimeLowering::of(db, root).convert(&LoweringContext::runtime_ready_ty(normalized)))
 }
 

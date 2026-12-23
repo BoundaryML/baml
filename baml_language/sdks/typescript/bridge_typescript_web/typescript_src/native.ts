@@ -55,7 +55,7 @@ interface WebFetchCall {
   timeoutNanos: bigint;
 }
 
-type WebFetchResult =
+export type WebFetchResult =
   | { kind: "ok"; statusCode: number; url: string; headers: Array<[string, string]>; body: Uint8Array }
   | { kind: "io"; message: string }
   | { kind: "timeout"; message: string };
@@ -97,6 +97,54 @@ function parseFetchCall(value: unknown): WebFetchCall {
   return call as WebFetchCall;
 }
 
+function isCredentialHeaderName(name: string): boolean {
+  return /^(authorization|proxy-authorization|cookie)$|(^|[-_])(auth|token|key|secret|cookie)($|[-_])/i.test(
+    name,
+  );
+}
+
+function isLoopbackHostUrl(url: URL): boolean {
+  const h = url.hostname.toLowerCase().replace(/\.$/, "");
+  return (
+    h === "localhost" ||
+    h === "::1" ||
+    h === "[::1]" ||
+    /^\[?::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]?$/.test(h) ||
+    /^127(?:\.\d{1,3}){3}$/.test(h)
+  );
+}
+
+function isLocalListenerHostUrl(url: URL): boolean {
+  if (isLoopbackHostUrl(url)) return true;
+  const h = url.hostname.toLowerCase();
+  return (
+    h === "0.0.0.0" ||
+    h === "::" ||
+    h === "[::]" ||
+    h === "::ffff:0:0" ||
+    h === "[::ffff:0:0]"
+  );
+}
+
+function isLinkLocalMetadataHostUrl(url: URL): boolean {
+  const h = url.hostname.toLowerCase();
+  return (
+    h === "169.254.169.254" ||
+    h === "169.254.170.2" ||
+    h === "169.254.170.23" ||
+    h === "::ffff:a9fe:a9fe" ||
+    h === "[::ffff:a9fe:a9fe]" ||
+    h === "::ffff:a9fe:aa02" ||
+    h === "[::ffff:a9fe:aa02]" ||
+    h === "::ffff:a9fe:aa17" ||
+    h === "[::ffff:a9fe:aa17]" ||
+    h === "fd00:ec2::23" ||
+    h === "[fd00:ec2::23]" ||
+    h === "fd00:ec2::254" ||
+    h === "[fd00:ec2::254]"
+  );
+}
+
 async function webFetch(value: unknown): Promise<WebFetchResult> {
   let call: WebFetchCall;
   try {
@@ -118,19 +166,150 @@ async function webFetch(value: unknown): Promise<WebFetchResult> {
   }
 
   try {
-    const method = call.method.toUpperCase();
-    const requestBody = method === "GET" || method === "HEAD" || call.body.length === 0 ? undefined : new Uint8Array(call.body);
-    const response = await globalThis.fetch(call.url, {
-      method,
-      headers: new Headers(call.headers),
-      body: requestBody,
-      signal: controller.signal,
-    });
+    let method = call.method.toUpperCase();
+    let requestBody =
+      method === "GET" || method === "HEAD" || call.body.length === 0 ? undefined : new Uint8Array(call.body);
+    let headers: Array<[string, string]> = call.headers.map(([k, v]) => [k, v]);
+    // Inspect redirects manually for HTTPS requests (to block HTTPS->HTTP
+    // downgrades before a cleartext hop is sent), any request carrying
+    // credential headers (standard or custom), loopback/metadata endpoints,
+    // and OAuth form POSTs.
+    const hadCredentialHeader = headers.some(([k]) => isCredentialHeaderName(k));
+    const isFormPost =
+      method === "POST" &&
+      headers.some(
+        ([k, v]) =>
+          k.toLowerCase() === "content-type" && v.toLowerCase().includes("application/x-www-form-urlencoded"),
+      );
+    let currentUrl = call.url;
+    let initialOrigin: string | null = null;
+    let initialHttps = false;
+    let initialLoopbackOrMetadata = false;
+    try {
+      const parsed = new URL(currentUrl);
+      initialOrigin = parsed.origin;
+      initialHttps = parsed.protocol === "https:";
+      initialLoopbackOrMetadata = isLocalListenerHostUrl(parsed) || isLinkLocalMetadataHostUrl(parsed);
+    } catch {
+      // Leave malformed URLs to fetch so it surfaces the host error.
+    }
+
+    const needsManualRedirect =
+      initialHttps || hadCredentialHeader || initialLoopbackOrMetadata || isFormPost;
+
+    let response: Response;
+    if (!needsManualRedirect) {
+      response = await globalThis.fetch(currentUrl, {
+        method,
+        headers: new Headers(headers),
+        body: requestBody,
+        signal: controller.signal,
+        redirect: "follow",
+      });
+    } else {
+      for (let redirects = 0; ; redirects++) {
+        response = await globalThis.fetch(currentUrl, {
+          method,
+          headers: new Headers(headers),
+          body: requestBody,
+          signal: controller.signal,
+          redirect: "manual",
+        });
+        if (response.type === "opaqueredirect") {
+          const canBrowserFollow =
+            !hadCredentialHeader &&
+            !initialLoopbackOrMetadata &&
+            !isFormPost &&
+            (method === "GET" || method === "HEAD");
+          if (!canBrowserFollow) {
+            await response.body?.cancel().catch(() => {});
+            throw new Error("refused opaque redirect on credentialed or sensitive request");
+          }
+          await response.body?.cancel().catch(() => {});
+          response = await globalThis.fetch(currentUrl, {
+            method,
+            headers: new Headers(headers),
+            signal: controller.signal,
+            redirect: "follow",
+          });
+          if (initialHttps && response.url) {
+            try {
+              if (new URL(response.url).protocol === "http:") {
+                await response.body?.cancel().catch(() => {});
+                throw new Error("refused HTTPS-to-HTTP redirect");
+              }
+            } catch (error) {
+              if (error instanceof Error && error.message === "refused HTTPS-to-HTTP redirect") {
+                throw error;
+              }
+            }
+          }
+          break;
+        }
+        const isRedirect =
+          response.status === 301 ||
+          response.status === 302 ||
+          response.status === 303 ||
+          response.status === 307 ||
+          response.status === 308;
+        const location = isRedirect ? response.headers.get("location") : null;
+        if (location === null) break;
+        if (redirects >= 20) {
+          await response.body?.cancel().catch(() => {});
+          throw new Error("too many redirects");
+        }
+        await response.body?.cancel().catch(() => {});
+        const currentParsed = new URL(currentUrl);
+        const nextUrl = new URL(location, currentUrl);
+        if (currentParsed.protocol === "https:" && nextUrl.protocol === "http:") {
+          throw new Error("refused HTTPS-to-HTTP redirect");
+        }
+        if (initialOrigin !== null && nextUrl.origin !== initialOrigin) {
+          headers = headers.filter(([k]) => !isCredentialHeaderName(k));
+        }
+        if (
+          (response.status === 303 && method !== "GET" && method !== "HEAD") ||
+          ((response.status === 301 || response.status === 302) && method === "POST")
+        ) {
+          method = "GET";
+          requestBody = undefined;
+          headers = headers.filter(
+            ([k]) =>
+              ![
+                "content-length",
+                "content-type",
+                "content-encoding",
+                "content-language",
+                "content-location",
+              ].includes(k.toLowerCase()),
+          );
+        }
+        if (
+          currentParsed.protocol === "http:" &&
+          nextUrl.protocol === "http:" &&
+          isLinkLocalMetadataHostUrl(currentParsed) &&
+          !isLoopbackHostUrl(nextUrl) &&
+          !isLinkLocalMetadataHostUrl(nextUrl)
+        ) {
+          throw new Error("refused redirect from link-local metadata endpoint to non-allowlisted HTTP host");
+        }
+        if (
+          currentParsed.protocol === "http:" &&
+          nextUrl.protocol === "http:" &&
+          isLocalListenerHostUrl(currentParsed) &&
+          nextUrl.origin !== currentParsed.origin &&
+          !isLoopbackHostUrl(nextUrl)
+        ) {
+          throw new Error("refused loopback-HTTP redirect to non-loopback HTTP host");
+        }
+        currentUrl = nextUrl.toString();
+      }
+    }
     const body = new Uint8Array(await response.arrayBuffer());
     return {
       kind: "ok",
       statusCode: response.status,
-      url: response.url || call.url,
+      url: response.url || currentUrl,
       headers: Array.from(response.headers.entries()),
       body,
     };
@@ -141,6 +320,10 @@ async function webFetch(value: unknown): Promise<WebFetchResult> {
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+export function _testWebFetch(value: unknown): Promise<WebFetchResult> {
+  return webFetch(value);
 }
 
 function webReadFileSync(path: unknown): WebReadFileResult {

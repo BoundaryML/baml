@@ -19,7 +19,7 @@ rust class Implementation {
     }
 
     /// (internal) The native backing `field`; every argument is materialized.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _field(self, interface_field: string, class_field: string?) -> Implementation
         throws root.errors.CompilationError
 }

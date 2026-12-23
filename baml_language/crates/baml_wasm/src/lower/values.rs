@@ -14,14 +14,18 @@ use baml_native_plan::{
 };
 use baml_type::typetag;
 use bex2_abi::{
-    BigintOp, ENUM_VARIANT_INDEX_OFFSET, INSTANCE_TYPE_TAG_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
-    PANIC_BIT, RtTrap, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, VALUE_SIZE, WORD_SIZE,
+    ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_SIZE, ARRAY_STORAGE_CAPACITY_OFFSET,
+    ARRAY_STORAGE_DATA_OFFSET, ARRAY_TY_OFFSET, BigintOp, ENUM_VARIANT_INDEX_OFFSET,
+    INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, OBJECT_HEADER_LAYOUT_OFFSET,
+    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET, PANIC_BIT, RtTrap,
+    TAG_OBJ_ARRAY, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, VALUE_SIZE, WORD_SIZE,
     truncate_enum_tag,
 };
-use bex2_heap_types::{ObjectLayout, TruncatedTypeTag, TypeTag};
+use bex2_heap_types::{ObjectLayout, TAG_TRUNC_ENUM, TruncatedTypeTag, TypeTag};
 use wasm_encoder::Instruction as I;
 
 use super::{
+    RuntimeProfile,
     func::{FnCx, R, Val, mem},
     rt::A,
     u32_of,
@@ -44,7 +48,108 @@ impl FnCx<'_, '_> {
         self.i(I::I32Load(mem(0, 2)));
     }
 
+    pub(crate) fn scion_global_addr(
+        &mut self,
+        globals_ptr: LocalId,
+        gid: baml_bcu::GlobalId,
+    ) -> LocalId {
+        let slot_data = {
+            let mut sc = self.m.scion.as_ref().expect("scion mode").borrow_mut();
+            let sc = &mut *sc;
+            if sc.plan.is_local_global(gid) {
+                let off = sc.baked.local_global_slots[&gid];
+                sc.baked.intern_own_global(&mut sc.arena, off)
+            } else {
+                let sym = sc.plan.foreign_global_symbol(&mut sc.arena, gid);
+                sc.baked.intern_foreign_global(&mut sc.arena, sym)
+            }
+        };
+        self.get(globals_ptr);
+        self.inst(Inst::ArenaDataAddr {
+            id: slot_data,
+            addend: 0,
+        });
+        self.i(I::I32Load(mem(0, 2)));
+        self.i32c(len32(VALUE_SIZE));
+        self.i(I::I32Mul);
+        self.i(I::I32Add);
+        self.pop_derived()
+    }
+
+    pub(crate) fn scion_type_tag_i64(&mut self, tid: TypeDefId) -> LocalId {
+        let slot = {
+            let mut sc = self.m.scion.as_ref().expect("scion mode").borrow_mut();
+            let sc = &mut *sc;
+            if let Some(&off) = sc.baked.local_type_tags.get(&tid) {
+                sc.baked.intern_own_tag(&mut sc.arena, off)
+            } else {
+                let sym = sc.plan.foreign_type_tag_symbol(&mut sc.arena, tid);
+                sc.baked.intern_foreign_tag(&mut sc.arena, sym)
+            }
+        };
+        self.inst(Inst::ArenaDataAddr {
+            id: slot,
+            addend: 0,
+        });
+        self.i(I::I64Load(mem(0, 3)));
+        self.pop_i64()
+    }
+
+    pub(crate) fn scion_truncated_tag_hdr(
+        &mut self,
+        tag: LocalId,
+        fallback: u64,
+        is_panic: bool,
+    ) -> LocalId {
+        self.get(tag);
+        self.i64c(fallback.cast_signed());
+        self.get(tag);
+        self.i64c(i64::from(u32::MAX));
+        self.i(I::I64LeU);
+        self.i(I::Select);
+        if is_panic {
+            self.i64c(PANIC_BIT.cast_signed());
+            self.i(I::I64Or);
+        }
+        self.pop_i64()
+    }
+
+    pub(crate) fn foreign_func_entry_idx(&mut self, fid: MirFuncId) -> LocalId {
+        let slot = {
+            let mut sc = self.m.scion.as_ref().expect("scion mode").borrow_mut();
+            let sc = &mut *sc;
+            let sym = sc.plan.foreign_func_symbol(&mut sc.arena, fid, true);
+            sc.baked.intern_foreign_ptr(&mut sc.arena, sym)
+        };
+        self.inst(Inst::ArenaDataAddr {
+            id: slot,
+            addend: 0,
+        });
+        self.i(I::I32Load(mem(0, 2)));
+        self.pop_i32()
+    }
+
     pub(crate) fn class_ptr(&mut self, tid: TypeDefId) -> R<LocalId> {
+        if let Some(sc_cell) = &self.m.scion {
+            let (local_alloc, foreign_slot) = {
+                let mut sc = sc_cell.borrow_mut();
+                let sc = &mut *sc;
+                if let Some(&ptr) = sc.baked.local_classes.get(&tid) {
+                    (Some(ptr.allocation()), None)
+                } else {
+                    let sym = sc.plan.foreign_type_symbol(&mut sc.arena, tid);
+                    (None, Some(sc.baked.intern_foreign_ptr(&mut sc.arena, sym)))
+                }
+            };
+            if let Some(id) = local_alloc {
+                self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+            } else {
+                let id = foreign_slot.expect("checked");
+                self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+                self.i(I::I32Load(mem(0, 2)));
+            }
+            return Ok(self.pop_i32());
+        }
         let Some(&idx) = self.m.statics.class_idx.get(&tid) else {
             return Err(self.unsupported(
                 "ClassPtr",
@@ -62,6 +167,14 @@ impl FnCx<'_, '_> {
     }
 
     pub(crate) fn optional_class_ptr(&mut self, tid: Option<TypeDefId>) -> LocalId {
+        if let Some(t) = tid
+            && self.m.is_scion()
+        {
+            return self.class_ptr(t).unwrap_or_else(|_| {
+                self.i32c(0);
+                self.pop_i32()
+            });
+        }
         match (
             tid.and_then(|t| self.m.statics.class_idx.get(&t).copied()),
             self.m.statics.classes,
@@ -75,6 +188,28 @@ impl FnCx<'_, '_> {
     }
 
     pub(crate) fn optional_enum_ptr(&mut self, tid: Option<TypeDefId>) -> LocalId {
+        if let Some(t) = tid
+            && let Some(sc_cell) = &self.m.scion
+        {
+            let (local_alloc, foreign_slot) = {
+                let mut sc = sc_cell.borrow_mut();
+                let sc = &mut *sc;
+                if let Some(&ptr) = sc.baked.local_enums.get(&t) {
+                    (Some(ptr.allocation()), None)
+                } else {
+                    let sym = sc.plan.foreign_type_symbol(&mut sc.arena, t);
+                    (None, Some(sc.baked.intern_foreign_ptr(&mut sc.arena, sym)))
+                }
+            };
+            if let Some(id) = local_alloc {
+                self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+            } else {
+                let id = foreign_slot.expect("checked");
+                self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+                self.i(I::I32Load(mem(0, 2)));
+            }
+            return self.pop_i32();
+        }
         match (
             tid.and_then(|t| self.m.statics.enum_idx.get(&t).copied()),
             self.m.statics.enums,
@@ -88,6 +223,26 @@ impl FnCx<'_, '_> {
     }
 
     pub(crate) fn interface_ptr_operand(&mut self, tid: TypeDefId) -> R<Operand> {
+        if let Some(sc_cell) = &self.m.scion {
+            let (local_alloc, foreign_slot) = {
+                let mut sc = sc_cell.borrow_mut();
+                let sc = &mut *sc;
+                if let Some(&ptr) = sc.baked.local_interfaces.get(&tid) {
+                    (Some(ptr.allocation()), None)
+                } else {
+                    let sym = sc.plan.foreign_type_symbol(&mut sc.arena, tid);
+                    (None, Some(sc.baked.intern_foreign_ptr(&mut sc.arena, sym)))
+                }
+            };
+            if let Some(id) = local_alloc {
+                self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+            } else {
+                let id = foreign_slot.expect("checked");
+                self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+                self.i(I::I32Load(mem(0, 2)));
+            }
+            return Ok(Operand::Local(self.pop_i32()));
+        }
         let Some(&idx) = self.m.statics.interface_idx.get(&tid) else {
             return Err(self.unsupported(
                 "InterfacePtr",
@@ -106,6 +261,11 @@ impl FnCx<'_, '_> {
 
     pub(crate) fn type_ptr(&mut self, key: &TypeKey) -> LocalId {
         let idx = self.m.reach.static_types.index(key);
+        if let Some(sc_cell) = &self.m.scion {
+            let id = sc_cell.borrow().baked.types[idx].allocation();
+            self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+            return self.pop_i32();
+        }
         let t = self
             .m
             .statics
@@ -127,6 +287,31 @@ impl FnCx<'_, '_> {
 
     /// The `RawFunctionObject` of `fid`, if it has one.
     pub(crate) fn raw_func_ptr(&mut self, fid: MirFuncId) -> Option<LocalId> {
+        if let Some(sc_cell) = &self.m.scion {
+            let (local_alloc, foreign_slot) = {
+                let mut sc = sc_cell.borrow_mut();
+                let sc = &mut *sc;
+                if sc.plan.is_local_func(fid) {
+                    (
+                        sc.baked.local_functions.get(&fid).map(|p| p.allocation()),
+                        None,
+                    )
+                } else {
+                    let sym = sc.plan.foreign_func_symbol(&mut sc.arena, fid, false);
+                    (None, Some(sc.baked.intern_foreign_ptr(&mut sc.arena, sym)))
+                }
+            };
+            if let Some(id) = local_alloc {
+                self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+                return Some(self.pop_i32());
+            }
+            if let Some(id) = foreign_slot {
+                self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+                self.i(I::I32Load(mem(0, 2)));
+                return Some(self.pop_i32());
+            }
+            return None;
+        }
         let idx = *self.m.statics.raw_func_idx.get(&fid)?;
         let t = self.m.statics.funcs?;
         self.push_table_ptr(t, idx as usize);
@@ -135,6 +320,24 @@ impl FnCx<'_, '_> {
 
     pub(crate) fn string_val(&mut self, s: &str) -> R<ValueLocal> {
         let idx = self.m.reach.strings.index(s);
+        if let Some(sc_cell) = &self.m.scion {
+            let sc = sc_cell.borrow();
+            if let Some(&ro_id) = sc.baked.small_strings.get(&idx) {
+                drop(sc);
+                self.inst(Inst::ArenaRoAddr {
+                    id: ro_id,
+                    addend: 0,
+                });
+            } else if let Some(ptr) = sc.baked.strings.get(idx).copied().flatten() {
+                let id = ptr.allocation();
+                drop(sc);
+                self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+            } else {
+                drop(sc);
+                return Err(self.unsupported("Constant::String", "string missing from scion"));
+            }
+            return Ok(self.ptr_val(TAG_OBJ_STRING.raw()));
+        }
         if let Some(&seg) = self.m.statics.small_strings.get(&idx) {
             self.inst(Inst::DataAddr {
                 segment: seg,
@@ -159,6 +362,10 @@ impl FnCx<'_, '_> {
         let Some(idx) = self.m.reach.raw_bytes.get(bytes) else {
             return Err(self.unsupported("RawBytes", "byte blob not registered in reach"));
         };
+        if let Some(sc_cell) = &self.m.scion {
+            let id = sc_cell.borrow().baked.raw_bytes[idx];
+            return Ok(Operand::ArenaRoAddr { id, addend: 0 });
+        }
         Ok(Operand::DataAddr {
             segment: self.m.statics.raw_bytes[idx],
             offset: 0,
@@ -249,18 +456,54 @@ impl FnCx<'_, '_> {
             ),
             Constant::String(s) => self.string_val(s)?,
             Constant::EnumVariant { enum_ref, index } => {
-                let Some(&vi) = self.m.statics.variant_idx.get(&(*enum_ref, *index)) else {
-                    return Err(self.unsupported("Constant::EnumVariant", "variant not in tables"));
-                };
-                let t = self
-                    .m
-                    .statics
-                    .variants
-                    .expect("variant table allocated when variant_idx is populated");
-                self.push_table_ptr(t, vi as usize);
-                let tid = self.m.reloc.type_def(*enum_ref);
-                let tag = truncate_enum_tag(TypeTag::from_raw(nominal_type_tag(tid)));
-                self.ptr_val(tag.raw())
+                if let Some(sc_cell) = &self.m.scion {
+                    let (local_alloc, foreign_slot) = {
+                        let mut sc = sc_cell.borrow_mut();
+                        let sc = &mut *sc;
+                        if let Some(&ptr) = sc.baked.local_variants.get(&(*enum_ref, *index)) {
+                            (Some(ptr.allocation()), None)
+                        } else {
+                            let sym = sc.plan.foreign_enum_variant_symbol(
+                                &mut sc.arena,
+                                *enum_ref,
+                                *index,
+                            );
+                            (None, Some(sc.baked.intern_foreign_ptr(&mut sc.arena, sym)))
+                        }
+                    };
+                    if let Some(id) = local_alloc {
+                        self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+                    } else {
+                        let id = foreign_slot.expect("checked");
+                        self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+                        self.i(I::I32Load(mem(0, 2)));
+                    }
+                    self.i(I::I64ExtendI32U);
+                    let payload = self.pop_i64();
+                    let full_tag = self.scion_type_tag_i64(*enum_ref);
+                    let hdr = self.scion_truncated_tag_hdr(full_tag, TAG_TRUNC_ENUM.raw(), false);
+                    let v = self.new_val();
+                    self.get(hdr);
+                    self.set(v.header);
+                    self.get(payload);
+                    self.set(v.payload);
+                    v
+                } else {
+                    let Some(&vi) = self.m.statics.variant_idx.get(&(*enum_ref, *index)) else {
+                        return Err(
+                            self.unsupported("Constant::EnumVariant", "variant not in tables")
+                        );
+                    };
+                    let t = self
+                        .m
+                        .statics
+                        .variants
+                        .expect("variant table allocated when variant_idx is populated");
+                    self.push_table_ptr(t, vi as usize);
+                    let tid = self.m.reloc.type_def(*enum_ref);
+                    let tag = truncate_enum_tag(TypeTag::from_raw(nominal_type_tag(tid)));
+                    self.ptr_val(tag.raw())
+                }
             }
             Constant::Function(fid) => {
                 let Some(p) = self.raw_func_ptr(*fid) else {
@@ -305,8 +548,13 @@ impl FnCx<'_, '_> {
             }
             Constant::GlobalItem(gid) => {
                 let g = self.globals_ptr();
-                let slot = self.m.reloc.global_slot(*gid);
-                self.load_val(g, u32_of(slot * VALUE_SIZE))
+                if self.m.is_scion() {
+                    let addr = self.scion_global_addr(g, *gid);
+                    self.load_val(addr, 0)
+                } else {
+                    let slot = self.m.reloc.global_slot(*gid);
+                    self.load_val(g, u32_of(slot * VALUE_SIZE))
+                }
             }
             Constant::GlobalInitializer(_) => {
                 return Err(self.unsupported(
@@ -427,9 +675,20 @@ impl FnCx<'_, '_> {
                         A::P(Operand::Local(vp)),
                     ],
                 )?;
+                let prim_keys =
+                    matches!(kt, TyTemplate::String | TyTemplate::Int | TyTemplate::Bool);
                 for (kv, vv) in es {
-                    let _ = self
-                        .resumable_op(RtImport::MapSet, &[A::W, A::V(map), A::V(kv), A::V(vv)])?;
+                    if prim_keys {
+                        let _ = self.rt_out_check(
+                            RtImport::MapSetPrim,
+                            &[A::W, A::V(map), A::V(kv), A::V(vv)],
+                        )?;
+                    } else {
+                        let _ = self.resumable_op(
+                            RtImport::MapSet,
+                            &[A::W, A::V(map), A::V(kv), A::V(vv)],
+                        )?;
+                    }
                 }
                 Val::Boxed(map)
             }
@@ -643,33 +902,142 @@ impl FnCx<'_, '_> {
                 )?)
             }
             Rvalue::CurrentPackage => {
-                let root = match &self.spec.key {
-                    CompiledFuncKey::TopLevel(fid) => *fid,
-                    CompiledFuncKey::Lambda { root, .. } => *root,
+                let pkg_arg = if let Some(sc_cell) = &self.m.scion {
+                    let id = sc_cell.borrow().baked.own_package_id_slot;
+                    self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+                    self.i(I::I32Load(mem(0, 2)));
+                    Operand::Local(self.pop_i32())
+                } else {
+                    let (pkg, _) = self.m.program.func(self.spec.key.root());
+                    let idx = self.m.reloc.package(*pkg);
+                    Operand::I32(idx.cast_signed())
                 };
-                let (pkg, _) = self.m.program.func(root);
-                let idx = self.m.reloc.package(*pkg);
-                Val::Boxed(self.rt_out_check(
-                    RtImport::CurrentPackage,
-                    &[A::W, A::P(Operand::I32(idx.cast_signed()))],
-                )?)
+                Val::Boxed(self.rt_out_check(RtImport::CurrentPackage, &[A::W, A::P(pkg_arg)])?)
             }
             Rvalue::Heap { op, args } => {
                 let mut vals = Vec::new();
                 for a in args {
                     vals.push(self.lower_operand(a)?);
                 }
-                Val::Boxed(self.lower_inline_heap_op(*op, &vals, dest)?)
+                Val::Boxed(self.lower_inline_heap_op(*op, args, &vals, dest)?)
             }
         })
     }
 
-    /// `alloc_array(len, elem_ty)` followed by `array_push` of each value.
+    /// Allocates an array initialized with `vals`.
+    ///
+    /// For non-empty literals fitting in the nursery TLAB (and not in
+    /// `RuntimeProfile::Checked`), bump-allocates both `ArrayObject` and
+    /// `ArrayStorageObject` inline with zero runtime calls or write barriers.
     pub(crate) fn alloc_array_with(
         &mut self,
         elem_ty: ValueLocal,
         vals: &[ValueLocal],
     ) -> R<ValueLocal> {
+        let storage_size =
+            ARRAY_STORAGE_DATA_OFFSET.saturating_add(vals.len().saturating_mul(VALUE_SIZE));
+        let total_size = ARRAY_SIZE.saturating_add(storage_size);
+        if !vals.is_empty()
+            && self.m.options.profile != RuntimeProfile::Checked
+            && total_size <= LARGE_OBJECT_THRESHOLD
+        {
+            let res = self.new_val();
+            let cur = self.new_i32();
+            self.worker();
+            self.i(I::I32Load(mem(
+                u32_of(OS_WORKER_ALLOCATION_CURSOR_OFFSET),
+                2,
+            )));
+            self.set(cur);
+            self.worker();
+            self.i(I::I32Load(mem(
+                u32_of(OS_WORKER_ALLOCATION_LIMIT_OFFSET),
+                2,
+            )));
+            self.get(cur);
+            self.i(I::I32Sub);
+            self.i32c(len32(total_size));
+            self.i(I::I32GeU);
+            let fast = self.block();
+            let slow = self.block();
+            let merge = self.block();
+            self.br_stack(fast, slow);
+
+            self.switch_to(fast);
+            self.worker();
+            self.get(cur);
+            self.i32c(len32(total_size));
+            self.i(I::I32Add);
+            self.i(I::I32Store(mem(
+                u32_of(OS_WORKER_ALLOCATION_CURSOR_OFFSET),
+                2,
+            )));
+            let arr_raw = self.new_derived();
+            self.get(cur);
+            self.set(arr_raw);
+            let st_raw = self.new_derived();
+            self.get(cur);
+            self.i32c(len32(ARRAY_SIZE));
+            self.i(I::I32Add);
+            self.set(st_raw);
+
+            // Initialize ArrayStorageObject at st_raw: header, capacity, inline elements.
+            self.get(st_raw);
+            self.i64c(i64::from(ObjectLayout::ArrayStorage as u8));
+            self.i(I::I64Store(mem(0, 3)));
+            self.get(st_raw);
+            self.i64c(i64::try_from(vals.len()).expect("array literal len fits i64"));
+            self.i(I::I64Store(mem(u32_of(ARRAY_STORAGE_CAPACITY_OFFSET), 3)));
+            for (i, &v) in vals.iter().enumerate() {
+                self.store_val_plain(
+                    st_raw,
+                    u32_of(ARRAY_STORAGE_DATA_OFFSET + i * VALUE_SIZE),
+                    v,
+                );
+            }
+
+            // Initialize ArrayObject at arr_raw: header, elem_ty, len, storage ptr.
+            let ep = self.derived_ptr(elem_ty);
+            self.get(arr_raw);
+            self.i64c(i64::from(ObjectLayout::Array as u8));
+            self.i(I::I64Store(mem(0, 3)));
+            self.get(arr_raw);
+            self.get(ep);
+            self.i(I::I64ExtendI32U);
+            self.i(I::I64Store(mem(u32_of(ARRAY_TY_OFFSET), 3)));
+            self.get(arr_raw);
+            self.i64c(i64::try_from(vals.len()).expect("array literal len fits i64"));
+            self.i(I::I64Store(mem(u32_of(ARRAY_LEN_OFFSET), 3)));
+            self.get(arr_raw);
+            self.get(st_raw);
+            self.i(I::I64ExtendI32U);
+            self.i(I::I64Store(mem(u32_of(ARRAY_PTR_OFFSET), 3)));
+
+            self.get(arr_raw);
+            let fast_arr = self.ptr_val(TAG_OBJ_ARRAY.raw());
+            self.assign_val(res, fast_arr);
+            self.goto(merge);
+
+            self.switch_to(slow);
+            let slow_ep = self.derived_ptr(elem_ty);
+            let slow_arr = self.rt_out(
+                RtImport::AllocArray,
+                &[
+                    A::W,
+                    A::P(Operand::I32(len32(vals.len()))),
+                    A::P(Operand::Local(slow_ep)),
+                ],
+            )?;
+            for &v in vals {
+                let _ = self.rt_nocheck(RtImport::ArrayPush, &[A::W, A::V(slow_arr), A::V(v)]);
+            }
+            self.assign_val(res, slow_arr);
+            self.goto(merge);
+
+            self.switch_to(merge);
+            return Ok(res);
+        }
+
         let ep = self.derived_ptr(elem_ty);
         let arr = self.rt_out(
             RtImport::AllocArray,
@@ -1269,17 +1637,54 @@ impl FnCx<'_, '_> {
             };
             return Ok(v);
         }
+        let type_args = self.type_args.clone();
+        self.eval_compound_ty_template(tmpl, &type_args)
+    }
+
+    /// The type that `tmpl`, from the signature of a callee, stands for in a
+    /// call with `type_args`.
+    pub(crate) fn eval_callee_ty_template(
+        &mut self,
+        tmpl: &TyTemplate,
+        type_args: &[ValueLocal],
+    ) -> R<ValueLocal> {
+        if let TyTemplate::TypeArgRef(slot) = tmpl {
+            return Ok(type_args[*slot as usize]);
+        }
+        self.eval_compound_ty_template(tmpl, type_args)
+    }
+
+    fn eval_compound_ty_template(
+        &mut self,
+        tmpl: &TyTemplate,
+        tas: &[ValueLocal],
+    ) -> R<ValueLocal> {
         let key = template_to_type_key(tmpl);
         if !tmpl.is_fully_concrete() {
-            let ty_idx =
-                self.m.reach.static_types.index(&key) + self.m.reloc.type_index_base as usize;
-            let tas = self.type_args.clone();
-            let s = self.val_slice(&tas);
+            let local_idx = self.m.reach.static_types.index(&key);
+            let ty_idx_arg = if let Some(sc_cell) = &self.m.scion {
+                let slot = {
+                    let mut sc = sc_cell.borrow_mut();
+                    let sc = &mut *sc;
+                    let desc_id = sc.baked.type_desc_ids[local_idx];
+                    sc.baked.intern_own_type_index(&mut sc.arena, desc_id)
+                };
+                self.inst(Inst::ArenaDataAddr {
+                    id: slot,
+                    addend: 0,
+                });
+                self.i(I::I32Load(mem(0, 2)));
+                Operand::Local(self.pop_i32())
+            } else {
+                let ty_idx = local_idx + self.m.reloc.type_index_base as usize;
+                Operand::I32(len32(ty_idx))
+            };
+            let s = self.val_slice(tas);
             return self.rt_out(
                 RtImport::EvalTypeTemplate,
                 &[
                     A::W,
-                    A::P(Operand::I32(len32(ty_idx))),
+                    A::P(ty_idx_arg),
                     A::P(s),
                     A::P(Operand::I32(len32(tas.len()))),
                 ],
@@ -1399,7 +1804,7 @@ impl FnCx<'_, '_> {
     }
 
     /// `len` of an array, map, tuple, bytes, or string.
-    fn len_i64(&mut self, v: ValueLocal) -> LocalId {
+    pub(crate) fn len_i64(&mut self, v: ValueLocal) -> LocalId {
         let res = self.new_i64();
         let layout = self.new_i32();
         self.push_ptr(v);
@@ -1468,8 +1873,8 @@ impl FnCx<'_, '_> {
         templates: &[TyTemplate],
     ) -> R<ValueLocal> {
         let (root, mut path) = match &self.spec.key {
-            CompiledFuncKey::TopLevel(fid) => (*fid, Vec::new()),
             CompiledFuncKey::Lambda { root, path } => (*root, path.clone()),
+            key => (key.root(), Vec::new()),
         };
         path.push(lambda_idx);
         let reach = self.m.reach;
@@ -1520,17 +1925,32 @@ impl FnCx<'_, '_> {
                 tas.push(v);
             }
         }
-        let raw = match (
-            self.m.statics.lambda_func_idx.get(&cfid).copied(),
-            self.m.statics.funcs,
-        ) {
-            (Some(idx), Some(t)) => {
-                self.push_table_ptr(t, idx as usize);
-                self.pop_i32()
-            }
-            _ => {
+        let raw = if let Some(sc_cell) = &self.m.scion {
+            let alloc = sc_cell
+                .borrow()
+                .baked
+                .local_lambdas
+                .get(&cfid)
+                .map(|p| p.allocation());
+            if let Some(id) = alloc {
+                self.inst(Inst::ArenaDataAddr { id, addend: 0 });
+            } else {
                 self.i32c(0);
-                self.pop_i32()
+            }
+            self.pop_i32()
+        } else {
+            match (
+                self.m.statics.lambda_func_idx.get(&cfid).copied(),
+                self.m.statics.funcs,
+            ) {
+                (Some(idx), Some(t)) => {
+                    self.push_table_ptr(t, idx as usize);
+                    self.pop_i32()
+                }
+                _ => {
+                    self.i32c(0);
+                    self.pop_i32()
+                }
             }
         };
         self.inst(crate::ir::Inst::FuncTableIndex(tramp));

@@ -53,11 +53,25 @@ use crate::{
 /// # Errors
 ///
 /// Returns [`LoweringError::Internal`] if a package's `.bmeta` interface blob
-/// fails artifact encoding.
+/// fails artifact encoding, and [`LoweringError::RustNeedsNative`] if a package
+/// has Rust functions of its own.
 pub fn emit_linked_program(
     linked: &LinkedMirProgram,
     opt: OptLevel,
 ) -> Result<Program, LoweringError> {
+    for (package, function) in &linked.funcs {
+        let package = &linked.packages[package.as_usize()];
+        if matches!(package.kind, PackageKind::Ordinary)
+            && matches!(
+                function.body.kind,
+                MirFunctionKind::Builtin { rust: Some(_), .. }
+            )
+        {
+            let declared = package.meta.claimed.name.clone();
+            let name = declared.unwrap_or_else(|| package.display_name.to_string());
+            return Err(LoweringError::RustNeedsNative(Some(name)));
+        }
+    }
     let layout = LinkedEmitLayout::build(linked, opt);
     let num_types = linked.type_defs.len();
 
@@ -372,7 +386,7 @@ pub fn emit_linked_program(
     //
     // `compilation_unit_hash` is derived strictly from this package's own
     // interface digest (which already commits to its claimed identity, compiler
-    // version, and direct dependency interfaces) and its own O0 `.bcu` module
+    // version, and direct dependency interfaces), its claimed version and its own O0 `.bcu` module
     // payload digest (+ `opt`) — preserving BEP-085 per-package isolation with
     // zero whole-pool cloning.
     for (pkg, program_pkg) in linked.packages.iter().zip(packages.iter_mut()) {
@@ -387,7 +401,8 @@ pub fn emit_linked_program(
         };
 
         let package_interface = PackageInterfaceHash(pkg.meta_digest);
-        let mut hasher = CompilationUnitHasher::new(package_interface);
+        let mut hasher =
+            CompilationUnitHasher::new(package_interface, pkg.claimed_version.as_deref());
         borsh::BorshSerialize::serialize(&(pkg.module_digest, opt.as_u8()), &mut hasher)
             .unwrap_or_else(|_| unreachable!("hashing package module digest cannot fail"));
 
@@ -402,7 +417,10 @@ pub fn emit_linked_program(
             compilation_unit_hash: hasher.finish(),
             package_interface,
             dependencies,
-            claimed: pkg.meta.claimed.clone(),
+            claimed: baml_base::PackageClaim {
+                identity: pkg.meta.claimed.clone(),
+                version: pkg.claimed_version.clone(),
+            },
             compiler_version: pkg.meta.compiler_version.clone(),
         });
     }

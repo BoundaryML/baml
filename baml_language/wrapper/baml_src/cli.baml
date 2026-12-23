@@ -8,7 +8,7 @@ const OUTPUT_FORMAT = "output-format";
 
 // The CLI's other global options that take a value. The wrapper never
 // reads them; it declares them to find the command that follows them.
-const CLI_VALUE_OPTIONS = ["output-preset", "color", "hyperlinks", "diagnostic-format", "agent-skill-check"];
+const CLI_VALUE_OPTIONS = ["output-preset", "color", "hyperlinks", "diagnostic-format"];
 
 // The CLI commands telemetry may name. Any other forwarded command is
 // recorded as plain `baml`, so a typo or a private name is never sent.
@@ -16,12 +16,14 @@ const CLI_COMMANDS = [
     "check",
     "run",
     "test",
+    "bridge",
     "generate",
     "fmt",
     "lsp",
     "playground",
     "init",
     "new",
+    "build",
     "pack",
     "describe",
     "codequality",
@@ -31,6 +33,7 @@ const CLI_COMMANDS = [
     "login",
     "logout",
     "ide",
+    "skill",
     "agent",
     "telemetry",
 ];
@@ -46,8 +49,8 @@ const ROOT_HELP = `
       self update   Update the wrapper executable
 
     CLI commands (provided by the selected toolchain):
-      new, init, check, fmt, test, run, pack, generate, describe, codequality,
-      playground, local, cloud, query, login, logout, ide, agent, telemetry, lsp
+      new, init, check, fmt, test, run, build, bridge, describe, codequality,
+      playground, local, cloud, query, login, logout, ide, skill, telemetry, lsp
 
     Options:
       --project-dir <path>      Select a filesystem project

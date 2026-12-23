@@ -1,8 +1,8 @@
 // Test `type` as a type annotation in various positions
 
 // In a let binding
-function test_let_binding(function_name: string) -> string {
-    let t: reflect.Type = ai.internal.get_return_type(function_name);
+function test_let_binding() -> string {
+    let t: reflect.Type = reflect.Type.of<string>();
     return "ok";
 }
 
@@ -12,8 +12,8 @@ function test_param(t: reflect.Type) -> string {
 }
 
 // As a function return type
-function test_return_type(function_name: string) -> reflect.Type {
-    return ai.internal.get_return_type(function_name);
+function test_return_type() -> reflect.Type {
+    return reflect.Type.of<string>();
 }
 
 // Optional type

@@ -18,10 +18,11 @@ use baml_bcu::{
     mir::{
         AggregateKind, AllocHeapOp, BinOp, CellId, Constant, FuncUse, GlobalUse, InlineHeapOp,
         IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind, MirVisitor,
-        Operand, OperandKind, Place, PlaceUse, RealizedTy, RuntimeSignature, RuntimeTy, RustFnMeta,
-        Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        Operand, OperandKind, Place, PlaceUse, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue,
+        StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
     },
 };
+pub use baml_bcu::{RustCallAbi, ScalarAbi};
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
 use baml_type::{Literal, StructuralInterface};
 use bex2_abi::WellKnownClass;
@@ -58,6 +59,9 @@ pub enum CompiledFuncKey {
     TopLevel(FuncId),
     /// A nested lambda inside `root` addressed by its index chain `path`.
     Lambda { root: FuncId, path: Vec<usize> },
+    /// The child that the linker gave a Rust function, so that the function can
+    /// be used as a value. It is called like a top-level function.
+    RustValue(FuncId),
 }
 
 impl CompiledFuncKey {
@@ -68,12 +72,13 @@ impl CompiledFuncKey {
             Self::Lambda { root, path } => path
                 .iter()
                 .fold(&program.func(*root).1.body, |f, &idx| &f.lambdas[idx]),
+            Self::RustValue(fid) => &program.func(*fid).1.body.lambdas[0],
         }
     }
 
     pub fn root(&self) -> FuncId {
         match self {
-            Self::TopLevel(fid) | Self::Lambda { root: fid, .. } => *fid,
+            Self::TopLevel(fid) | Self::Lambda { root: fid, .. } | Self::RustValue(fid) => *fid,
         }
     }
 }
@@ -110,22 +115,12 @@ impl CallValAbi {
     }
 }
 
-/// An unboxed scalar at a call boundary: `i64`, `f64` or an `i8` bool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScalarAbi {
-    Int,
-    Float,
-    Bool,
-}
-
-impl ScalarAbi {
-    /// The runtime `Value` header tag of a boxed scalar.
-    pub const fn tag(self) -> bex2_heap_types::TruncatedTypeTag {
-        match self {
-            Self::Int => bex2_heap_types::TruncatedTypeTag::INT,
-            Self::Float => bex2_heap_types::TruncatedTypeTag::FLOAT,
-            Self::Bool => bex2_heap_types::TruncatedTypeTag::BOOL,
-        }
+/// The runtime `Value` header tag of a boxed scalar.
+pub const fn scalar_tag(scalar: ScalarAbi) -> bex2_heap_types::TruncatedTypeTag {
+    match scalar {
+        ScalarAbi::Int => bex2_heap_types::TruncatedTypeTag::INT,
+        ScalarAbi::Float => bex2_heap_types::TruncatedTypeTag::FLOAT,
+        ScalarAbi::Bool => bex2_heap_types::TruncatedTypeTag::BOOL,
     }
 }
 
@@ -142,6 +137,7 @@ pub struct CompiledFuncSpec {
     pub param_abis: Vec<CallValAbi>,
     pub ret_abi: CallValAbi,
     pub can_throw: bool,
+    pub is_stdlib: bool,
     pub block_count: usize,
     pub stmt_count: usize,
 }
@@ -302,6 +298,7 @@ named_types! {
     FutureState = ["future"] "State",
     CancelToken = ["spawn"] "CancelToken",
     TaskId = ["spawn"] "TaskId",
+    OsThread = ["sys"] "OsThread",
     Semaphore = ["sync"] "Semaphore",
     Permit = ["sync"] "Permit",
     Channel = ["sync"] "Channel",
@@ -354,6 +351,7 @@ const WELL_KNOWN_COUNT: usize = WellKnownType::OrderingEnum as usize + 1;
 const _: () = assert!(WellKnownClass::COUNT == WellKnownType::OrderingEnum as usize);
 const _: () = assert!(
     WellKnownClass::DefaultHasher.index() == WellKnownType::DefaultHasher as usize
+        && WellKnownClass::OsThread.index() == WellKnownType::OsThread as usize
         && WellKnownClass::JsonParseError.index() == WellKnownType::JsonParseError as usize
 );
 
@@ -613,35 +611,12 @@ fn classify_builtin(
     }
 }
 
-/// Resolved BEP-092 C-ABI calling convention for a reachable `rust function`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Bep092CallAbi {
-    /// Direct unboxed C call (`extern "C" fn(arg_0: i64/f64/bool, ...) -> i64/f64/bool/()`)
-    /// with no `argv`/`out`. A `null` return is `ret: None`.
-    /// - `catch_unwind == false` (stdlib): no `BamlCtx`, no anchor stub, and no exception check.
-    /// - `catch_unwind == true` (non-stdlib): `ctx: *mut OSWorker` comes first; anchored so
-    ///   `catch_bare_scalar` can raise `UserPanic`, with caller checking `pending_exception`.
-    BareScalar {
-        params: Vec<ScalarAbi>,
-        ret: Option<ScalarAbi>,
-        catch_unwind: bool,
-    },
-    /// Marshaled owned sync or `//rust:gc` sync:
-    /// `extern "C" fn(ctx: *mut OSWorker, argv: *const Value, out: *mut Value)`.
-    /// `argv` layout is strictly `[args..., type_args...]`.
-    MarshaledSync { type_arity: usize },
-    /// `//rust:async` or `//rust:gc + //rust:async`:
-    /// `extern "C" fn(ctx: *mut OSWorker, argv: *const Value) -> *mut c_void`.
-    /// Returns a `NativeAsyncOp` pointer driven by `baml_native_rt_async_poll` + `baml_rt_io_wait`.
-    Async { type_arity: usize },
-}
-
 /// Resolved metadata for a reachable BEP-092 `rust function`.
 #[derive(Debug, Clone)]
 pub struct Bep092RustFnSpec {
     pub fid: FuncId,
     pub symbol_name: String,
-    pub abi: Bep092CallAbi,
+    pub abi: RustCallAbi,
 }
 
 /// How a call to a reachable builtin function lowers.
@@ -753,8 +728,11 @@ impl ReachableSet {
             .map(CompiledFuncId::new)
     }
 
+    /// What a value that refers to `fid` points to. For anything but a Rust
+    /// function, direct calls go there too.
     pub fn compiled_func_id(&self, fid: FuncId) -> Option<CompiledFuncId> {
         self.func_id(&CompiledFuncKey::TopLevel(fid))
+            .or_else(|| self.func_id(&CompiledFuncKey::RustValue(fid)))
     }
 
     pub fn lambda_func_id(&self, root: FuncId, path: &[usize]) -> Option<CompiledFuncId> {
@@ -778,6 +756,40 @@ impl ReachableSet {
             .iter()
             .any(|c| ASYNC_IO_STD_CRATES.contains(&c.as_str()))
     }
+
+    /// Builds a dense `FuncId`-indexed mask (`len == total_funcs`) marking every
+    /// top-level function referenced anywhere in this reachable closure (compiled
+    /// bytecode functions, lambda roots, Rust value wrappers, builtins, `$init`
+    /// functions, raw function values, and structural hasher helpers).
+    pub fn active_func_mask(&self, total_funcs: usize) -> Vec<bool> {
+        let mut mask = vec![false; total_funcs];
+        let mut mark = |fid: FuncId| {
+            let idx = fid.as_usize();
+            if idx < mask.len() {
+                mask[idx] = true;
+            }
+        };
+        for spec in &self.funcs {
+            match &spec.key {
+                CompiledFuncKey::TopLevel(fid)
+                | CompiledFuncKey::Lambda { root: fid, .. }
+                | CompiledFuncKey::RustValue(fid) => mark(*fid),
+            }
+        }
+        for &fid in self.builtins.keys() {
+            mark(fid);
+        }
+        for &fid in &self.init_funcs {
+            mark(fid);
+        }
+        for &fid in &self.raw_func_values {
+            mark(fid);
+        }
+        for fid in self.lang.hasher_fns.into_iter().flatten() {
+            mark(fid);
+        }
+        mask
+    }
 }
 
 /// Options controlling [`analyze_with`].
@@ -792,6 +804,62 @@ pub struct ReachOptions {
     pub runtime_compile_natives: bool,
 }
 
+/// Linker symbol name of `reflect.Package._compile`.
+pub const COMPILE_NATIVE_SYMBOL: &str = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile";
+
+/// Whether code reachable from `roots` calls `reflect.Package.compile`.
+pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
+    let reach = analyze_with(
+        program,
+        roots,
+        ReachOptions {
+            runtime_compile_natives: true,
+            open_world: false,
+        },
+    );
+    reach.has_runtime_compile()
+}
+
+impl ReachableSet {
+    /// Whether this reachable set includes `reflect.Package._compile`.
+    pub fn has_runtime_compile(&self) -> bool {
+        self.rust_fns()
+            .any(|f| f.symbol_name == COMPILE_NATIVE_SYMBOL)
+    }
+}
+
+/// Extends `roots` with all functions, nominal types, and globals declared in
+/// every built-in language package (`PackageKind::Language(_)`) so a static
+/// binary that reaches `reflect.Package.compile` exposes live stdlib objects
+/// (`PackageObject`, `ClassObject`, `RawFunctionObject`, etc.) to grafted
+/// scions without re-compiling stdlib at runtime.
+pub fn seed_language_roots(program: &LinkedMirProgram, roots: &CompileRoots) -> CompileRoots {
+    let mut r = roots.clone();
+    for pkg in &program.packages {
+        if matches!(pkg.kind, PackageKind::Language(_)) {
+            for raw in pkg.func_range.clone() {
+                let fid = FuncId::new(raw);
+                if !r.funcs.contains(&fid) {
+                    r.funcs.push(fid);
+                }
+            }
+            for raw in pkg.type_def_range.clone() {
+                let tid = TypeDefId::new(raw);
+                if !r.types.contains(&tid) {
+                    r.types.push(tid);
+                }
+            }
+            for raw in pkg.global_range.clone() {
+                let gid = GlobalId::new(raw);
+                if !r.globals.contains(&gid) {
+                    r.globals.push(gid);
+                }
+            }
+        }
+    }
+    r
+}
+
 /// Computes the deterministic reachable closure of `program` from `roots`.
 pub fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
     analyze_with(program, roots, ReachOptions::default())
@@ -804,7 +872,8 @@ pub fn analyze_with(
     roots: &CompileRoots,
     options: ReachOptions,
 ) -> ReachableSet {
-    let mut state = ReachState::new(program, options);
+    let impl_rule_index = ImplRuleIndex::new(&program.impl_rules);
+    let mut state = ReachState::new(program, options, &impl_rule_index);
 
     // Always include `Unknown` so structural fallback rules and untyped containers have a descriptor.
     state.register_type_key(&TypeKey::Unknown);
@@ -841,8 +910,9 @@ pub fn analyze_with(
     //     inherited default method never encounters a missing slot.
     if options.open_world {
         let init_pkgs: FxHashSet<PackageIdx> = program.init_order.iter().copied().collect();
-        for (rule_idx, (owner, rule)) in program.impl_rules.iter().enumerate() {
-            if init_pkgs.contains(owner) {
+        for &pkg_idx in &program.init_order {
+            for &rule_idx in impl_rule_index.for_package(pkg_idx) {
+                let (_, rule) = &program.impl_rules[rule_idx];
                 state.types.push(rule.interface);
                 state.visit_impl_rule(rule.interface, rule_idx);
                 let (iface_pkg, td) = program.type_def(rule.interface);
@@ -1205,7 +1275,7 @@ fn normalize_union_keys(members: Vec<TypeKey>) -> TypeKey {
 
 /// Identifies whether `iface_id` is one of the structural hook interfaces
 /// (`FromJson`, `ToJson`, `Equals`, `ToString`).
-fn structural_interface_kind(
+pub fn structural_interface_kind(
     program: &LinkedMirProgram,
     iface_id: TypeDefId,
 ) -> Option<StructuralInterface> {
@@ -1255,9 +1325,50 @@ impl<T: Ord + Clone> Worklist<T> {
     }
 }
 
+/// O(1) lookup index over `LinkedMirProgram::impl_rules`, avoiding O(T * R)
+/// linear rescans across every visited type, interface, and package.
+struct ImplRuleIndex {
+    interfaces: FxHashMap<TypeDefId, Vec<usize>>,
+    implementors: FxHashMap<TypeDefId, Vec<usize>>,
+    packages: FxHashMap<PackageIdx, Vec<usize>>,
+}
+
+impl ImplRuleIndex {
+    fn new(impl_rules: &[(PackageIdx, baml_bcu::mir::ImplRule)]) -> Self {
+        let mut interfaces: FxHashMap<TypeDefId, Vec<usize>> = FxHashMap::default();
+        let mut implementors: FxHashMap<TypeDefId, Vec<usize>> = FxHashMap::default();
+        let mut packages: FxHashMap<PackageIdx, Vec<usize>> = FxHashMap::default();
+        for (idx, (owner, rule)) in impl_rules.iter().enumerate() {
+            interfaces.entry(rule.interface).or_default().push(idx);
+            if let TyTemplate::Class(cid, _) | TyTemplate::Enum(cid) = &rule.for_ty_pattern {
+                implementors.entry(*cid).or_default().push(idx);
+            }
+            packages.entry(*owner).or_default().push(idx);
+        }
+        Self {
+            interfaces,
+            implementors,
+            packages,
+        }
+    }
+
+    fn for_interface(&self, iface: TypeDefId) -> &[usize] {
+        self.interfaces.get(&iface).map_or(&[], Vec::as_slice)
+    }
+
+    fn for_implementor(&self, tid: TypeDefId) -> &[usize] {
+        self.implementors.get(&tid).map_or(&[], Vec::as_slice)
+    }
+
+    fn for_package(&self, pkg: PackageIdx) -> &[usize] {
+        self.packages.get(&pkg).map_or(&[], Vec::as_slice)
+    }
+}
+
 struct ReachState<'a> {
     program: &'a LinkedMirProgram,
     options: ReachOptions,
+    impl_rules: &'a ImplRuleIndex,
     lang: LangDecls<Declared>,
     funcs: Worklist<CompiledFuncKey>,
     types: Worklist<TypeDefId>,
@@ -1281,10 +1392,15 @@ struct ReachState<'a> {
 }
 
 impl<'a> ReachState<'a> {
-    fn new(program: &'a LinkedMirProgram, options: ReachOptions) -> Self {
+    fn new(
+        program: &'a LinkedMirProgram,
+        options: ReachOptions,
+        impl_rules: &'a ImplRuleIndex,
+    ) -> Self {
         Self {
             program,
             options,
+            impl_rules,
             lang: LangDecls::discover(program),
             funcs: Worklist::default(),
             types: Worklist::default(),
@@ -1368,7 +1484,7 @@ impl<'a> ReachState<'a> {
             self.needed_rust_crate_targets
                 .insert(crate::NeededRustCrate {
                     is_stdlib,
-                    package_name: pkg.display_name.as_str().to_owned(),
+                    package: *pkg_idx,
                     crate_name: crate_name.to_owned(),
                 });
             // Linker completeness guard: whenever any `rust function` in
@@ -1396,7 +1512,16 @@ impl<'a> ReachState<'a> {
     /// trampoline and a static `RawFunctionObject`.
     fn func_value(&mut self, fid: FuncId) {
         self.enqueue_func(fid);
-        self.mark_needs_trampoline_top(fid);
+        if let MirFunctionKind::Builtin { rust, .. } = &self.program.func(fid).1.body.kind {
+            if rust.is_none() {
+                return;
+            }
+            let key = CompiledFuncKey::RustValue(fid);
+            self.funcs.push(key.clone());
+            self.needs_trampoline(key);
+        } else {
+            self.mark_needs_trampoline_top(fid);
+        }
         self.raw_func_values.insert(fid);
     }
 
@@ -1437,17 +1562,48 @@ impl<'a> ReachState<'a> {
         self.seed_reflect_types();
         let program = self.program;
         let pkg = program.package(pkg_idx);
+        let ordinary_deps: Vec<PackageIdx> = pkg
+            .edges
+            .iter()
+            .map(|e| e.target)
+            .filter(|&target| program.package(target).kind == PackageKind::Ordinary)
+            .collect();
         self.enqueue_types(pkg.type_def_range.clone().map(TypeDefId::new));
         for fid in pkg.func_range.clone().map(FuncId::new) {
             let lf = &program.func(fid).1;
-            if matches!(lf.key, FuncKey::Free(_))
-                && !matches!(lf.body.origin, baml_bcu::mir::FunctionOrigin::Internal)
-            {
-                self.func_value(fid);
+            let is_callable = matches!(lf.body.kind, MirFunctionKind::Bytecode(_))
+                || matches!(lf.body.kind, MirFunctionKind::Builtin { rust: Some(_), .. });
+            if !is_callable {
+                continue;
+            }
+            match &lf.key {
+                FuncKey::Free(_)
+                    if !matches!(lf.body.origin, baml_bcu::mir::FunctionOrigin::Internal) =>
+                {
+                    self.func_value(fid);
+                }
+                FuncKey::Method { .. }
+                | FuncKey::InterfaceDefault { .. }
+                | FuncKey::ImplMethod { .. }
+                    if self.options.open_world =>
+                {
+                    self.func_value(fid);
+                }
+                _ => {}
+            }
+        }
+        if self.options.open_world {
+            for &rule_idx in self.impl_rules.for_package(pkg_idx) {
+                let (_, rule) = &program.impl_rules[rule_idx];
+                self.types.push(rule.interface);
+                self.visit_impl_rule(rule.interface, rule_idx);
             }
         }
         for gid in pkg.global_range.clone().map(GlobalId::new) {
             self.globals.push(gid);
+        }
+        for dep in ordinary_deps {
+            self.seed_package_exports(dep);
         }
     }
 
@@ -1716,16 +1872,21 @@ impl<'a> ReachState<'a> {
             }
         }
         // Impl rules apply once their interface and nominal implementor, if
-        // any, are both reachable.
-        for (idx, (_, rule)) in program.impl_rules.iter().enumerate() {
+        // any, are both reachable. Consult the O(1) index for rules mentioning
+        // `tid` as interface or nominal implementor.
+        for &idx in self.impl_rules.for_interface(tid) {
+            let (_, rule) = &program.impl_rules[idx];
             let implementor = match &rule.for_ty_pattern {
                 TyTemplate::Class(cid, _) | TyTemplate::Enum(cid) => Some(*cid),
                 _ => None,
             };
-            if (rule.interface == tid || implementor == Some(tid))
-                && self.types.seen.contains(&rule.interface)
-                && implementor.is_none_or(|cid| self.types.seen.contains(&cid))
-            {
+            if implementor.is_none_or(|cid| self.types.seen.contains(&cid)) {
+                self.visit_impl_rule(rule.interface, idx);
+            }
+        }
+        for &idx in self.impl_rules.for_implementor(tid) {
+            let (_, rule) = &program.impl_rules[idx];
+            if self.types.seen.contains(&rule.interface) {
                 self.visit_impl_rule(rule.interface, idx);
             }
         }
@@ -1783,16 +1944,36 @@ impl<'a> ReachState<'a> {
         }
         // Structural hooks are the methods of the impl rules for `tid` of `FromJson`,
         // `ToJson`, `Equals` and `ToString`.
-        for (_, rule) in &program.impl_rules {
-            if !matches!(
-                &rule.for_ty_pattern,
-                TyTemplate::Class(c, _) | TyTemplate::Enum(c) if *c == tid
-            ) {
-                continue;
-            }
+        //
+        // A `ClassObject` `$hook.*` entry is invoked unconditionally for *every*
+        // instance of `tid` without checking type-argument patterns or generic
+        // bounds (`lookup_class_hook`). Only attach rules that hold for ALL
+        // instantiations of `tid` (unconstrained `TypeArgRef(0..N)` and no
+        // `generic_param_bounds`); specialized impls (e.g. `Boxed<PkgA>`, `Wrap<int>`)
+        // and conditional impls (e.g. `implements<H extends HeadDisplay> ToString for Outer<H>`)
+        // must NOT be attached unconditionally (`SEED-06`), otherwise calling
+        // `.to_string()` / `==` / `.hash()` / `to_json()` on a non-matching instantiation
+        // invokes the specialized body with the wrong field layout.
+        //
+        // Instead, specialized/conditional structural rules are registered on their
+        // `InterfaceObject` (with compiled method trampolines) so `bex2_runtime`
+        // performs type-aware dispatch for matching instances even when nested inside
+        // containers or class fields, while non-matching instances fall back to
+        // structural behavior.
+        for &rule_idx in self.impl_rules.for_implementor(tid) {
+            let (_, rule) = &program.impl_rules[rule_idx];
             let Some(kind) = structural_interface_kind(program, rule.interface) else {
                 continue;
             };
+            let applies_unconditionally = rule.interface_args.is_empty()
+                && rule.generic_param_bounds.iter().all(Vec::is_empty)
+                && match &rule.for_ty_pattern {
+                    TyTemplate::Enum(_) => true,
+                    TyTemplate::Class(_, args) => args.iter().enumerate().all(
+                        |(i, a)| matches!(a, TyTemplate::TypeArgRef(slot) if *slot as usize == i),
+                    ),
+                    _ => false,
+                };
             for &(method_name, _) in kind.native_methods() {
                 let Some(&(_, fid)) = rule.methods.iter().find(|(n, _)| n.as_str() == method_name)
                 else {
@@ -1818,8 +1999,21 @@ impl<'a> ReachState<'a> {
                     (StructuralInterface::ToString, _) => HookKind::ToString,
                     _ => continue,
                 };
-                hooks[hook as usize] = Some(fid);
-                self.enqueue_func(fid);
+                // `FromJson` is static (there is no `self` instance carrying
+                // realized type arguments), so for any generic class we must
+                // route it through the `InterfaceObject` trampoline path where
+                // `resolve_custom_from_json_hook` realizes the type-arg frame.
+                let is_generic_class =
+                    matches!(&rule.for_ty_pattern, TyTemplate::Class(_, args) if !args.is_empty());
+                if applies_unconditionally && !(hook == HookKind::FromJson && is_generic_class) {
+                    hooks[hook as usize] = Some(fid);
+                    self.enqueue_func(fid);
+                } else {
+                    self.types.push(rule.interface);
+                    self.visit_impl_rule(rule.interface, rule_idx);
+                    self.enqueue_func(fid);
+                    self.mark_needs_trampoline_top(fid);
+                }
             }
         }
         if hooks.iter().any(Option::is_some) {
@@ -1858,7 +2052,7 @@ impl<'a> ReachState<'a> {
             self.register_template(&elem);
         }
         let path = match key {
-            CompiledFuncKey::TopLevel(_) => &[][..],
+            CompiledFuncKey::TopLevel(_) | CompiledFuncKey::RustValue(_) => &[][..],
             CompiledFuncKey::Lambda { path, .. } => path,
         };
         let mut refs = Refs {
@@ -1991,11 +2185,7 @@ impl<'a> ReachState<'a> {
             .iter()
             .filter_map(|k| keys.binary_search(k).ok().map(CompiledFuncId::new))
             .collect();
-        let raw_func_values = self
-            .raw_func_values
-            .into_iter()
-            .filter(|&fid| top_level_id(&keys, fid).is_some())
-            .collect();
+        let raw_func_values = self.raw_func_values.into_iter().collect();
         let class_hooks = self
             .class_hooks
             .into_iter()
@@ -2021,27 +2211,56 @@ impl<'a> ReachState<'a> {
             .enumerate()
             .map(
                 |(idx, (((key, (func, body)), (param_abis, ret_abi)), can_throw))| {
-                    let display = |fid: FuncId| {
+                    let display_and_pkg = |fid: FuncId| {
                         let (pkg_idx, lf) = program.func(fid);
-                        format_func_display_name(program, *pkg_idx, &lf.key)
+                        let pkg = program.package(*pkg_idx).display_name.as_str();
+                        (
+                            pkg,
+                            format_func_display_name(program, *pkg_idx, &lf.key),
+                            func_display_name_includes_pkg(&lf.key),
+                        )
                     };
                     let (symbol_name, display_name) = match &key {
                         CompiledFuncKey::TopLevel(fid) => {
-                            (format!("__baml_fn_{}", fid.raw()), display(*fid))
+                            let (pkg, disp, already_qualified) = display_and_pkg(*fid);
+                            let sym =
+                                format_baml_fn_symbol(fid.raw(), "", pkg, &disp, already_qualified);
+                            (sym, disp)
+                        }
+                        CompiledFuncKey::RustValue(fid) => {
+                            let (pkg, disp, already_qualified) = display_and_pkg(*fid);
+                            let sym = format_baml_fn_symbol(
+                                fid.raw(),
+                                "_value",
+                                pkg,
+                                &disp,
+                                already_qualified,
+                            );
+                            (sym, disp)
                         }
                         CompiledFuncKey::Lambda { root, path } => {
+                            let (pkg, disp, already_qualified) = display_and_pkg(*root);
                             let suffix = path.iter().fold(String::new(), |mut s, p| {
                                 let _ = write!(s, "_{p}");
                                 s
                             });
-                            (
-                                format!("__baml_fn_{}_lam{suffix}", root.raw()),
-                                format!("{}#lambda{suffix}", display(*root)),
-                            )
+                            let tag = format!("_lam{suffix}");
+                            let sym = format_baml_fn_symbol(
+                                root.raw(),
+                                &tag,
+                                pkg,
+                                &disp,
+                                already_qualified,
+                            );
+                            (sym, format!("{disp}#lambda{suffix}"))
                         }
                     };
                     let (type_arity, required_incoming_type_args, body_required_type_args) =
                         type_slots(func, body);
+                    let is_stdlib = matches!(
+                        program.package(program.func(key.root()).0).kind,
+                        PackageKind::Language(_)
+                    );
                     CompiledFuncSpec {
                         id: CompiledFuncId::new(idx),
                         key,
@@ -2053,6 +2272,7 @@ impl<'a> ReachState<'a> {
                         param_abis,
                         ret_abi,
                         can_throw,
+                        is_stdlib,
                         block_count: body.blocks.len(),
                         stmt_count: body.blocks.iter().map(|b| b.statements.len()).sum(),
                     }
@@ -2226,7 +2446,17 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
             Terminator::CallValue { layout, .. } if layout.0.iter().any(Option::is_some) => {
                 self.st.register_raw_bytes(&encode_call_layout(layout));
             }
-            Terminator::VirtualCall { iface, method, .. } => self.call_iface(iface, method),
+            Terminator::VirtualCall {
+                layout,
+                iface,
+                method,
+                ..
+            } => {
+                if layout.0.iter().any(Option::is_some) {
+                    self.st.register_raw_bytes(&encode_call_layout(layout));
+                }
+                self.call_iface(iface, method);
+            }
             Terminator::Spawn { .. } => {
                 self.st.enqueue_types(self.st.lang.named(NamedType::Plan));
             }
@@ -2428,6 +2658,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
         match term {
             Terminator::Throw { .. }
             | Terminator::Rethrow { .. }
+            | Terminator::Unreachable
             | Terminator::CallValue { .. }
             | Terminator::VirtualCall { .. }
             | Terminator::Spawn { .. }
@@ -2442,7 +2673,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
                 } else if !matches!(
                     self.builtins.get(&fid),
                     Some(BuiltinCallee::Rust(Bep092RustFnSpec {
-                        abi: Bep092CallAbi::BareScalar {
+                        abi: RustCallAbi::BareScalar {
                             catch_unwind: false,
                             ..
                         },
@@ -2531,30 +2762,83 @@ pub fn format_func_display_name(
     }
 }
 
-fn tmpl_bep092_scalar(tmpl: &TyTemplate) -> Option<ScalarAbi> {
-    match tmpl {
-        TyTemplate::Int => Some(ScalarAbi::Int),
-        TyTemplate::Float | TyTemplate::Literal(Literal::Float(_), _) => Some(ScalarAbi::Float),
-        TyTemplate::Bool => Some(ScalarAbi::Bool),
-        _ => None,
-    }
+/// Returns `true` iff [`format_func_display_name`] already prefixes the
+/// returned display name with `{pkg_name}.` (synthetic package/global/test
+/// initializer keys). User functions in a namespace whose leading segment
+/// happens to equal `pkg_name` (e.g. `namespace app { function foo() }` inside
+/// package `app`) return `false` so their package prefix is preserved.
+#[inline]
+pub const fn func_display_name_includes_pkg(key: &FuncKey) -> bool {
+    matches!(
+        key,
+        FuncKey::GlobalInit(_) | FuncKey::PackageInit | FuncKey::TestInit
+    )
 }
 
-fn tmpl_is_null(tmpl: &TyTemplate) -> bool {
-    match tmpl {
-        TyTemplate::Null => true,
-        TyTemplate::Union(members) => {
-            !members.is_empty() && members.iter().all(|m| matches!(m, TyTemplate::Null))
+/// Formats the human-readable package-qualified BAML function name
+/// (e.g. `app::apple`, `app::$init`, `app::app::foo`, `baml_mir_linker::MirLinker::link`).
+pub fn format_baml_fn_qualified_name(
+    pkg_name: &str,
+    display_name: &str,
+    already_qualified: bool,
+) -> String {
+    let qualified = if !pkg_name.is_empty() && !already_qualified {
+        format!("{pkg_name}.{display_name}")
+    } else {
+        display_name.to_string()
+    };
+    qualified.replace('.', "::")
+}
+
+/// Formats a readable, linker-safe Cranelift symbol name for a compiled BAML
+/// function (`__baml_fn_<id>[tag]__<sanitized_pkg_and_name>`), keeping the
+/// unique `<id>` prefix for collision-free linkage while enabling `dladdr`,
+/// `sample`, Instruments, and `lldb` to display real BAML function names.
+pub fn format_baml_fn_symbol(
+    fid_raw: u32,
+    tag: &str,
+    pkg_name: &str,
+    display_name: &str,
+    already_qualified: bool,
+) -> String {
+    const MAX_SUFFIX_LEN: usize = 80;
+    let qualified: String = if !pkg_name.is_empty() && !already_qualified {
+        format!("{pkg_name}.{display_name}")
+    } else {
+        display_name.to_string()
+    };
+
+    let bytes = qualified.as_bytes();
+    let mut suffix = String::with_capacity(bytes.len().min(MAX_SUFFIX_LEN));
+    let mut trailing_underscores = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() && suffix.len() < MAX_SUFFIX_LEN {
+        let b = bytes[i];
+        if b.is_ascii_alphanumeric() {
+            suffix.push(b as char);
+            trailing_underscores = 0;
+            i += 1;
+        } else if b == b'.' || (b == b':' && i + 1 < bytes.len() && bytes[i + 1] == b':') {
+            if !suffix.is_empty() {
+                while trailing_underscores < 2 && suffix.len() < MAX_SUFFIX_LEN {
+                    suffix.push('_');
+                    trailing_underscores += 1;
+                }
+            }
+            i += if b == b':' { 2 } else { 1 };
+        } else {
+            if !suffix.is_empty() && trailing_underscores < 1 {
+                suffix.push('_');
+                trailing_underscores += 1;
+            }
+            i += 1;
         }
-        _ => false,
     }
-}
-
-fn tmpl_throws_is_never(tmpl: &TyTemplate) -> bool {
-    match tmpl {
-        TyTemplate::Never => true,
-        TyTemplate::Union(members) => members.iter().all(tmpl_throws_is_never),
-        _ => false,
+    let trimmed = suffix.trim_end_matches('_');
+    if trimmed.is_empty() {
+        format!("__baml_fn_{fid_raw}{tag}")
+    } else {
+        format!("__baml_fn_{fid_raw}{tag}__{trimmed}")
     }
 }
 
@@ -2605,7 +2889,7 @@ fn resolve_bep092_rust_fn_spec(
     Some(Bep092RustFnSpec {
         fid,
         symbol_name,
-        abi: resolve_bep092_abi(
+        abi: RustCallAbi::of(
             rust_meta,
             lf.body.signature.as_ref(),
             is_rust_class_method,
@@ -2614,58 +2898,19 @@ fn resolve_bep092_rust_fn_spec(
     })
 }
 
-/// The C-ABI calling convention of a `rust function` with `rust_meta` and
-/// `sig`. Scalar sync functions call directly; a non-stdlib one also passes
-/// the worker so `catch_bare_scalar` can turn a Rust panic into a BAML
-/// `UserPanic` instead of aborting.
-fn resolve_bep092_abi(
-    rust_meta: &RustFnMeta,
-    sig: Option<&RuntimeSignature>,
-    is_rust_class_method: bool,
-    is_stdlib: bool,
-) -> Bep092CallAbi {
-    let type_arity = sig.map_or(0, |s| s.type_param_names.len());
-    let bare_scalar = || {
-        let sig = sig?;
-        if rust_meta.directives.has(RustDirective::Gc)
-            || type_arity != 0
-            || !tmpl_throws_is_never(&sig.throws_type)
-            || (is_rust_class_method && sig.param_names.first().is_some_and(|p| p == "self"))
-        {
-            return None;
-        }
-        let ret = tmpl_bep092_scalar(&sig.return_type);
-        if ret.is_none() && !tmpl_is_null(&sig.return_type) {
-            return None;
-        }
-        let params = sig
-            .param_types
-            .iter()
-            .map(tmpl_bep092_scalar)
-            .collect::<Option<_>>()?;
-        Some(Bep092CallAbi::BareScalar {
-            params,
-            ret,
-            catch_unwind: !is_stdlib,
-        })
-    };
-    if rust_meta.directives.has(RustDirective::Async) {
-        Bep092CallAbi::Async { type_arity }
-    } else {
-        bare_scalar().unwrap_or(Bep092CallAbi::MarshaledSync { type_arity })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use baml_base::{ClaimedIdentity, LangPackage, Name, RustDirectives};
     use baml_bcu::{
         BcuMeta, LocalClassDecl, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalTypeDef,
         PackageInterface,
-        mir::{BasicBlock, BlockId, BuiltinKind, FunctionOrigin, LocalDecl, RuntimeSignature},
+        mir::{
+            BasicBlock, BlockId, BuiltinKind, FunctionOrigin, LocalDecl, RuntimeSignature,
+            RustFnMeta,
+        },
     };
     use baml_mir_linker::{LinkedPackage, PackageIdx};
-    use baml_type::{CallLayout, ClassCrossing, Freshness, WireName, wire::Digest};
+    use baml_type::{CallLayout, ClassCrossing, WireName, wire::Digest};
 
     use super::*;
 
@@ -2806,12 +3051,15 @@ mod tests {
             display_name: Name::new(name),
             kind,
             edges: Vec::new(),
+            symbol_suffix: None,
+            rust_digest: Default::default(),
+            claimed_version: None,
             meta_digest: Digest::default(),
             module_digest: Digest::default(),
             meta: BcuMeta {
                 claimed: ClaimedIdentity::default(),
                 compiler_version: String::new(),
-                dependencies: Vec::new(),
+                dependencies: baml_type::wire::Dependencies::default(),
                 rows: PackageInterface::default(),
             },
             file_range: 0..0,
@@ -2981,58 +3229,6 @@ mod tests {
     }
 
     #[test]
-    fn bep092_scalar_and_abi_enforce_literal_unit_and_non_stdlib_unwind_safety() {
-        // `Literal::Int` and `Literal::Bool` lower to `LiteralUnit` in `baml_rust_workspace`
-        // and must NOT use `BareScalar`.
-        assert_eq!(tmpl_bep092_scalar(&TyTemplate::Int), Some(ScalarAbi::Int));
-        assert_eq!(tmpl_bep092_scalar(&TyTemplate::Bool), Some(ScalarAbi::Bool));
-        assert_eq!(
-            tmpl_bep092_scalar(&TyTemplate::Literal(Literal::Int(42), Freshness::Regular)),
-            None
-        );
-        assert_eq!(
-            tmpl_bep092_scalar(&TyTemplate::Literal(
-                Literal::Bool(true),
-                Freshness::Regular
-            )),
-            None
-        );
-        assert_eq!(
-            tmpl_bep092_scalar(&TyTemplate::Literal(
-                Literal::Float("1.5".to_string()),
-                Freshness::Regular
-            )),
-            Some(ScalarAbi::Float)
-        );
-
-        let rust_meta = RustFnMeta {
-            crate_name: None,
-            directives: RustDirectives::NONE,
-        };
-        let scalar_sig = test_int_sig(&["x"]);
-
-        // Stdlib sync scalar fn keeps direct `BareScalar { catch_unwind: false }`.
-        assert_eq!(
-            resolve_bep092_abi(&rust_meta, Some(&scalar_sig), false, true),
-            Bep092CallAbi::BareScalar {
-                params: vec![ScalarAbi::Int],
-                ret: Some(ScalarAbi::Int),
-                catch_unwind: false,
-            }
-        );
-
-        // Non-stdlib sync scalar fn uses lightweight `BareScalar { catch_unwind: true }`.
-        assert_eq!(
-            resolve_bep092_abi(&rust_meta, Some(&scalar_sig), false, false),
-            Bep092CallAbi::BareScalar {
-                params: vec![ScalarAbi::Int],
-                ret: Some(ScalarAbi::Int),
-                catch_unwind: true,
-            }
-        );
-    }
-
-    #[test]
     fn user_rust_crate_targets_guard_io_runtime_and_seed_local_types() {
         // User package declaring a `rust "std_fs"` function (same name as a stdlib IO
         // crate!) plus an unreferenced local Class and Enum.
@@ -3103,7 +3299,7 @@ mod tests {
             reach.needed_rust_crate_targets,
             vec![crate::NeededRustCrate {
                 is_stdlib: false,
-                package_name: "my_app".to_string(),
+                package: PackageIdx(0),
                 crate_name: "std_fs".to_string(),
             }]
         );
@@ -3117,12 +3313,83 @@ mod tests {
         );
         assert_eq!(
             rust_fns[0].abi,
-            Bep092CallAbi::BareScalar {
+            RustCallAbi::BareScalar {
                 params: Vec::new(),
                 ret: Some(ScalarAbi::Int),
                 catch_unwind: true,
             },
             "user sync scalar rust fn must use unwind-safe BareScalar"
+        );
+    }
+
+    #[test]
+    fn format_baml_fn_symbol_respects_package_boundary() {
+        assert_eq!(
+            format_baml_fn_symbol(1, "", "app", "apple", false),
+            "__baml_fn_1__app__apple"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(2, "", "app", "app.$init", true),
+            "__baml_fn_2__app__init"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(3, "_value", "app", "apple", false),
+            "__baml_fn_3_value__app__apple"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(4, "_lam_0", "app", "apple", false),
+            "__baml_fn_4_lam_0__app__apple"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(5, "", "app", "app", false),
+            "__baml_fn_5__app__app"
+        );
+        // Relative namespace matching package name must keep package prefix.
+        assert_eq!(
+            format_baml_fn_symbol(6, "", "app", "app.foo", false),
+            "__baml_fn_6__app__app__foo"
+        );
+        assert_eq!(
+            format_baml_fn_qualified_name("app", "app.foo", false),
+            "app::app::foo"
+        );
+        assert_eq!(
+            format_baml_fn_qualified_name("app", "app.$init", true),
+            "app::$init"
+        );
+    }
+
+    #[test]
+    fn active_func_mask_marks_only_reachable_functions() {
+        let leaf = |name: &str| {
+            let mut f = test_caller_func(name, FuncId::new(0), RuntimeTy::Int);
+            if let MirFunctionKind::Bytecode(body) = &mut f.body.kind {
+                body.blocks.truncate(1);
+                body.blocks[0].terminator = Some(Terminator::Return);
+            }
+            f
+        };
+        let program = test_program(
+            vec![test_pkg(0, "app", PackageKind::Ordinary, 0..0, 0..3)],
+            Vec::new(),
+            vec![
+                (PackageIdx::new(0), leaf("leaf")),
+                (
+                    PackageIdx::new(0),
+                    test_caller_func("main", FuncId::new(0), RuntimeTy::Int),
+                ),
+                (PackageIdx::new(0), leaf("dead")),
+            ],
+        );
+        let roots = CompileRoots {
+            funcs: vec![FuncId::new(1)],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        let reach = analyze(&program, &roots);
+        assert_eq!(
+            reach.active_func_mask(program.funcs.len()),
+            vec![true, true, false]
         );
     }
 }

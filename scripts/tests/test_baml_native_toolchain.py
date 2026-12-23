@@ -113,10 +113,16 @@ class LayoutCheckTests(unittest.TestCase):
     def stage(self, root: Path, target: str, std=("std_fs",)):
         lib = root / "lib" / target
         lib.mkdir(parents=True)
-        for crate in ("bex2_runtime", *std):
+        for crate in ("bex2_runtime", tool.NATIVE_COMPILER_CRATE, *std):
             (lib / tool.static_lib_name(crate, target)).write_bytes(b"!<arch>\n")
         (lib / "native-libs.json").write_text(
-            json.dumps({"runtime": "bex2_runtime", "std": list(std)})
+            json.dumps(
+                {
+                    "runtime": "bex2_runtime",
+                    "compiler": tool.NATIVE_COMPILER_CRATE,
+                    "std": list(std),
+                }
+            )
         )
         sdk = root / "rust" / "baml_native_rt" / "src"
         sdk.mkdir(parents=True)
@@ -155,6 +161,63 @@ class LayoutCheckTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 tool.check(Path(tmp), "aarch64-apple-darwin")
 
+    def stage_wasm(self, root: Path, std=("std_core", "std_http")):
+        lib = root / "lib" / tool.WASM_TARGET
+        lib.mkdir(parents=True)
+        for crate in (tool.WASM_RUNTIME_LIB, *std):
+            (lib / tool.static_lib_name(crate, tool.WASM_TARGET)).write_bytes(b"!<arch>\n")
+        (lib / tool.WASM_COMPILER_FILE).write_bytes(b"\x00asm\x01\x00\x00\x00")
+        (lib / "native-libs.json").write_text(
+            json.dumps(
+                {
+                    "runtime": tool.WASM_RUNTIME_LIB,
+                    "std": list(std),
+                    "compiler": tool.WASM_COMPILER_FILE,
+                }
+            )
+        )
+
+    def test_wasm_complete_layout_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            tool.check(Path(tmp), tool.WASM_TARGET)
+
+    def test_wasm_missing_or_invalid_compiler_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            (Path(tmp) / "lib/wasm32-unknown-unknown" / tool.WASM_COMPILER_FILE).unlink()
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), tool.WASM_TARGET)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            (Path(tmp) / "lib/wasm32-unknown-unknown" / tool.WASM_COMPILER_FILE).write_bytes(b"notwasm")
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), tool.WASM_TARGET)
+
+    def test_wasm_missing_runtime_or_std_archive_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            (Path(tmp) / "lib/wasm32-unknown-unknown/libbex2_wasm_runtime.a").unlink()
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), tool.WASM_TARGET)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            (Path(tmp) / "lib/wasm32-unknown-unknown/libstd_http.a").unlink()
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), tool.WASM_TARGET)
+
+    def test_wasm_empty_archive_or_symlink_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            (Path(tmp) / "lib/wasm32-unknown-unknown/libbex2_wasm_runtime.a").write_bytes(b"")
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), tool.WASM_TARGET)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            (Path(tmp) / "lib/wasm32-unknown-unknown/link.a").symlink_to("libstd_core.a")
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), tool.WASM_TARGET)
+
 
 ELF = b"\x7fELF\x02\x01\x01\0fake"
 ARCHIVE = b"!<arch>\nfake"
@@ -186,9 +249,20 @@ class StripToolSelectionTests(unittest.TestCase):
             "aarch64-unknown-linux-gnu",
             which=lambda _name: None,
             find_rust_objcopy=lambda: (Path("/rust/bin/rust-objcopy"), Path("/rust/lib")),
+            platform="linux",
         )
         self.assertEqual(cmd[0], "/rust/bin/rust-objcopy")
         self.assertIn("/rust/lib", env["LD_LIBRARY_PATH"])
+
+        cmd, env = tool.elf_strip_command(
+            archive,
+            "aarch64-unknown-linux-gnu",
+            which=lambda _name: None,
+            find_rust_objcopy=lambda: (Path("/rust/bin/rust-objcopy"), Path("/rust/lib")),
+            platform="darwin",
+        )
+        self.assertEqual(cmd[0], "/rust/bin/rust-objcopy")
+        self.assertIn("/rust/lib", env["DYLD_FALLBACK_LIBRARY_PATH"])
 
         cmd, env = tool.elf_strip_command(
             archive,
@@ -198,6 +272,54 @@ class StripToolSelectionTests(unittest.TestCase):
         )
         self.assertEqual(cmd[0], "strip")
         self.assertIsNone(env)
+
+    def test_darwin_prefers_rust_objcopy_then_llvm_and_never_uses_apple_strip(self):
+        archive = Path("/tmp/libstd_http.a")
+        expected_flags = [
+            "--strip-debug",
+            "-R",
+            "__LLVM,__bitcode",
+            "-R",
+            "__LLVM,__cmdline",
+            str(archive),
+        ]
+
+        selected = tool.darwin_strip_command(
+            archive,
+            which=lambda name: f"/usr/bin/{name}",
+            find_rust_objcopy=lambda: (Path("/rust/bin/rust-objcopy"), Path("/rust/lib")),
+            platform="darwin",
+        )
+        self.assertIsNotNone(selected)
+        cmd, env = selected
+        self.assertEqual(cmd, ["/rust/bin/rust-objcopy", *expected_flags])
+        self.assertIn("/rust/lib", env["DYLD_FALLBACK_LIBRARY_PATH"])
+
+        selected = tool.darwin_strip_command(
+            archive,
+            which=lambda name: "/opt/llvm/bin/llvm-objcopy" if name == "llvm-objcopy" else None,
+            find_rust_objcopy=lambda: None,
+            platform="darwin",
+        )
+        self.assertEqual(selected, (["/opt/llvm/bin/llvm-objcopy", *expected_flags], None))
+
+        selected = tool.darwin_strip_command(
+            archive,
+            which=lambda name: "/opt/llvm/bin/llvm-strip" if name == "llvm-strip" else None,
+            find_rust_objcopy=lambda: None,
+            platform="darwin",
+        )
+        self.assertEqual(selected, (["/opt/llvm/bin/llvm-strip", *expected_flags], None))
+
+        # Apple's `/usr/bin/strip -S` corrupts arm64 `aws-lc-sys` Mach-O objects,
+        # so darwin stripping must return None rather than falling back to `strip`.
+        selected = tool.darwin_strip_command(
+            archive,
+            which=lambda name: "/usr/bin/strip" if name == "strip" else None,
+            find_rust_objcopy=lambda: None,
+            platform="darwin",
+        )
+        self.assertIsNone(selected)
 
     def test_strip_sysroot_debug_info_strips_only_elf_and_archives(self):
         with tempfile.TemporaryDirectory() as tmp:

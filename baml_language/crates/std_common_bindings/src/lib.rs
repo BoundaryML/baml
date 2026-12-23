@@ -38,6 +38,7 @@ pub enum Panic<'s> {
     NegativeBitShift(::baml_native_rt::Root<'s, crate::panics::NegativeBitShift::Instance>),
     SdkPanic(::baml_native_rt::Root<'s, crate::panics::SdkPanic::Instance>),
     StackOverflow(::baml_native_rt::Root<'s, crate::panics::StackOverflow::Instance>),
+    Todo(::baml_native_rt::Root<'s, crate::panics::Todo::Instance>),
     Unreachable(::baml_native_rt::Root<'s, crate::panics::Unreachable::Instance>),
     UserPanic(::baml_native_rt::Root<'s, crate::panics::UserPanic::Instance>),
 }
@@ -99,6 +100,10 @@ unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
                 unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
                 true,
             ),
+            Self::Todo(v) => (
+                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
+                true,
+            ),
             Self::Unreachable(v) => (
                 unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
                 true,
@@ -129,6 +134,7 @@ pub enum AsyncPanic<'s> {
     NegativeBitShift(::baml_native_rt::AsyncRoot<'s, crate::panics::NegativeBitShift::Instance>),
     SdkPanic(::baml_native_rt::AsyncRoot<'s, crate::panics::SdkPanic::Instance>),
     StackOverflow(::baml_native_rt::AsyncRoot<'s, crate::panics::StackOverflow::Instance>),
+    Todo(::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>),
     Unreachable(::baml_native_rt::AsyncRoot<'s, crate::panics::Unreachable::Instance>),
     UserPanic(::baml_native_rt::AsyncRoot<'s, crate::panics::UserPanic::Instance>),
 }
@@ -191,6 +197,10 @@ unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for AsyncPanic<'_>
                 unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
                 true,
             ),
+            Self::Todo(v) => (
+                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
+                true,
+            ),
             Self::Unreachable(v) => (
                 unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
                 true,
@@ -216,6 +226,7 @@ pub enum OwnedPanic {
     NegativeBitShift(crate::panics::NegativeBitShift::Owned),
     SdkPanic(crate::panics::SdkPanic::Owned),
     StackOverflow(crate::panics::StackOverflow::Owned),
+    Todo(crate::panics::Todo::Owned),
     Unreachable(crate::panics::Unreachable::Owned),
     UserPanic(crate::panics::UserPanic::Owned),
 }
@@ -273,6 +284,10 @@ unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
                 unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
                 true,
             ),
+            Self::Todo(v) => (
+                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
+                true,
+            ),
             Self::Unreachable(v) => (
                 unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
                 true,
@@ -288,15 +303,6 @@ unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
 pub enum OwnedThrow<E> {
     Error(E),
     Panic(OwnedPanic),
-}
-impl<E> OwnedThrow<E> {
-    /// The thrown error, or the panic that interrupted the call.
-    pub fn into_error(self) -> ::core::result::Result<E, OwnedPanic> {
-        match self {
-            Self::Error(err) => ::core::result::Result::Ok(err),
-            Self::Panic(panic) => ::core::result::Result::Err(panic),
-        }
-    }
 }
 impl<E> ::core::convert::From<OwnedPanic> for OwnedThrow<E> {
     fn from(panic: OwnedPanic) -> Self {
@@ -749,6 +755,55 @@ impl<'s>
     fn from(
         err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::DecryptionFailure::Instance>,
     ) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::HmacSha256::Instance>>
+    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::HmacSha256::Instance>>
+{
+    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::HmacSha256::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::crypto::HmacSha256::Instance>>
+    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::HmacSha256::Instance>>
+{
+    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::HmacSha256::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl ::core::convert::From<crate::crypto::InvalidKey::Owned>
+    for OwnedThrow<crate::crypto::InvalidKey::Owned>
+{
+    fn from(err: crate::crypto::InvalidKey::Owned) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::InvalidKey::Instance>>
+    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::InvalidKey::Instance>>
+{
+    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::InvalidKey::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::crypto::InvalidKey::Instance>>
+    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::InvalidKey::Instance>>
+{
+    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::InvalidKey::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::RsaSha256::Instance>>
+    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::RsaSha256::Instance>>
+{
+    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::RsaSha256::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::crypto::RsaSha256::Instance>>
+    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::RsaSha256::Instance>>
+{
+    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::RsaSha256::Instance>) -> Self {
         Self::Error(err)
     }
 }
@@ -1905,6 +1960,20 @@ impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::_Tls
         Self::Error(err)
     }
 }
+impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::_Upgraded::Instance>>
+    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::_Upgraded::Instance>>
+{
+    fn from(err: ::baml_native_rt::Root<'s, crate::http::_Upgraded::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::_Upgraded::Instance>>
+    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::_Upgraded::Instance>>
+{
+    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::_Upgraded::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
 impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::iter::ArrayIterator::Instance>>
     for GcThrow<'s, ::baml_native_rt::Root<'s, crate::iter::ArrayIterator::Instance>>
 {
@@ -2766,6 +2835,25 @@ impl<'s>
     for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::StackOverflow::Instance>>
 {
     fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::StackOverflow::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl ::core::convert::From<crate::panics::Todo::Owned> for OwnedThrow<crate::panics::Todo::Owned> {
+    fn from(err: crate::panics::Todo::Owned) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::Todo::Instance>>
+    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::Todo::Instance>>
+{
+    fn from(err: ::baml_native_rt::Root<'s, crate::panics::Todo::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>>
+    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>>
+{
+    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>) -> Self {
         Self::Error(err)
     }
 }
@@ -3996,6 +4084,20 @@ impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sys::HostI
         Self::Error(err)
     }
 }
+impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::sys::OsThread::Instance>>
+    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::sys::OsThread::Instance>>
+{
+    fn from(err: ::baml_native_rt::Root<'s, crate::sys::OsThread::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sys::OsThread::Instance>>
+    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::sys::OsThread::Instance>>
+{
+    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::sys::OsThread::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
 impl ::core::convert::From<crate::sys::ProcessExit::Owned>
     for OwnedThrow<crate::sys::ProcessExit::Owned>
 {
@@ -4558,6 +4660,17 @@ impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::yaml::Pars
 }
 pub mod Array {
     pub struct Instance;
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_5_Array: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_5_Array) }
+        }
+    }
     #[inline]
     pub fn downcast<
         'a,
@@ -4578,6 +4691,17 @@ pub mod Array {
 }
 pub mod Bigint {
     pub struct Instance;
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_6_Bigint: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_6_Bigint) }
+        }
+    }
     #[derive(Debug, Clone)]
     pub struct Owned {}
     impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -4669,6 +4793,17 @@ pub mod Bigint {
 }
 pub mod Bool {
     pub struct Instance;
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_4_Bool: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_4_Bool) }
+        }
+    }
     #[derive(Debug, Clone)]
     pub struct Owned {}
     impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -4760,6 +4895,17 @@ pub mod Bool {
 }
 pub mod Float {
     pub struct Instance;
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_5_Float: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_5_Float) }
+        }
+    }
     #[derive(Debug, Clone)]
     pub struct Owned {}
     impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -4851,6 +4997,17 @@ pub mod Float {
 }
 pub mod Int {
     pub struct Instance;
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_3_Int: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_3_Int) }
+        }
+    }
     #[derive(Debug, Clone)]
     pub struct Owned {}
     impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -4942,6 +5099,17 @@ pub mod Int {
 }
 pub mod Map {
     pub struct Instance;
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_3_Map: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_3_Map) }
+        }
+    }
     #[inline]
     pub fn downcast<
         'a,
@@ -4962,6 +5130,17 @@ pub mod Map {
 }
 pub mod Null {
     pub struct Instance;
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_4_Null: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_4_Null) }
+        }
+    }
     #[derive(Debug, Clone)]
     pub struct Owned {}
     impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -5053,6 +5232,17 @@ pub mod Null {
 }
 pub mod String {
     pub struct Instance;
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_6_String: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_6_String) }
+        }
+    }
     #[derive(Debug, Clone)]
     pub struct Owned {}
     impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -5144,6 +5334,19 @@ pub mod String {
 }
 pub mod TaggedString {
     pub struct Instance;
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_12_TaggedString: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_12_TaggedString)
+            }
+        }
+    }
     #[inline]
     pub fn downcast<
         'a,
@@ -5195,6 +5398,19 @@ pub mod TaggedString {
 }
 pub mod Uint8Array {
     pub struct Instance;
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_10_Uint8Array: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_10_Uint8Array)
+            }
+        }
+    }
     #[derive(Debug, Clone)]
     pub struct Owned {}
     impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -5338,6 +5554,14 @@ pub mod archive {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Format {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Format
     {
@@ -5377,6 +5601,22 @@ pub mod archive {
 pub mod crypto {
     pub mod Aes128GcmSiv {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -5417,6 +5657,22 @@ pub mod crypto {
     }
     pub mod Aes256GcmSiv {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -5457,6 +5713,22 @@ pub mod crypto {
     }
     pub mod ChaCha20Poly1305 {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -5497,6 +5769,22 @@ pub mod crypto {
     }
     pub mod DecryptionFailure {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_17_DecryptionFailure: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_17_DecryptionFailure,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub algorithm: ::std::string::String,
@@ -5634,8 +5922,274 @@ pub mod crypto {
             unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
         }
     }
+    pub mod HmacSha256 {
+        pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_10_HmacSha256,
+                    )
+                }
+            }
+        }
+        #[inline]
+        pub fn downcast<
+            'a,
+            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
+        >(
+            val: __R,
+        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::downcast_instance::<Instance>(
+                    val.into(),
+                    __baml_class_4_baml_1_6_crypto_10_HmacSha256,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_10_HmacSha256,
+                    value,
+                )
+            }
+        }
+    }
+    pub mod InvalidKey {
+        pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_10_InvalidKey,
+                    )
+                }
+            }
+        }
+        #[derive(Debug, Clone)]
+        pub struct Owned {
+            pub message: ::std::string::String,
+        }
+        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
+            type Marker = Instance;
+        }
+        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
+            type Marker = Instance;
+        }
+        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
+            unsafe fn from_raw(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+                raw: ::baml_native_rt::__glue::RawVal,
+            ) -> Self {
+                let _ = (ctx, raw);
+                Self {
+                    message: unsafe {
+                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
+                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
+                        })
+                    },
+                }
+            }
+        }
+        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
+            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
+        {
+            #[inline]
+            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
+                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
+                }
+                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
+                let __v =
+                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
+                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
+                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
+                unsafe {
+                    ::baml_native_rt::__glue::alloc_instance_by_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_10_InvalidKey,
+                        &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_10_InvalidKey,
+                    )
+                }
+            }
+        }
+        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
+            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
+        {
+            #[inline]
+            unsafe fn into_thrown_raw(
+                self,
+                ctx: *mut __C,
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
+                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
+                (
+                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
+                    false,
+                )
+            }
+        }
+        #[inline]
+        pub fn downcast<
+            'a,
+            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
+        >(
+            val: __R,
+        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::downcast_instance::<Instance>(
+                    val.into(),
+                    __baml_class_4_baml_1_6_crypto_10_InvalidKey,
+                )
+            }
+        }
+        #[inline]
+        pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
+            __gc: &mut __G,
+            message: crate::__rt::Root<'s, crate::__rt::Str>,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
+            }
+            let __gc = __gc.as_mut();
+            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
+            let __out = {
+                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
+                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
+                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
+                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
+                unsafe {
+                    ::baml_native_rt::__glue::alloc_instance_by_class(
+                        __ctx,
+                        __baml_class_4_baml_1_6_crypto_10_InvalidKey,
+                        &__fields,
+                    )
+                }
+            };
+            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+        }
+    }
+    pub mod RsaSha256 {
+        pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_9_RsaSha256,
+                    )
+                }
+            }
+        }
+        #[inline]
+        pub fn downcast<
+            'a,
+            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
+        >(
+            val: __R,
+        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::downcast_instance::<Instance>(
+                    val.into(),
+                    __baml_class_4_baml_1_6_crypto_9_RsaSha256,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_9_RsaSha256,
+                    value,
+                )
+            }
+        }
+    }
     pub mod Sha256 {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_6_Sha256: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_6_Sha256,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -5676,6 +6230,22 @@ pub mod crypto {
     }
     pub mod XChaCha20Poly1305 {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -5765,6 +6335,14 @@ pub mod csv {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Bom {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Bom
     {
@@ -5849,6 +6427,14 @@ pub mod csv {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Encoding {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Encoding
     {
@@ -5886,6 +6472,19 @@ pub mod csv {
     }
     pub mod Error {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_5_Error: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_5_Error)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub kind: crate::csv::ErrorKind,
@@ -6168,6 +6767,19 @@ pub mod csv {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for ErrorKind {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_enum_4_baml_1_3_csv_9_ErrorKind: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_3_csv_9_ErrorKind)
+            }
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for ErrorKind
     {
@@ -6252,6 +6864,14 @@ pub mod csv {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for OnError {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for OnError
     {
@@ -6289,6 +6909,22 @@ pub mod csv {
     }
     pub mod Position {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_8_Position: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_csv_8_Position,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub byte: i64,
@@ -6495,6 +7131,14 @@ pub mod csv {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for QuoteStyle {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for QuoteStyle
     {
@@ -6585,6 +7229,14 @@ pub mod csv {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Ragged {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Ragged
     {
@@ -6622,6 +7274,19 @@ pub mod csv {
     }
     pub mod Reader {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_6_Reader: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_6_Reader)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -6684,6 +7349,22 @@ pub mod csv {
     }
     pub mod ReaderOptions {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_13_ReaderOptions: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_csv_13_ReaderOptions,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -6811,6 +7492,19 @@ pub mod csv {
     }
     pub mod Record {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_6_Record: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_6_Record)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -6851,6 +7545,19 @@ pub mod csv {
     }
     pub mod Rows {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_4_Rows: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_4_Rows)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -6918,6 +7625,14 @@ pub mod csv {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("crlf", ctx)
                 },
             }
+        }
+    }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Terminator {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
         }
     }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
@@ -7016,6 +7731,14 @@ pub mod csv {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Trim {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Trim
     {
@@ -7053,6 +7776,19 @@ pub mod csv {
     }
     pub mod Writer {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_6_Writer: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_6_Writer)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -7109,6 +7845,22 @@ pub mod csv {
     }
     pub mod WriterOptions {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_13_WriterOptions: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_csv_13_WriterOptions,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub delimiter: ::core::option::Option<::std::string::String>,
@@ -7367,6 +8119,22 @@ pub mod csv {
     }
     pub mod _Headers {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_9__uHeaders: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_csv_9__uHeaders,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub names: ::core::option::Option<::std::vec::Vec<::std::string::String>>,
@@ -7490,6 +8258,22 @@ pub mod csv {
     }
     pub mod _NeedData {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_10__uNeedData: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_csv_10__uNeedData,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {}
         impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -7589,6 +8373,22 @@ pub mod csv {
     }
     pub mod _ReaderState {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_13__uReaderState: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_csv_13__uReaderState,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -7629,6 +8429,19 @@ pub mod csv {
     }
     pub mod _Skip {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_6__uSkip: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_6__uSkip)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub error: crate::csv::Error::Owned,
@@ -7747,6 +8560,22 @@ pub mod csv {
     }
     pub mod _WriterState {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_13__uWriterState: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_csv_13__uWriterState,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -7789,6 +8618,19 @@ pub mod csv {
 pub mod env {
     pub mod Ref {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_env_3_Ref: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_env_3_Ref)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub name: ::std::string::String,
@@ -7909,6 +8751,22 @@ pub mod env {
 pub mod errors {
     pub mod AccessError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_11_AccessError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_11_AccessError,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -8031,6 +8889,22 @@ pub mod errors {
     }
     pub mod CompilationError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_16_CompilationError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_16_CompilationError,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -8153,6 +9027,22 @@ pub mod errors {
     }
     pub mod Context {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_7_Context: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_7_Context,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -8209,6 +9099,22 @@ pub mod errors {
     }
     pub mod GenericSdkError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_15_GenericSdkError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_15_GenericSdkError,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -8331,6 +9237,22 @@ pub mod errors {
     }
     pub mod HostCallable {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_12_HostCallable: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_12_HostCallable,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -8395,6 +9317,22 @@ pub mod errors {
     }
     pub mod InvalidArgument {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_15_InvalidArgument: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_15_InvalidArgument,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -8517,6 +9455,19 @@ pub mod errors {
     }
     pub mod Io {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_2_Io: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_errors_2_Io)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -8636,6 +9587,22 @@ pub mod errors {
     }
     pub mod LlmClient {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_9_LlmClient: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_9_LlmClient,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -8758,6 +9725,22 @@ pub mod errors {
     }
     pub mod ParseError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_10_ParseError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_10_ParseError,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -8880,6 +9863,22 @@ pub mod errors {
     }
     pub mod RenderPrompt {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_12_RenderPrompt: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_12_RenderPrompt,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -9002,6 +10001,22 @@ pub mod errors {
     }
     pub mod StackFrame {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_10_StackFrame: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_10_StackFrame,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub file: ::std::string::String,
@@ -9156,6 +10171,22 @@ pub mod errors {
     }
     pub mod StackTrace {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_10_StackTrace: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_10_StackTrace,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub frames: ::std::vec::Vec<crate::errors::StackFrame::Owned>,
@@ -9277,6 +10308,22 @@ pub mod errors {
     }
     pub mod Timeout {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_7_Timeout: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_7_Timeout,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -9434,6 +10481,22 @@ pub mod errors {
     }
     pub mod TypeMismatch {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_12_TypeMismatch: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_12_TypeMismatch,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -9556,6 +10619,22 @@ pub mod errors {
     }
     pub mod UnknownError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_12_UnknownError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_12_UnknownError,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -9607,6 +10686,22 @@ pub mod errors {
     }
     pub mod Unsupported {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_11_Unsupported: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_11_Unsupported,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -9731,6 +10826,19 @@ pub mod errors {
 pub mod fs {
     pub mod DirEntry {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_2_fs_8_DirEntry: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_2_fs_8_DirEntry)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub name: ::std::string::String,
@@ -9895,6 +11003,19 @@ pub mod fs {
     }
     pub mod File {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_2_fs_4_File: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_2_fs_4_File)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -9935,6 +11056,19 @@ pub mod fs {
     }
     pub mod Lock {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_2_fs_4_Lock: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_2_fs_4_Lock)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -9975,6 +11109,19 @@ pub mod fs {
     }
     pub mod Metadata {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_2_fs_8_Metadata: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_2_fs_8_Metadata)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub is_file: bool,
@@ -10184,6 +11331,22 @@ pub mod fs {
     }
     pub mod MkdirOptions {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_2_fs_12_MkdirOptions: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_2_fs_12_MkdirOptions,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub recursive: bool,
@@ -10377,6 +11540,14 @@ pub mod fs {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Mode {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Mode
     {
@@ -10467,6 +11638,14 @@ pub mod fs {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Whence {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Whence
     {
@@ -10506,6 +11685,22 @@ pub mod fs {
 pub mod future {
     pub mod AllFailed {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_future_9_AllFailed: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_future_9_AllFailed,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -10526,6 +11721,22 @@ pub mod future {
     }
     pub mod Failure {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_future_7_Failure: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_future_7_Failure,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -10546,6 +11757,22 @@ pub mod future {
     }
     pub mod Future {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_future_6_Future: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_future_6_Future,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -10566,6 +11793,22 @@ pub mod future {
     }
     pub mod Panicked {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_future_8_Panicked: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_future_8_Panicked,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -10672,6 +11915,19 @@ pub mod future {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for State {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_enum_4_baml_1_6_future_5_State: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_6_future_5_State)
+            }
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for State
     {
@@ -10709,6 +11965,22 @@ pub mod future {
     }
     pub mod Success {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_future_7_Success: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_future_7_Success,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -10731,6 +12003,19 @@ pub mod future {
 pub mod glob {
     pub mod Glob {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_glob_4_Glob: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_glob_4_Glob)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -10771,6 +12056,22 @@ pub mod glob {
     }
     pub mod ScanOptions {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_glob_11_ScanOptions: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_glob_11_ScanOptions,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub cwd: ::core::option::Option<::std::string::String>,
@@ -10979,6 +12280,22 @@ pub mod glob {
 pub mod hash {
     pub mod DefaultHasher {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_hash_13_DefaultHasher: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_hash_13_DefaultHasher,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -11021,6 +12338,19 @@ pub mod hash {
 pub mod host {
     pub mod Value {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_host_5_Value: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_host_5_Value)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -11063,6 +12393,22 @@ pub mod host {
 pub mod http {
     pub mod Request {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_7_Request: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_http_7_Request,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub method: ::std::string::String,
@@ -11301,6 +12647,22 @@ pub mod http {
     }
     pub mod Response {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_8_Response: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_http_8_Response,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -11361,6 +12723,19 @@ pub mod http {
     }
     pub mod Server {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_6_Server: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_http_6_Server)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -11412,6 +12787,22 @@ pub mod http {
     }
     pub mod ServerRequest {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_13_ServerRequest: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_http_13_ServerRequest,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub method: ::std::string::String,
@@ -11618,6 +13009,22 @@ pub mod http {
     }
     pub mod SseStream {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_9_SseStream: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_http_9_SseStream,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -11678,6 +13085,22 @@ pub mod http {
     }
     pub mod TlsConfig {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_9_TlsConfig: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_http_9_TlsConfig,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -11736,6 +13159,22 @@ pub mod http {
     }
     pub mod _ResponseBody {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_14__uResponseBody: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_http_14__uResponseBody,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -11776,6 +13215,22 @@ pub mod http {
     }
     pub mod _ServerState {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_13__uServerState: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_http_13__uServerState,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -11816,6 +13271,22 @@ pub mod http {
     }
     pub mod _SseState {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_10__uSseState: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_http_10__uSseState,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -11856,6 +13327,22 @@ pub mod http {
     }
     pub mod _TlsKeys {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_9__uTlsKeys: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_http_9__uTlsKeys,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -11894,10 +13381,82 @@ pub mod http {
             }
         }
     }
+    pub mod _Upgraded {
+        pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_10__uUpgraded: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_http_10__uUpgraded,
+                    )
+                }
+            }
+        }
+        #[inline]
+        pub fn downcast<
+            'a,
+            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
+        >(
+            val: __R,
+        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_10__uUpgraded: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::downcast_instance::<Instance>(
+                    val.into(),
+                    __baml_class_4_baml_1_4_http_10__uUpgraded,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_10__uUpgraded: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_http_10__uUpgraded,
+                    value,
+                )
+            }
+        }
+    }
 }
 pub mod iter {
     pub mod ArrayIterator {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_13_ArrayIterator: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_iter_13_ArrayIterator,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -11918,6 +13477,19 @@ pub mod iter {
     }
     pub mod Chain {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_5_Chain: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_5_Chain)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -11938,6 +13510,19 @@ pub mod iter {
     }
     pub mod Done {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_4_Done: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_4_Done)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {}
         impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -12034,6 +13619,22 @@ pub mod iter {
     }
     pub mod Enumerate {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_9_Enumerate: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_iter_9_Enumerate,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12054,6 +13655,19 @@ pub mod iter {
     }
     pub mod Filter {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_6_Filter: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_6_Filter)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12074,6 +13688,22 @@ pub mod iter {
     }
     pub mod FilterMap {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_9_FilterMap: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_iter_9_FilterMap,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12094,6 +13724,22 @@ pub mod iter {
     }
     pub mod FlatMap {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_7_FlatMap: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_iter_7_FlatMap,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12114,6 +13760,22 @@ pub mod iter {
     }
     pub mod Flatten {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_7_Flatten: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_iter_7_Flatten,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12134,6 +13796,19 @@ pub mod iter {
     }
     pub mod Map {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_3_Map: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_3_Map)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12154,6 +13829,22 @@ pub mod iter {
     }
     pub mod MapIterator {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_11_MapIterator: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_iter_11_MapIterator,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12174,6 +13865,22 @@ pub mod iter {
     }
     pub mod Peekable {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_8_Peekable: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_iter_8_Peekable,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12194,6 +13901,19 @@ pub mod iter {
     }
     pub mod Range {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_5_Range: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_5_Range)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub i: i64,
@@ -12342,6 +14062,19 @@ pub mod iter {
     }
     pub mod Repeat {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_6_Repeat: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_6_Repeat)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12362,6 +14095,19 @@ pub mod iter {
     }
     pub mod Skip {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_4_Skip: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_4_Skip)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12382,6 +14128,22 @@ pub mod iter {
     }
     pub mod SkipWhile {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_9_SkipWhile: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_iter_9_SkipWhile,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12402,6 +14164,19 @@ pub mod iter {
     }
     pub mod StepBy {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_6_StepBy: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_6_StepBy)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12422,6 +14197,19 @@ pub mod iter {
     }
     pub mod Take {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_4_Take: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_4_Take)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12442,6 +14230,22 @@ pub mod iter {
     }
     pub mod TakeWhile {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_9_TakeWhile: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_iter_9_TakeWhile,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12462,6 +14266,19 @@ pub mod iter {
     }
     pub mod Zip {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_3_Zip: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_3_Zip)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -12484,6 +14301,22 @@ pub mod iter {
 pub mod json {
     pub mod DecodeError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_json_11_DecodeError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_json_11_DecodeError,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -12674,6 +14507,19 @@ pub mod json {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Naming {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_enum_4_baml_1_4_json_6_Naming: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_4_json_6_Naming)
+            }
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Naming
     {
@@ -12711,6 +14557,22 @@ pub mod json {
     }
     pub mod ParseError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_json_10_ParseError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_json_10_ParseError,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -12833,6 +14695,22 @@ pub mod json {
     }
     pub mod PathError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_json_9_PathError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_json_9_PathError,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -12973,6 +14851,22 @@ pub mod json {
     }
     pub mod SerializationError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_json_18_SerializationError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_json_18_SerializationError,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -13127,6 +15021,19 @@ pub mod json {
 pub mod media {
     pub mod Audio {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_media_5_Audio: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_media_5_Audio)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _url: ::core::option::Option<::std::string::String>,
@@ -13304,6 +15211,19 @@ pub mod media {
     }
     pub mod Image {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_media_5_Image: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_media_5_Image)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _url: ::core::option::Option<::std::string::String>,
@@ -13481,6 +15401,19 @@ pub mod media {
     }
     pub mod Pdf {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_media_3_Pdf: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_media_3_Pdf)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _url: ::core::option::Option<::std::string::String>,
@@ -13658,6 +15591,19 @@ pub mod media {
     }
     pub mod Video {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_media_5_Video: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_media_5_Video)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _url: ::core::option::Option<::std::string::String>,
@@ -13835,6 +15781,22 @@ pub mod media {
     }
     pub mod _Envelope {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_media_10__uEnvelope: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_5_media_10__uEnvelope,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub url: ::core::option::Option<::std::string::String>,
@@ -14001,6 +15963,22 @@ pub mod media {
 pub mod net {
     pub mod Datagram {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_net_8_Datagram: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_net_8_Datagram,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub data: ::std::vec::Vec<u8>,
@@ -14139,6 +16117,22 @@ pub mod net {
     }
     pub mod TcpListener {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_net_11_TcpListener: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_net_11_TcpListener,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -14179,6 +16173,22 @@ pub mod net {
     }
     pub mod TcpStream {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_net_9_TcpStream: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_net_9_TcpStream,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -14219,6 +16229,22 @@ pub mod net {
     }
     pub mod UdpSocket {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_net_9_UdpSocket: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_net_9_UdpSocket,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -14314,6 +16340,19 @@ pub mod ops {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Ordering {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_enum_4_baml_1_3_ops_8_Ordering: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_3_ops_8_Ordering)
+            }
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Ordering
     {
@@ -14353,6 +16392,22 @@ pub mod ops {
 pub mod panics {
     pub mod AllocFailure {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_12_AllocFailure: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_12_AllocFailure,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -14475,6 +16530,22 @@ pub mod panics {
     }
     pub mod AssertionFailed {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_15_AssertionFailed: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_15_AssertionFailed,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -14597,6 +16668,22 @@ pub mod panics {
     }
     pub mod Cancelled {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_9_Cancelled: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_9_Cancelled,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -14719,6 +16806,22 @@ pub mod panics {
     }
     pub mod DivisionByZero {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_14_DivisionByZero: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_14_DivisionByZero,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -14764,6 +16867,19 @@ pub mod panics {
     }
     pub mod Exit {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_4_Exit: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_panics_4_Exit)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub code: i64,
@@ -14882,6 +16998,22 @@ pub mod panics {
     }
     pub mod HostContractViolation {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_21_HostContractViolation: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_21_HostContractViolation,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -15037,6 +17169,22 @@ pub mod panics {
     }
     pub mod HostUnavailable {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_15_HostUnavailable: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_15_HostUnavailable,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub resource: ::std::string::String,
@@ -15177,6 +17325,22 @@ pub mod panics {
     }
     pub mod IndexOutOfBounds {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub index: i64,
@@ -15315,6 +17479,22 @@ pub mod panics {
     }
     pub mod InvalidFieldAccess {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub field_index: i64,
@@ -15457,6 +17637,22 @@ pub mod panics {
     }
     pub mod MapKeyNotFound {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_14_MapKeyNotFound: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_14_MapKeyNotFound,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub key: ::std::string::String,
@@ -15578,6 +17774,22 @@ pub mod panics {
     }
     pub mod NegativeBitShift {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_16_NegativeBitShift: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_16_NegativeBitShift,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -15700,6 +17912,22 @@ pub mod panics {
     }
     pub mod SdkPanic {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_8_SdkPanic: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_8_SdkPanic,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -15822,6 +18050,22 @@ pub mod panics {
     }
     pub mod StackOverflow {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_13_StackOverflow: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_13_StackOverflow,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -15942,8 +18186,156 @@ pub mod panics {
             unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
         }
     }
+    pub mod Todo {
+        pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_panics_4_Todo)
+                }
+            }
+        }
+        #[derive(Debug, Clone)]
+        pub struct Owned {
+            pub message: ::std::string::String,
+        }
+        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
+            type Marker = Instance;
+        }
+        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
+            type Marker = Instance;
+        }
+        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
+            unsafe fn from_raw(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+                raw: ::baml_native_rt::__glue::RawVal,
+            ) -> Self {
+                let _ = (ctx, raw);
+                Self {
+                    message: unsafe {
+                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
+                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
+                        })
+                    },
+                }
+            }
+        }
+        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
+            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
+        {
+            #[inline]
+            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
+                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
+                }
+                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
+                let __v =
+                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
+                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
+                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
+                unsafe {
+                    ::baml_native_rt::__glue::alloc_instance_by_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_4_Todo,
+                        &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_panics_4_Todo)
+                }
+            }
+        }
+        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
+            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
+        {
+            #[inline]
+            unsafe fn into_thrown_raw(
+                self,
+                ctx: *mut __C,
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
+                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
+                (
+                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
+                    false,
+                )
+            }
+        }
+        #[inline]
+        pub fn downcast<
+            'a,
+            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
+        >(
+            val: __R,
+        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::downcast_instance::<Instance>(
+                    val.into(),
+                    __baml_class_4_baml_1_6_panics_4_Todo,
+                )
+            }
+        }
+        #[inline]
+        pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
+            __gc: &mut __G,
+            message: crate::__rt::Root<'s, crate::__rt::Str>,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
+            }
+            let __gc = __gc.as_mut();
+            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
+            let __out = {
+                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
+                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
+                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
+                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
+                unsafe {
+                    ::baml_native_rt::__glue::alloc_instance_by_class(
+                        __ctx,
+                        __baml_class_4_baml_1_6_panics_4_Todo,
+                        &__fields,
+                    )
+                }
+            };
+            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+        }
+    }
     pub mod Unreachable {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_11_Unreachable: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_11_Unreachable,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -16066,6 +18458,22 @@ pub mod panics {
     }
     pub mod UserPanic {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_9_UserPanic: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_9_UserPanic,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -16190,6 +18598,22 @@ pub mod panics {
 pub mod random {
     pub mod ChaCha20 {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_random_8_ChaCha20: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_random_8_ChaCha20,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -16230,6 +18654,22 @@ pub mod random {
     }
     pub mod SystemRandom {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_random_12_SystemRandom: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_random_12_SystemRandom,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {}
         impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -16329,6 +18769,22 @@ pub mod random {
     }
     pub mod Xoshiro256PlusPlus {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -16371,6 +18827,17 @@ pub mod random {
 pub mod reflect {
     pub mod Arg {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_3_Arg: *const u8;
+                }
+                unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_3_Arg) }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -16422,6 +18889,19 @@ pub mod reflect {
     }
     pub mod Array {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_5_Array: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_5_Array)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -16467,6 +18947,19 @@ pub mod reflect {
     }
     pub mod Class {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_5_Class: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_5_Class)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -16512,6 +19005,22 @@ pub mod reflect {
     }
     pub mod CompileArtifact {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_15_CompileArtifact: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_7_reflect_0_15_CompileArtifact,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -16552,6 +19061,22 @@ pub mod reflect {
     }
     pub mod Diagnostic {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_10_Diagnostic: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_7_reflect_0_10_Diagnostic,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub code: ::std::string::String,
@@ -16817,6 +19342,22 @@ pub mod reflect {
     }
     pub mod DiagnosticAnnotation {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_20_DiagnosticAnnotation: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_7_reflect_0_20_DiagnosticAnnotation,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub span: crate::reflect::Span::Owned,
@@ -16991,6 +19532,22 @@ pub mod reflect {
     }
     pub mod DiagnosticHighlight {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_19_DiagnosticHighlight: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_7_reflect_0_19_DiagnosticHighlight,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub start: i64,
@@ -17142,6 +19699,22 @@ pub mod reflect {
     }
     pub mod DiagnosticRelatedInfo {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_21_DiagnosticRelatedInfo: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_7_reflect_0_21_DiagnosticRelatedInfo,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub span: crate::reflect::Span::Owned,
@@ -17315,6 +19888,19 @@ pub mod reflect {
     }
     pub mod Enum {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_4_Enum: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_4_Enum)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -17360,6 +19946,19 @@ pub mod reflect {
     }
     pub mod Function {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_8_Function: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_8_Function)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -17405,6 +20004,19 @@ pub mod reflect {
     }
     pub mod Interface {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_9_Interface: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_9_Interface)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -17450,6 +20062,22 @@ pub mod reflect {
     }
     pub mod InvalidArgumentError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_20_InvalidArgumentError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_7_reflect_0_20_InvalidArgumentError,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -17600,6 +20228,14 @@ pub mod reflect {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Kind {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Kind
     {
@@ -17637,6 +20273,19 @@ pub mod reflect {
     }
     pub mod Literal {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_7_Literal: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_7_Literal)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -17682,6 +20331,17 @@ pub mod reflect {
     }
     pub mod Map {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_3_Map: *const u8;
+                }
+                unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_3_Map) }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -17727,6 +20387,19 @@ pub mod reflect {
     }
     pub mod Meta {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_4_Meta: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_4_Meta)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub alias: ::core::option::Option<::std::string::String>,
@@ -17946,6 +20619,19 @@ pub mod reflect {
     }
     pub mod Package {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_7_Package: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_7_Package)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -18052,6 +20738,14 @@ pub mod reflect {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Phase {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Phase
     {
@@ -18089,6 +20783,19 @@ pub mod reflect {
     }
     pub mod Primitive {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_9_Primitive: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_9_Primitive)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -18189,6 +20896,14 @@ pub mod reflect {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Severity {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Severity
     {
@@ -18226,6 +20941,19 @@ pub mod reflect {
     }
     pub mod Signature {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_9_Signature: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_9_Signature)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -18296,6 +21024,19 @@ pub mod reflect {
     }
     pub mod Span {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_4_Span: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_4_Span)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub file: ::core::option::Option<::std::string::String>,
@@ -18444,6 +21185,19 @@ pub mod reflect {
     }
     pub mod Tuple {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_5_Tuple: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_5_Tuple)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -18489,6 +21243,19 @@ pub mod reflect {
     }
     pub mod Type {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_4_Type: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_4_Type)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {}
         impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -18585,6 +21352,19 @@ pub mod reflect {
     }
     pub mod Union {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_5_Union: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_5_Union)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -18630,6 +21410,19 @@ pub mod reflect {
     }
     pub mod WithMeta {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_8_WithMeta: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_8_WithMeta)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -18651,6 +21444,22 @@ pub mod reflect {
     pub mod class {
         pub mod Builder {
             pub struct Instance;
+            unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+                #[inline]
+                unsafe fn marker_baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_5_class_7_Builder: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_5_class_7_Builder,
+                        )
+                    }
+                }
+            }
             #[inline]
             pub fn downcast<
                 'a,
@@ -18718,6 +21527,22 @@ pub mod reflect {
         }
         pub mod Field {
             pub struct Instance;
+            unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+                #[inline]
+                unsafe fn marker_baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_5_class_5_Field: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_5_class_5_Field,
+                        )
+                    }
+                }
+            }
             #[inline]
             pub fn downcast<
                 'a,
@@ -18780,6 +21605,22 @@ pub mod reflect {
         }
         pub mod PendingType {
             pub struct Instance;
+            unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+                #[inline]
+                unsafe fn marker_baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_5_class_11_PendingType: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_5_class_11_PendingType,
+                        )
+                    }
+                }
+            }
             #[inline]
             pub fn downcast<
                 'a,
@@ -18838,6 +21679,22 @@ pub mod reflect {
         }
         pub mod _BuilderState {
             pub struct Instance;
+            unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+                #[inline]
+                unsafe fn marker_baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_5_class_14__uBuilderState: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_5_class_14__uBuilderState,
+                        )
+                    }
+                }
+            }
             #[inline]
             pub fn downcast<
                 'a,
@@ -18939,6 +21796,22 @@ pub mod reflect {
                 }
             }
         }
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for _PendingOp {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_enum_7_reflect_1_5_class_11__uPendingOp: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_enum(
+                        ctx,
+                        __baml_enum_7_reflect_1_5_class_11__uPendingOp,
+                    )
+                }
+            }
+        }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for _PendingOp
         {
@@ -18981,6 +21854,22 @@ pub mod reflect {
     pub mod r#enum {
         pub mod Value {
             pub struct Instance;
+            unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+                #[inline]
+                unsafe fn marker_baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_4_enum_5_Value: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_4_enum_5_Value,
+                        )
+                    }
+                }
+            }
             #[derive(Debug, Clone)]
             pub struct Owned {
                 pub name: ::std::string::String,
@@ -19127,6 +22016,22 @@ pub mod reflect {
     pub mod errors {
         pub mod CompilationError {
             pub struct Instance;
+            unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+                #[inline]
+                unsafe fn marker_baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_6_errors_16_CompilationError: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_6_errors_16_CompilationError,
+                        )
+                    }
+                }
+            }
             #[derive(Debug, Clone)]
             pub struct Owned {
                 pub message: ::std::string::String,
@@ -19277,6 +22182,22 @@ pub mod reflect {
         }
         pub mod InvalidArgument {
             pub struct Instance;
+            unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+                #[inline]
+                unsafe fn marker_baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_6_errors_15_InvalidArgument: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_6_errors_15_InvalidArgument,
+                        )
+                    }
+                }
+            }
             #[derive(Debug, Clone)]
             pub struct Owned {
                 pub message: ::std::string::String,
@@ -19404,6 +22325,22 @@ pub mod reflect {
         }
         pub mod NotFound {
             pub struct Instance;
+            unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+                #[inline]
+                unsafe fn marker_baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_6_errors_8_NotFound: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_6_errors_8_NotFound,
+                        )
+                    }
+                }
+            }
             #[derive(Debug, Clone)]
             pub struct Owned {
                 pub message: ::std::string::String,
@@ -19531,6 +22468,22 @@ pub mod reflect {
         }
         pub mod TypeMismatch {
             pub struct Instance;
+            unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+                #[inline]
+                unsafe fn marker_baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_6_errors_12_TypeMismatch: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_6_errors_12_TypeMismatch,
+                        )
+                    }
+                }
+            }
             #[derive(Debug, Clone)]
             pub struct Owned {
                 pub message: ::std::string::String,
@@ -19660,6 +22613,22 @@ pub mod reflect {
     pub mod function {
         pub mod Parameter {
             pub struct Instance;
+            unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+                #[inline]
+                unsafe fn marker_baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_8_function_9_Parameter: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_8_function_9_Parameter,
+                        )
+                    }
+                }
+            }
             #[inline]
             pub fn downcast<
                 'a,
@@ -19720,6 +22689,22 @@ pub mod reflect {
     pub mod interface {
         pub mod Implementation {
             pub struct Instance;
+            unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+                #[inline]
+                unsafe fn marker_baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_9_interface_14_Implementation: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_9_interface_14_Implementation,
+                        )
+                    }
+                }
+            }
             #[inline]
             pub fn downcast<
                 'a,
@@ -19763,6 +22748,19 @@ pub mod reflect {
 pub mod regex {
     pub mod Error {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_regex_5_Error: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Error)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub kind: crate::regex::ErrorKind,
@@ -19998,6 +22996,19 @@ pub mod regex {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for ErrorKind {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_enum_4_baml_1_5_regex_9_ErrorKind: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_5_regex_9_ErrorKind)
+            }
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for ErrorKind
     {
@@ -20035,6 +23046,19 @@ pub mod regex {
     }
     pub mod Group {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_regex_5_Group: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Group)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub text: ::std::string::String,
@@ -20183,6 +23207,19 @@ pub mod regex {
     }
     pub mod Match {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_regex_5_Match: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Match)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub text: ::std::string::String,
@@ -20420,6 +23457,19 @@ pub mod regex {
     }
     pub mod Regex {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_regex_5_Regex: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Regex)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -20462,6 +23512,22 @@ pub mod regex {
 pub mod sap {
     pub mod _NoYield {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sap_9__uNoYield: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sap_9__uNoYield,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {}
         impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -20561,6 +23627,22 @@ pub mod sap {
     }
     pub mod _ParseCache {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sap_12__uParseCache: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sap_12__uParseCache,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -20601,6 +23683,22 @@ pub mod sap {
     }
     pub mod _Rejected {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sap_10__uRejected: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sap_10__uRejected,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -20725,6 +23823,22 @@ pub mod sap {
 pub mod spawn {
     pub mod CancelToken {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_spawn_11_CancelToken: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_5_spawn_11_CancelToken,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -20765,6 +23879,19 @@ pub mod spawn {
     }
     pub mod Plan {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_spawn_4_Plan: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_spawn_4_Plan)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -20785,6 +23912,19 @@ pub mod spawn {
     }
     pub mod Root {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_spawn_4_Root: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_spawn_4_Root)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {}
         impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -20881,6 +24021,22 @@ pub mod spawn {
     }
     pub mod TaskId {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_spawn_6_TaskId: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_5_spawn_6_TaskId,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -20923,6 +24079,22 @@ pub mod spawn {
 pub mod sync {
     pub mod Channel {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_sync_7_Channel: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_sync_7_Channel,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -20963,6 +24135,22 @@ pub mod sync {
     }
     pub mod ChannelClosed {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_sync_13_ChannelClosed: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_sync_13_ChannelClosed,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -21085,6 +24273,22 @@ pub mod sync {
     }
     pub mod ChannelEmpty {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_sync_12_ChannelEmpty: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_sync_12_ChannelEmpty,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -21207,6 +24411,22 @@ pub mod sync {
     }
     pub mod ChannelFull {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_sync_11_ChannelFull: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_sync_11_ChannelFull,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -21329,6 +24549,19 @@ pub mod sync {
     }
     pub mod Permit {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_sync_6_Permit: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_sync_6_Permit)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -21369,6 +24602,22 @@ pub mod sync {
     }
     pub mod Semaphore {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_sync_9_Semaphore: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_sync_9_Semaphore,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -21409,6 +24658,19 @@ pub mod sync {
     }
     pub mod Ticket {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_sync_6_Ticket: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_sync_6_Ticket)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -21451,6 +24713,22 @@ pub mod sync {
 pub mod sys {
     pub mod HostInfo {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_8_HostInfo: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_8_HostInfo,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub platform: ::std::string::String,
@@ -21655,8 +24933,80 @@ pub mod sys {
             unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
         }
     }
+    pub mod OsThread {
+        pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_8_OsThread: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_8_OsThread,
+                    )
+                }
+            }
+        }
+        #[inline]
+        pub fn downcast<
+            'a,
+            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
+        >(
+            val: __R,
+        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_sys_8_OsThread: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::downcast_instance::<Instance>(
+                    val.into(),
+                    __baml_class_4_baml_1_3_sys_8_OsThread,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_sys_8_OsThread: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_sys_8_OsThread,
+                    value,
+                )
+            }
+        }
+    }
     pub mod ProcessExit {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_11_ProcessExit: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_11_ProcessExit,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub exit_code: i64,
@@ -21796,6 +25146,22 @@ pub mod sys {
     }
     pub mod ProcessOutput {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_13_ProcessOutput: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_13_ProcessOutput,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub stdout: ::std::vec::Vec<u8>,
@@ -21961,6 +25327,22 @@ pub mod sys {
     }
     pub mod ReadPipe {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_8_ReadPipe: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_8_ReadPipe,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -22001,6 +25383,22 @@ pub mod sys {
     }
     pub mod ReadPipeLines {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_13_ReadPipeLines: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_13_ReadPipeLines,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -22105,6 +25503,14 @@ pub mod sys {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Stdin {
+        #[inline]
+        unsafe fn marker_baml_type(
+            _ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            ::baml_native_rt::__glue::RawVal::NULL
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Stdin
     {
@@ -22142,6 +25548,22 @@ pub mod sys {
     }
     pub mod Subprocess {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_10_Subprocess: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_10_Subprocess,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -22205,6 +25627,22 @@ pub mod sys {
     }
     pub mod WritePipe {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_9_WritePipe: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_9_WritePipe,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -22245,6 +25683,22 @@ pub mod sys {
     }
     pub mod _ProcessOptions {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_16__uProcessOptions: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_16__uProcessOptions,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -22335,6 +25789,22 @@ pub mod sys {
     }
     pub mod _SubprocessState {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_17__uSubprocessState: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_17__uSubprocessState,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -22377,6 +25847,22 @@ pub mod sys {
 pub mod time {
     pub mod AmbiguousTimeError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_18_AmbiguousTimeError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_18_AmbiguousTimeError,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -22499,6 +25985,22 @@ pub mod time {
     }
     pub mod Duration {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_8_Duration: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_8_Duration,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _nanoseconds: crate::__rt::BigInt,
@@ -22622,6 +26124,22 @@ pub mod time {
     }
     pub mod Instant {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_7_Instant: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_7_Instant,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _nanoseconds: crate::__rt::BigInt,
@@ -22745,6 +26263,22 @@ pub mod time {
     }
     pub mod PlainDate {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_9_PlainDate: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_9_PlainDate,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _days: i64,
@@ -22866,6 +26400,22 @@ pub mod time {
     }
     pub mod PlainDateTime {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_13_PlainDateTime: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_13_PlainDateTime,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _nanoseconds: crate::__rt::BigInt,
@@ -22989,6 +26539,22 @@ pub mod time {
     }
     pub mod PlainTime {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_9_PlainTime: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_9_PlainTime,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _nanoseconds: i64,
@@ -23112,6 +26678,22 @@ pub mod time {
     }
     pub mod TimeZoneOffset {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_14_TimeZoneOffset: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_14_TimeZoneOffset,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _nanoseconds: i64,
@@ -23235,6 +26817,22 @@ pub mod time {
     }
     pub mod UnknownTimezoneError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_20_UnknownTimezoneError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_20_UnknownTimezoneError,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub timezone: ::std::string::String,
@@ -23357,6 +26955,22 @@ pub mod time {
     }
     pub mod ZonedDateTime {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_13_ZonedDateTime: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_13_ZonedDateTime,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _nanoseconds: crate::__rt::BigInt,
@@ -23514,6 +27128,22 @@ pub mod time {
 pub mod toml {
     pub mod ParseError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_toml_10_ParseError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_toml_10_ParseError,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
@@ -23636,6 +27266,19 @@ pub mod toml {
     }
     pub mod Table {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_toml_5_Table: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_toml_5_Table)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -23698,6 +27341,19 @@ pub mod toml {
 pub mod url {
     pub mod Domain {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_url_6_Domain: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_6_Domain)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub name: ::std::string::String,
@@ -23816,6 +27472,19 @@ pub mod url {
     }
     pub mod Error {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_url_5_Error: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_5_Error)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub kind: crate::url::ErrorKind,
@@ -24028,6 +27697,19 @@ pub mod url {
             }
         }
     }
+    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for ErrorKind {
+        #[inline]
+        unsafe fn marker_baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_enum_4_baml_1_3_url_9_ErrorKind: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_3_url_9_ErrorKind)
+            }
+        }
+    }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for ErrorKind
     {
@@ -24065,6 +27747,19 @@ pub mod url {
     }
     pub mod Ipv4 {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_url_4_Ipv4: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_4_Ipv4)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub octets: (i64, i64, i64, i64),
@@ -24268,6 +27963,19 @@ pub mod url {
     }
     pub mod Ipv6 {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_url_4_Ipv6: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_4_Ipv6)
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub segments: (i64, i64, i64, i64, i64, i64, i64, i64),
@@ -24543,6 +28251,19 @@ pub mod url {
     }
     pub mod Origin {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_url_6_Origin: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_6_Origin)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -24583,6 +28304,19 @@ pub mod url {
     }
     pub mod Url {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_url_3_Url: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_3_Url)
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -24625,6 +28359,22 @@ pub mod url {
 pub mod ws {
     pub mod CloseEvent {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_2_ws_10_CloseEvent: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_2_ws_10_CloseEvent,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub code: i64,
@@ -24763,6 +28513,22 @@ pub mod ws {
     }
     pub mod WebSocket {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_2_ws_9_WebSocket: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_2_ws_9_WebSocket,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
@@ -24805,6 +28571,22 @@ pub mod ws {
 pub mod yaml {
     pub mod ParseError {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_yaml_10_ParseError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_yaml_10_ParseError,
+                    )
+                }
+            }
+        }
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,

@@ -9,11 +9,17 @@
 //! all LIVE since I1/I2/I5, backed by the impl registry and the scope's
 //! param env.
 
-use baml_compiler2_hir::{contributions::Definition, package::lang_roots};
+use baml_base::SourceRoot;
+use baml_compiler2_hir::{
+    contributions::Definition,
+    package::{WrittenPackageOrder, lang_roots, written_package_order},
+};
 use baml_type::{
     DeclName, Interface, Name, ParamTy, Ty,
     interned::InferInterface,
-    normalize::{ProjectionStep, TypeContext, WellKnownHead, well_known_decl},
+    normalize::{
+        ByPackage, ProjectionStep, TypeContext, WellKnownHead, WrittenOrder, well_known_decl,
+    },
 };
 
 type GenericAliasTemplateCache =
@@ -21,6 +27,10 @@ type GenericAliasTemplateCache =
 
 pub struct Facts<'db> {
     db: &'db dyn baml_compiler2_hir::Db,
+    /// The order of the package whose compilation asks, which a type this
+    /// context normalizes is written in. `None` only for a context that
+    /// judges and writes nothing ([`Facts::judging`]).
+    written: Option<ByPackage<&'db WrittenPackageOrder>>,
     /// The current scope's param env (I2): each rigid variable's declared
     /// bound conjunction, as plain constraints (the trait's vocabulary).
     bounds: rustc_hash::FxHashMap<ParamTy, Vec<Interface>>,
@@ -33,16 +43,36 @@ pub struct Facts<'db> {
 }
 
 impl<'db> Facts<'db> {
-    pub fn new(db: &'db dyn baml_compiler2_hir::Db) -> Facts<'db> {
-        Facts::with_bounds(db, rustc_hash::FxHashMap::default())
+    /// The facts as `owner`'s compilation sees them, outside any generic
+    /// scope.
+    pub fn new(db: &'db dyn baml_compiler2_hir::Db, owner: SourceRoot) -> Facts<'db> {
+        Facts::with_bounds(db, owner, rustc_hash::FxHashMap::default())
     }
 
+    /// The facts as `owner`'s compilation sees them, in a scope with
+    /// `bounds`.
     pub fn with_bounds(
+        db: &'db dyn baml_compiler2_hir::Db,
+        owner: SourceRoot,
+        bounds: rustc_hash::FxHashMap<ParamTy, Vec<Interface>>,
+    ) -> Facts<'db> {
+        Facts {
+            written: Some(ByPackage(written_package_order(db, owner))),
+            ..Facts::judging(db, bounds)
+        }
+    }
+
+    /// The facts for a judgment that writes nothing: is this a subtype, are
+    /// these equal, which impl applies. A type it normalizes has its unions
+    /// in session order, so nothing it returns may reach an artifact, a
+    /// rendering, or anything else that outlives the session.
+    pub fn judging(
         db: &'db dyn baml_compiler2_hir::Db,
         bounds: rustc_hash::FxHashMap<ParamTy, Vec<Interface>>,
     ) -> Facts<'db> {
         Facts {
             db,
+            written: None,
             bounds,
             alias_defs: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
             generic_alias_templates: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
@@ -335,6 +365,12 @@ pub(crate) fn uncached_enum_variants(
 }
 
 impl TypeContext for Facts<'_> {
+    fn head_order(&self) -> Option<&dyn WrittenOrder<DeclName>> {
+        self.written
+            .as_ref()
+            .map(|order| order as &dyn WrittenOrder<DeclName>)
+    }
+
     fn well_known(&self, head: WellKnownHead) -> Option<DeclName> {
         well_known_decl(lang_roots(self.db), head)
     }

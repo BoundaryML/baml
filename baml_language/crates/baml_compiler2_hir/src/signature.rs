@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use baml_base::Name;
-use baml_compiler2_ast::{FunctionDefaults, TypeExpr, TypeExprKind};
+use baml_compiler2_ast::{FunctionBodyDef, FunctionDefaults, TypeExpr, TypeExprKind};
 use rustc_hash::FxHashSet;
 use text_size::TextRange;
 
@@ -198,7 +198,9 @@ fn fresh_effect_param_name(used_names: &mut FxHashSet<Name>) -> Name {
     }
 }
 
-/// Open one parameter's callback root to a synthetic effect param.
+/// Give one parameter's callback root the error type that `omitted_throws`
+/// makes, if it has no `throws`. In a BAML function that is a synthetic effect
+/// param.
 ///
 /// The callback root is the parameter type itself, or the function type
 /// reached from it through optionality only — `((v: int) -> int)?`, and the
@@ -215,27 +217,21 @@ fn fresh_effect_param_name(used_names: &mut FxHashSet<Name>) -> Name {
 /// `throws` there stays an E0151.
 fn elaborate_callback_param_root(
     ty: TypeExpr,
-    used_names: &mut FxHashSet<Name>,
-    synthetic_effect_params: &mut Vec<Name>,
+    omitted_throws: &mut dyn FnMut() -> TypeExprKind,
 ) -> TypeExpr {
     match ty.kind {
         TypeExprKind::Function {
             params,
             ret,
             throws: None,
-        } => {
-            let effect_param = fresh_effect_param_name(used_names);
-            synthetic_effect_params.push(effect_param.clone());
-            let throws = TypeExprKind::named(baml_base::Path::bare(effect_param));
-            TypeExprKind::Function {
-                params,
-                ret,
-                throws: Some(Box::new(throws.at(TextRange::default()))),
-            }
-            .at(TextRange::default())
+        } => TypeExprKind::Function {
+            params,
+            ret,
+            throws: Some(Box::new(omitted_throws().at(TextRange::default()))),
         }
+        .at(TextRange::default()),
         TypeExprKind::Optional { inner } => {
-            let inner = elaborate_callback_param_root(*inner, used_names, synthetic_effect_params);
+            let inner = elaborate_callback_param_root(*inner, omitted_throws);
             TypeExprKind::Optional {
                 inner: Box::new(inner),
             }
@@ -255,9 +251,7 @@ fn elaborate_callback_param_root(
                 .into_iter()
                 .map(|variant| match variant.kind {
                     TypeExprKind::Null => variant,
-                    _ => {
-                        elaborate_callback_param_root(variant, used_names, synthetic_effect_params)
-                    }
+                    _ => elaborate_callback_param_root(variant, omitted_throws),
                 })
                 .collect();
             TypeExprKind::Union { variants }.at(ty.span)
@@ -339,6 +333,17 @@ pub fn elaborated_function_signature<'db>(
     );
 
     let mut synthetic_effect_params = Vec::new();
+    // The compiler cannot see whether Rust code calls the callback and what it
+    // does with an error, so there it stands for `throws never`.
+    let is_native = matches!(func_data.body, Some(FunctionBodyDef::Builtin(_)));
+    let mut omitted_throws = || {
+        if is_native {
+            return TypeExprKind::Never;
+        }
+        let effect_param = fresh_effect_param_name(&mut used_names);
+        synthetic_effect_params.push(effect_param.clone());
+        TypeExprKind::named(baml_base::Path::bare(effect_param))
+    };
     let params = func_data
         .params
         .iter()
@@ -347,8 +352,7 @@ pub fn elaborated_function_signature<'db>(
             SignatureParam {
                 ty: SignatureTypeExpr::new(elaborate_callback_param_root(
                     param.ty.into_type_expr(),
-                    &mut used_names,
-                    &mut synthetic_effect_params,
+                    &mut omitted_throws,
                 )),
                 ..param
             }

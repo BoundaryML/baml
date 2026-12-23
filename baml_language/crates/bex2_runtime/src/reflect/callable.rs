@@ -112,6 +112,24 @@ fn write_call_args(
     }
 }
 
+/// Fills the worker's `call_args` with `args` followed by already-boxed
+/// `TypeObject` `Value`s in `type_args`.
+///
+/// Same validity contract as [`write_call_args`].
+fn write_call_args_vals(w: &mut OSWorker, args: &[Value], type_args: &[Value]) -> PreparedCallArgs {
+    let buf = &mut w.ext.call_args;
+    buf.clear();
+    buf.extend_from_slice(args);
+    buf.extend_from_slice(type_args);
+    let (args, type_args) = buf.split_at(args.len());
+    PreparedCallArgs {
+        args: bex2_heap_types::AbiPtr::new(args.as_ptr()),
+        arg_count: args.len() as u64,
+        type_args: bex2_heap_types::AbiPtr::new(type_args.as_ptr()),
+        type_arg_count: type_args.len() as u64,
+    }
+}
+
 use super::{
     alloc_instance_with_fields, alloc_type_val, arg_at, program_of, read_string_map_entries,
     read_type_ty, throw_compilation_error, throw_user_panic, type_context::RuntimeTypeContext,
@@ -814,14 +832,32 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
         throw_user_panic(w, "CallValue: invalid encoded CallLayout");
         return std::ptr::null();
     };
-    let args_slice = if argc == 0 || args_ptr.is_null() {
+    let args = if argc == 0 || args_ptr.is_null() {
         &[]
     } else {
         unsafe { std::slice::from_raw_parts(args_ptr, argc) }
     };
+    match unsafe { prepare_call_value(w, callee_val, &caller_layout, args) } {
+        Some((entry, prepared)) => {
+            unsafe { out.write(prepared) };
+            entry
+        }
+        None => std::ptr::null(),
+    }
+}
+
+/// Resolves `callee_val` to its trampoline and orders `args`, given in
+/// `caller_layout`, as it expects them. Returns `None` after throwing. Never
+/// collects.
+pub(crate) unsafe fn prepare_call_value(
+    w: &mut OSWorker,
+    callee_val: Value,
+    caller_layout: &CallLayout,
+    args: &[Value],
+) -> Option<(*const u8, PreparedCallArgs)> {
     let Some(obj_layout) = (unsafe { value_layout(callee_val) }) else {
         throw_user_panic(w, "CallValue: value is not callable");
-        return std::ptr::null();
+        return None;
     };
     let raw = value_as_raw_ptr(callee_val);
 
@@ -891,7 +927,7 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
         }
         _ => {
             throw_user_panic(w, "CallValue: value is not callable");
-            return std::ptr::null();
+            return None;
         }
     };
 
@@ -899,7 +935,7 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
         Ok(m) => m,
         Err(err) => {
             throw_user_panic(w, &err.to_string());
-            return std::ptr::null();
+            return None;
         }
     };
 
@@ -910,12 +946,160 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
     for slot_opt in mapping {
         final_args.push(
             slot_opt
-                .and_then(|idx| args_slice.get(idx).copied())
+                .and_then(|idx| args.get(idx).copied())
                 .unwrap_or(Value::OMITTED),
         );
     }
 
     let prepared = write_call_args(w, &final_args, &bound_ta);
+    Some((entry, prepared))
+}
+
+/// Prepares a `Terminator::VirtualCall` carrying a non-trivial `CallLayout`
+/// (named/optional slots) for scheduler-safe `call_indirect` dispatch.
+///
+/// Resolves `(args[self_arg], iface<iface_args>, method_idx)` to the concrete
+/// target `RawFunctionObject` and its realized impl/default `frame` type args,
+/// remaps `args` from `caller_layout` onto the target's parameter layout (filling
+/// omitted optionals with `Value::OMITTED`), appends `method_ta`, writes the
+/// slices into `worker.ext.call_args` (`out`), and returns the target's
+/// `TrampolineFn` pointer (or null on exception).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub unsafe extern "C" fn baml_rt_virtual_call_prepare(
+    worker: *mut OSWorker,
+    iface_ptr_raw: *const std::ffi::c_void,
+    iface_args_ptr: *const Value,
+    n_iface_args: usize,
+    method_idx: u32,
+    self_arg: usize,
+    method_ta_ptr: *const Value,
+    n_method_ta: usize,
+    args_ptr: *const Value,
+    argc: usize,
+    layout_ptr: *const u8,
+    layout_len: usize,
+    out: *mut PreparedCallArgs,
+) -> *const u8 {
+    let w = unsafe { &mut *worker };
+    let layout_bytes = if layout_ptr.is_null() || layout_len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(layout_ptr, layout_len) }
+    };
+    let Some(caller_layout) = decode_call_layout(layout_bytes) else {
+        throw_user_panic(w, "VirtualCall: invalid encoded CallLayout");
+        return std::ptr::null();
+    };
+    let args = if argc == 0 || args_ptr.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(args_ptr, argc) }
+    };
+    let Some(&recv) = args.get(self_arg) else {
+        throw_user_panic(
+            w,
+            &format!("VirtualCallError: self_arg {self_arg} out of bounds for {argc} args"),
+        );
+        return std::ptr::null();
+    };
+    let Some(iface_nn) = NonNull::new(iface_ptr_raw.cast_mut().cast::<()>()) else {
+        throw_user_panic(
+            w,
+            &format!("VirtualCallError: no implementation of `<null>` method #{method_idx}"),
+        );
+        return std::ptr::null();
+    };
+    let iface_ptr = unsafe { ThinPtr::<bex2_heap_types::InterfaceObject>::from_addr(iface_nn) };
+
+    let iface_arg_slice = if n_iface_args == 0 || iface_args_ptr.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(iface_args_ptr, n_iface_args) }
+    };
+    let mut iface_args = Vec::with_capacity(iface_arg_slice.len());
+    for &av in iface_arg_slice {
+        iface_args.push(read_type_ty(av).unwrap_or(RealizedTy::Unknown));
+    }
+
+    let method_ta_slice = if n_method_ta == 0 || method_ta_ptr.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(method_ta_ptr, n_method_ta) }
+    };
+
+    let self_ty = value_concrete_ty(w, recv).unwrap_or(RealizedTy::Unknown);
+    let ctx = RuntimeTypeContext::from_worker(w);
+    let Some((raw_fn, frame)) =
+        ctx.resolve_virtual_method(&self_ty, iface_ptr, &iface_args, method_idx)
+    else {
+        let iface_name: &str = unsafe { iface_ptr.as_ref().name() };
+        throw_user_panic(
+            w,
+            &format!("VirtualCallError: no implementation of `{iface_name}` method #{method_idx}"),
+        );
+        return std::ptr::null();
+    };
+
+    let func = unsafe { raw_fn.as_ref() };
+    let entry = func.entry.as_ptr().as_ptr().cast_const();
+    let target_layout = fn_call_layout(&func, 0);
+    let mapping = match caller_layout.map_to(&target_layout) {
+        Ok(m) => m,
+        Err(err) => {
+            throw_user_panic(w, &err.to_string());
+            return std::ptr::null();
+        }
+    };
+
+    // Realize `frame` type args into GC `TypeObject` `Value`s. Root all input
+    // `args` and `method_ta_slice` across any GC allocations so moving GC
+    // updates every pointer before copying them into `worker.ext.call_args`.
+    let (final_args, final_type_args) = if frame.is_empty() {
+        let mut final_args = Vec::with_capacity(mapping.len());
+        for slot_opt in mapping {
+            final_args.push(
+                slot_opt
+                    .and_then(|idx| args.get(idx).copied())
+                    .unwrap_or(Value::OMITTED),
+            );
+        }
+        (final_args, method_ta_slice.to_vec())
+    } else {
+        let mark = w.root_mark();
+        let arg_roots: Vec<usize> = args.iter().map(|&v| w.push_root(v)).collect();
+        let mta_roots: Vec<usize> = method_ta_slice.iter().map(|&v| w.push_root(v)).collect();
+        let mut frame_roots = Vec::with_capacity(frame.len());
+        for ty in frame {
+            let tv =
+                if let Some(sp) = crate::ops::sentinel_type_ptr_for_realized(w.sentinels(), &ty) {
+                    unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, sp.cast::<Object>()) }
+                } else {
+                    alloc_type_val(w, ty)
+                };
+            frame_roots.push(w.push_root(tv));
+        }
+
+        let mut final_args = Vec::with_capacity(mapping.len());
+        for slot_opt in mapping {
+            final_args.push(
+                slot_opt
+                    .and_then(|idx| arg_roots.get(idx).map(|&r| w.get_root(r)))
+                    .unwrap_or(Value::OMITTED),
+            );
+        }
+        let mut final_type_args = Vec::with_capacity(frame_roots.len() + mta_roots.len());
+        for &r in &frame_roots {
+            final_type_args.push(w.get_root(r));
+        }
+        for &r in &mta_roots {
+            final_type_args.push(w.get_root(r));
+        }
+        w.pop_roots_to(mark);
+        (final_args, final_type_args)
+    };
+
+    let prepared = write_call_args_vals(w, &final_args, &final_type_args);
     unsafe { out.write(prepared) };
     entry
 }

@@ -8,6 +8,10 @@
     clippy::used_underscore_items
 )]
 
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
+
 use num_bigint::{BigInt as NumBigInt, Sign};
 use time::{
     OffsetDateTime,
@@ -102,53 +106,83 @@ fn parse_zoned_datetime_parts(full: &str) -> Result<(i128, Option<i64>, Option<S
     Ok((datetime.unix_timestamp_nanos(), offset_opt, iana_opt))
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn system_timezone_name()
--> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-    jiff::tz::TimeZone::system()
-        .iana_name()
-        .map(str::to_owned)
-        .ok_or_else(|| io_err("could not determine the system's IANA timezone"))
+trait TimePlatform {
+    fn system_timezone_name()
+    -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>>;
+
+    fn wall_clock_nanos() -> NumBigInt;
 }
 
-/// On wasm the system timezone is the host's `TZ` variable (set by the loader
-/// from `Intl.DateTimeFormat().resolvedOptions().timeZone`), validated against
-/// `jiff`'s IANA database with a `"UTC"` fallback when unset or unrecognized.
+#[cfg(not(target_family = "wasm"))]
+type Platform = os::Os;
 #[cfg(target_family = "wasm")]
-fn system_timezone_name()
--> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-    let value = baml_native_rt::host::env_get("TZ").map_err(|e| io_err(e.to_string()))?;
-    Ok(timezone_from_host_value(value))
-}
-
-#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-fn timezone_from_host_value(value: Option<Vec<u8>>) -> String {
-    value
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .filter(|name| !name.is_empty() && jiff::tz::TimeZone::get(name).is_ok())
-        .unwrap_or_else(|| "UTC".to_owned())
-}
+type Platform = web::Web;
 
 #[cfg(not(target_family = "wasm"))]
-fn wall_clock_nanos() -> NumBigInt {
+mod os {
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => NumBigInt::from(duration.as_nanos()),
-        Err(err) => -NumBigInt::from(err.duration().as_nanos()),
+    use num_bigint::BigInt as NumBigInt;
+
+    use super::{TimePlatform, io_err};
+
+    pub(crate) struct Os;
+
+    impl TimePlatform for Os {
+        fn system_timezone_name()
+        -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
+            jiff::tz::TimeZone::system()
+                .iana_name()
+                .map(str::to_owned)
+                .ok_or_else(|| io_err("could not determine the system's IANA timezone"))
+        }
+
+        fn wall_clock_nanos() -> NumBigInt {
+            match SystemTime::now().duration_since(UNIX_EPOCH) {
+                Ok(duration) => NumBigInt::from(duration.as_nanos()),
+                Err(err) => -NumBigInt::from(err.duration().as_nanos()),
+            }
+        }
     }
 }
 
-/// The host's wall clock (`Date.now()` on wasm).
-#[cfg(target_family = "wasm")]
-fn wall_clock_nanos() -> NumBigInt {
-    NumBigInt::from(baml_native_rt::host::wall_time_ns())
+/// On wasm, the wall clock comes from `Date.now()` (`wall_time_ns`) and the
+/// system timezone comes from the host's `TZ` variable (set by the loader from
+/// `Intl.DateTimeFormat().resolvedOptions().timeZone`), validated against
+/// `jiff`'s IANA database with a `"UTC"` fallback when unset or unrecognized.
+#[cfg(any(target_family = "wasm", test))]
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+mod web {
+    use num_bigint::BigInt as NumBigInt;
+
+    use super::{TimePlatform, io_err};
+
+    pub(crate) struct Web;
+
+    impl TimePlatform for Web {
+        fn system_timezone_name()
+        -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
+            let value = baml_native_rt::host::env_get("TZ").map_err(|e| io_err(e.to_string()))?;
+            Ok(timezone_from_host_value(value))
+        }
+
+        fn wall_clock_nanos() -> NumBigInt {
+            NumBigInt::from(baml_native_rt::host::wall_time_ns())
+        }
+    }
+
+    pub(crate) fn timezone_from_host_value(value: Option<Vec<u8>>) -> String {
+        value
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .filter(|name| !name.is_empty() && jiff::tz::TimeZone::get(name).is_ok())
+            .unwrap_or_else(|| "UTC".to_owned())
+    }
 }
 
 impl crate::bindings::time::Rust for Natives {
     async fn system_timezone()
     -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        system_timezone_name()
+        Platform::system_timezone_name()
     }
 
     async fn _tz_offset_at(timezone: String, at_ns: crate::bindings::__rt::BigInt) -> Option<i64> {
@@ -194,7 +228,7 @@ impl crate::bindings::time::Rust for Natives {
 
 impl crate::bindings::time::Instant::Rust for Natives {
     async fn now() -> crate::bindings::time::Instant::Owned {
-        let nanos = wall_clock_nanos();
+        let nanos = Platform::wall_clock_nanos();
         crate::bindings::time::Instant::Owned {
             _nanoseconds: to_rt_bigint(&nanos),
         }

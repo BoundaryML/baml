@@ -3,7 +3,8 @@
   "git": {
     "deploymentEnabled": {
       "**": false,
-      "canary": true
+      "canary": true,
+      "main": true
     }
   }
 }

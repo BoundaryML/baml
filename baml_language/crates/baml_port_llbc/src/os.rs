@@ -26,7 +26,7 @@ pub(crate) fn path(class: &str) -> Option<&'static str> {
 }
 
 pub(crate) const THROWN: &str =
-    ".map_err(|e| ::baml_bindings::OwnedThrow::Error(crate::port_os::error(e)))";
+    ".map_err(|e| crate::port_bindings::Throws::Error(crate::port_io::given(&e)))";
 
 /// Adds the bodies of `support/os.baml` to `spec`.
 pub(crate) fn fill(spec: &mut Spec) {
@@ -38,11 +38,11 @@ pub(crate) fn fill(spec: &mut Spec) {
     let bodies = [
         (
             "os_open",
-            "::std::fs::File::open(&__p0).map(|f| crate::rstd::File(::std::sync::Mutex::new(::core::option::Option::Some(f))))",
+            "::std::fs::File::open(&__p0).map(|f| crate::port_os::handle(f, crate::port_handles::rstd::File))",
         ),
         (
             "os_open_with",
-            "crate::port_os::open_with(&__p0, &__p1).map(|f| crate::rstd::File(::std::sync::Mutex::new(::core::option::Option::Some(f))))",
+            "crate::port_os::open_with(&__p0, &__p1).map(|f| crate::port_os::handle(f, crate::port_handles::rstd::File))",
         ),
         (
             "os_read",
@@ -50,7 +50,7 @@ pub(crate) fn fill(spec: &mut Spec) {
         ),
         (
             "os_write",
-            "crate::port_os::with(&__p0.0, |f| ::std::io::Write::write(f, &__p1)).map(|n| ::baml_bindings::BigInt::from_i128(n as i128))",
+            "crate::port_os::with(&__p0.0, |f| ::std::io::Write::write(f, &__p1)).map(|n| crate::port_bindings::BigInt::from_i128(n as i128))",
         ),
         (
             "os_file_metadata",
@@ -62,7 +62,7 @@ pub(crate) fn fill(spec: &mut Spec) {
         ),
         (
             "os_read_dir",
-            "::std::fs::read_dir(&__p0).map(|d| crate::rstd::ReadDir(::std::sync::Mutex::new(::core::option::Option::Some(d))))",
+            "::std::fs::read_dir(&__p0).map(|d| crate::port_os::handle(d, crate::port_handles::rstd::ReadDir))",
         ),
         (
             "os_absolute",
@@ -70,7 +70,10 @@ pub(crate) fn fill(spec: &mut Spec) {
         ),
         ("os_next_entry", "crate::port_os::next_entry(&__p0.0)"),
         ("os_write_file", "::std::fs::write(&__p0, __p1.to_vec())"),
-        ("os_read_file", "::std::fs::read(&__p0)"),
+        (
+            "os_read_file",
+            "::std::fs::read(&__p0).map(|b| crate::port_bindings::BamlBytes::from_slice(&b))",
+        ),
         (
             "os_create_dir",
             "if __p1 { ::std::fs::create_dir_all(&__p0) } else { ::std::fs::create_dir(&__p0) }",
@@ -104,7 +107,7 @@ pub(crate) fn fill(spec: &mut Spec) {
         ),
         (
             "os_error",
-            "crate::port_os::error(::std::io::Error::from_raw_os_error(i32::try_from(__p0).expect(\"an error code\")))",
+            "crate::port_io::given(&::std::io::Error::from_raw_os_error(i32::try_from(__p0).expect(\"an error code\")))",
         ),
     ];
     for (name, body) in plain {
@@ -123,12 +126,9 @@ pub mod port_os {
     use ::std::io;
     use ::std::sync::Mutex;
 
-    pub fn error(e: io::Error) -> ::baml_bindings::rstd::IoError::Owned {
-        ::baml_bindings::rstd::IoError::Owned {
-            kind: format!("{:?}", e.kind()),
-            message: e.to_string(),
-            code: e.raw_os_error().map(Into::into),
-        }
+    /// The handle that `class` makes of `value`.
+    pub fn handle<T, H>(value: T, class: impl FnOnce(Mutex<Option<T>>) -> H) -> ::std::sync::Arc<H> {
+        ::std::sync::Arc::new(class(Mutex::new(Some(value))))
     }
 
     /// What `f` gives for the value in `handle`.
@@ -137,11 +137,10 @@ pub mod port_os {
         f(held.as_mut().expect("handle was moved"))
     }
 
-    pub fn read(from: &mut impl io::Read, limit: i64) -> io::Result<Vec<u8>> {
+    pub fn read(from: &mut impl io::Read, limit: i64) -> io::Result<crate::port_bindings::BamlBytes> {
         let mut buf = vec![0; usize::try_from(limit).expect("a length")];
         let n = from.read(&mut buf)?;
-        buf.truncate(n);
-        Ok(buf)
+        Ok(crate::port_bindings::BamlBytes::from_slice(&buf[..n]))
     }
 
     /// Opens `path` with the options whose names `to` has.
@@ -175,7 +174,7 @@ pub mod port_os {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    fn kind(t: ::std::fs::FileType) -> String {
+    fn kind(t: ::std::fs::FileType) -> crate::port_bindings::BamlStr {
         #[cfg(unix)]
         {
             use ::std::os::unix::fs::FileTypeExt;
@@ -202,16 +201,16 @@ pub mod port_os {
         kind.into()
     }
 
-    fn big(n: u64) -> ::baml_bindings::BigInt {
-        ::baml_bindings::BigInt::from_i128(n.into())
+    fn big(n: u64) -> crate::port_bindings::BigInt {
+        crate::port_bindings::BigInt::from_i128(n.into())
     }
 
-    fn time(t: io::Result<::std::time::SystemTime>) -> Option<::baml_bindings::baml::time::Instant::Owned> {
+    fn time(t: io::Result<::std::time::SystemTime>) -> Option<crate::port_bindings::baml::time::Instant> {
         let _nanoseconds = crate::port_shim::system_time_ns(t.ok()?);
-        Some(::baml_bindings::baml::time::Instant::Owned { _nanoseconds })
+        Some(crate::port_bindings::baml::time::Instant { _nanoseconds })
     }
 
-    pub fn metadata(m: &::std::fs::Metadata) -> ::baml_bindings::rstd::Metadata::Owned {
+    pub fn metadata(m: &::std::fs::Metadata) -> crate::port_bindings::root::rstd::Metadata {
         #[cfg(unix)]
         let (dev, ino, mode) = {
             use ::std::os::unix::fs::MetadataExt;
@@ -219,7 +218,7 @@ pub mod port_os {
         };
         #[cfg(not(unix))]
         let (dev, ino, mode) = (0, 0, 0);
-        ::baml_bindings::rstd::Metadata::Owned {
+        crate::port_bindings::root::rstd::Metadata {
             kind: kind(m.file_type()),
             len: big(m.len()),
             dev: big(dev),
@@ -233,7 +232,7 @@ pub mod port_os {
 
     pub fn next_entry(
         dir: &Mutex<Option<::std::fs::ReadDir>>,
-    ) -> io::Result<Option<::baml_bindings::rstd::DirEntry::Owned>> {
+    ) -> io::Result<Option<crate::port_bindings::root::rstd::DirEntry>> {
         let mut held = dir.lock().expect("handle poisoned");
         let Some(entry) = held.as_mut().and_then(Iterator::next) else {
             *held = None;
@@ -244,7 +243,7 @@ pub mod port_os {
         let ino = ::std::os::unix::fs::DirEntryExt::ino(&entry);
         #[cfg(not(unix))]
         let ino = 0;
-        Ok(Some(::baml_bindings::rstd::DirEntry::Owned {
+        Ok(Some(crate::port_bindings::root::rstd::DirEntry {
             path: crate::port_shim::os_text(&entry.path()),
             name: crate::port_shim::os_text(&entry.file_name()),
             kind: kind(entry.file_type()?),

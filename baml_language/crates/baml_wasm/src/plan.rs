@@ -109,6 +109,8 @@ pub(crate) struct PlannedFunction {
     pub(crate) entry: usize,
     pub(crate) frame_size: u32,
     pub(crate) sites: Vec<SiteEntry>,
+    /// Debug frame-chain index parallel to `sites` (`u32::MAX` if none).
+    pub(crate) site_debug_chains: Vec<u32>,
 }
 
 /// Module-level context for planning one function.
@@ -360,6 +362,7 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
 
     let mut next_site_id = ctx.first_site_id;
     let mut site_entries: Vec<SiteEntry> = Vec::new();
+    let mut site_debug_chains: Vec<u32> = Vec::new();
     let mut num_landings = 0usize;
 
     if has_frame {
@@ -379,6 +382,8 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
             let info = &mut site_infos[idx];
             info.id = Some(id);
             info.landing = Some(landing);
+            let bi = BlockId(u32::try_from(info.block).expect("block id fits u32"));
+            site_debug_chains.push(f.block_debug_chain.get(&bi).copied().unwrap_or(u32::MAX));
             site_entries.push(build_site_entry(
                 base_frame_size,
                 ctx.thunk_table_index,
@@ -394,6 +399,8 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
                 .ok_or_else(|| EmitError::Module("site table ID overflow".into()))?;
             let info = &mut site_infos[idx];
             info.id = Some(id);
+            let bi = BlockId(u32::try_from(info.block).expect("block id fits u32"));
+            site_debug_chains.push(f.block_debug_chain.get(&bi).copied().unwrap_or(u32::MAX));
             site_entries.push(build_site_entry(
                 base_frame_size,
                 0,
@@ -433,6 +440,7 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
         entry: f.blocks.len(),
         frame_size: base_frame_size,
         sites: site_entries,
+        site_debug_chains,
     };
 
     // Compact non-parameter locals BEFORE charging `engine_frame_charge`!
@@ -1146,6 +1154,14 @@ impl Expander<'_, '_> {
                 segment: *segment,
                 offset: *offset,
             }),
+            Operand::ArenaRoAddr { id, addend } => out.push(Inst::ArenaRoAddr {
+                id: *id,
+                addend: *addend,
+            }),
+            Operand::ArenaDataAddr { id, addend } => out.push(Inst::ArenaDataAddr {
+                id: *id,
+                addend: *addend,
+            }),
             Operand::FuncTableIndex(f) => out.push(Inst::FuncTableIndex(*f)),
         }
     }
@@ -1460,7 +1476,7 @@ impl Expander<'_, '_> {
                         self.spill_code(&mut insts, &site.dirty_spills);
                         insts.extend([
                             w(Instruction::LocalGet(self.my())),
-                            w(Instruction::I32Const(id.cast_signed())),
+                            Inst::SiteId(id),
                             w(Instruction::I32Store(mem(0, 2))),
                         ]);
                     }
@@ -1643,7 +1659,7 @@ impl Expander<'_, '_> {
                             w(Instruction::I32And),
                             w(Instruction::LocalTee(my)),
                             w(Instruction::I32Load(mem(0, 2))),
-                            w(Instruction::I32Const(self.ctx.first_site_id.cast_signed())),
+                            Inst::SiteId(self.ctx.first_site_id),
                             w(Instruction::I32Sub),
                             w(Instruction::LocalSet(c)),
                         ],

@@ -4,19 +4,19 @@
 // compatible with every type, silently swallowing real errors.
 
 // Negative case: assigning a `type` value to `int` must now diagnose.
-function assign_type_to_int(function_name: string) -> int {
-    let x: int = ai.internal.get_return_type(function_name);
+function assign_type_to_int() -> int {
+    let x: int = reflect.Type.of<string>();
     return x;
 }
 
 // Negative case: passing a `type` value where a string is expected must diagnose.
-function pass_type_as_string(function_name: string) -> string {
-    let t = ai.internal.get_return_type(function_name);
+function pass_type_as_string() -> string {
+    let t = reflect.Type.of<string>();
     return t;
 }
 
 // Positive case: `type`-to-`type` continues to type-check cleanly.
-function type_to_type(function_name: string) -> reflect.Type {
-    let t: reflect.Type = ai.internal.get_return_type(function_name);
+function type_to_type() -> reflect.Type {
+    let t: reflect.Type = reflect.Type.of<string>();
     return t;
 }

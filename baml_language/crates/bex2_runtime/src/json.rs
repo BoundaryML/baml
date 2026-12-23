@@ -23,7 +23,8 @@ use num_bigint::BigInt;
 use crate::{
     ops::{
         HookKind, MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num,
-        instance_class_ref, lookup_class_hook, map_set, read_str, sentinel_type_ptr_for_realized,
+        has_custom_structural_hook, instance_class_ref, map_set, read_str,
+        resolve_custom_from_json_hook, sentinel_type_ptr_for_realized,
         snapshot_array_len_and_storage, snapshot_map_entries_rooted, substitute_template_ty,
         unwrap_cells,
     },
@@ -240,7 +241,10 @@ impl JsonNode {
             Self::Null => Value::NULL,
             Self::Bool(b) => Value::boolean(*b),
             Self::Int(i) => Value::int(*i),
-            Self::BigInt(bi) => alloc_num_bigint(w, bi),
+            Self::BigInt(bi) => match i64::try_from(bi) {
+                Ok(i) => Value::int(i),
+                Err(_) => alloc_num_bigint(w, bi),
+            },
             Self::Float(f) => Value::float(*f),
             Self::String(s) => w.alloc_string_val(s),
             Self::Array(items) => {
@@ -974,14 +978,14 @@ fn member_fit(
         }
         RealizedTy::List(_) => rank(kind == JsonKind::Array, 0),
         RealizedTy::Tuple(_) => rank(kind == JsonKind::Array, 1),
-        RealizedTy::Class(head, _) => {
+        RealizedTy::Class(head, args) => {
             if kind == JsonKind::Object {
                 return Some(UnionFit::Keys);
             }
             // A class with a custom `FromJson` hook can decode non-object JSON values
             // (e.g. `Tag::from_json(1)`), ranked below matching primitives.
-            let cls = unsafe { head.declaration().cast::<ClassObject>().as_ref() };
-            lookup_class_hook(w, cls, HookKind::FromJson).map(|_| UnionFit::Any)
+            let cls = unsafe { head.declaration().cast::<ClassObject>() };
+            unsafe { resolve_custom_from_json_hook(w, cls, args) }.map(|_| UnionFit::Any)
         }
         RealizedTy::Map { .. } | RealizedTy::Interface(..) => {
             (kind == JsonKind::Object).then_some(UnionFit::Keys)
@@ -1131,10 +1135,15 @@ pub unsafe fn parse_json_value(
     raw: &str,
     ty: *const TypeObject,
 ) -> Result<Value, String> {
-    let serde_val: serde_json::Value =
-        serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
-    let node = JsonNode::from_serde(serde_val)?;
     let jty = unsafe { ty_from_ptr(ty) };
+    match unsafe {
+        crate::json_stream::parse_json_str_direct(worker, raw, jty, JsonReadOpts::default())
+    } {
+        Ok(v) => return Ok(v),
+        Err(crate::json_stream::DirectParseErr::Parse(msg)) => return Err(msg),
+        Err(crate::json_stream::DirectParseErr::Fallback) => {}
+    }
+    let node = crate::json_stream::parse_json_str_to_node(raw)?;
     match unsafe { parse_json_node_fast(worker, &node, jty, JsonReadOpts::default()) } {
         Ok(v) => Ok(v),
         Err(FastDecodeErr::Decode(e)) => Err(e.into_display_string()),
@@ -1150,14 +1159,17 @@ pub unsafe fn parse_json_value_structural(
     raw: &str,
     ty: *const TypeObject,
 ) -> Result<Value, String> {
-    let serde_val: serde_json::Value =
-        serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
-    let node = JsonNode::from_serde(serde_val)?;
     let jty = unsafe { ty_from_ptr(ty) };
     let opts = JsonReadOpts {
         aliased: false,
         skip_top_custom_hook: true,
     };
+    match unsafe { crate::json_stream::parse_json_str_direct(worker, raw, jty, opts) } {
+        Ok(v) => return Ok(v),
+        Err(crate::json_stream::DirectParseErr::Parse(msg)) => return Err(msg),
+        Err(crate::json_stream::DirectParseErr::Fallback) => {}
+    }
+    let node = crate::json_stream::parse_json_str_to_node(raw)?;
     match unsafe { parse_json_node_fast(worker, &node, jty, opts) } {
         Ok(v) => Ok(v),
         Err(FastDecodeErr::Decode(e)) => Err(e.into_display_string()),
@@ -1169,7 +1181,7 @@ pub unsafe fn parse_json_value_structural(
 
 /// Parses a signed decimal integer string into a `BigInt`, enforcing
 /// `baml_type::MAX_BIGINT_DECIMAL_DIGITS` and `baml_type::MAX_BIGINT_BITS`.
-fn parse_decimal_bigint(text: &str) -> Option<BigInt> {
+pub(crate) fn parse_decimal_bigint(text: &str) -> Option<BigInt> {
     let (negative, digits) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
         Some(b'+') => (false, &text[1..]),
@@ -1257,7 +1269,7 @@ unsafe fn decode_class_fast(
     let cls_ref = unsafe { class.as_ref() };
 
     if !opts.skip_top_custom_hook
-        && lookup_class_hook(worker, cls_ref, HookKind::FromJson).is_some()
+        && unsafe { resolve_custom_from_json_hook(worker, class, child_type_args) }.is_some()
     {
         return Err(FastDecodeErr::NeedsResumable);
     }
@@ -2404,7 +2416,7 @@ pub(crate) unsafe fn value_to_json_node_depth_fast(
         ObjectLayout::RustInstance => {
             let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
             if !opts.skip_top_custom_hook
-                && lookup_class_hook(worker, cls_ref, HookKind::ToJson).is_some()
+                && unsafe { has_custom_structural_hook(worker, cls_ref, val, HookKind::ToJson) }
             {
                 return Err(FastSerializeErr::NeedsResumable);
             }
@@ -2436,7 +2448,7 @@ pub(crate) unsafe fn value_to_json_node_depth_fast(
             let cls_ref = unsafe { class.as_ref() };
 
             if !opts.skip_top_custom_hook
-                && lookup_class_hook(worker, cls_ref, HookKind::ToJson).is_some()
+                && unsafe { has_custom_structural_hook(worker, cls_ref, val, HookKind::ToJson) }
             {
                 active.pop();
                 worker.pop_roots_to(mark);

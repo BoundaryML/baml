@@ -1023,6 +1023,9 @@ pub enum ActiveWait {
     AwaitAny {
         group: *mut AwaitAnyGroup,
         nodes: Vec<*mut WaiterNode>,
+        /// Snapshot of each registered future's settler task handle taken at
+        /// park time, so `_task_report` is immune to later array mutation.
+        awaited_handles: Vec<u64>,
         shielded: bool,
     },
     /// Waiting on a timer deadline (`baml.sys._sleep`).
@@ -1174,7 +1177,11 @@ pub struct BexTask {
     /// `FutureObject` settled when this task completes (`Value::NULL` for root task).
     pub future: Value,
     /// Entry callable `Value` (`ClosureObject`, `RawFunctionObject`, `BoundMethodObject`).
+    /// Null for a task started by [`crate::BexScheduler::spawn_call`].
     pub entry: Value,
+    /// Arguments, then type arguments, of a task started by
+    /// [`crate::BexScheduler::spawn_call`] (GC-traced).
+    pub boot_args: Box<[Value]>,
     /// Saved exception value while suspended (or final uncaught exception for root task).
     pub thrown_value: Value,
     /// Saved exception context while suspended.
@@ -1205,6 +1212,17 @@ pub struct BexTask {
     /// Per-execution-model resume state: zero-sized on stackful native targets
     /// (where results live in `SwitchFrame`), holds `(value, raw)` on stackless.
     pub resume: TaskResume,
+    /// Optional host callback invoked once when a spawned task finishes and its
+    /// `FutureObject` has been settled (used by dynamic package `$init` on stackful targets).
+    pub on_done: Option<Box<dyn FnOnce() + Send>>,
+    /// Optional dedicated OS thread this task is pinned to (`Plan.os_thread`).
+    /// Not inherited by child `spawn`s.
+    pub os_thread: Option<Arc<crate::os_thread::OsThreadHandle>>,
+    /// Optional explicit task name from `baml.spawn.Plan.name` (for task reports).
+    pub spawn_name: Option<Arc<str>>,
+    /// Caller return PC (native stackful) or global site ID (stackless) at the
+    /// `spawn` site, resolved lazily to a function name when `spawn_name` is `None`.
+    pub spawn_pc: usize,
 }
 
 // SAFETY: A `BexTask` is migrated across `OSWorker` threads via Release/Acquire
@@ -1294,6 +1312,7 @@ impl BexTask {
             stack: None,
             future: Value::NULL,
             entry: Value::NULL,
+            boot_args: Box::default(),
             thrown_value: Value::NULL,
             thrown_context: Value::NULL,
             has_exception: 0,
@@ -1308,6 +1327,10 @@ impl BexTask {
             active_async_op: ptr::null_mut(),
             next_free: ptr::null_mut(),
             resume: TaskResume::new(),
+            on_done: None,
+            os_thread: None,
+            spawn_name: None,
+            spawn_pc: 0,
         }
     }
 
@@ -1473,6 +1496,7 @@ impl BexTask {
         self.stack_limit = ptr::null_mut();
         self.future = Value::NULL;
         self.entry = Value::NULL;
+        self.boot_args = Box::default();
         self.thrown_value = Value::NULL;
         self.thrown_context = Value::NULL;
         self.has_exception = 0;
@@ -1485,6 +1509,9 @@ impl BexTask {
         self.cached_channel_waiter = None;
         self.active_async_op = ptr::null_mut();
         self.resume.reset();
+        self.os_thread = None;
+        self.spawn_name = None;
+        self.spawn_pc = 0;
     }
 }
 
@@ -1762,6 +1789,30 @@ impl BexTaskSlab {
         self.live_count.load(Ordering::Acquire)
     }
 
+    /// Lock-free Stop-The-World traversal over every live (non-`TASK_FREE`,
+    /// non-`TASK_DEAD`) [`BexTask`] slot.
+    ///
+    /// # Safety
+    /// Must ONLY be called during Stop-The-World while all `OSWorker`s are stopped.
+    pub(crate) unsafe fn for_each_live_task(&self, mut f: impl FnMut(*mut BexTask)) {
+        let count = self.chunk_count.load(Ordering::Acquire);
+        for c in 0..count {
+            let chunk_ptr = self.chunks[c].load(Ordering::Acquire);
+            if chunk_ptr.is_null() {
+                continue;
+            }
+            for i in 0..TASKS_PER_SLAB {
+                // SAFETY: `chunk_ptr` points to a valid `[BexTask; 256]`; STW holds exclusive world.
+                let task = unsafe { &raw mut (*chunk_ptr)[i] };
+                let state = unsafe { (*task).state(Ordering::Relaxed) };
+                if state == TASK_FREE || state == TASK_DEAD {
+                    continue;
+                }
+                f(task);
+            }
+        }
+    }
+
     /// Lock-free Stop-The-World GC root traversal across every active (non-`TASK_FREE`) [`BexTask`].
     ///
     /// # Safety
@@ -1855,6 +1906,9 @@ unsafe fn visit_single_task_roots(
         // while actively running on an `OSWorker`).
         visitor.visit_value(&raw mut (*task).future, false);
         visitor.visit_value(&raw mut (*task).entry, false);
+        for arg in &mut (*task).boot_args {
+            visitor.visit_value(ptr::from_mut(arg), false);
+        }
         visitor.visit_value(&raw mut (*task).park_val0, false);
         visitor.visit_value(&raw mut (*task).boot_out, false);
         visitor.visit_value(&raw mut (*task).boot_receiver, false);

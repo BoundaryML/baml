@@ -747,27 +747,24 @@ fn extract_process_options(
         let map = env_v
             .as_map()
             .ok_or_else(|| "ProcessOptions.env must be a map".to_owned())?;
-        let len = map.len();
-        let mut entries = Vec::with_capacity(len);
-        for i in 0..len {
-            if let Some((k, v)) = map.entry(i) {
-                let key = k
-                    .as_str()
-                    .ok_or_else(|| "ProcessOptions.env keys must be strings".to_owned())?
-                    .to_owned();
-                let val = if v.is_null() {
-                    None
-                } else {
-                    Some(
-                        v.as_str()
-                            .ok_or_else(|| {
-                                "ProcessOptions.env values must be string or null".to_owned()
-                            })?
-                            .to_owned(),
-                    )
-                };
-                entries.push((key, val));
-            }
+        let mut entries = Vec::with_capacity(map.len());
+        for (k, v) in map.entries() {
+            let key = k
+                .as_str()
+                .ok_or_else(|| "ProcessOptions.env keys must be strings".to_owned())?
+                .to_owned();
+            let val = if v.is_null() {
+                None
+            } else {
+                Some(
+                    v.as_str()
+                        .ok_or_else(|| {
+                            "ProcessOptions.env values must be string or null".to_owned()
+                        })?
+                        .to_owned(),
+                )
+            };
+            entries.push((key, val));
         }
         Some(entries)
     };

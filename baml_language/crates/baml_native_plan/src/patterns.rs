@@ -27,11 +27,11 @@ pub struct PlainSpawnMatch {
     pub skip_stmts: Vec<usize>,
 }
 
-/// Resolves `baml.future.Plan`'s `(TypeDefId, generic_param_count, [body, semaphores, cancel_tokens, root])`.
+/// Resolves `baml.spawn.Plan`'s `(TypeDefId, generic_param_count, [body, semaphores, cancel_tokens, root, os_thread, name])`.
 pub fn plan_layout(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
-) -> Option<(TypeDefId, usize, [usize; 4])> {
+) -> Option<(TypeDefId, usize, [usize; 6])> {
     let plan_tid = reach.lang.named(NamedType::Plan)?;
     let (_, td) = program.type_def(plan_tid);
     let LocalTypeDecl::Class(cls) = &td.decl else {
@@ -46,8 +46,24 @@ pub fn plan_layout(
             field("semaphores")?,
             field("cancel_tokens")?,
             field("root")?,
+            field("os_thread")?,
+            field("name")?,
         ],
     ))
+}
+
+/// Packs the six 10-bit `baml.spawn.Plan` field slot indices
+/// `[body, semaphores, cancel_tokens, root, os_thread, name]` into 60 bits of a `u64`
+/// for `baml_rt_spawn_plan_direct`.
+pub fn pack_plan_slots(generics: usize, fields: [usize; 6]) -> u64 {
+    fields.iter().enumerate().fold(0u64, |acc, (k, &i)| {
+        let slot = generics + i;
+        debug_assert!(
+            slot <= 0x3FF,
+            "Plan field slot {slot} exceeds 10-bit packing"
+        );
+        acc | ((u64::try_from(slot).expect("slot index fits u64") & 0x3FF) << (10 * k))
+    })
 }
 
 /// Detects a modifier-free `spawn { body }` where `Plan.new` was inlined in
@@ -89,7 +105,18 @@ pub fn match_plain_spawn_with_counts(
         _ => return None,
     };
 
-    let (plan_tid, _, [body_idx, sem_idx, tok_idx, root_idx]) = plan_layout(program, reach)?;
+    let (
+        plan_tid,
+        _,
+        [
+            body_idx,
+            sem_idx,
+            tok_idx,
+            root_idx,
+            os_thread_idx,
+            name_idx,
+        ],
+    ) = plan_layout(program, reach)?;
 
     let mut plan_stmt_idx = None;
     for (i, stmt) in mir_bb.statements.iter().enumerate().rev() {
@@ -104,7 +131,13 @@ pub fn match_plain_spawn_with_counts(
                     },
             } if *l == plan_local
                 && *class == plan_tid
-                && fields.len() > body_idx.max(sem_idx).max(tok_idx).max(root_idx) =>
+                && fields.len()
+                    > body_idx
+                        .max(sem_idx)
+                        .max(tok_idx)
+                        .max(root_idx)
+                        .max(os_thread_idx)
+                        .max(name_idx) =>
             {
                 plan_stmt_idx = Some(i);
                 break;
@@ -156,6 +189,20 @@ pub fn match_plain_spawn_with_counts(
         Operand::Constant(Constant::Bool(false)) => {}
         op => skip_stmts.push(single_use_def(op, |v| {
             matches!(v, Rvalue::Use(Operand::Constant(Constant::Bool(false))))
+        })?),
+    }
+    match &fields[os_thread_idx] {
+        Operand::Constant(Constant::Null) => {}
+        op => skip_stmts.push(single_use_def(op, |v| {
+            matches!(v, Rvalue::Use(Operand::Constant(Constant::Null)))
+        })?),
+    }
+    // Named spawns (`spawn "foo" { ... }`) must flow through `spawn_plan_direct`
+    // so `Plan.name` is forwarded onto the spawned `BexTask`.
+    match &fields[name_idx] {
+        Operand::Constant(Constant::Null) => {}
+        op => skip_stmts.push(single_use_def(op, |v| {
+            matches!(v, Rvalue::Use(Operand::Constant(Constant::Null)))
         })?),
     }
 
@@ -272,6 +319,7 @@ pub fn is_tail_position_call(
     if frame.has_unwind_handler
         || frame.tracks_shield_state
         || frame.saves_handling_context
+        || (!caller.is_stdlib && callee.is_stdlib)
         || callee.ret_abi != caller.ret_abi
         || body.locals.is_empty()
         || body.locals[0].is_captured

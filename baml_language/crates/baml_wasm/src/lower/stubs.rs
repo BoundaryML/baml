@@ -12,16 +12,16 @@
 
 use baml_bcu::{FuncId as MirFuncId, LocalTypeDecl, TypeDefId};
 use baml_native_plan::{
-    reach::{Bep092CallAbi, CallValAbi, CompiledFuncId, HookKind, ScalarAbi, TypeKey},
+    reach::{CallValAbi, CompiledFuncId, HookKind, RustCallAbi, ScalarAbi, TypeKey},
     static_meta::instance_value_header,
     symbol_names::{class_hook_symbol, trampoline_symbol},
 };
 use bex2_abi::{
     CLOSURE_CAPTURES_OFFSET, INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET,
-    OS_WORKER_STATUS_OFFSET, OS_WORKER_TOP_FP_OFFSET, RUST_INSTANCE_SLOTS_OFFSET,
+    OS_WORKER_STATUS_OFFSET, OS_WORKER_TOP_FP_OFFSET, PANIC_BIT, RUST_INSTANCE_SLOTS_OFFSET,
     RUST_INSTANCE_TYPE_ARGS_OFFSET, TAG_OBJ_TYPE, VALUE_SIZE, WORD_SIZE,
 };
-use bex2_heap_types::TruncatedTypeTag;
+use bex2_heap_types::{TAG_TRUNC_CLASS, TruncatedTypeTag};
 use rustc_hash::FxHashMap;
 use wasm_encoder::{Instruction as I, ValType};
 
@@ -51,6 +51,7 @@ pub(crate) struct HookStub {
     pub(crate) func: FuncId,
     self_kind: HookSelfKind,
     min_arity: usize,
+    is_panic: bool,
     inst_hdr: u64,
 }
 
@@ -78,9 +79,9 @@ fn bep092_type(k: ScalarAbi) -> ValType {
 }
 
 /// The wasm signature of a BEP-092 Rust function import.
-pub(crate) fn bep092_signature(abi: &Bep092CallAbi) -> (Vec<ValType>, Vec<ValType>) {
+pub(crate) fn bep092_signature(abi: &RustCallAbi) -> (Vec<ValType>, Vec<ValType>) {
     match abi {
-        Bep092CallAbi::BareScalar {
+        RustCallAbi::BareScalar {
             params,
             ret,
             catch_unwind,
@@ -93,14 +94,22 @@ pub(crate) fn bep092_signature(abi: &Bep092CallAbi) -> (Vec<ValType>, Vec<ValTyp
             let r = ret.map_or_else(Vec::new, |k| vec![bep092_type(k)]);
             (p, r)
         }
-        Bep092CallAbi::MarshaledSync { .. } => (vec![ValType::I32; 3], vec![]),
-        Bep092CallAbi::Async { .. } => (vec![ValType::I32; 2], vec![ValType::I32]),
+        RustCallAbi::MarshaledSync { .. } => (vec![ValType::I32; 3], vec![]),
+        RustCallAbi::Async { .. } => (vec![ValType::I32; 2], vec![ValType::I32]),
     }
 }
 
 /// Declares trampolines, class hook adapters, BEP-092 imports, and the init
 /// function.
 pub(crate) fn declare_stubs(cx: &mut ModCx<'_>) -> Stubs {
+    declare_stubs_inner(cx, false)
+}
+
+pub(crate) fn declare_stubs_scion(cx: &mut ModCx<'_>) -> Stubs {
+    declare_stubs_inner(cx, true)
+}
+
+fn declare_stubs_inner(cx: &mut ModCx<'_>, scion: bool) -> Stubs {
     let reach = cx.reach;
     let program = cx.program;
     let mut trampolines = FxHashMap::default();
@@ -152,18 +161,21 @@ pub(crate) fn declare_stubs(cx: &mut ModCx<'_>) -> Stubs {
                 func,
                 self_kind: sk,
                 min_arity,
+                is_panic,
                 inst_hdr: instance_value_header(cx.reloc.type_def(tid), is_panic),
             });
         }
     }
     let mut bep092 = Vec::new();
-    for spec in reach.rust_fns() {
-        let (p, r) = bep092_signature(&spec.abi);
-        let import = cx.import_named(&spec.symbol_name, &p, &r);
-        bep092.push(Bep092Stub {
-            fid: spec.fid,
-            import,
-        });
+    if !scion {
+        for spec in reach.rust_fns() {
+            let (p, r) = bep092_signature(&spec.abi);
+            let import = cx.import_named(&spec.symbol_name, &p, &r);
+            bep092.push(Bep092Stub {
+                fid: spec.fid,
+                import,
+            });
+        }
     }
     let has_init = reach
         .init_funcs
@@ -264,6 +276,12 @@ struct Callee2<'s> {
 
 fn unknown_type_payload(cx: &ModCx<'_>, e: &mut E) {
     let idx = cx.reach.static_types.index(&TypeKey::Unknown);
+    if let Some(sc_cell) = &cx.scion {
+        let id = sc_cell.borrow().baked.types[idx].allocation();
+        e.f.push(e.cur, Inst::ArenaDataAddr { id, addend: 0 });
+        e.i(I::I64ExtendI32U);
+        return;
+    }
     let seg = cx
         .statics
         .types
@@ -466,6 +484,12 @@ fn call_and_finish(
             Operand::DataAddr { segment, offset } => {
                 e.f.push(e.cur, Inst::DataAddr { segment, offset });
             }
+            Operand::ArenaRoAddr { id, addend } => {
+                e.f.push(e.cur, Inst::ArenaRoAddr { id, addend });
+            }
+            Operand::ArenaDataAddr { id, addend } => {
+                e.f.push(e.cur, Inst::ArenaDataAddr { id, addend });
+            }
             Operand::FuncTableIndex(fid) => e.f.push(e.cur, Inst::FuncTableIndex(fid)),
             Operand::FrameAddr(_) | Operand::IncomingFp => unreachable!("stubs have no frame"),
         }
@@ -628,8 +652,38 @@ fn build_cleanup_adapter(cx: &ModCx<'_>, h: &HookStub, callee: &Callee2<'_>) -> 
     );
     let hl = e.scalar(ValType::I64);
     let pl = e.scalar(ValType::I64);
-    e.i(I::I64Const(h.inst_hdr.cast_signed()));
-    e.set(hl);
+    if let Some(sc_cell) = &cx.scion {
+        let slot = {
+            let mut sc = sc_cell.borrow_mut();
+            let sc = &mut *sc;
+            let off = sc.baked.local_type_tags[&h.class];
+            sc.baked.intern_own_tag(&mut sc.arena, off)
+        };
+        let tag_l = e.scalar(ValType::I64);
+        e.f.push(
+            e.cur,
+            Inst::ArenaDataAddr {
+                id: slot,
+                addend: 0,
+            },
+        );
+        e.i(I::I64Load(mem(0, 3)));
+        e.set(tag_l);
+        e.get(tag_l);
+        e.i(I::I64Const(TAG_TRUNC_CLASS.raw().cast_signed()));
+        e.get(tag_l);
+        e.i(I::I64Const(i64::from(u32::MAX)));
+        e.i(I::I64LeU);
+        e.i(I::Select);
+        if h.is_panic {
+            e.i(I::I64Const(PANIC_BIT.cast_signed()));
+            e.i(I::I64Or);
+        }
+        e.set(hl);
+    } else {
+        e.i(I::I64Const(h.inst_hdr.cast_signed()));
+        e.set(hl);
+    }
     e.get(obj);
     e.i(I::I64ExtendI32U);
     e.set(pl);

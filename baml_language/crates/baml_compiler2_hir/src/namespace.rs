@@ -244,7 +244,7 @@ pub fn namespace_items<'db>(
             left.definition
                 .file(db)
                 .path(db)
-                .cmp(&right.definition.file(db).path(db))
+                .cmp(right.definition.file(db).path(db))
                 .then_with(|| left.name_span.start().cmp(&right.name_span.start()))
                 .then_with(|| {
                     left.definition

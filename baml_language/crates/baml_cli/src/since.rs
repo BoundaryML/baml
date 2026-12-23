@@ -380,7 +380,7 @@ fn analyze(
             .unwrap_or(true)
     });
 
-    let (mut db, package) = build_db_from_sources(resolved);
+    let (mut db, package) = build_db_from_sources(resolved)?;
     // The graph walks every body on this thread; infer them in parallel first.
     // (The base revision's are inferred by the compile check below.)
     baml_db::prime_inference_parallel(&db);
@@ -394,11 +394,13 @@ fn analyze(
             assumptions,
         ));
     }
-    db.set_root_files(
+    if let Err(invalid) = db.set_root_files(
         package,
         base.iter()
             .map(|(path, text)| (path.as_path(), text.as_str())),
-    );
+    ) {
+        return Ok(all(format!("{invalid} at `{rev}`")));
+    }
     if baml_db::CheckedWorld::collect(&db, package).is_err() {
         return Ok(all(format!("the project does not compile at `{rev}`")));
     }
@@ -412,7 +414,7 @@ fn analyze(
 
 /// Whether `file` is something the CLI itself writes below the package `root`.
 fn is_cli_output(root: &Path, file: &Path) -> bool {
-    let telemetry_dir = root.join(".baml/btel");
+    let telemetry_dir = crate::project_load::baml_home(root).join(".baml/btel");
     file.starts_with(telemetry_dir.join("recordings"))
         || file.starts_with(telemetry_dir.join("cas"))
         || file.strip_prefix(&telemetry_dir).is_ok_and(|file| {
@@ -513,7 +515,7 @@ fn changed_dependency(
         resolved
             .dependencies
             .iter()
-            .flat_map(|dependency| &dependency.files)
+            .flat_map(|dependency| dependency.files.iter())
     };
     let before = files_at(root, commit, loaded().map(|(path, _)| path.clone()))?;
     Ok(loaded()

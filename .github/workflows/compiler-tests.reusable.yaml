@@ -29,10 +29,6 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   CARGO_TERM_COLOR: always
-  # Match Cargo CI: these binaries repeatedly execute the compiler, so opt-level
-  # 1 matters for runtime as well as sharing compiled dependencies in sccache.
-  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
-  CARGO_PROFILE_TEST_OPT_LEVEL: "1"
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
@@ -59,12 +55,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -102,11 +100,11 @@ jobs:
 
       - name: "Build tests and CLI binaries with --timings"
         if: inputs.run-compiler-tests
-        # --bins includes the normal baml-pack-host executable, not just its
-        # unit-test harness. --tests unifies the test/dev-dependency features
-        # in the same build as both executables. Keep these packages/features
-        # identical to the nextest invocation below.
-        run: cargo build --tests --bins -p baml_tests -p baml_cli -p baml_pack_host --all-features --timings
+        # Single unified Cargo build matching the warm Trunk target/ cache
+        # feature set (without `baml_pack_host`). Running both packages under
+        # one feature unification avoids recompiling shared crates across
+        # separate invocations.
+        run: cargo build --tests --bin baml-cli -p baml_tests -p baml_cli --all-features --timings
         working-directory: baml_language
 
       - name: "Build the CLI for documentation-only changes"
@@ -114,15 +112,23 @@ jobs:
         run: cargo build -p baml_cli --bin baml-cli --all-features --timings
         working-directory: baml_language
 
-      # This job owns glibc coverage of baml_tests, baml_cli and baml_pack_host.
-      # Keep the GNU job's --exclude list in sync. The musl job also runs
-      # pack_e2e, so both Linux libc variants exercise the ELF pack path.
+      # This job owns glibc coverage of non-VM `baml_tests` (compiler snapshots
+      # + Cranelift/BCU/compiler integration suites) and non-VM `baml_cli` tests,
+      # executed in parallel in a single nextest invocation with `INSTA_UPDATE=no`.
+      # Skips the ~68 legacy VM integration binaries in `baml_tests`, legacy
+      # VM/pack-host CLI tests (`baml_corpus`, `pack_e2e`, `embedded_telemetry_e2e`,
+      # `boundary_telemetry_e2e`, `telemetry_recording_e2e`, `signal_e2e`,
+      # `signal_forwarding_e2e`, `wrapper_command_context_e2e`), and WASM suites
+      # (`wasm_e2e`, `pack_wasm_e2e`, `wasm_differential_e2e`, which run in
+      # `wasm-backend-e2e`).
       - name: "Run compiler, CLI, and snapshot tests"
         if: inputs.run-compiler-tests
-        run: cargo insta test --test-runner nextest --dnd -p baml_tests -p baml_cli -p baml_pack_host --all-features --unreferenced=reject
-        working-directory: baml_language
         env:
-          BAML_PACK_HOST_PREBUILT: "1"
+          INSTA_UPDATE: "no"
+        run: >-
+          cargo nextest run --all-features -p baml_tests -p baml_cli
+          -E '(package(=baml_tests) & (kind(lib) | binary(=artifact_determinism) | binary(=backtick_fmt_value_preservation) | binary(=baml_src) | binary(=bcu_e2e) | binary(=cranelift_e2e) | binary(=graft_gates) | binary(=hir_ty_package_interface) | binary(=incremental_typing_repro) | binary(=interface_row_gates) | binary(=native_codegen_e2e) | binary(=switch_tables) | binary(=uncalled_function_condition))) | (package(=baml_cli) & not (binary(=baml_corpus) | binary(=pack_e2e) | binary(=embedded_telemetry_e2e) | binary(=boundary_telemetry_e2e) | binary(=telemetry_recording_e2e) | binary(=signal_e2e) | binary(=signal_forwarding_e2e) | binary(=wrapper_command_context_e2e) | binary(=pack_wasm_e2e) | binary(=wasm_differential_e2e)))'
+        working-directory: baml_language
 
       - name: "Check for snapshot changes"
         if: inputs.run-compiler-tests

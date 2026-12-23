@@ -199,3 +199,9 @@ class HostContractViolation {
     language: string?,
     implements Panic {}
 }
+
+/// A `rust function` was called whose Rust code is still a `baml_todo!`.
+class Todo {
+    message: string,
+    implements Panic {}
+}

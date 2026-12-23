@@ -16,16 +16,16 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_heap::{
-    GcStats, Heap, ImmediateValue, LARGE_OBJECT_THRESHOLD, LINEAR_GROWTH_THRESHOLD, Mutator,
-    ONE_MIB, PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator, StackMaps,
-    class_alloc_size, instance_to_value, map_entries_hashes_ptr, next_space_size_for,
+    ArenaAlloc, GcStats, Heap, ImmediateValue, LARGE_OBJECT_THRESHOLD, LINEAR_GROWTH_THRESHOLD,
+    Mutator, ONE_MIB, PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator,
+    StackMaps, class_alloc_size, instance_to_value, map_entries_hashes_ptr, next_space_size_for,
     read_string_object_str, read_string_str, rust_instance_to_value,
 };
 use bex2_heap_types::{
-    ArenaList, ArenaMap, ArrayObject, BigIntObject, BoundMethodObject, BytesObject, CalleeLayout,
-    CellObject, ClassAttributes, ClassKind, ClassObject, ClosureObject, EntryPoint,
-    FunctionIdentity, FutureObject, HostClosureObject, InstanceObject, LocalName, MapObject,
-    Object, ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
+    ArenaList, ArenaMap, ArenaOption, ArrayObject, BigIntObject, BoundMethodObject, BytesObject,
+    CalleeLayout, CellObject, ClassAttributes, ClassKind, ClassObject, ClosureObject, EntryPoint,
+    FunctionIdentity, FutureObject, HostClosureObject, InstanceObject, LocalName, MapEntry,
+    MapObject, Object, ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
     RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
     RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject, StringObject,
     StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag,
@@ -54,8 +54,8 @@ fn build_test_class_in_arena(
 
     let cls_size = class_alloc_size(usize::from(field_count));
     let mut sizer = PackageArenaSizer::new();
-    sizer.reserve_unsized_object::<ClassObject>(cls_size);
-    let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+    sizer.alloc_unsized_object::<ClassObject>(cls_size);
+    let mut builder = PackageArenaBuilder::new(sizer.capacity());
 
     let raw = builder.reserve_unsized_slot(cls_size).as_ptr();
     #[allow(clippy::ptr_as_ptr)]
@@ -72,7 +72,7 @@ fn build_test_class_in_arena(
         (&raw mut (*prefix).namespace_path).write(None);
         (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
-        (&raw mut (*prefix).cleanup).write(cleanup);
+        (&raw mut (*prefix).cleanup).write(cleanup.into());
         (&raw mut (*prefix).attrs).write(ClassAttributes {
             description: None,
             alias: None,
@@ -122,10 +122,10 @@ fn build_test_function_in_arena(
     ThinPtr<RawFunctionObject>,
 ) {
     let mut sizer = PackageArenaSizer::new();
-    sizer.reserve_object::<PackageObject>();
-    sizer.reserve_slice::<RawFunctionTypeParam>(type_param_count);
-    sizer.reserve_object::<RawFunctionObject>();
-    let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+    sizer.alloc_value::<PackageObject>();
+    sizer.alloc_slice::<RawFunctionTypeParam>(type_param_count);
+    sizer.alloc_value::<RawFunctionObject>();
+    let mut builder = PackageArenaBuilder::new(sizer.capacity());
     let arena_ptr = builder.arena_ptr();
 
     let pkg = builder.write_object(PackageObject::new(
@@ -142,8 +142,8 @@ fn build_test_function_in_arena(
         ArenaMap::empty(),
         ArenaMap::empty(),
         ArenaMap::empty(),
-        None,
-        None,
+        ArenaOption::None,
+        ArenaOption::None,
     ));
 
     let type_params = builder.write_slice((0..type_param_count).map(|i| RawFunctionTypeParam {
@@ -517,7 +517,9 @@ fn rust_instance_entomb_runs_strictly_post_stw_and_never_on_survivors() {
         type_id: std::any::TypeId::of::<DropCtx>,
         drop_fn: check_post_stw_drop,
         clone_fn: None,
+        share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
 
     let mut mutator = Mutator::standalone(8 * 1024);
@@ -823,7 +825,9 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
         type_id: std::any::TypeId::of::<AtomicBool>,
         drop_fn: set_flag,
         clone_fn: None,
+        share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
 
     let mut mutator = Mutator::standalone(16 * 1024);
@@ -1108,7 +1112,9 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
         type_id: std::any::TypeId::of::<AtomicBool>,
         drop_fn: rust_drop,
         clone_fn: None,
+        share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
 
     fn on_enqueued(ctx: *const c_void) {
@@ -1275,10 +1281,10 @@ fn package_arena_global_consts_are_gc_roots_and_owned_arena_releases_on_heap_dro
         // Build a `PackageArena` with `PackageObject.global_consts` holding `s_val` and `arr_val`,
         // plus an `ArenaDrop::list` sentinel to verify `Heap::drop` releases the arena!
         let mut sizer = PackageArenaSizer::new();
-        sizer.reserve_slice::<ArenaDropCounter>(2);
-        sizer.reserve_map::<LocalName, Value>(2);
-        sizer.reserve_object::<PackageObject>();
-        let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+        sizer.alloc_slice::<ArenaDropCounter>(2);
+        sizer.alloc_slice::<MapEntry<LocalName, Value>>(2);
+        sizer.alloc_value::<PackageObject>();
+        let mut builder = PackageArenaBuilder::new(sizer.capacity());
         let arena_ptr = builder.arena_ptr();
 
         let _sentinels =
@@ -1316,8 +1322,8 @@ fn package_arena_global_consts_are_gc_roots_and_owned_arena_releases_on_heap_dro
             ArenaMap::empty(),
             global_consts,
             ArenaMap::empty(),
-            None,
-            None,
+            ArenaOption::None,
+            ArenaOption::None,
         ));
         let arena = builder.finish();
         unsafe { mutator.heap().register_owned_arena(arena, Some(pkg)) };
@@ -1339,10 +1345,10 @@ fn package_arena_global_consts_are_gc_roots_and_owned_arena_releases_on_heap_dro
             let pkg_ref = pkg.as_ref();
             let entries = pkg_ref.global_consts.entries(arena_ref).unwrap();
             if s_nursery {
-                assert_ne!(entries[0].1.as_ptr().unwrap().addr(), old_s_addr);
+                assert_ne!(entries[0].value.as_ptr().unwrap().addr(), old_s_addr);
             }
             if arr_nursery {
-                assert_ne!(entries[1].1.as_ptr().unwrap().addr(), old_arr_addr);
+                assert_ne!(entries[1].value.as_ptr().unwrap().addr(), old_arr_addr);
             }
         }
 
@@ -1355,8 +1361,8 @@ fn package_arena_global_consts_are_gc_roots_and_owned_arena_releases_on_heap_dro
             let entries = pkg_ref.global_consts.entries(arena_ref).unwrap();
             assert_eq!(entries.len(), 2);
 
-            let new_s_val = entries[0].1;
-            let new_arr_val = entries[1].1;
+            let new_s_val = entries[0].value;
+            let new_arr_val = entries[1].value;
             assert_eq!(
                 read_string_str(new_s_val),
                 Some("arena-rooted-global-string-over-29-bytes")
@@ -1965,7 +1971,9 @@ fn gen_immix_generational_droppables_skip_old_on_minor_and_reclaim_on_major() {
         type_id: std::any::TypeId::of::<AtomicBool>,
         drop_fn: set_flag,
         clone_fn: None,
+        share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
     YOUNG_DROPPED.store(false, Ordering::SeqCst);
     OLD_DROPPED.store(false, Ordering::SeqCst);
@@ -2146,7 +2154,9 @@ fn major_gc_dead_droppable_never_skips_cards_on_immediate_minor_and_major_gc() {
         type_id: std::any::TypeId::of::<()>,
         drop_fn: on_drop,
         clone_fn: None,
+        share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
     DROPPED.store(0, Ordering::SeqCst);
 

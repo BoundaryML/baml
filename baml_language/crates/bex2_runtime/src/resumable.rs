@@ -59,16 +59,17 @@ use crate::{
         finish_default_hasher_via_class, fold_hash_u32, format_stack_trace_value,
         format_value_depth, format_value_fast, hash_structural_depth_fast, hash_structural_fast,
         hash_value_depth_fast, hash_value_fast, instance_class_ref, is_default_hasher,
-        lock_container_rooted, lookup_class_hook, map_capacity_locked,
+        lock_container_rooted, lookup_class_hook, lookup_structural_iface, map_capacity_locked,
         map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
         map_finish_get_or_insert_locked, map_finish_remove_locked, map_finish_set_locked,
         map_get_fast, map_get_or_insert_fast, map_get_or_null_fast, map_has_fast,
         map_init_empty_locked, map_lookup_seqlock_fast, map_probe_locked, map_rehash_locked,
         map_remove_fast, map_set, map_set_fast, new_default_hasher_via_class,
         ordering_from_baml_value, ordering_to_baml_value, push_framed_hash_bytes, read_inst_slot,
-        read_str, resolve_custom_interface_method, resolve_virtual_trampoline,
-        snapshot_array_len_and_storage, snapshot_map_entries_rooted, splitmix64, unlock_container,
-        unwrap_cells, value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
+        read_str, resolve_custom_from_json_hook, resolve_custom_interface_method,
+        resolve_virtual_trampoline, sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
+        snapshot_map_entries_rooted, splitmix64, unlock_container, unwrap_cells,
+        value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
     },
 };
 
@@ -94,7 +95,9 @@ impl<T: Send + 'static> BoxPayloadVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: Self::drop_box,
         clone_fn: None,
+        share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
 }
 
@@ -346,6 +349,43 @@ unsafe fn resolve_virtual_hook_call(
         type_args_root,
         type_arg_count: n_frame,
     })
+}
+
+/// Resolves a structural hook call (`ToString`, `ToJson`, `Eq`, `Hash`) on an
+/// instance `r_recv` of `cls`: checks the O(1) unconditional `$hook.*` adapter
+/// first, then falls back to type-aware `impl_rule` dispatch for generic classes
+/// (`*cls.type_args() > 0`) so specialized/conditional overrides fire even when
+/// nested inside containers or fields while non-matching instantiations remain
+/// on structural fallback.
+unsafe fn resolve_instance_hook_call(
+    w: &mut OSWorker,
+    pool: &RootPool,
+    cls: bex2_heap_types::Ref<'_, ClassObject>,
+    r_recv: usize,
+    kind: HookKind,
+    r_arg1: Option<usize>,
+) -> Option<HookCall> {
+    if let Some(fn_ptr) = lookup_class_hook(w, cls, kind) {
+        return Some(match r_arg1 {
+            Some(r1) => HookCall::two_args(fn_ptr.cast::<c_void>(), r_recv, r1),
+            None => HookCall::one_arg(fn_ptr.cast::<c_void>(), r_recv),
+        });
+    }
+    if *cls.type_args() == 0 {
+        return None;
+    }
+    let (iface, method_idx) = lookup_structural_iface(w, kind)?;
+    unsafe { resolve_custom_interface_method(w, pool.get(w, r_recv), Some(iface), method_idx) }?;
+    unsafe {
+        resolve_virtual_hook_call(
+            w,
+            pool,
+            r_recv,
+            Some(iface),
+            u32::try_from(method_idx).expect("structural method index fits u32"),
+            r_arg1,
+        )
+    }
 }
 
 fn is_cancelled_exception(w: &OSWorker, exc: Value) -> bool {
@@ -605,19 +645,36 @@ impl HashDriver {
                         };
                         let cls_ref = unsafe { inst.as_ref().class().as_ref() };
                         self.active.push(r_val);
-                        if let Some(hash_fn) = lookup_class_hook(w, cls_ref, HookKind::Hash) {
+                        if unsafe {
+                            crate::ops::has_custom_structural_hook(w, cls_ref, val, HookKind::Hash)
+                        } {
                             let hasher = unsafe { new_default_hasher_via_class(w) };
                             if w.has_exception() || hasher.is_null() {
                                 self.active.pop();
                                 return DriverStep::Done(Ok(1));
                             }
                             let r_hasher = pool.push(w, hasher);
-                            self.frames.push(HashFrame::AfterCustomHook { r_hasher });
-                            return DriverStep::Call(HookCall::two_args(
-                                hash_fn.cast::<c_void>(),
-                                r_val,
-                                r_hasher,
-                            ));
+                            let live_inst = unsafe {
+                                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
+                                    value_as_raw_ptr(pool.get(w, r_val)).cast(),
+                                ))
+                            };
+                            let live_cls = unsafe { live_inst.as_ref().class().as_ref() };
+                            if let Some(call) = unsafe {
+                                resolve_instance_hook_call(
+                                    w,
+                                    pool,
+                                    live_cls,
+                                    r_val,
+                                    HookKind::Hash,
+                                    Some(r_hasher),
+                                )
+                            } {
+                                self.frames.push(HashFrame::AfterCustomHook { r_hasher });
+                                return DriverStep::Call(call);
+                            }
+                            self.active.pop();
+                            return DriverStep::Done(Ok(1));
                         }
                         let type_tag = cls_ref.type_tag().raw();
                         let type_args = usize::from(*cls_ref.type_args());
@@ -638,19 +695,35 @@ impl HashDriver {
                             ))
                         };
                         let cls_ref = unsafe { ri.as_ref().class().as_ref() };
-                        if let Some(hash_fn) = lookup_class_hook(w, cls_ref, HookKind::Hash) {
+                        if unsafe {
+                            crate::ops::has_custom_structural_hook(w, cls_ref, val, HookKind::Hash)
+                        } {
                             let hasher = unsafe { new_default_hasher_via_class(w) };
                             if w.has_exception() || hasher.is_null() {
                                 return DriverStep::Done(Ok(1));
                             }
                             let r_hasher = pool.push(w, hasher);
-                            self.active.push(r_val);
-                            self.frames.push(HashFrame::AfterCustomHook { r_hasher });
-                            return DriverStep::Call(HookCall::two_args(
-                                hash_fn.cast::<c_void>(),
-                                r_val,
-                                r_hasher,
-                            ));
+                            let live_ri = unsafe {
+                                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
+                                    value_as_raw_ptr(pool.get(w, r_val)).cast(),
+                                ))
+                            };
+                            let live_cls = unsafe { live_ri.as_ref().class().as_ref() };
+                            if let Some(call) = unsafe {
+                                resolve_instance_hook_call(
+                                    w,
+                                    pool,
+                                    live_cls,
+                                    r_val,
+                                    HookKind::Hash,
+                                    Some(r_hasher),
+                                )
+                            } {
+                                self.active.push(r_val);
+                                self.frames.push(HashFrame::AfterCustomHook { r_hasher });
+                                return DriverStep::Call(call);
+                            }
+                            return DriverStep::Done(Ok(1));
                         }
                         unreachable!("hash_value_depth_fast handles non-hooked RustInstance");
                     }
@@ -936,14 +1009,19 @@ impl FormatDriver {
                         let cls_ref = unsafe { class.as_ref() };
                         self.active.push(r_val);
                         if !skip_hook
-                            && let Some(to_str_fn) =
-                                lookup_class_hook(w, cls_ref, HookKind::ToString)
+                            && let Some(call) = unsafe {
+                                resolve_instance_hook_call(
+                                    w,
+                                    pool,
+                                    cls_ref,
+                                    r_val,
+                                    HookKind::ToString,
+                                    None,
+                                )
+                            }
                         {
                             self.frames.push(FormatFrame::AfterToStringHook);
-                            return DriverStep::Call(HookCall::one_arg(
-                                to_str_fn.cast::<c_void>(),
-                                r_val,
-                            ));
+                            return DriverStep::Call(call);
                         }
                         self.buf.push_str(cls_ref.name());
                         self.budget.bytes = self.budget.bytes.saturating_sub(cls_ref.name().len());
@@ -963,14 +1041,19 @@ impl FormatDriver {
                         let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
                         self.active.push(r_val);
                         if !skip_hook
-                            && let Some(to_str_fn) =
-                                lookup_class_hook(w, cls_ref, HookKind::ToString)
+                            && let Some(call) = unsafe {
+                                resolve_instance_hook_call(
+                                    w,
+                                    pool,
+                                    cls_ref,
+                                    r_val,
+                                    HookKind::ToString,
+                                    None,
+                                )
+                            }
                         {
                             self.frames.push(FormatFrame::AfterToStringHook);
-                            return DriverStep::Call(HookCall::one_arg(
-                                to_str_fn.cast::<c_void>(),
-                                r_val,
-                            ));
+                            return DriverStep::Call(call);
                         }
                         self.buf.push_str(cls_ref.name());
                         self.budget.bytes = self.budget.bytes.saturating_sub(cls_ref.name().len());
@@ -1598,13 +1681,18 @@ impl EqDriver {
                         };
                         let cls_a = unsafe { *ia.as_ref().class() };
                         let cls_ref = unsafe { cls_a.as_ref() };
-                        if let Some(eq_fn) = lookup_class_hook(w, cls_ref, HookKind::Eq) {
-                            self.frames.push(EqFrame::AfterEqHook);
-                            return DriverStep::Call(HookCall::two_args(
-                                eq_fn.cast::<c_void>(),
+                        if let Some(call) = unsafe {
+                            resolve_instance_hook_call(
+                                w,
+                                pool,
+                                cls_ref,
                                 r_l,
-                                r_r,
-                            ));
+                                HookKind::Eq,
+                                Some(r_r),
+                            )
+                        } {
+                            self.frames.push(EqFrame::AfterEqHook);
+                            return DriverStep::Call(call);
                         }
                         self.push_active(r_l, r_r);
                         self.frames.push(EqFrame::Instance {
@@ -1623,13 +1711,18 @@ impl EqDriver {
                         };
                         let cls_a = unsafe { *ia.as_ref().class() };
                         let cls_ref = unsafe { cls_a.as_ref() };
-                        if let Some(eq_fn) = lookup_class_hook(w, cls_ref, HookKind::Eq) {
-                            self.frames.push(EqFrame::AfterEqHook);
-                            return DriverStep::Call(HookCall::two_args(
-                                eq_fn.cast::<c_void>(),
+                        if let Some(call) = unsafe {
+                            resolve_instance_hook_call(
+                                w,
+                                pool,
+                                cls_ref,
                                 r_l,
-                                r_r,
-                            ));
+                                HookKind::Eq,
+                                Some(r_r),
+                            )
+                        } {
+                            self.frames.push(EqFrame::AfterEqHook);
+                            return DriverStep::Call(call);
                         }
                         unreachable!("value_eq_depth_fast handles non-hooked RustInstance");
                     }
@@ -3564,12 +3657,54 @@ impl JsonDecodeDriver {
     ) -> Option<HookCall> {
         let cls_ref = unsafe { class.as_ref() };
         if !skip_top_custom_hook
-            && let Some(from_json_fn) = lookup_class_hook(w, cls_ref, HookKind::FromJson)
+            && let Some((from_json_fn, realized_frame)) =
+                unsafe { resolve_custom_from_json_hook(w, class, &child_type_args) }
         {
             let json_val = node.to_baml_json(w);
             let r_json = pool.push(w, json_val);
+            let type_arg_count = realized_frame.len();
+            let type_args_root = if type_arg_count > 0 {
+                let ta_mark = w.root_mark();
+                for ty in &realized_frame {
+                    let tv = if let Some(sp) = sentinel_type_ptr_for_realized(w.sentinels(), ty) {
+                        unsafe {
+                            Value::object(
+                                bex2_abi::TAG_OBJ_TYPE,
+                                sp.cast::<bex2_heap_types::Object>(),
+                            )
+                        }
+                    } else {
+                        let ptr = w.alloc_type(None, ty.clone());
+                        unsafe {
+                            Value::object(
+                                bex2_abi::TAG_OBJ_TYPE,
+                                ptr.cast::<bex2_heap_types::Object>(),
+                            )
+                        }
+                    };
+                    w.push_root(tv);
+                }
+                let ty_ty = w.sentinels().type_type;
+                let ta_arr = w.alloc_array_val(type_arg_count, ty_ty);
+                let r_ta_local = w.push_root(ta_arr);
+                for i in 0..type_arg_count {
+                    let tv = w.get_root(ta_mark + i);
+                    unsafe { array_push(w, w.get_root(r_ta_local), tv) };
+                }
+                let final_ta = w.get_root(r_ta_local);
+                w.pop_roots_to(ta_mark);
+                Some(pool.push(w, final_ta))
+            } else {
+                None
+            };
             self.frames.push(DecodeFrame::AfterFromJsonHook);
-            return Some(HookCall::one_arg(from_json_fn.cast::<c_void>(), r_json));
+            return Some(HookCall {
+                fn_ptr: from_json_fn,
+                arg_roots: [Some(r_json), None],
+                argc: 1,
+                type_args_root,
+                type_arg_count,
+            });
         }
         let JsonNode::Object(obj_entries) = node else {
             unreachable!("parse_json_node_depth_fast validated non-RUST class object shape");
@@ -3958,10 +4093,19 @@ impl JsonEncodeDriver {
                 let class = unsafe { *inst.as_ref().class() };
                 let cls_ref = unsafe { class.as_ref() };
                 if !task.opts.skip_top_custom_hook
-                    && let Some(to_json_fn) = lookup_class_hook(w, cls_ref, HookKind::ToJson)
+                    && let Some(call) = unsafe {
+                        resolve_instance_hook_call(
+                            w,
+                            pool,
+                            cls_ref,
+                            task.r_val,
+                            HookKind::ToJson,
+                            None,
+                        )
+                    }
                 {
                     self.frames.push(EncodeFrame::AfterToJsonHook);
-                    return Some(HookCall::one_arg(to_json_fn.cast::<c_void>(), task.r_val));
+                    return Some(call);
                 }
                 self.active.push(task.r_val);
                 self.frames.push(EncodeFrame::Instance {
@@ -3976,10 +4120,19 @@ impl JsonEncodeDriver {
             Some(ObjectLayout::RustInstance) => {
                 let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
                 if !task.opts.skip_top_custom_hook
-                    && let Some(to_json_fn) = lookup_class_hook(w, cls_ref, HookKind::ToJson)
+                    && let Some(call) = unsafe {
+                        resolve_instance_hook_call(
+                            w,
+                            pool,
+                            cls_ref,
+                            task.r_val,
+                            HookKind::ToJson,
+                            None,
+                        )
+                    }
                 {
                     self.frames.push(EncodeFrame::AfterToJsonHook);
-                    return Some(HookCall::one_arg(to_json_fn.cast::<c_void>(), task.r_val));
+                    return Some(call);
                 }
                 let cname = cls_ref.name().to_string();
                 self.pending_res = Some(Err(SerializeErr::new(
@@ -5148,14 +5301,16 @@ pub(crate) unsafe fn start_json_parse_from_str(
     step: &mut HookStepOut,
 ) -> u8 {
     let owned_ty = OwnedJsonTy::from_ptr(ty);
-    let serde_val: serde_json::Value = match serde_json::from_str(raw) {
-        Ok(n) => n,
-        Err(e) => {
-            throw_json_parse_error(w, &format!("invalid JSON: {e}"));
+    match unsafe { crate::json_stream::parse_json_str_direct(w, raw, owned_ty.as_borrowed(), opts) }
+    {
+        Ok(val) => return step.write_done(val),
+        Err(crate::json_stream::DirectParseErr::Parse(msg)) => {
+            throw_json_parse_error(w, &msg);
             return step.write_done(Value::NULL);
         }
-    };
-    let json_node = match JsonNode::from_serde(serde_val) {
+        Err(crate::json_stream::DirectParseErr::Fallback) => {}
+    }
+    let json_node = match crate::json_stream::parse_json_str_to_node(raw) {
         Ok(n) => n,
         Err(msg) => {
             throw_json_parse_error(w, &msg);
@@ -5178,27 +5333,31 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
     let step = unsafe { init_step_out(step) };
     let json_str = value_from_parts(json_hdr, json_pay);
     let owned_ty = OwnedJsonTy::from_ptr(ty);
-    let Some(raw) = (unsafe { read_str(json_str) }) else {
+    // Copy out of the GC heap before streaming allocations can trigger a moving GC.
+    let Some(raw) = (unsafe { read_str(json_str) }).map(str::to_owned) else {
         throw_json_parse_error(w, "expected string input");
         return step.write_done(Value::NULL);
     };
-    let serde_val: serde_json::Value = match serde_json::from_str(raw) {
-        Ok(n) => n,
-        Err(e) => {
-            throw_json_parse_error(w, &format!("invalid JSON: {e}"));
+    let opts = JsonReadOpts {
+        aliased: aliased != 0,
+        skip_top_custom_hook: false,
+    };
+    match unsafe {
+        crate::json_stream::parse_json_str_direct(w, &raw, owned_ty.as_borrowed(), opts)
+    } {
+        Ok(val) => return step.write_done(val),
+        Err(crate::json_stream::DirectParseErr::Parse(msg)) => {
+            throw_json_parse_error(w, &msg);
             return step.write_done(Value::NULL);
         }
-    };
-    let json_node = match JsonNode::from_serde(serde_val) {
+        Err(crate::json_stream::DirectParseErr::Fallback) => {}
+    }
+    let json_node = match crate::json_stream::parse_json_str_to_node(&raw) {
         Ok(n) => n,
         Err(msg) => {
             throw_json_parse_error(w, &msg);
             return step.write_done(Value::NULL);
         }
-    };
-    let opts = JsonReadOpts {
-        aliased: aliased != 0,
-        skip_top_custom_hook: false,
     };
     start_json_parse_from_node_owned(w, json_node, owned_ty, opts, step)
 }
@@ -5217,8 +5376,23 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
     let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     let owned_ty = OwnedJsonTy::from_ptr(ty);
+    let opts = JsonReadOpts {
+        aliased: aliased != 0,
+        skip_top_custom_hook: skip_top_custom_hook != 0,
+    };
     let mark = w.root_mark();
     let r_val = w.push_root(val);
+    if let Some(decoded) = unsafe {
+        crate::json_stream::decode_baml_val_direct(
+            w,
+            w.get_root(r_val),
+            owned_ty.as_borrowed(),
+            opts,
+        )
+    } {
+        w.pop_roots_to(mark);
+        return step.write_done(decoded);
+    }
     let node_res = unsafe { JsonNode::from_baml_json(w, w.get_root(r_val)) };
     w.pop_roots_to(mark);
     let node = match node_res {
@@ -5227,10 +5401,6 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
             throw_json_decode_error(w, &err);
             return step.write_done(Value::NULL);
         }
-    };
-    let opts = JsonReadOpts {
-        aliased: aliased != 0,
-        skip_top_custom_hook: skip_top_custom_hook != 0,
     };
     start_json_parse_from_node_owned(w, node, owned_ty, opts, step)
 }
