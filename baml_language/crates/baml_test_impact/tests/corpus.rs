@@ -138,10 +138,7 @@ fn the_corpus_is_analyzed_completely_and_narrowly() {
     // Test keys are unique, and so are their sites.
     let mut sites: Vec<&str> = tests
         .iter()
-        .map(|r| match &r.kind {
-            RootKind::Test { site } => site.as_str(),
-            RootKind::Initializer => unreachable!(),
-        })
+        .map(|r| r.kind.site().expect("test or testset root has a site"))
         .collect();
     sites.sort_unstable();
     let count = sites.len();
@@ -644,15 +641,24 @@ fn root_flags_baseline() {
     )
     .unwrap();
     let snapshot = ImpactGraph::build(&db, package).snapshot();
-    let external = "$external-state";
     let lines: Vec<String> = snapshot
         .roots
         .iter()
         .map(|r| {
             let flag = |on: bool, c: char| if on { c } else { '-' };
-            let reads = r.reads_mutable.iter().any(|s| s == external);
-            let writes = r.writes_mutable.iter().any(|s| s == external);
-            let globals = r.reads_mutable.iter().filter(|s| *s != external).count();
+            let reads = r
+                .reads_mutable
+                .iter()
+                .any(|s| baml_test_impact::is_external_state(s));
+            let writes = r
+                .writes_mutable
+                .iter()
+                .any(|s| baml_test_impact::is_external_state(s));
+            let globals = r
+                .reads_mutable
+                .iter()
+                .filter(|s| !baml_test_impact::is_external_state(s) && !s.starts_with("$capture:"))
+                .count();
             format!(
                 "{}{}{} g{globals} {}",
                 flag(reads, 'r'),

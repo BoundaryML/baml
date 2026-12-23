@@ -16,7 +16,12 @@ pub mod select;
 pub mod snapshot;
 
 pub use analyze::{
-    EXTERNAL_STATE, EdgeKind, ImpactGraph, PackageNode, PackageRustImpact, RustImpact,
+    EXTERNAL_FS, EXTERNAL_LOCK, EXTERNAL_NET, EXTERNAL_PROCESS, EXTERNAL_STATE, EdgeKind,
+    ImpactGraph, PackageNode, PackageRustImpact, RustImpact, StaticTestFacts, WorkspaceImpactGraph,
+    is_external_state,
 };
-pub use select::{Assumptions, Reason, SelectedTests, Selection, USES_OTHER_PACKAGES, select};
+pub use select::{
+    Assumptions, CAPTURED_LOCAL_PREFIX, OrderedRoot, Reason, RunFilter, SelectedTests, Selection,
+    USES_OTHER_PACKAGES, select,
+};
 pub use snapshot::{Fingerprint, ImpactSnapshot, RootKind, RootSnapshot, UNKNOWN_EFFECTS};

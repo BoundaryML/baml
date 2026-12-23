@@ -42,10 +42,15 @@ use crate::{
 
 /// Context passed into `since` analysis when a native run can perform Tier 2
 /// compiled symbol-closure diffing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RustSinceContext {
     pub(crate) rust: RustOptions,
     pub(crate) target_triple: String,
+    /// Whether write-capable Tier 2 preparation (`sync_all` + `build_program`)
+    /// is permitted during upfront workspace planning. Disabled for packages
+    /// ordered after an earlier `--fail-fast=immediate` runner so a later
+    /// package is never synchronized/built before the earlier package runs.
+    pub(crate) allow_tier2_build: bool,
 }
 
 /// Whether `abs_path` inside `pkg_root` is a Rust-owned input file (handled by
@@ -298,219 +303,271 @@ pub(crate) fn narrow_with_tier2(
     ctx: &RustSinceContext,
     impact: &mut RustImpact,
 ) -> Vec<DiscoveryInputGuard> {
-    let mut guards = Vec::new();
-    let dirty_roots: Vec<SourceRoot> = impact
+    narrow_with_tier2_roots(db, &[root], top, base_commit, ctx, impact)
+        .into_values()
+        .flatten()
+        .collect()
+}
+
+/// Workspace-level Tier 2 narrowing: groups consumer `roots` by their own
+/// `Home` so `sync_all` + `build_program` runs at most once per consumer home
+/// and outside path dependencies always remain read-only.
+///
+/// Only narrows packages whose discovery program's Rust inputs and watched
+/// files (including baseline siblings) were verified unchanged across the
+/// discovery Cargo build, returning all [`DiscoveryInputGuard`]s for each
+/// narrowed [`SourceRoot`]'s discovery program.
+pub(crate) fn narrow_with_tier2_roots(
+    db: &ProjectDatabase,
+    roots: &[SourceRoot],
+    top: &Path,
+    base_commit: &str,
+    ctx: &RustSinceContext,
+    impact: &mut RustImpact,
+) -> HashMap<SourceRoot, Vec<DiscoveryInputGuard>> {
+    let mut guards = HashMap::new();
+    let dirty_roots: HashSet<SourceRoot> = impact
         .packages
         .iter()
         .filter_map(|(&sr, pkg_impact)| {
             matches!(pkg_impact, PackageRustImpact::DirtyAll).then_some(sr)
         })
         .collect();
-    if dirty_roots.is_empty() {
+    if dirty_roots.is_empty() || roots.is_empty() {
         return guards;
     }
 
-    let home = home_of(db, root);
-    let Ok(profile) = resolve_profile(&home, ctx.rust.rust_profile) else {
-        return guards;
-    };
-    let Some(cargo_config_fingerprint) = compute_cargo_config_fingerprint(&home.dir, top) else {
-        return guards;
-    };
-    let Some(base_snap) = symbol_hash::load_snapshot(
-        &home.dir,
-        &ctx.target_triple,
-        profile.as_str(),
-        ctx.rust.strict,
-        &cargo_config_fingerprint,
-        base_commit,
-    ) else {
-        return guards;
-    };
-
-    struct Tier2Candidate {
-        root: SourceRoot,
-        pkg_dir: PathBuf,
-        pkg_key: String,
-        connectors: Vec<(String, String)>,
+    // Group target consumer `roots` by their own workspace `Home` (NEVER by a
+    // foreign path dependency's `Home`), preserving read-only treatment of
+    // outside dependencies during planning.
+    let mut targets_by_home: BTreeMap<PathBuf, (Home, Vec<SourceRoot>)> = BTreeMap::new();
+    for &root in roots {
+        let home = home_of(db, root);
+        targets_by_home
+            .entry(home.dir.clone())
+            .or_insert_with(|| (home, Vec::new()))
+            .1
+            .push(root);
     }
 
-    // Map each dirty SourceRoot to its repo-relative key and check if baseline
-    // hashes exist for at least one of them.
-    let mut candidates: Vec<Tier2Candidate> = Vec::new();
-    for sr in dirty_roots {
-        let Ok(pkg_dir) = dunce::canonicalize(db.root_directory(sr)) else {
+    // Track which dirty roots are visible from each consumer home. If a dirty
+    // root is shared across multiple distinct consumer homes in the same group,
+    // keep it conservatively `DirtyAll` so one home's snapshot never narrows
+    // another home's build.
+    let mut dirty_per_home: Vec<(Home, Vec<SourceRoot>, Vec<SourceRoot>)> = Vec::new();
+    let mut dirty_home_count: HashMap<SourceRoot, usize> = HashMap::new();
+    for (_home_dir, (home, target_roots)) in targets_by_home {
+        let mut visible_dirty: Vec<SourceRoot> = Vec::new();
+        let mut seen = HashSet::new();
+        for &target in &target_roots {
+            for &sr in visible_packages(db, target) {
+                if dirty_roots.contains(&sr) && seen.insert(sr) {
+                    visible_dirty.push(sr);
+                    *dirty_home_count.entry(sr).or_default() += 1;
+                }
+            }
+        }
+        if !visible_dirty.is_empty() {
+            dirty_per_home.push((home, target_roots, visible_dirty));
+        }
+    }
+    for (home, target_roots, home_dirty) in dirty_per_home {
+        let Ok(profile) = resolve_profile(&home, ctx.rust.rust_profile) else {
             continue;
         };
-        let Some(pkg_key) = repo_rel_key(top, &pkg_dir) else {
+        let Some(cargo_config_fingerprint) = compute_cargo_config_fingerprint(&home.dir, top)
+        else {
             continue;
         };
-        if !base_snap.has_package(&pkg_key) {
+        let Some(base_snap) = symbol_hash::load_snapshot(
+            &home.dir,
+            &ctx.target_triple,
+            profile.as_str(),
+            ctx.rust.strict,
+            &cargo_config_fingerprint,
+            base_commit,
+        ) else {
+            continue;
+        };
+
+        struct Tier2Candidate {
+            root: SourceRoot,
+            pkg_dir: PathBuf,
+            pkg_key: String,
+            connectors: Vec<(String, String)>,
+        }
+
+        let mut candidates: Vec<Tier2Candidate> = Vec::new();
+        for sr in home_dirty {
+            if dirty_home_count.get(&sr).copied().unwrap_or(0) > 1 {
+                continue;
+            }
+            let Ok(pkg_dir) = dunce::canonicalize(db.root_directory(sr)) else {
+                continue;
+            };
+            let Some(pkg_key) = repo_rel_key(top, &pkg_dir) else {
+                continue;
+            };
+            if !base_snap.has_package(&pkg_key) {
+                continue;
+            }
+            let connectors = package_connectors(db, sr, &home.dir);
+            if connectors.is_empty() {
+                continue;
+            }
+            candidates.push(Tier2Candidate {
+                root: sr,
+                pkg_dir,
+                pkg_key,
+                connectors,
+            });
+        }
+        if candidates.is_empty() {
             continue;
         }
-        let connectors = package_connectors(db, sr, &home.dir);
-        if connectors.is_empty() {
+
+        let mut visible_by_key: HashMap<String, SourceRoot> = HashMap::new();
+        for &target in &target_roots {
+            for &sr in visible_packages(db, target) {
+                if sr.kind(db) == SourceRootKind::Stdlib {
+                    continue;
+                }
+                if let Ok(dir) = dunce::canonicalize(db.root_directory(sr))
+                    && let Some(key) = repo_rel_key(top, &dir)
+                {
+                    visible_by_key.insert(key, sr);
+                }
+            }
+        }
+        let candidate_keys: Vec<&str> = candidates.iter().map(|c| c.pkg_key.as_str()).collect();
+        let build_roots: Vec<SourceRoot> = base_snap
+            .matching_program_siblings(&candidate_keys)
+            .and_then(|siblings| {
+                siblings
+                    .iter()
+                    .map(|k| visible_by_key.get(k).copied())
+                    .collect::<Option<Vec<_>>>()
+            })
+            .unwrap_or_else(|| candidates.iter().map(|c| c.root).collect());
+        let build_dirs: HashSet<PathBuf> = build_roots
+            .iter()
+            .filter_map(|&sr| dunce::canonicalize(db.root_directory(sr)).ok())
+            .collect();
+        // Acquire the workspace build lock BEFORE `sync_all` so Tier 2 discovery
+        // never rewrites `.baml/rust/generated/` while a concurrent ordinary
+        // native build is running Cargo. Strict lock order: `build_lock` -> `.baml/rust/lock`.
+        let Ok((build_lock, build_locked)) = super::build::lock_workspace_build(&home.dir) else {
+            continue;
+        };
+        let Ok(all_packages) = sync_all(db, &build_roots, &home) else {
+            continue;
+        };
+        let direct_packages: Vec<RustPackage> = all_packages
+            .iter()
+            .filter(|pkg| {
+                dunce::canonicalize(&pkg.dir)
+                    .ok()
+                    .is_some_and(|d| build_dirs.contains(&d))
+            })
+            .cloned()
+            .collect();
+        if direct_packages.is_empty() {
             continue;
         }
-        candidates.push(Tier2Candidate {
+        let quiet_reporter = Reporter::new();
+        // Keep Tier 2 discovery builds strictly locked and offline so test
+        // selection never mutates `Cargo.lock`, installs rustup toolchains, or
+        // fetches from the network before the runner decides Rust is needed.
+        let build_cfg = NativeBuildConfig {
+            target_triple: &ctx.target_triple,
+            profile: NativeBuildProfile::Dev,
+            opt_level: baml_bcu::mir::OptLevel::Zero,
+            runtime_lib: None,
+            std_lib_dir: None,
+            rust: RustOptions {
+                locked: true,
+                offline: true,
+                ..ctx.rust
+            },
+            reporter: &quiet_reporter,
+        };
+        let Ok(built) = build_program_for_discovery(
+            &direct_packages,
+            &all_packages,
+            &home,
+            &build_cfg,
+            build_lock,
+            build_locked,
+        ) else {
+            continue;
+        };
+        // When workspace-wide Cargo feature sharing is disabled and multiple Rust
+        // packages exist, compiling only `&direct_packages` here can unify a
+        // different dependency feature set than the full native test runner. Leave
+        // Tier 1 `DirtyAll` intact rather than narrowing against a potentially
+        // different feature configuration.
+        if !built.shared_features && (base_snap.packages.len() > 1 || all_packages.len() > 1) {
+            continue;
+        }
+        let Some(archive_bytes) = built.archive_bytes.as_deref() else {
+            continue;
+        };
+        let Some(link_fingerprint) = built.link_fingerprint.as_deref() else {
+            continue;
+        };
+        let Some(runtime_member_prefixes) = built.runtime_member_prefixes.as_ref() else {
+            continue;
+        };
+
+        // Require EVERY package compiled into the discovery program (both
+        // candidates and any baseline siblings included to reproduce
+        // program-wide link inputs / Linux constructors) to have a verified
+        // discovery guard matching the exact configuration identity that
+        // selected `base_snap`.
+        let all_direct_verified = direct_packages.iter().all(|pkg| {
+            let pkg_dir = real_path(&pkg.dir);
+            built.discovery_guards.get(&pkg_dir).is_some_and(|guard| {
+                guard.cargo_config_fingerprint == cargo_config_fingerprint
+                    && guard.profile == profile
+                    && guard.triple == ctx.target_triple
+                    && guard.rust_options.strict == ctx.rust.strict
+            })
+        });
+        if !all_direct_verified {
+            continue;
+        }
+        let program_guards: Vec<DiscoveryInputGuard> =
+            built.discovery_guards.values().cloned().collect();
+
+        for Tier2Candidate {
             root: sr,
             pkg_dir,
             pkg_key,
             connectors,
-        });
-    }
-    if candidates.is_empty() {
-        return guards;
-    }
-
-    // Prefer compiling the smallest baseline `program_name` package set that
-    // covers all candidates (when every sibling in that baseline set is loaded
-    // in `db`) so Tier 2 discovery reproduces the exact same logical
-    // `program_name`, `link_fingerprint`, and Linux ELF constructor set as the
-    // baseline without touching any crate outside the baseline.
-    let mut visible_by_key: HashMap<String, SourceRoot> = HashMap::new();
-    for &sr in visible_packages(db, root) {
-        if sr.kind(db) == SourceRootKind::Stdlib {
-            continue;
-        }
-        if let Ok(dir) = dunce::canonicalize(db.root_directory(sr))
-            && let Some(key) = repo_rel_key(top, &dir)
+        } in candidates
         {
-            visible_by_key.insert(key, sr);
+            if !built.discovery_guards.contains_key(&pkg_dir) {
+                continue;
+            }
+            let Some(base_pkg) = base_snap.package_hashes_for(&pkg_key, &built.program_name) else {
+                continue;
+            };
+            let Ok(head_pkg) = symbol_hash::hash_archive_bytes(
+                archive_bytes,
+                &built.program_name,
+                &connectors,
+                runtime_member_prefixes,
+            ) else {
+                continue;
+            };
+            let head_pkg =
+                head_pkg.with_build_context(built.shared_features, link_fingerprint.to_owned());
+            let narrowed = symbol_hash::diff_package_hashes(base_pkg, &head_pkg);
+            if narrowed != PackageRustImpact::DirtyAll {
+                guards.insert(sr, program_guards.clone());
+            }
+            impact.packages.insert(sr, narrowed);
         }
-    }
-    let candidate_keys: Vec<&str> = candidates.iter().map(|c| c.pkg_key.as_str()).collect();
-    let build_roots: Vec<SourceRoot> = base_snap
-        .matching_program_siblings(&candidate_keys)
-        .and_then(|siblings| {
-            siblings
-                .iter()
-                .map(|k| visible_by_key.get(k).copied())
-                .collect::<Option<Vec<_>>>()
-        })
-        .unwrap_or_else(|| candidates.iter().map(|c| c.root).collect());
-    let build_dirs: HashSet<PathBuf> = build_roots
-        .iter()
-        .filter_map(|&sr| dunce::canonicalize(db.root_directory(sr)).ok())
-        .collect();
-    // Acquire the workspace build lock BEFORE `sync_all` so Tier 2 discovery
-    // never rewrites `.baml/rust/generated/` while a concurrent ordinary native
-    // build is running Cargo. Strict lock order: `build_lock` -> `.baml/rust/lock`.
-    let Ok((build_lock, build_locked)) = super::build::lock_workspace_build(&home.dir) else {
-        return guards;
-    };
-    let Ok(all_packages) = sync_all(db, &build_roots, &home) else {
-        return guards;
-    };
-    let direct_packages: Vec<RustPackage> = all_packages
-        .iter()
-        .filter(|pkg| {
-            dunce::canonicalize(&pkg.dir)
-                .ok()
-                .is_some_and(|d| build_dirs.contains(&d))
-        })
-        .cloned()
-        .collect();
-    if direct_packages.is_empty() {
-        return guards;
-    }
-    let quiet_reporter = Reporter::new();
-    // Keep Tier 2 discovery builds strictly locked and offline so test
-    // selection never mutates `Cargo.lock`, installs rustup toolchains, or
-    // fetches from the network before the runner decides Rust is needed.
-    let build_cfg = NativeBuildConfig {
-        target_triple: &ctx.target_triple,
-        profile: NativeBuildProfile::Dev,
-        opt_level: baml_bcu::mir::OptLevel::Zero,
-        runtime_lib: None,
-        std_lib_dir: None,
-        rust: RustOptions {
-            locked: true,
-            offline: true,
-            ..ctx.rust
-        },
-        reporter: &quiet_reporter,
-    };
-    let Ok(built) = build_program_for_discovery(
-        &direct_packages,
-        &all_packages,
-        &home,
-        &build_cfg,
-        build_lock,
-        build_locked,
-    ) else {
-        return guards;
-    };
-    // When workspace-wide Cargo feature sharing is disabled and multiple Rust
-    // packages exist, compiling only `&direct_packages` here can unify a
-    // different dependency feature set than the full native test runner. Leave
-    // Tier 1 `DirtyAll` intact rather than narrowing against a potentially
-    // different feature configuration.
-    if !built.shared_features && (base_snap.packages.len() > 1 || all_packages.len() > 1) {
-        return guards;
-    }
-    let Some(archive_bytes) = built.archive_bytes.as_deref() else {
-        return guards;
-    };
-    let Some(link_fingerprint) = built.link_fingerprint.as_deref() else {
-        return guards;
-    };
-    let Some(runtime_member_prefixes) = built.runtime_member_prefixes.as_ref() else {
-        return guards;
-    };
-
-    // Require EVERY package compiled into the discovery program (both candidates
-    // and any baseline siblings included to reproduce program-wide link inputs /
-    // Linux constructors) to have a verified discovery guard matching the exact
-    // configuration identity that selected `base_snap`.
-    let all_direct_verified = direct_packages.iter().all(|pkg| {
-        let pkg_dir = real_path(&pkg.dir);
-        built.discovery_guards.get(&pkg_dir).is_some_and(|guard| {
-            guard.cargo_config_fingerprint == cargo_config_fingerprint
-                && guard.profile == profile
-                && guard.triple == ctx.target_triple
-                && guard.rust_options.strict == ctx.rust.strict
-        })
-    });
-    if !all_direct_verified {
-        return guards;
-    }
-
-    let mut any_narrowed = false;
-    for Tier2Candidate {
-        root: sr,
-        pkg_dir,
-        pkg_key,
-        connectors,
-    } in candidates
-    {
-        if !built.discovery_guards.contains_key(&pkg_dir) {
-            continue;
-        }
-        let Some(base_pkg) = base_snap.package_hashes_for(&pkg_key, &built.program_name) else {
-            continue;
-        };
-        let Ok(head_pkg) = symbol_hash::hash_archive_bytes(
-            archive_bytes,
-            &built.program_name,
-            &connectors,
-            runtime_member_prefixes,
-        ) else {
-            continue;
-        };
-        let head_pkg =
-            head_pkg.with_build_context(built.shared_features, link_fingerprint.to_owned());
-        let narrowed = symbol_hash::diff_package_hashes(base_pkg, &head_pkg);
-        if narrowed != PackageRustImpact::DirtyAll {
-            any_narrowed = true;
-        }
-        impact.packages.insert(sr, narrowed);
-    }
-    // Forward guards for EVERY package in the discovery program (including
-    // baseline siblings) so editing a sibling that contributes program-wide
-    // link inputs or constructors invalidates the runner's freshness check.
-    if any_narrowed {
-        guards.extend(built.discovery_guards.into_values());
     }
     guards
 }
@@ -1309,7 +1366,7 @@ const TIER1_INPUTS_DIR: &str = "tier1-inputs";
 /// immutable and content-addressed, stale artifacts from earlier commits,
 /// interrupted builds, or mismatched configurations (such as `baml check --rust`
 /// or different Cargo features) can never satisfy discovery.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Tier1InputRecord {
     /// Every external `.d` / `build.rs` `rerun-if-changed=` path outside `.baml/`
     /// mapped to its SHA-256 content digest at build time.
@@ -2295,6 +2352,7 @@ fn watched_path_unmodified_since(
 /// captured its staticlib archive. Re-checking [`Self::still_matches`] before
 /// handing a narrowed selection to the native runner ensures concurrent edits
 /// made after discovery cannot leave a pruned test unrun.
+#[derive(Clone)]
 pub(crate) struct DiscoveryInputGuard {
     pkg_root: PathBuf,
     home_dir: PathBuf,

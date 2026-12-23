@@ -17,6 +17,7 @@
 //! `BAML_NO_CACHE=1` to bypass the cache unconditionally.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -92,6 +93,12 @@ pub(crate) fn is_package_pure(db: &ProjectDatabase, package: SourceRoot) -> bool
     true
 }
 
+pub(crate) type RetainSitesInput<'a> = (
+    &'a [String],
+    &'a BTreeMap<String, Vec<String>>,
+    Option<&'a [String]>,
+);
+
 /// Inputs that uniquely determine the result of a pure native test run.
 pub(crate) struct CacheKeyInputs<'a> {
     pub(crate) target_triple: &'a str,
@@ -102,7 +109,7 @@ pub(crate) struct CacheKeyInputs<'a> {
     pub(crate) profile_exclude: &'a [String],
     pub(crate) cli_include: &'a [String],
     pub(crate) cli_exclude: &'a [String],
-    pub(crate) retain_sites: Option<(&'a [String], Option<&'a [String]>)>,
+    pub(crate) retain_sites: Option<RetainSitesInput<'a>>,
     pub(crate) priorities: &'a [(String, f64)],
     pub(crate) max_concurrency: i64,
     pub(crate) fail_fast: &'a str,
@@ -353,9 +360,14 @@ pub(crate) fn compute_cache_key(
     hash_str_slice(&mut h, inputs.cli_include);
     hash_str_slice(&mut h, inputs.cli_exclude);
     match inputs.retain_sites {
-        Some((sites, known)) => {
+        Some((sites, nested_only, known)) => {
             h.update([1u8]);
             hash_str_slice(&mut h, sites);
+            h.update((nested_only.len() as u64).to_le_bytes());
+            for (parent_site, kept_children) in nested_only {
+                hash_str(&mut h, parent_site);
+                hash_str_slice(&mut h, kept_children);
+            }
             match known {
                 Some(k) => {
                     h.update([1u8]);

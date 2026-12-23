@@ -1609,3 +1609,139 @@ fn workspace_native_why_records_isolated_reflection_package_once() {
         "each workspace package (including isolated reflection package) must appear once in why: {parsed}"
     );
 }
+
+#[test]
+fn workspace_since_deduplicates_output_short_circuits_and_runs_pure_packages_deterministically() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write(
+        dir,
+        "baml.workspace.toml",
+        "[dependencies]\nauth = { path = \"packages/auth\" }\n",
+    );
+    write(dir, ".gitignore", ".baml/\n");
+    // 0-test library package.
+    write(
+        dir,
+        "packages/auth/baml.toml",
+        "[package]\nname = \"auth\"\n",
+    );
+    write(
+        dir,
+        "packages/auth/baml_src/auth.baml",
+        "function token() -> string { \"ok\" }\n",
+    );
+    // Two pure apps with tests.
+    write(
+        dir,
+        "apps/alpha/baml.toml",
+        "[package]\nname = \"alpha\"\n[dependencies]\nauth = { workspace = true }\n",
+    );
+    write(
+        dir,
+        "apps/alpha/baml_src/main.baml",
+        "function a_val() -> int { 1 }\n\
+         test \"uses_auth\" { assert.equal(auth.token(), \"ok\") }\n\
+         test \"local_a\" { assert.equal(a_val(), 1) }\n",
+    );
+    write(
+        dir,
+        "apps/beta/baml.toml",
+        "[package]\nname = \"beta\"\n[dependencies]\nauth = { workspace = true }\n",
+    );
+    write(
+        dir,
+        "apps/beta/baml_src/main.baml",
+        "function b_val() -> int { 2 }\n\
+         test \"uses_auth_b\" { assert.equal(auth.token(), \"ok\") }\n\
+         test \"local_b\" { assert.equal(b_val(), 2) }\n",
+    );
+    git(dir, &["init", "--quiet", "--initial-branch=main"]);
+    git(dir, &["config", "user.email", "test@example.com"]);
+    git(dir, &["config", "user.name", "Test"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "--quiet", "-m", "init"]);
+
+    // 1. No changes: short-circuits cleanly with 0 tests and NO `Selected 0 of 0` noise.
+    let (code, stdout, stderr) = run(dir, "", &["test", "--since", "HEAD"]);
+    assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(!stderr.contains("Selected 0 of 0"), "{stderr}");
+    assert_eq!(
+        stderr.matches("`baml test --all` runs every test").count(),
+        1,
+        "expected single deduplicated selection summary:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("Selected 0 of 4 test declarations"),
+        "expected aggregated count across alpha + beta (omitting 0-decl auth):\n{stderr}"
+    );
+
+    // 2. Edit shared `auth.token()` -> both pure apps `alpha` and `beta` run
+    //    concurrently and emit deterministic canonical package ordering!
+    write(
+        dir,
+        "packages/auth/baml_src/auth.baml",
+        "function token() -> string { \"ok\" + \"\" }\n",
+    );
+    let (code, stdout, stderr) = run(
+        dir,
+        "",
+        &["test", "--since", "HEAD", "--output-format", "json"],
+    );
+    assert_eq!(code, 0, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(!stderr.contains("Selected 0 of 0"), "{stderr}");
+    assert_eq!(
+        stderr.matches("`baml test --all` runs every test").count(),
+        1,
+        "expected single selection line:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("Selected 2 of 4 test declarations"),
+        "{stderr}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    let results: Vec<(&str, &str)> = parsed["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["package"].as_str().unwrap(), t["id"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        results,
+        vec![("alpha", "root::uses_auth"), ("beta", "root::uses_auth_b")],
+        "canonical package order must be preserved under concurrent pure execution:\n{parsed}"
+    );
+}
+
+#[test]
+fn throwing_init_in_zero_test_package_is_not_short_circuited() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write(dir, "baml.workspace.toml", "");
+    write(dir, ".gitignore", ".baml/\n");
+    write(
+        dir,
+        "packages/boom/baml.toml",
+        "[package]\nname = \"boom\"\n",
+    );
+    write(
+        dir,
+        "packages/boom/baml_src/main.baml",
+        "function fail_init() -> int {\n\
+             let xs: int[] = [];\n\
+             xs[0]\n\
+         }\n\
+         const BAD: int = fail_init();\n",
+    );
+    write(dir, "packages/ok/baml.toml", "[package]\nname = \"ok\"\n");
+    write(
+        dir,
+        "packages/ok/baml_src/main.baml",
+        "test \"passes\" { assert.equal(1, 1) }\n",
+    );
+    let (code, stdout, stderr) = run(dir, "", &["test", "--all"]);
+    assert_ne!(
+        code, 0,
+        "panicking $init in 0-test package must not be short-circuited:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}

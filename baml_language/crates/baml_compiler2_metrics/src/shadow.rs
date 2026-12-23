@@ -524,27 +524,26 @@ fn collect_tests(
             }
 
             for (span, block) in blocks {
-                // What the test links to, as the graph sees its declaration.
-                let mut targets: Vec<usize> = graph
-                    .node_at(file, span)
-                    .filter(|&node| graph.nodes[node].kind == "test")
-                    .map(|node| {
-                        let own = by_leaf.get(&block.lambda);
-                        graph.callees[node]
-                            .iter()
-                            .filter_map(|&(target, _)| {
-                                let sibling_only = leaf_targets
-                                    .get(&node)
-                                    .is_some_and(|targets| targets.contains(&target))
-                                    && own.is_none_or(|targets| !targets.contains(&target))
-                                    && shared
-                                        .get(&node)
-                                        .is_none_or(|targets| !targets.contains(&target));
-                                (!sibling_only).then_some(target)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                // What the test links to, as the graph sees its declaration
+                // (its own `"test"` node plus any enclosing `"testset"` setup nodes).
+                let own = by_leaf.get(&block.lambda);
+                let mut targets: Vec<usize> = Vec::new();
+                for node in graph.nodes_containing(file, span) {
+                    if !matches!(graph.nodes[node].kind, "test" | "testset") {
+                        continue;
+                    }
+                    let node_leaf_targets = leaf_targets.get(&node);
+                    let node_shared = shared.get(&node);
+                    for &(target, _) in &graph.callees[node] {
+                        let sibling_only = node_leaf_targets
+                            .is_some_and(|targets| targets.contains(&target))
+                            && own.is_none_or(|targets| !targets.contains(&target))
+                            && node_shared.is_none_or(|targets| !targets.contains(&target));
+                        if !sibling_only {
+                            targets.push(target);
+                        }
+                    }
+                }
                 targets.sort_unstable();
                 targets.dedup();
                 tests.push(Test {
@@ -655,14 +654,33 @@ impl Graph {
         }
     }
 
-    /// The top-level declaration containing `span` of `file`. The impact
-    /// graph stores these disjoint ranges in source order within each file.
+    /// The innermost declaration containing `span` of `file`. Nested `test` /
+    /// `testset` declarations have nested spans, so scan backwards from the
+    /// last node starting at or before `span.start()`.
     fn node_at(&self, file: SourceFile, span: TextRange) -> Option<usize> {
         let (start, end) = (u32::from(span.start()), u32::from(span.end()));
         let indices = self.by_file.get(&file)?;
         let before = indices.partition_point(|&index| self.nodes[index].span.start <= start);
-        let &index = indices[..before].last()?;
-        (end <= self.nodes[index].span.end).then_some(index)
+        indices[..before]
+            .iter()
+            .rev()
+            .copied()
+            .find(|&index| end <= self.nodes[index].span.end)
+    }
+
+    /// Every declaration in `file` whose span contains `span` (from outermost
+    /// enclosing `testset` down to the leaf `test`).
+    fn nodes_containing(&self, file: SourceFile, span: TextRange) -> Vec<usize> {
+        let (start, end) = (u32::from(span.start()), u32::from(span.end()));
+        let Some(indices) = self.by_file.get(&file) else {
+            return Vec::new();
+        };
+        let before = indices.partition_point(|&index| self.nodes[index].span.start <= start);
+        indices[..before]
+            .iter()
+            .copied()
+            .filter(|&index| end <= self.nodes[index].span.end)
+            .collect()
     }
 
     fn len(&self) -> usize {

@@ -17,10 +17,11 @@ use baml_syntax::{
         AnyType, AssocTypeDecl, AssocTypeDef, AttrArgs, Attribute, BacktickString, Block,
         BlockAttr, ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree, FunctionDef,
         GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
-        LetItem, LlmBody, MethodSig, RemovedItem, StringLit, TestDef, TypeAliasDef, WithClause,
+        LambdaExpr, LetItem, LlmBody, MethodSig, RemovedItem, SpawnExpr, StringLit, TestDef,
+        TypeAliasDef, WithClause,
     },
     token::{TokenIdx, TokenKind},
-    tree::{Id, List, Missing},
+    tree::{AnyNodeId, Id, List, Missing, TokenRange, Visitor},
 };
 use text_size::TextRange;
 
@@ -157,12 +158,14 @@ pub fn lower_file_with_stdlib(
     (out, items.diags, items.env_var_refs)
 }
 
-/// A top-level `test`/`testset` declaration that registers: the declarations
-/// the file's `$init_test_<key>` registrar registers, in registration order,
-/// so the `i`-th is the one whose site key is
-/// [`crate::lower_cst::test_site_key`]`(key, i)`. One with no name or no body
-/// (both parse errors) registers nothing and is left out, as in [`lower_file`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A `test`/`testset` declaration that registers: top-level declarations are
+/// registered by the file's `$init_test_<key>` registrar in registration order
+/// (so the `i`-th has site key [`crate::lower_cst::test_site_key`]`(key, i)`),
+/// and nested declarations inside a `testset` are populated recursively in
+/// [`Self::children`] (with runtime site key `<parent_site>@<range.start()>`).
+/// One with no name or no body (both parse errors) registers nothing and is
+/// left out, as in [`lower_file`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestDecl {
     /// The whole declaration, keyword to closing brace.
     pub range: TextRange,
@@ -174,6 +177,9 @@ pub struct TestDecl {
     pub body_range: TextRange,
     /// A `testset` rather than a `test`.
     pub is_set: bool,
+    /// Direct nested `test` / `testset` declarations inside a `testset` body
+    /// (in source order, excluding anything inside a nested lambda or `spawn`).
+    pub children: Vec<TestDecl>,
 }
 
 /// The registering top-level `test`/`testset` declarations of `tree`, in
@@ -187,18 +193,57 @@ pub fn test_decls(tree: &FileTree) -> Vec<TestDecl> {
             let AnyItem::Test(id) = item else {
                 return None;
             };
-            let def = *v.node(id);
-            let name = def.name.ok()?;
-            let body = def.body.ok()?;
-            Some(TestDecl {
-                range: v.range_of(id),
-                name_range: v.range_any(&name),
-                runner_range: def.with.map(|with| v.range_of(with)),
-                body_range: v.range_of(body),
-                is_set: v.tree.tokens().kind(def.kw.idx) == TokenKind::Testset,
-            })
+            test_decl_from_def(v, id)
         })
         .collect()
+}
+
+fn test_decl_from_def(v: View<'_>, id: Id<TestDef>) -> Option<TestDecl> {
+    let def = *v.node(id);
+    let name = def.name.ok()?;
+    let body = def.body.ok()?;
+    let is_set = v.tree.tokens().kind(def.kw.idx) == TokenKind::Testset;
+    let children = if is_set {
+        let mut visitor = NestedTestVisitor { v, out: Vec::new() };
+        v.tree.arenas().walk_node(AnyNodeId::of(body), &mut visitor);
+        visitor.out
+    } else {
+        Vec::new()
+    };
+    Some(TestDecl {
+        range: v.range_of(id),
+        name_range: v.range_any(&name),
+        runner_range: def.with.map(|with| v.range_of(with)),
+        body_range: v.range_of(body),
+        is_set,
+        children,
+    })
+}
+
+struct NestedTestVisitor<'t> {
+    v: View<'t>,
+    out: Vec<TestDecl>,
+}
+
+impl Visitor for NestedTestVisitor<'_> {
+    fn node(&mut self, _field: &'static str, id: AnyNodeId) {
+        if let Some(test_id) = id.cast::<TestDef>() {
+            if let Some(decl) = test_decl_from_def(self.v, test_id) {
+                self.out.push(decl);
+            }
+            return;
+        }
+        // `lambda_body` and `spawn_expr` clear `testset_collector_var`, so
+        // `test`/`testset` inside a nested lambda or `spawn` do not register.
+        if id.cast::<LambdaExpr>().is_some() || id.cast::<SpawnExpr>().is_some() {
+            return;
+        }
+        self.v.tree.arenas().walk_node(id, self);
+    }
+
+    fn token(&mut self, _field: &'static str, _token: TokenIdx) {}
+    fn range(&mut self, _field: &'static str, _range: TokenRange) {}
+    fn missing(&mut self, _field: &'static str, _missing: Missing) {}
 }
 
 /// The file being lowered and what the lowering collects.

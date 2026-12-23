@@ -250,12 +250,20 @@ class TestRegistry {
     collector: TestCollector,
     expansions: map<string, TestRegistry>,
     loading_time_ms: int,
+    /// Per-testset `Only(sites)` child filters populated by `retain_site_tree`.
+    /// Absent key means `All` (keep every child registered inside that testset).
+    nested_only: map<string, string[]>,
+    known_sites: map<string, bool>,
+    everything_analyzed: bool,
 
     function new(collector: TestCollector) -> TestRegistry {
         TestRegistry {
             collector: collector,
             expansions: {},
             loading_time_ms: 0,
+            nested_only: {},
+            known_sites: {},
+            everything_analyzed: false,
         }
     }
 
@@ -403,10 +411,22 @@ class TestRegistry {
     /// so it is kept. `known` is null only when nothing changed, and then only
     /// `sites` (empty) is kept.
     function retain_sites(self, sites: string[], known: string[]?) -> null {
-        let wanted: map<string, bool> = {};
-        for (let s in sites) {
-            let _ = wanted.set(s, true);
-        }
+        self.retain_site_tree(sites, {}, known)
+    }
+
+    /// Recursive version of [`Self::retain_sites`]: keeps only top-level
+    /// registrations in `sites`, and for any `testset` whose site appears in
+    /// `nested_only`, filters its expanded children to only the listed child
+    /// sites (recursively at arbitrary nesting depth). A `testset` whose site
+    /// is absent from `nested_only` keeps all children it registers (`All`),
+    /// while an empty array (`Only({})`) runs the collector for its side
+    /// effects and discards all analyzed children.
+    function retain_site_tree(
+        self,
+        sites: string[],
+        nested_only: map<string, string[]>,
+        known: string[]?,
+    ) -> null {
         let analyzed: map<string, bool> = {};
         let everything_analyzed = match (known) {
             let k: string[] => {
@@ -417,20 +437,55 @@ class TestRegistry {
             },
             null => true,
         };
-        let tests: TestRegistration[] = [];
-        for (let t in self.collector.tests) {
-            if (root._site_retained(t.site, wanted, analyzed, everything_analyzed)) {
-                tests.push(t);
-            }
-        }
-        let testsets: TestSetRegistration[] = [];
+        self.nested_only = nested_only;
+        self.known_sites = analyzed;
+        self.everything_analyzed = everything_analyzed;
+        root._filter_collector_sites(self.collector, sites, analyzed, everything_analyzed);
+        self._filter_cached_expansions(nested_only, analyzed, everything_analyzed, known);
+        null
+    }
+
+    function _filter_cached_expansions(
+        self,
+        nested_only: map<string, string[]>,
+        analyzed: map<string, bool>,
+        everything_analyzed: bool,
+        known: string[]?,
+    ) -> null {
+        let kept: map<string, TestRegistry> = {};
         for (let ts in self.collector.testsets) {
-            if (root._site_retained(ts.site, wanted, analyzed, everything_analyzed)) {
-                testsets.push(ts);
+            match (self.expansions.get(ts.name)) {
+                let sub: TestRegistry => {
+                    let filtered = false;
+                    match (ts.site) {
+                        let parent_site: string => {
+                            match (nested_only.get(parent_site)) {
+                                let child_sites: string[] => {
+                                    sub.retain_site_tree(child_sites, nested_only, known);
+                                    filtered = true;
+                                },
+                                null => {},
+                            }
+                        },
+                        null => {},
+                    }
+                    if (!filtered) {
+                        sub.nested_only = nested_only;
+                        sub.known_sites = analyzed;
+                        sub.everything_analyzed = everything_analyzed;
+                        sub._filter_cached_expansions(
+                            nested_only,
+                            analyzed,
+                            everything_analyzed,
+                            known,
+                        );
+                    }
+                    let _ = kept.set(ts.name, sub);
+                },
+                null => {},
             }
         }
-        self.collector.tests = tests;
-        self.collector.testsets = testsets;
+        self.expansions = kept;
         null
     }
 
@@ -498,6 +553,22 @@ class TestRegistry {
                 let sub_collector = TestCollector.new(ts.name);
                 sub_collector.source_site = ts.site;
                 (ts.collector)(sub_collector);
+                match (ts.site) {
+                    let parent_site: string => {
+                        match (self.nested_only.get(parent_site)) {
+                            let child_sites: string[] => {
+                                root._filter_collector_sites(
+                                    sub_collector,
+                                    child_sites,
+                                    self.known_sites,
+                                    self.everything_analyzed,
+                                );
+                            },
+                            null => {},
+                        }
+                    },
+                    null => {},
+                }
                 // `loading_time_ms` is an `int`, so narrowing the bigint millisecond
                 // count is declared fallible. An expansion would have to run for
                 // ~146 million years to leave `int`'s range; there is no honest
@@ -511,6 +582,9 @@ class TestRegistry {
                     collector: sub_collector,
                     expansions: {},
                     loading_time_ms: elapsed,
+                    nested_only: self.nested_only,
+                    known_sites: self.known_sites,
+                    everything_analyzed: self.everything_analyzed,
                 };
                 self.expansions.set(ts.name, sub_registry);
                 sub_registry
@@ -1984,6 +2058,33 @@ function _collect_leaf_messages(results: ChildReport[], out: string[]) -> void {
             },
         }
     }
+}
+
+function _filter_collector_sites(
+    collector: TestCollector,
+    sites: string[],
+    analyzed: map<string, bool>,
+    everything_analyzed: bool,
+) -> null {
+    let wanted: map<string, bool> = {};
+    for (let s in sites) {
+        let _ = wanted.set(s, true);
+    }
+    let tests: TestRegistration[] = [];
+    for (let t in collector.tests) {
+        if (root._site_retained(t.site, wanted, analyzed, everything_analyzed)) {
+            tests.push(t);
+        }
+    }
+    let testsets: TestSetRegistration[] = [];
+    for (let ts in collector.testsets) {
+        if (root._site_retained(ts.site, wanted, analyzed, everything_analyzed)) {
+            testsets.push(ts);
+        }
+    }
+    collector.tests = tests;
+    collector.testsets = testsets;
+    null
 }
 
 /// (internal) Whether `retain_sites` keeps a registration declared at `site`:
