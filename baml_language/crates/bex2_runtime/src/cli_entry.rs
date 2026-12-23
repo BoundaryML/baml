@@ -22,8 +22,8 @@ use bex2_abi::{
     EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam, HOOK_STEP_DONE,
     HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_LIBRARY, PACK_MODE_SINGLE,
     PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, ProgramInitFn, TrampolineFn, UnwindTable,
-    WellKnownClass, array_storage_data_ptr, instance_slots_ptr, value_as_raw_ptr, value_layout,
-    value_to_parts,
+    WellKnownClass, array_storage_data_ptr, instance_slots_ptr, telemetry::TraceOutcome,
+    value_as_raw_ptr, value_layout, value_to_parts,
 };
 use bex2_heap::StackMaps;
 use bex2_heap_types::{
@@ -47,6 +47,7 @@ use crate::{
 struct CliSession {
     scheduler: Option<Arc<Scheduler>>,
     worker: Box<OSWorker>,
+    outcome: TraceOutcome,
 }
 
 impl Drop for CliSession {
@@ -60,6 +61,14 @@ impl Drop for CliSession {
                 drop(sched);
             });
         }
+        let outcome = if std::thread::panicking() {
+            TraceOutcome::Panic
+        } else {
+            self.outcome
+        };
+        self.worker
+            .runtime()
+            .observe_telemetry(|sink| sink.finish(outcome));
     }
 }
 
@@ -272,14 +281,97 @@ pub unsafe fn run_packed_cli(
     let maps = unsafe { StackMaps::decode(stack_maps) };
     let worker = OSWorker::new_standalone(global_count, maps, unwind_table);
     worker.runtime().set_argv(args.to_vec());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let root = std::env::var_os("BAML_NATIVE_TELEMETRY_ROOT").map(std::path::PathBuf::from);
+        let dispatch = unsafe { &*pack_dispatch };
+        let policy = (dispatch.telemetry_policy_len != 0).then(|| unsafe {
+            raw_str(
+                dispatch.telemetry_policy_ptr.get(),
+                usize_from_u64(dispatch.telemetry_policy_len),
+            )
+        });
+        let app_version = (dispatch.app_version_len != 0).then(|| unsafe {
+            raw_str(
+                dispatch.app_version_ptr.get(),
+                usize_from_u64(dispatch.app_version_len),
+            )
+        });
+        let launch_context = match bex2_telemetry::launch_context(app_version) {
+            Ok(context) => context,
+            Err(error) => {
+                let _ = writeln!(stderr, "error: invalid BAML_CONTEXT: {error}");
+                return 2;
+            }
+        };
+        let runtime = worker.runtime();
+        let _ = runtime
+            .launch_trace_context
+            .set(bex2_telemetry::export_context(&launch_context));
+        let recording = bex2_telemetry::Recording::start(root.as_deref(), policy, launch_context);
+        match recording {
+            Ok(Some(recording)) => {
+                let runtime = worker.runtime();
+                let weak = Arc::downgrade(runtime);
+                let _ = runtime.telemetry.set(recording);
+                runtime
+                    .safepoint
+                    .install_gc_observer(move |start, end, stats| {
+                        if let Some(runtime) = weak.upgrade() {
+                            runtime.observe_telemetry(|sink| sink.gc(start, end, stats));
+                        }
+                    });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                if let Some(message) = error.warning {
+                    let _ = writeln!(stderr, "Warning: telemetry recording failed: {message}");
+                }
+                if error.abort {
+                    return 1;
+                }
+            }
+        }
+    }
     let scheduler = Scheduler::new(Arc::clone(worker.runtime()));
     let mut session = CliSession {
         scheduler: Some(scheduler),
         worker,
+        outcome: TraceOutcome::Error,
     };
     let worker = &mut session.worker;
     let scheduler = session.scheduler.as_ref().expect("scheduler installed");
+    let exit = unsafe {
+        run_cli_session(
+            args,
+            table,
+            pack_dispatch,
+            init_fn,
+            worker,
+            scheduler,
+            stdout,
+            stderr,
+        )
+    };
+    session.outcome = if exit == 0 {
+        TraceOutcome::Return
+    } else {
+        TraceOutcome::Error
+    };
+    exit
+}
 
+#[allow(clippy::too_many_arguments)]
+unsafe fn run_cli_session(
+    args: &[String],
+    table: &ExportTable,
+    pack_dispatch: *const PackDispatch,
+    init_fn: Option<ProgramInitFn>,
+    worker: &mut Box<OSWorker>,
+    scheduler: &Arc<Scheduler>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
     // 1. Run global package `$init` routine inside a real `BexTask` through the
     // per-`Runtime` once-guard (so `$init` can freely `spawn`, `await`, `sleep`,
     // suspend on async I/O, and migrate across `OSWorker`s, and initialized globals

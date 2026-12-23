@@ -102,6 +102,7 @@ impl NativeBuildFlags {
             runtime_lib: self.runtime_lib.as_deref(),
             std_lib_dir: self.std_lib_dir.as_deref(),
             rust: self.rust,
+            telemetry: None,
             reporter,
         }
     }
@@ -202,6 +203,14 @@ pub(crate) fn compile_temp_native_exe(
     let exe_path = temp_dir.path().join(bin_name);
     let mut config = native_flags.build_config(&target_triple, NativeBuildProfile::Dev, reporter);
     config.opt_level = opt_level;
+    let boundary = crate::cloud_config::Boundary::read(db.root_directory(package))?;
+    config.telemetry = Some(btel_settings::artifact::ArtifactTelemetry {
+        project: boundary.project,
+        api_url: boundary.api_url,
+        omit_source: !boundary.upload_source,
+        recording_level_envvar: Some(btel_settings::mode::ENV_VAR.into()),
+        ..Default::default()
+    });
     crate::native_build::build_native_artifact(
         db,
         package,
@@ -750,9 +759,20 @@ impl PackArgs {
 
         reporter.spin("Packaging", &label);
 
-        let config =
+        let manifest = self.artifact_manifest()?;
+        let mut policy = btel_settings::artifact::ArtifactTelemetry::from_manifest(
+            &manifest,
+            btel_settings::artifact::ArtifactKind::Pack,
+        )?;
+        self.telemetry.apply(
+            &mut policy,
+            &manifest,
+            btel_settings::artifact::ArtifactKind::Pack,
+        )?;
+        let mut config =
             self.native_flags
                 .build_config(target_triple, NativeBuildProfile::Release, reporter);
+        config.telemetry = Some(policy);
         let size_bytes = crate::native_build::build_native_artifact(
             &db,
             package,
@@ -1126,10 +1146,8 @@ impl PackArgs {
             crate::usage_bail!("`--shared` can only be used with `--native` (default).");
         }
         self.native_flags.validate(!is_vm)?;
-        if !is_vm && self.telemetry.embed_telemetry {
-            crate::usage_bail!(
-                "`--embed-telemetry` is only supported with `--vm` (not `--native`, `--wasm`, or `--recipe`) yet."
-            );
+        if self.telemetry.embed_telemetry && !(is_vm || is_native && !self.shared) {
+            crate::usage_bail!("`--embed-telemetry` requires a VM or native executable.");
         }
         // `--file` and `--project-dir` both name a source location. Reject the
         // combination up front instead of silently preferring one. Same rule
@@ -2448,14 +2466,13 @@ mod tests {
     }
 
     #[test]
-    fn test_build_binary_native_rejects_embed_telemetry() {
+    fn test_build_binary_native_accepts_embed_telemetry() {
         let mut args = pack_args();
         args.telemetry.embed_telemetry = true;
-        let err = args.validate_flags().unwrap_err();
-        assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
-        let msg = format!("{err}");
-        assert!(msg.contains("--embed-telemetry"), "got: {msg}");
-        assert!(msg.contains("--native"), "got: {msg}");
+        assert_eq!(args.validate_flags().unwrap(), BuildBackend::Native);
+        args.shared = true;
+        let message = args.validate_flags().unwrap_err().to_string();
+        assert!(message.contains("--embed-telemetry"), "got: {message}");
     }
 
     #[test]

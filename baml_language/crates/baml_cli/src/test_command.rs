@@ -1619,6 +1619,10 @@ impl TestArgs {
                 );
                 let display = exe.path.display().to_string();
                 let child = std::process::Command::new(&exe.path)
+                    .env(
+                        "BAML_NATIVE_TELEMETRY_ROOT",
+                        crate::project_load::baml_home(session.root()),
+                    )
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::inherit())
@@ -2348,6 +2352,10 @@ impl TestArgs {
                             );
                             let exe_display = exe.path.display().to_string();
                             let mut child = std::process::Command::new(&exe.path)
+                                .env(
+                                    "BAML_NATIVE_TELEMETRY_ROOT",
+                                    crate::project_load::baml_home(db.root_directory(harness_root)),
+                                )
                                 .stdin(std::process::Stdio::null())
                                 .stdout(std::process::Stdio::piped())
                                 .stderr(std::process::Stdio::inherit())
@@ -2595,6 +2603,12 @@ impl TestArgs {
                                 );
                                 let exe_display = exe.path.display().to_string();
                                 let mut child = std::process::Command::new(&exe.path)
+                                    .env(
+                                        "BAML_NATIVE_TELEMETRY_ROOT",
+                                        crate::project_load::baml_home(
+                                            db.root_directory(item.root),
+                                        ),
+                                    )
                                     .stdin(std::process::Stdio::null())
                                     .stdout(std::process::Stdio::piped())
                                     .stderr(std::process::Stdio::inherit())

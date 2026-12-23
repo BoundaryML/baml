@@ -1,0 +1,300 @@
+//! Copy native values while the mutator prevents collection. Shared container
+//! slots are read atomically. The output graph holds no native addresses.
+
+use std::{
+    collections::HashMap,
+    sync::atomic::{Ordering, fence},
+};
+
+use baml_type::{DeclarationName, Name, TypeName};
+use bex2_heap_types::{
+    ArrayObject, BytesObject, EnumVariantObject, InstanceObject, MapObject, ObjectLayout,
+    PackageObject, ThinPtr, TupleObject, Value, atomic_load_u128_relaxed,
+};
+use btel_snapshot::{
+    Builder, Limit, ObjectId, OwnedType, RedactionReason, Shaper, Snapshot, SnapshotObject,
+    SnapshotValue,
+};
+
+pub(super) unsafe fn capture(builder: Builder, value: Value) -> Snapshot {
+    let mut capture = Capture::new(builder);
+    let root = unsafe { capture.copy(value, 0) };
+    capture.builder.finish(root, &mut Shaper::default())
+}
+
+pub(super) unsafe fn capture_arguments(builder: Builder, args: &[Value]) -> Snapshot {
+    let mut capture = Capture::new(builder);
+    let slots: Vec<_> = args
+        .iter()
+        .map(|&value| unsafe { capture.copy(value, 0) })
+        .collect();
+    let root = capture
+        .builder
+        .arguments(slots.into_iter(), |_, value| value);
+    capture.builder.finish(root, &mut Shaper::default())
+}
+
+struct Capture {
+    builder: Builder,
+    objects: HashMap<usize, ObjectId>,
+    declarations: HashMap<usize, ObjectId>,
+    remaining: usize,
+    bytes: usize,
+}
+
+impl Capture {
+    fn new(builder: Builder) -> Self {
+        Self {
+            builder,
+            objects: HashMap::new(),
+            declarations: HashMap::new(),
+            remaining: btel_snapshot::host::MAX_VALUES,
+            bytes: btel_snapshot::host::MAX_BYTES,
+        }
+    }
+
+    unsafe fn copy(&mut self, value: Value, depth: usize) -> SnapshotValue {
+        if depth > btel_snapshot::host::MAX_DEPTH {
+            return SnapshotValue::Truncated(Limit::Depth);
+        }
+        let Some(remaining) = self.remaining.checked_sub(1) else {
+            return SnapshotValue::Truncated(Limit::Values);
+        };
+        self.remaining = remaining;
+        if value.is_null() {
+            return SnapshotValue::Null;
+        }
+        if value.is_omitted() {
+            return SnapshotValue::OmittedArg;
+        }
+        if let Some(value) = value.as_boolean() {
+            return SnapshotValue::Bool(value);
+        }
+        if let Some(value) = value.as_int() {
+            return SnapshotValue::Int(value);
+        }
+        if let Some(value) = value.as_float() {
+            return SnapshotValue::Float(value);
+        }
+        if let Some(value) = unsafe { bex2_heap::read_string_str(value) } {
+            let Some(bytes) = self.bytes.checked_sub(value.len()) else {
+                return SnapshotValue::Truncated(Limit::Bytes);
+            };
+            self.bytes = bytes;
+            return self.builder.leaves().string_value(&value.into());
+        }
+        unsafe { self.object(value, depth) }
+    }
+
+    unsafe fn object(&mut self, value: Value, depth: usize) -> SnapshotValue {
+        let Some(object) = value.as_ptr() else {
+            return SnapshotValue::Truncated(Limit::Objects);
+        };
+        let address = object.addr().as_ptr().addr();
+        let layout = unsafe { object.as_ref().layout() };
+        if layout == ObjectLayout::Instance {
+            let instance = unsafe { object.cast::<InstanceObject>().as_ref() };
+            if unsafe { instance.class().as_ref() }.attrs().redact {
+                return SnapshotValue::Redacted(RedactionReason::Declared);
+            }
+        }
+        if layout == ObjectLayout::EnumVariant {
+            let variant = unsafe { object.cast::<EnumVariantObject>().as_ref() };
+            let enumeration = unsafe { variant.owner.as_ref() };
+            let address = variant.owner.addr().as_ptr().addr();
+            let Some(declaration) = self.declaration(
+                address,
+                *enumeration.package(),
+                enumeration.namespace_path().as_deref(),
+                enumeration.name(),
+                *enumeration.type_tag(),
+                true,
+            ) else {
+                return SnapshotValue::Truncated(Limit::Objects);
+            };
+            return self
+                .builder
+                .leaves()
+                .label(&(&*variant.name).into())
+                .map_or(SnapshotValue::Truncated(Limit::Bytes), |name| {
+                    SnapshotValue::Enum {
+                        declaration,
+                        variant: variant.index,
+                        name,
+                    }
+                });
+        }
+        if let Some(&id) = self.objects.get(&address) {
+            return SnapshotValue::Object(id);
+        }
+        let Some(reserved) = self.builder.leaves().reserve() else {
+            return SnapshotValue::Truncated(Limit::Objects);
+        };
+        let id = reserved.id();
+        self.objects.insert(address, id);
+        let depth = depth + 1;
+        let object = match layout {
+            ObjectLayout::Array => {
+                let (len, ptr) = unsafe { array(value) }.expect("array layout");
+                if len > self.remaining {
+                    SnapshotObject::Truncated(Limit::Values)
+                } else {
+                    let items: Vec<_> = (0..len)
+                        .map(|i| unsafe { self.copy((*ptr.add(i)).get(), depth) })
+                        .collect();
+                    let ty = self.builder.leaves().ty(OwnedType::Unknown);
+                    self.builder.list(ty, items.into_iter(), |_, value| value)
+                }
+            }
+            ObjectLayout::Tuple => {
+                let tuple = unsafe { object.cast::<TupleObject>().as_ref() };
+                let data = tuple.data();
+                if data.len() > self.remaining {
+                    SnapshotObject::Truncated(Limit::Values)
+                } else {
+                    let items: Vec<_> = data
+                        .iter()
+                        .map(|slot| unsafe { self.copy(slot.value, depth) })
+                        .collect();
+                    self.builder.tuple(
+                        std::iter::repeat_n(OwnedType::Unknown, items.len()),
+                        items.into_iter(),
+                        |_, value| value,
+                    )
+                }
+            }
+            ObjectLayout::Bytes => {
+                let bytes = unsafe { object.cast::<BytesObject>().as_ref() };
+                let values = bytes.as_atomic_slice();
+                if let Some(left) = self.bytes.checked_sub(values.len()) {
+                    self.bytes = left;
+                    let values: Vec<_> = values
+                        .iter()
+                        .map(|byte| byte.load(Ordering::Relaxed))
+                        .collect();
+                    self.builder.bytes(&values)
+                } else {
+                    SnapshotObject::Uint8ArrayTruncated {
+                        original_len: values.len(),
+                    }
+                }
+            }
+            ObjectLayout::Map => {
+                let entries: Vec<_> = unsafe { MapObject::entries(object.addr().as_ptr().cast()) }
+                    .take(self.remaining / 2 + 1)
+                    .collect();
+                if entries.len() > self.remaining / 2 {
+                    SnapshotObject::Truncated(Limit::Values)
+                } else {
+                    let entries: Vec<_> = entries
+                        .into_iter()
+                        .map(|(key, value, _)| unsafe {
+                            (self.copy(key, depth), self.copy(value, depth))
+                        })
+                        .collect();
+                    let ty = self.builder.leaves().ty(OwnedType::Unknown);
+                    self.builder
+                        .map(ty, ty, entries.into_iter(), |_, entry| entry)
+                }
+            }
+            ObjectLayout::Instance => {
+                let instance = unsafe { object.cast::<InstanceObject>().as_ref() };
+                let class = unsafe { instance.class().as_ref() };
+                let fields = class.fields();
+                if fields.len() > self.remaining {
+                    SnapshotObject::Truncated(Limit::Values)
+                } else if let Some(declaration) = self.declaration(
+                    instance.class().addr().as_ptr().addr(),
+                    *class.package(),
+                    class.namespace_path().as_deref(),
+                    class.name(),
+                    *class.type_tag(),
+                    false,
+                ) {
+                    let type_args = usize::from(*instance.type_args());
+                    let fields: Vec<_> = fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, field)| {
+                            let value = if field.attrs.redact {
+                                SnapshotValue::Redacted(RedactionReason::Declared)
+                            } else {
+                                // Check declaration redaction before touching the slot.
+                                unsafe {
+                                    self.copy(
+                                        instance.get_slot_unchecked(type_args + i).get(),
+                                        depth,
+                                    )
+                                }
+                            };
+                            ((&*field.name).into(), value)
+                        })
+                        .collect();
+                    self.builder.instance(
+                        declaration,
+                        std::iter::repeat_n(OwnedType::Unknown, type_args),
+                        fields.into_iter(),
+                        |_, field| field,
+                    )
+                } else {
+                    SnapshotObject::Truncated(Limit::Objects)
+                }
+            }
+            _ => SnapshotObject::NonSnapshotableValue {},
+        };
+        self.builder.fill(reserved, object);
+        SnapshotValue::Object(id)
+    }
+
+    fn declaration(
+        &mut self,
+        address: usize,
+        package: Option<ThinPtr<PackageObject>>,
+        namespace: Option<&str>,
+        name: &str,
+        tag: bex2_heap_types::TypeTag,
+        is_enum: bool,
+    ) -> Option<ObjectId> {
+        if let Some(&id) = self.declarations.get(&address) {
+            return Some(id);
+        }
+        let name = Name::new(name);
+        let name = match package {
+            Some(package) => DeclarationName::Declared(TypeName::new(
+                Name::new(&*unsafe { package.as_ref() }.claimed_name),
+                namespace
+                    .into_iter()
+                    .flat_map(|path| path.split('.'))
+                    .map(Name::new)
+                    .collect(),
+                name,
+            )),
+            None => DeclarationName::Anonymous(name),
+        };
+        let declaration = self.builder.declaration(
+            &name,
+            baml_type::typetag::TypeTag::from_i64(tag.raw().cast_signed()),
+            is_enum,
+            None,
+        );
+        let id = self.builder.leaves().object(declaration)?;
+        self.declarations.insert(address, id);
+        Some(id)
+    }
+}
+
+pub(super) unsafe fn array(value: Value) -> Option<(usize, *const bex2_heap_types::SharedValue)> {
+    if unsafe { bex2_abi::value_layout(value) } != Some(ObjectLayout::Array) {
+        return None;
+    }
+    let array = bex2_abi::value_as_raw_ptr(value).cast::<ArrayObject>();
+    // Published as one 128-bit pair by array growth.
+    let packed = unsafe { atomic_load_u128_relaxed((&raw const (*array).len).cast()) };
+    fence(Ordering::Acquire);
+    let len = packed as u64 as usize;
+    let backing = (packed >> 64) as usize;
+    let data = unsafe {
+        bex2_abi::array_storage_data_ptr(std::ptr::with_exposed_provenance_mut::<u8>(backing))
+    };
+    Some((len, data))
+}

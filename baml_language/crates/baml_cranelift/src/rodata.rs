@@ -230,6 +230,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
     pack: Option<&PackMode>,
+    telemetry_policy: Option<&str>,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     fn_code_sizes: &FxHashMap<CraneliftFuncId, u32>,
@@ -254,6 +255,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
         &mut raw_bytes,
         program,
         pack,
+        telemetry_policy,
         &exported_funcs,
         symbols,
     )?;
@@ -266,10 +268,10 @@ pub(crate) fn emit_all_rodata<M: Module>(
 
 /// Link-time ABI guard symbol defined by `bex2_runtime/src/native_abi.rs` (`NB-76`).
 ///
-/// Emits a read-only pointer anchor referencing `baml_abi_v7_91d3f05e` so linking
+/// Emits a read-only pointer anchor referencing `baml_abi_v8_ee761b45` so linking
 /// a `program.o` produced by `baml_cranelift` against an ABI-mismatched
 /// `libbex2_runtime.a` fails at link time.
-const NATIVE_ABI_GUARD_SYMBOL: &str = "baml_abi_v7_91d3f05e";
+const NATIVE_ABI_GUARD_SYMBOL: &str = "baml_abi_v8_ee761b45";
 
 fn emit_abi_guard_ref<M: Module>(module: &mut M) -> EmitResult<()> {
     let guard_sym = module.declare_data(NATIVE_ABI_GUARD_SYMBOL, Linkage::Import, false, false)?;
@@ -479,6 +481,11 @@ fn emit_fn_debug_info<M: Module>(
         funcs.push(NativeFnDebug {
             default_chain,
             ranges,
+            parameters: mir_fn
+                .signature
+                .as_ref()
+                .filter(|signature| signature.param_names.len() == spec.arity())
+                .map(|signature| signature.param_names.clone()),
         });
     }
     let payload = borsh::to_vec(&builder.into_native(funcs))
@@ -750,6 +757,7 @@ fn emit_pack_dispatch<M: Module>(
     raw_bytes: &mut RawBytesPool,
     program: &LinkedMirProgram,
     pack: Option<&PackMode>,
+    telemetry_policy: Option<&str>,
     exported_funcs: &[FuncId],
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
@@ -798,6 +806,28 @@ fn emit_pack_dispatch<M: Module>(
         at!(D, program_name_len),
         program_name,
     )?;
+    if let Some(version) = program
+        .package(program.root_package)
+        .claimed_version
+        .as_deref()
+    {
+        raw_bytes.write_str_slice(
+            module,
+            &mut w,
+            at!(D, app_version_ptr),
+            at!(D, app_version_len),
+            version,
+        )?;
+    }
+    if let Some(policy) = telemetry_policy {
+        raw_bytes.write_str_slice(
+            module,
+            &mut w,
+            at!(D, telemetry_policy_ptr),
+            at!(D, telemetry_policy_len),
+            policy,
+        )?;
+    }
     if !targets.is_empty() {
         let t_did = module.declare_data("__baml_pack_targets", Linkage::Local, false, false)?;
         let mut tw = StructWriter::array::<T>(targets.len());

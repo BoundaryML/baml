@@ -79,6 +79,7 @@ pub struct NativeFnDebug {
     pub default_chain: u32,
     /// Sorted, non-overlapping `[start_off, end_off)` ranges relative to function `start_pc`.
     pub ranges: Vec<PcRangeDebug>,
+    pub parameters: Option<Vec<String>>,
 }
 
 /// Borsh payload emitted in `.rodata.__baml_debug_info` by `baml_cranelift`.
@@ -299,6 +300,19 @@ pub fn resolve_native_return_pcs(
         frames.retain(|(file, _, _)| !file.is_empty());
     }
     frames
+}
+
+/// Gets the declaration's parameter slots for a compiled function entry.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn native_trace_parameters(entry: usize) -> Option<Vec<String>> {
+    let modules = NATIVE_DEBUG_MODULES.lock().ok()?;
+    modules.iter().rev().find_map(|module| {
+        let index = module
+            .funcs
+            .binary_search_by_key(&entry, |(pc, _, _)| *pc)
+            .ok()?;
+        module.funcs[index].2.parameters.clone()
+    })
 }
 
 /// Resolves a single native return PC (e.g., a spawn site) into its innermost

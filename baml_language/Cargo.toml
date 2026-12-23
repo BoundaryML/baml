@@ -150,6 +150,7 @@ bex2_heap_types_macros = { path = "crates/bex2_heap_types_macros" }
 bex2_io_core = { path = "crates/bex2_io_core" }
 bex2_netpoll = { path = "crates/bex2_netpoll" }
 bex2_runtime = { path = "crates/bex2_runtime" }
+bex2_telemetry = { path = "crates/bex2_telemetry" }
 bex2_scheduler = { path = "crates/bex2_scheduler" }
 bex2_tokio_compat = { path = "crates/bex2_tokio_compat" }
 std_archive = { path = "crates/std_archive" }

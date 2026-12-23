@@ -973,22 +973,21 @@ function echo_bigint(n: bigint) -> bigint throws never {
 }
 
 #[test]
-fn pack_native_excludes_tests_and_panics_on_unimplemented_builtin() {
+fn pack_native_excludes_tests_and_reports_no_span_when_disabled() {
     let built = ensure_native_built();
     let project = tempfile::tempdir().unwrap();
     common::write_project(
         project.path(),
         r#"
-function main(call_unimplemented: bool = false) -> int {
-    if (call_unimplemented) {
-        let _ = trace.current_span_id();
+function main(check_span: bool = false) -> int {
+    if (check_span) {
+        assert.is_true(trace.current_span_id() == null);
     }
     42
 }
 
-test "unreachable test using unimplemented builtin" {
-    let s = trace.current_span_id();
-    assert.is_true(s == null);
+test "a packed executable never runs tests" {
+    assert.is_true(false);
 }
 "#,
     );
@@ -1007,7 +1006,7 @@ test "unreachable test using unimplemented builtin" {
         ],
     )
     .output()
-    .expect("run baml pack --native with test block and guarded unimplemented builtin call");
+    .expect("build a native entry point in a package containing tests");
     assert!(
         pack_out.status.success(),
         "baml pack --native failed:\nstdout: {}\nstderr: {}",
@@ -1015,7 +1014,6 @@ test "unreachable test using unimplemented builtin" {
         String::from_utf8_lossy(&pack_out.stderr),
     );
 
-    // 1. Default invocation succeeds (test block excluded; guarded unimplemented branch not taken).
     let ok_out = run_native_binary(&out_bin, &[]);
     assert!(
         ok_out.status.success(),
@@ -1025,17 +1023,9 @@ test "unreachable test using unimplemented builtin" {
     );
     assert_eq!(String::from_utf8_lossy(&ok_out.stdout).trim(), "42");
 
-    // 2. Taking the unimplemented builtin branch panics loudly at runtime.
-    let panic_out = run_native_binary(&out_bin, &["--call_unimplemented"]);
-    assert!(
-        !panic_out.status.success(),
-        "expected runtime panic when invoking unimplemented native builtin"
-    );
-    let stderr = String::from_utf8_lossy(&panic_out.stderr);
-    assert!(
-        stderr.contains("UNIMPLEMENTED_NATIVE_STDLIB"),
-        "expected UNIMPLEMENTED_NATIVE_STDLIB panic message, got stderr:\n{stderr}"
-    );
+    let span_out = run_native_binary(&out_bin, &["--check_span"]);
+    assert!(span_out.status.success(), "{span_out:?}");
+    assert_eq!(String::from_utf8_lossy(&span_out.stdout).trim(), "42");
 }
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -2486,5 +2476,126 @@ fn test_native_tier2_per_test_scc_cache_and_mixed_purity() {
     assert!(
         pure_math["duration_ms"].is_null(),
         "pure_math in mixed package should replay from Tier-2 cache: {pure_math}"
+    );
+}
+
+#[test]
+fn native_recording_projects_calls_and_can_be_disabled_at_launch() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+function count(n: int) -> int {
+    if (n == 0) { 0 } else { 1 + count(n - 1) }
+}
+function tail(n: int) -> int {
+    if (n == 0) { 3 } else { tail(n - 1) }
+}
+function observed(value: int) -> int {
+    log.info("native recording fixture");
+    value
+}
+function main() -> int {
+    let count_result = count(3);
+    let tail_result = tail(2048);
+    let span = trace.start_span("native-owned", metadata = { "fixture": "native" });
+    let result = span.run(() -> {
+        observed(count_result + tail_result, $trace = trace.span(inputs = true, output = true))
+    });
+    span.finish(result);
+    result
+}
+"#,
+    );
+    let output = project.path().join(if cfg!(windows) {
+        "observe.exe"
+    } else {
+        "observe"
+    });
+    let path = project.path().to_str().unwrap();
+    let compiled = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "build",
+            "--native",
+            "--project-dir",
+            path,
+            "main",
+            "-o",
+            output.to_str().unwrap(),
+        ],
+    )
+    .env("BOUNDARY_API_KEY", "local")
+    .output()
+    .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+
+    let run = |level| {
+        Command::new(&output)
+            .current_dir(project.path())
+            .env("BAML_NATIVE_TELEMETRY_ROOT", path)
+            .env("BOUNDARY_API_KEY", "local")
+            .env("BAML_TELEMETRY", level)
+            .output()
+            .unwrap()
+    };
+    let recordings = project.path().join(".baml/btel/recordings");
+    let disabled = run("off");
+    assert!(disabled.status.success());
+    assert!(!recordings.exists());
+
+    let enabled = run("medium");
+    assert!(
+        enabled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&enabled.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&enabled.stdout).trim(), "6");
+    let query = |sql| {
+        let output = baml_cli_cmd(
+            &built.baml_cli,
+            &[
+                "--project-dir",
+                path,
+                "local",
+                "recordings",
+                "query",
+                sql,
+                "--output-format",
+                "json",
+            ],
+        )
+        .output()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        result["rows"].clone()
+    };
+    assert_eq!(
+        query(
+            "SELECT invocation_count FROM profiler WHERE function_name LIKE '%.count' AND node_type = 'function'"
+        ),
+        serde_json::json!([[4]])
+    );
+    assert_eq!(
+        query(
+            "SELECT invocation_count FROM profiler WHERE function_name LIKE '%.tail' AND node_type = 'function'"
+        ),
+        serde_json::json!([[2049]])
+    );
+    assert_eq!(
+        query(
+            "SELECT context_metadata['fixture'], CASE WHEN baml_value_state(input_args) != 'no_value' THEN 1 ELSE 0 END, output_value FROM spans WHERE span_name LIKE '%.observed'"
+        ),
+        serde_json::json!([["native", 1, 6]])
     );
 }

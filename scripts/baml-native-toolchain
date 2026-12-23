@@ -479,6 +479,18 @@ def build_libs(
         name = static_lib_name(crate, target)
         shutil.copy2(built / name, dest / name)
         strip_debug_info(dest / name, target)
+    # Cloud uses a separate link input so pure-compute executables need not
+    # pull in an HTTP executor. Keep the ordinary archive copied above.
+    cloud_command = [
+        cargo, "build", "--manifest-path", "baml_language/Cargo.toml",
+        "--release", "--target", target, "-p", RUNTIME_CRATE,
+        "--features", f"{RUNTIME_FEATURES},{RUNTIME_CRATE}/cloud-telemetry",
+    ]
+    print("+", " ".join(cloud_command), flush=True)
+    subprocess.run(cloud_command, check=True, cwd=ROOT, env=build_env)
+    cloud_archive = static_lib_name(f"{RUNTIME_CRATE}_cloud", target)
+    shutil.copy2(built / static_lib_name(RUNTIME_CRATE, target), dest / cloud_archive)
+    strip_debug_info(dest / cloud_archive, target)
     if target.endswith("-linux-musl"):
         stage_musl_sysroot(target, dest)
         strip_sysroot_debug_info(dest / "sysroot", target)
@@ -486,6 +498,7 @@ def build_libs(
         json.dumps(
             {
                 "runtime": RUNTIME_CRATE,
+                "cloud_runtime": f"{RUNTIME_CRATE}_cloud",
                 "compiler": NATIVE_COMPILER_CRATE,
                 "std": std_crates,
             },
@@ -494,7 +507,7 @@ def build_libs(
         + "\n",
         encoding="utf-8",
     )
-    print(f"staged {len(crates)} native archives at {dest}")
+    print(f"staged {len(crates) + 1} native archives at {dest}")
     return dest
 
 
@@ -686,6 +699,11 @@ def check(root: Path, target: str) -> None:
                     f"native-libs.json compiler is {listed.get('compiler')!r}; expected {NATIVE_COMPILER_CRATE!r}"
                 )
             crates.append(NATIVE_COMPILER_CRATE)
+            if "cloud_runtime" in listed:
+                cloud_runtime = f"{RUNTIME_CRATE}_cloud"
+                if listed["cloud_runtime"] != cloud_runtime:
+                    problems.append(f"native-libs.json cloud_runtime must be {cloud_runtime!r}")
+                crates.append(cloud_runtime)
     for crate in crates:
         path = lib / static_lib_name(crate, target)
         if not path.is_file() or path.stat().st_size == 0:

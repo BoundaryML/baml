@@ -242,6 +242,8 @@ pub struct Runtime {
     /// Monotonic `baml.spawn.TaskId` allocator scoped to this [`Runtime`] so IDs
     /// remain unique across slab recycling and scheduler replacement.
     next_task_id: AtomicU64,
+    pub telemetry: std::sync::OnceLock<Arc<dyn crate::telemetry::RuntimeTelemetry>>,
+    pub launch_trace_context: std::sync::OnceLock<crate::telemetry::TraceContext>,
 }
 
 #[inline]
@@ -272,6 +274,16 @@ unsafe impl Send for Runtime {}
 unsafe impl Sync for Runtime {}
 
 impl Runtime {
+    /// Telemetry is observational. A sink failure cannot cross compiled code
+    /// or interrupt scheduler teardown.
+    pub fn observe_telemetry<T>(
+        &self,
+        observe: impl FnOnce(&dyn crate::telemetry::RuntimeTelemetry) -> T,
+    ) -> Option<T> {
+        let telemetry = self.telemetry.get()?;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observe(telemetry.as_ref()))).ok()
+    }
+
     /// Creates a new [`Runtime`] with the default 8 MiB initial semi-space.
     pub fn new(
         global_count: usize,
@@ -316,6 +328,8 @@ impl Runtime {
             synthetic_closure_fns: Mutex::new(HashMap::new()),
             argv: RwLock::new(None),
             next_task_id: AtomicU64::new(1),
+            telemetry: std::sync::OnceLock::new(),
+            launch_trace_context: std::sync::OnceLock::new(),
         });
 
         let rt_ptr = Arc::as_ptr(&rt).cast::<c_void>();

@@ -19,7 +19,10 @@ use ::http::{
     Uri,
     header::{ACCEPT, AUTHORIZATION, COOKIE, HOST, LOCATION, PROXY_AUTHORIZATION, REFERER},
 };
-use baml_native_rt::{Any, AsyncCx, AsyncGc, AsyncRoot, Bigint, Bytes, Func, Map, Str};
+use baml_native_rt::{
+    Any, AsyncCx, AsyncGc, AsyncRoot, Bigint, Bytes, Func, Map, Str,
+    http_trace::{HttpEvent, HttpTrace},
+};
 use bex2_async_io::{
     AsyncTcpStream, BexHyperExecutor, BexHyperTimer, ConnectDeadline, MaybeTlsStream, TlsStream,
     proxy::{
@@ -176,11 +179,12 @@ pub mod http {
 
     use hyper::body::Incoming;
 
-    use super::ResponseBodyState;
+    use super::{HttpTrace, ResponseBodyState};
 
     pub struct _ResponseBody {
         pub(crate) state: Arc<Mutex<ResponseBodyState>>,
         pub(crate) deadline: Option<Instant>,
+        pub(crate) trace: Option<HttpTrace>,
     }
 
     impl _ResponseBody {
@@ -188,6 +192,7 @@ pub mod http {
             Self {
                 state: Arc::new(Mutex::new(ResponseBodyState::Live(body))),
                 deadline,
+                trace: None,
             }
         }
 
@@ -195,6 +200,7 @@ pub mod http {
             Self {
                 state: Arc::new(Mutex::new(ResponseBodyState::Buffered(bytes))),
                 deadline: None,
+                trace: None,
             }
         }
     }
@@ -226,6 +232,7 @@ pub mod http {
                     },
                 ))),
                 deadline: None,
+                trace: None,
             }
         }
     }
@@ -1188,6 +1195,42 @@ async fn consume_response_bytes(
     }
 }
 
+fn observe_http_head(
+    result: &mut Result<CompletedHttpResponse, HttpRequestError>,
+    trace: Option<HttpTrace>,
+) {
+    let Some(trace) = trace else {
+        return;
+    };
+    match result {
+        Ok(response) => {
+            trace.event(HttpEvent::Connection {
+                status: response.status_code,
+                headers: &response.headers,
+            });
+            response.body.trace = Some(trace);
+        }
+        Err(_) => trace.event(HttpEvent::Error),
+    }
+}
+
+fn observe_http_read(
+    trace: Option<&HttpTrace>,
+    result: &Result<(Vec<u8>, bool), HttpRequestError>,
+) {
+    let Some(trace) = trace else {
+        return;
+    };
+    trace.event(HttpEvent::Await);
+    match result {
+        Ok((body, _)) => {
+            trace.event(HttpEvent::Body(body));
+            trace.event(HttpEvent::End);
+        }
+        Err(_) => trace.event(HttpEvent::Error),
+    }
+}
+
 impl crate::bindings::http::Rust for Natives {
     async fn _fetch<'s>(
         cx: &mut AsyncCx<'s>,
@@ -1203,7 +1246,8 @@ impl crate::bindings::http::Rust for Natives {
             (url, total_timeout, connect_timeout)
         });
 
-        let res = execute_http_request(
+        let trace = HttpTrace::open(cx, Method::GET.as_str(), &url, &[], None);
+        let mut res = execute_http_request(
             Method::GET,
             url,
             Vec::new(),
@@ -1213,6 +1257,7 @@ impl crate::bindings::http::Rust for Natives {
         )
         .await;
 
+        observe_http_head(&mut res, trace);
         cx.with_gc(|gc| match res {
             Ok(resp) => Ok(alloc_http_response(gc, resp)),
             Err(HttpRequestError::Io(message)) => {
@@ -1252,7 +1297,14 @@ impl crate::bindings::http::Rust for Natives {
             }
         };
 
-        let res = execute_http_request(
+        let trace = HttpTrace::open(
+            cx,
+            method.as_str(),
+            &req.url,
+            &req.headers,
+            Some(req.body.as_bytes()),
+        );
+        let mut res = execute_http_request(
             method,
             req.url,
             req.headers,
@@ -1262,6 +1314,7 @@ impl crate::bindings::http::Rust for Natives {
         )
         .await;
 
+        observe_http_head(&mut res, trace);
         cx.with_gc(|gc| match res {
             Ok(resp) => Ok(alloc_http_response(gc, resp)),
             Err(HttpRequestError::Io(message)) => {
@@ -1301,7 +1354,14 @@ impl crate::bindings::http::Rust for Natives {
             }
         };
 
-        let res = open_sse(
+        let trace = HttpTrace::open(
+            cx,
+            method.as_str(),
+            &req.url,
+            &req.headers,
+            Some(req.body.as_bytes()),
+        );
+        let mut res = open_sse(
             method,
             req.url,
             req.headers,
@@ -1311,6 +1371,7 @@ impl crate::bindings::http::Rust for Natives {
         )
         .await;
 
+        observe_http_head(&mut res, trace);
         cx.with_gc(|gc| match res {
             Ok(resp) => Ok(alloc_sse_stream(gc, &resp, total_timeout)),
             Err(HttpRequestError::Io(message)) => {
@@ -1440,21 +1501,20 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
     async fn text(&self) -> Result<String, TextError> {
         let state_arc = Arc::clone(&self.state);
         let deadline = self.deadline;
-        let (bytes, is_buffered) =
-            consume_response_bytes(state_arc, deadline)
-                .await
-                .map_err(|err| match err {
-                    HttpRequestError::Io(message) => TextError::Io(Io::Owned { message }),
-                    HttpRequestError::Timeout {
-                        message,
-                        duration,
-                        timeout_type,
-                    } => TextError::Timeout(Timeout::Owned {
-                        message,
-                        duration: duration.map(duration_to_owned),
-                        timeout_type: timeout_type.to_string(),
-                    }),
-                })?;
+        let result = consume_response_bytes(state_arc, deadline).await;
+        observe_http_read(self.trace.as_ref(), &result);
+        let (bytes, is_buffered) = result.map_err(|err| match err {
+            HttpRequestError::Io(message) => TextError::Io(Io::Owned { message }),
+            HttpRequestError::Timeout {
+                message,
+                duration,
+                timeout_type,
+            } => TextError::Timeout(Timeout::Owned {
+                message,
+                duration: duration.map(duration_to_owned),
+                timeout_type: timeout_type.to_string(),
+            }),
+        })?;
 
         if is_buffered {
             String::from_utf8(bytes).map_err(|e| {
@@ -1471,21 +1531,20 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
     async fn bytes(&self) -> Result<Vec<u8>, BytesError> {
         let state_arc = Arc::clone(&self.state);
         let deadline = self.deadline;
-        let (bytes, _) =
-            consume_response_bytes(state_arc, deadline)
-                .await
-                .map_err(|err| match err {
-                    HttpRequestError::Io(message) => BytesError::Io(Io::Owned { message }),
-                    HttpRequestError::Timeout {
-                        message,
-                        duration,
-                        timeout_type,
-                    } => BytesError::Timeout(Timeout::Owned {
-                        message,
-                        duration: duration.map(duration_to_owned),
-                        timeout_type: timeout_type.to_string(),
-                    }),
-                })?;
+        let result = consume_response_bytes(state_arc, deadline).await;
+        observe_http_read(self.trace.as_ref(), &result);
+        let (bytes, _) = result.map_err(|err| match err {
+            HttpRequestError::Io(message) => BytesError::Io(Io::Owned { message }),
+            HttpRequestError::Timeout {
+                message,
+                duration,
+                timeout_type,
+            } => BytesError::Timeout(Timeout::Owned {
+                message,
+                duration: duration.map(duration_to_owned),
+                timeout_type: timeout_type.to_string(),
+            }),
+        })?;
         Ok(bytes)
     }
 
@@ -1582,6 +1641,7 @@ pub(crate) struct SseInner {
     reader: Arc<tokio::sync::Mutex<()>>,
     /// Cancelled by `close`, which ends every waiting `next`.
     closed: CancellationToken,
+    trace: Option<HttpTrace>,
 }
 
 impl SseInner {
@@ -1596,10 +1656,23 @@ impl SseInner {
             error: None,
             reader: Arc::default(),
             closed: CancellationToken::new(),
+            trace: None,
         }
     }
 
     fn apply_parse_result(&mut self, res: crate::sse::SseFeedResult, eof: bool) {
+        if let Some(trace) = self.trace.as_ref() {
+            for event in &res.events {
+                trace.event(HttpEvent::Sse {
+                    event: Some(&event.event),
+                    data: &event.data,
+                    id: event.id.as_deref(),
+                });
+            }
+            if eof && !res.has_more && res.error.is_none() {
+                trace.event(HttpEvent::End);
+            }
+        }
         self.pending.extend(res.events);
         if let Some(message) = res.error {
             self.fail(HttpRequestError::Io(message));
@@ -1623,6 +1696,9 @@ impl SseInner {
     /// Ends the stream with `err`, keeping events already parsed. A partial
     /// line is dropped, not dispatched as an event.
     fn fail(&mut self, err: HttpRequestError) {
+        if let Some(trace) = &self.trace {
+            trace.event(HttpEvent::Error);
+        }
         self.parser.reset();
         self.error = Some(err);
         self.phase = SsePhase::Done;
@@ -1632,6 +1708,9 @@ impl SseInner {
     /// Closes the stream. The caller cancels `closed` once the lock is
     /// released, to end the calls already waiting.
     fn close(&mut self) {
+        if let Some(trace) = &self.trace {
+            trace.event(HttpEvent::Close);
+        }
         self.phase = SsePhase::Closed;
         self.parser.reset();
         self.pending.clear();
@@ -1641,6 +1720,9 @@ impl SseInner {
 
     /// Ends the stream with the total timeout: later calls return `null`.
     fn expire(&mut self) -> HttpRequestError {
+        if let Some(trace) = &self.trace {
+            trace.event(HttpEvent::Error);
+        }
         self.parser.reset();
         self.body = None;
         self.phase = SsePhase::Done;
@@ -1866,7 +1948,7 @@ fn alloc_sse_stream<'s>(
         ResponseBodyState::Live(incoming) => Some(incoming),
         _ => None,
     };
-    let inner = match incoming {
+    let mut inner = match incoming {
         Some(incoming) => SseInner::new(incoming, deadline, total_timeout),
         // `open_sse` only returns live bodies; an empty stream otherwise.
         None => SseInner {
@@ -1879,8 +1961,10 @@ fn alloc_sse_stream<'s>(
             error: None,
             reader: Arc::default(),
             closed: CancellationToken::new(),
+            trace: None,
         },
     };
+    inner.trace = resp.body.trace.clone();
     let state = crate::http::_SseState {
         inner: Arc::new(Mutex::new(inner)),
     };

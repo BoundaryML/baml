@@ -2,9 +2,8 @@
 // packed binaries (`BAML_CONTEXT` only, since a packed binary's argv
 // belongs to its target).
 
-use anyhow::{Context as _, Result, anyhow, bail};
-use btel_types::context::{Context, ContextPatch, ContextValue};
-use serde_json::Value;
+use anyhow::{Context as _, Result, bail};
+use btel_types::context::Context;
 
 /// Environment variable carrying a launch context source. `baml run
 /// --context` overrides it.
@@ -27,38 +26,7 @@ pub fn context_source_from_env() -> Result<Option<String>> {
 /// are strings, integers, floats, or booleans).
 pub fn load_launch_context(source: &str) -> Result<Context> {
     let value = crate::load_json_source(source).context("invalid context source")?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| anyhow!("context must be a JSON object"))?;
-    let mut patch = ContextPatch::default();
-    for (key, value) in object {
-        match (key.as_str(), value) {
-            ("distinct_id", Value::Null) => {}
-            ("distinct_id", Value::String(id)) => patch.distinct_id = Some(id.clone()),
-            ("distinct_id", _) => bail!("context distinct_id must be a string or null"),
-            ("metadata", Value::Object(metadata)) => {
-                for (key, value) in metadata {
-                    let scalar = match value {
-                        Value::String(value) => ContextValue::String(value.clone()),
-                        Value::Bool(value) => ContextValue::Bool(*value),
-                        Value::Number(value) if value.is_i64() => {
-                            ContextValue::Int(value.as_i64().expect("checked integer"))
-                        }
-                        Value::Number(value) if value.is_f64() => {
-                            ContextValue::Float(value.as_f64().expect("checked float"))
-                        }
-                        _ => bail!(
-                            "context metadata[{key:?}] must be a string, int64, float64, or bool"
-                        ),
-                    };
-                    patch.metadata.insert(key.clone(), Some(scalar));
-                }
-            }
-            ("metadata", _) => bail!("context metadata must be an object"),
-            _ => bail!("unknown context field {key:?}; expected distinct_id or metadata"),
-        }
-    }
-    Ok(Context::default().with_patch(&patch))
+    btel_types::context::parse_launch_context(&value).map_err(anyhow::Error::msg)
 }
 
 /// Reject a context and an input that would both read stdin. Call before
@@ -82,6 +50,8 @@ pub fn ensure_single_stdin_consumer(
 
 #[cfg(test)]
 mod tests {
+    use btel_types::context::ContextValue;
+
     use super::*;
 
     #[test]

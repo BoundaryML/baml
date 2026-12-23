@@ -148,6 +148,28 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::Rethrow => baml_rt_rethrow as *const (),
         RuntimeFunctionId::PreserveErrorContext => baml_rt_preserve_error_context as *const (),
         RuntimeFunctionId::Trap => baml_rt_trap as *const (),
+        RuntimeFunctionId::TelemetryEnter => crate::telemetry::baml_rt_telemetry_enter as *const (),
+        RuntimeFunctionId::TelemetryTail => crate::telemetry::baml_rt_telemetry_tail as *const (),
+        RuntimeFunctionId::TelemetryExit => crate::telemetry::baml_rt_telemetry_exit as *const (),
+        RuntimeFunctionId::TelemetryUnwind => {
+            crate::telemetry::baml_rt_telemetry_unwind as *const ()
+        }
+        RuntimeFunctionId::TraceBuiltinCall => {
+            crate::telemetry::builtins::baml_rt_trace_builtin_call as *const ()
+        }
+        RuntimeFunctionId::TraceSelect => {
+            crate::telemetry::builtins::baml_rt_trace_select as *const ()
+        }
+        RuntimeFunctionId::TraceClear => {
+            crate::telemetry::builtins::baml_rt_trace_clear as *const ()
+        }
+        RuntimeFunctionId::TelemetryWantsInputs => {
+            crate::telemetry::baml_rt_telemetry_wants_inputs as *const ()
+        }
+        RuntimeFunctionId::TelemetryInputs => {
+            crate::telemetry::baml_rt_telemetry_inputs as *const ()
+        }
+        RuntimeFunctionId::TelemetryLog => crate::telemetry::baml_rt_telemetry_log as *const (),
         RuntimeFunctionId::Eprintln => baml_rt_eprintln_start as *const (),
 
         RuntimeFunctionId::Fmod => baml_rt_fmod as *const (),

@@ -768,9 +768,6 @@ impl RunArgs {
     // ========================================================================
 
     fn run_native(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
-        if self.context.is_some() {
-            crate::usage_bail!("`--context` is not supported with `--native` yet.");
-        }
         let is_default = self.target.is_none() && self.functions.is_empty();
         let print_help = || {
             Self::print_run_help_to_stderr();
@@ -991,8 +988,26 @@ impl RunArgs {
                 crate::project_session::CLI_OPT_LEVEL,
                 reporter,
             )?;
-            let st = std::process::Command::new(&exe.path)
+            let recording_root = if self.file.is_some() {
+                crate::project_load::find_project_root_from(self.project_dir.as_deref())?
+                    .map_or_else(std::env::current_dir, Ok)?
+            } else {
+                db.root_directory(package).to_owned()
+            };
+            let mut child = std::process::Command::new(&exe.path);
+            if self.context.is_some() {
+                let context = self.launch_context()?;
+                child.env(
+                    baml_exec::CONTEXT_ENV,
+                    btel_types::context::launch_context_json(&context).to_string(),
+                );
+            }
+            let st = child
                 .args(child_args)
+                .env(
+                    "BAML_NATIVE_TELEMETRY_ROOT",
+                    crate::project_load::baml_home(&recording_root),
+                )
                 .stdin(std::process::Stdio::inherit())
                 .stdout(std::process::Stdio::inherit())
                 .stderr(std::process::Stdio::inherit())

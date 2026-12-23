@@ -210,8 +210,9 @@ pub(crate) fn compile_program(
     pack: Option<&PackMode>,
     target: &TargetTriple,
     options: CompileOptions,
+    telemetry_policy: Option<&str>,
 ) -> Result<NativeObject, CompileError> {
-    compile_program_with_isa_overrides(program, roots, pack, target, options, &[])
+    compile_program_with_isa_overrides(program, roots, pack, target, options, &[], telemetry_policy)
 }
 
 /// Internal compilation entry point allowing explicit ISA flag overrides in tests.
@@ -222,6 +223,7 @@ pub(crate) fn compile_program_with_isa_overrides(
     target: &TargetTriple,
     options: CompileOptions,
     isa_overrides: &[(&str, &str)],
+    telemetry_policy: Option<&str>,
 ) -> Result<NativeObject, CompileError> {
     let isa = build_isa(target, options, true, isa_overrides)?;
     let c_conv = isa.default_call_conv();
@@ -585,6 +587,7 @@ pub(crate) fn compile_program_with_isa_overrides(
         program,
         roots,
         pack,
+        telemetry_policy,
         &reach,
         &symbols,
         &fn_code_sizes,

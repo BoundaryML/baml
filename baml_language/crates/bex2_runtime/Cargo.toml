@@ -14,6 +14,7 @@ crate-type = [ "rlib", "staticlib" ]
 
 [features]
 default = [  ]
+cloud-telemetry = [ "bex2_telemetry/cloud" ]
 # Enables strict GC and value-tag invariant assertions.
 checks = [ "bex2_heap/checks", "bex2_scheduler/checks" ]
 # Enables full-heap generational GC invariant verification and dead-memory poisoning.
@@ -36,6 +37,9 @@ num-bigint = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
 thiserror = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bex2_telemetry = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

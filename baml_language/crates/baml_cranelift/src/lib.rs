@@ -138,7 +138,19 @@ pub fn compile(
     target: &TargetTriple,
     options: &CompileOptions,
 ) -> Result<NativeObject, CompileError> {
-    codegen::compile_program(program, roots, pack, target, *options)
+    compile_with_telemetry_policy(program, roots, pack, target, options, None)
+}
+
+/// Compile and optionally embed a serialized launch policy in the native dispatch table.
+pub fn compile_with_telemetry_policy(
+    program: &LinkedMirProgram,
+    roots: &CompileRoots,
+    pack: Option<&PackMode>,
+    target: &TargetTriple,
+    options: &CompileOptions,
+    telemetry_policy: Option<&str>,
+) -> Result<NativeObject, CompileError> {
+    codegen::compile_program(program, roots, pack, target, *options, telemetry_policy)
 }
 
 /// Compiles a dynamically-linked single package ([`DynamicPackagePlan`]) into a
@@ -813,6 +825,7 @@ mod tests {
                 &TargetTriple(triple.to_string()),
                 o2(false, true),
                 isa_flags,
+                None,
             )
             .unwrap_or_else(|e| panic!("{name}: {e}"));
             check(&native);
@@ -1211,8 +1224,8 @@ mod tests {
         let leaf_obj = compile_host(&minimal_int_program(7), opts).expect("compile leaf");
         let leaf_tail_fn = tail_fn(leaf_obj.clif.as_deref().expect("CLIF emitted"));
         assert!(
-            !leaf_tail_fn.contains("get_frame_pointer") && !leaf_tail_fn.contains("call fn"),
-            "tiny call-free, loop-free leaf should skip safepoint poll:\nfunction {leaf_tail_fn}"
+            !leaf_tail_fn.contains("get_frame_pointer"),
+            "a leaf with only telemetry callbacks should skip safepoint polls:\nfunction {leaf_tail_fn}"
         );
 
         // 2. Loop function must emit BOTH prologue (`get_frame_pointer` + `ult`,

@@ -40,6 +40,7 @@ pub mod runtime_builtins;
 pub mod runtime_compile;
 pub mod runtime_symbols;
 pub mod static_materialize;
+mod telemetry;
 
 pub use bex2_abi::{OSWorker, Runtime};
 pub use bex2_heap::{

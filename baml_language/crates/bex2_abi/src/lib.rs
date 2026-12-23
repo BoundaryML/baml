@@ -28,6 +28,7 @@ pub use runtime_symbols::*;
 pub use scion::*;
 pub use static_meta::*;
 pub use worker::*;
+pub mod telemetry;
 
 static NEXT_OBJECT_IDENTITY_ID_U64: AtomicU64 = AtomicU64::new(1);
 static NEXT_OBJECT_IDENTITY_ID_U32: AtomicU32 = AtomicU32::new(1);

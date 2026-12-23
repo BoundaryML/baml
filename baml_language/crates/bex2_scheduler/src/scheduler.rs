@@ -2133,6 +2133,14 @@ impl BexScheduler {
             }
         }
 
+        self.runtime.observe_telemetry(|sink| {
+            let parent = if parent.is_null() {
+                std::ptr::from_ref(worker).addr()
+            } else {
+                parent.addr()
+            };
+            sink.spawn(parent, child.addr());
+        });
         if self.has_telemetry_hooks.load(Ordering::Acquire) {
             let hook = self.telemetry_hooks.lock().unwrap().on_task_spawn;
             if let Some(f) = hook {
@@ -2291,6 +2299,14 @@ impl BexScheduler {
             child_ref.in_finalizer_scope = true;
         }
 
+        self.runtime.observe_telemetry(|sink| {
+            let parent = if parent.is_null() {
+                std::ptr::from_ref(worker).addr()
+            } else {
+                parent.addr()
+            };
+            sink.spawn(parent, child.addr());
+        });
         if self.has_telemetry_hooks.load(Ordering::Acquire) {
             let hook = self.telemetry_hooks.lock().unwrap().on_task_spawn;
             if let Some(f) = hook {
@@ -2405,6 +2421,8 @@ impl BexScheduler {
             }
 
             // 3. Emit optional `on_task_resume` telemetry hook.
+            self.runtime
+                .observe_telemetry(|sink| sink.resume(task.addr()));
             if self.has_telemetry_hooks.load(Ordering::Acquire) {
                 let hook = self.telemetry_hooks.lock().unwrap().on_task_resume;
                 if let Some(f) = hook {
@@ -2657,6 +2675,23 @@ impl BexScheduler {
 
         // SAFETY: Exclusive ownership of `TASK_DEAD` `task`.
         let t = unsafe { &mut *task };
+        self.runtime.observe_telemetry(|sink| {
+            use bex2_abi::telemetry::TraceOutcome;
+            let outcome = if t.has_exception == 0 {
+                if !t.has_started && t.is_cancelled() {
+                    TraceOutcome::Cancelled
+                } else {
+                    TraceOutcome::Return
+                }
+            } else if self.is_cancelled_exception(t.thrown_value) {
+                TraceOutcome::Cancelled
+            } else if t.thrown_value.is_panic() {
+                TraceOutcome::Panic
+            } else {
+                TraceOutcome::Error
+            };
+            sink.complete(task.addr(), outcome);
+        });
         let task_gen = t.generation(Ordering::Acquire);
         let sem_wakes = if !t.held_semaphores.is_empty() {
             let held_sems = std::mem::take(&mut t.held_semaphores);
@@ -3133,6 +3168,22 @@ impl BexScheduler {
                 f(task);
             }
         }
+        let observing_wait = matches!(
+            t.park_op,
+            PARK_OP_AWAIT_SLOW
+                | PARK_OP_AWAIT_ANY
+                | PARK_OP_SLEEP
+                | PARK_OP_IO_WAIT
+                | PARK_OP_ASYNC_AWAIT
+                | PARK_OP_NET_WAIT
+                | PARK_OP_ATOMIC_WAIT
+                | PARK_OP_SEMAPHORE_WAIT
+                | PARK_OP_CHANNEL_WAIT
+        );
+        if observing_wait {
+            self.runtime
+                .observe_telemetry(|sink| sink.park(task.addr()));
+        }
         let cur_gen = t.generation(Ordering::Acquire);
         // SeqCst CAS pairs with `try_claim_parked_task` SeqCst CAS on wakers.
         match t.state_and_gen.compare_exchange(
@@ -3143,6 +3194,10 @@ impl BexScheduler {
         ) {
             Ok(_) => true,
             Err(_) => {
+                if observing_wait {
+                    self.runtime
+                        .observe_telemetry(|sink| sink.resume(task.addr()));
+                }
                 t.set_state(TASK_RUNNABLE, Ordering::Release);
                 false
             }
