@@ -128,8 +128,6 @@ class Subprocess {
     /// Wait for the child's exit status. The timeout applies to this call,
     /// without killing the child. A later call can wait again; completed
     /// processes return their status immediately, including repeated waits.
-    /// With `group = true`, also terminates every process in the child's process
-    /// group. Requires a subprocess started with `detached = true`.
     function wait(self, timeout: root.time.Duration? = null) -> ProcessExit
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
@@ -137,6 +135,8 @@ class Subprocess {
     }
 
     /// Request termination. Safe to call repeatedly or after the child exits.
+    /// With `group = true`, kills every process in the child's process group if `detached = true` on Unix,
+    /// throws Io if either is false, and does nothing if the child has already exited.
     function kill(self, group: bool = false) -> void throws root.errors.Io {
         self._state.kill(group)
     }

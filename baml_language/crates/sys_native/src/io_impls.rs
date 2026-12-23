@@ -1160,7 +1160,54 @@ impl GlobResource for GlobHandle {
 // ============================================================================
 
 type NativeProcessResult = Result<owned::sys::ProcessExit, VmBamlError>;
-type ProcessKillRequest = tokio::sync::oneshot::Sender<Result<(), VmBamlError>>;
+struct ProcessKillRequest {
+    group: bool,
+    ack: tokio::sync::oneshot::Sender<Result<(), VmBamlError>>,
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn kill_process_group(child: &tokio::process::Child) -> Result<(), VmBamlError> {
+    let Some(id) = child.id() else {
+        return Ok(());
+    };
+    let pid =
+        libc::pid_t::try_from(id).map_err(|e: std::num::TryFromIntError| VmBamlError::Io {
+            message: format!("Invalid process ID: {e}"),
+        })?;
+    let pgid = unsafe { libc::getpgid(pid) };
+    if pgid != -1 && pgid != pid {
+        return Err(VmBamlError::Io {
+            message: "Cannot kill process group when subprocess isn't detached".to_string(),
+        });
+    }
+    let r = unsafe { libc::killpg(pid, libc::SIGKILL) };
+    if r == -1
+        && let e = std::io::Error::last_os_error()
+        && e.raw_os_error() != Some(libc::ESRCH)
+    {
+        return Err(VmBamlError::Io {
+            message: format!("Failed to terminate process: {e}"),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn kill_process_group(_child: &tokio::process::Child) -> Result<(), VmBamlError> {
+    Err(VmBamlError::Io {
+        message: ("Group kill not yet supported on this OS").to_string(),
+    })
+}
+
+fn kill_child(child: &mut tokio::process::Child, group: bool) -> Result<(), VmBamlError> {
+    if group {
+        return kill_process_group(child);
+    }
+    child.start_kill().map_err(|error| VmBamlError::Io {
+        message: format!("Failed to terminate process: {error}"),
+    })
+}
 
 struct LiveProcessHandle {
     kill_tx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<ProcessKillRequest>>>,
@@ -1540,12 +1587,6 @@ impl ChildProcessResource for LiveProcessHandle {
 
     fn kill(self: Arc<Self>, group: bool) -> OpOutput<()> {
         OpOutput::async_op(async move {
-            if group {
-                return Err(VmBamlError::Io {
-                    message: "Group kill is not supported on this backend yet".into(),
-                }
-                .into());
-            }
             if self.exit_rx.borrow().is_some() {
                 return Ok(());
             }
@@ -1556,7 +1597,7 @@ impl ChildProcessResource for LiveProcessHandle {
                 .clone();
             if let Some(tx) = tx {
                 let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-                if tx.send(ack_tx).is_ok() {
+                if tx.send(ProcessKillRequest { group, ack: ack_tx }).is_ok() {
                     // Acknowledge the OS termination request, without waiting for
                     // exit. This also prevents VM shutdown from losing the request.
                     if let Ok(result) = ack_rx.await {
@@ -1620,9 +1661,9 @@ async fn run_process(
                 },
                 // Closing the control channel disables this branch; keep
                 // waiting for the child and forwarding host signals.
-                Some(ack) = kill_rx.recv() => {
-                    let result = child.start_kill().map_err(|error| VmBamlError::Io { message: format!("Failed to terminate process: {error}") });
-                    let _ = ack.send(result);
+                Some(request) = kill_rx.recv() => {
+                    let result = kill_child(&mut child, request.group);
+                    let _ = request.ack.send(result);
                 }
             }
         };
@@ -1684,7 +1725,13 @@ async fn run_process(
                     // Reaping continues independently; pipe draining cannot extend
                     // the deadline when descendants still hold their ends open.
                     let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-                    if kill_tx.send(ack_tx).is_ok() {
+                    if kill_tx
+                        .send(ProcessKillRequest {
+                            group: false,
+                            ack: ack_tx,
+                        })
+                        .is_ok()
+                    {
                         let _ = ack_rx.await;
                     }
                     Err(process_timeout_error(&label, Some(timeout)).into())
@@ -1878,9 +1925,9 @@ impl io::IoNamespaceSys for NativeSysOps {
                                 process_signals::forward(&child, signal);
                             },
                             // Handle release doesn't stop signal forwarding.
-                            Some(ack) = kill_rx.recv() => {
-                                let result = child.start_kill().map_err(|error| VmBamlError::Io { message: format!("Failed to terminate process: {error}") });
-                                let _ = ack.send(result);
+                            Some(request) = kill_rx.recv() => {
+                                let result = kill_child(&mut child, request.group);
+                                let _ = request.ack.send(result);
                             },
                         }
                     };
