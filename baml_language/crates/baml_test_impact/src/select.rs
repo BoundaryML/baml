@@ -479,9 +479,14 @@ pub fn select(
             let RootKind::Test { site } = &root.kind else {
                 return None;
             };
-            let (file, idx) = site.rsplit_once('#')?;
+            let (_, idx) = site.rsplit_once('#')?;
             let idx = idx.parse::<usize>().ok()?;
-            Some((file, idx, root.key.as_str(), root.is_testset))
+            // Order by original root-relative source path (matching
+            // `baml_compiler2_hir::package_test_files`), NOT by the encoded
+            // site key where punctuation escaping can reorder files like
+            // `a-b.baml` vs `a0.baml`.
+            let (rel_path, _) = root.key.split_once("::test:")?;
+            Some((rel_path, idx, root.key.as_str(), root.is_testset))
         })
         .collect();
     ordered.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));

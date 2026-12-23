@@ -311,6 +311,13 @@ fn build_program_inner(
         && generated_matches()
     {
         if is_discovery {
+            let link_check = candidate_link_fingerprint.as_ref().map(|fp| {
+                (
+                    compiled.link.clone(),
+                    compiled.linked_libs.clone(),
+                    fp.clone(),
+                )
+            });
             let guards = super::impact::verify_discovery_build_inputs(
                 home,
                 packages,
@@ -320,6 +327,7 @@ fn build_program_inner(
                 profile_enum,
                 config.rust,
                 pre,
+                link_check.as_ref(),
                 &compiled.dep_info_files,
                 &compiled.build_script_dep_info_files,
                 &compiled.build_script_outputs,

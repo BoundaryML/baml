@@ -33,7 +33,7 @@ use crate::{
     project_load::{ResolvedPackage, ResolvedProject, build_db_from_sources},
     rust::impact::{
         DiscoveryInputGuard, RustSinceContext, is_rust_managed_file, narrow_with_tier2,
-        tier1_package_impact,
+        tier1_package_impact_with_guard,
     },
 };
 
@@ -492,6 +492,7 @@ fn analyze(
     let mut base_updates: Vec<(baml_db::SourceRoot, BTreeMap<PathBuf, String>)> = Vec::new();
     let mut any_baml_changed = false;
     let mut any_rust_files_changed = false;
+    let mut tier2_guards = Vec::new();
 
     for pkg in std::iter::once(&resolved.package).chain(resolved.dependencies.iter()) {
         let pkg_root = dunce_canonical(&pkg.root)?;
@@ -525,7 +526,7 @@ fn analyze(
                 .map_or_else(crate::native_link::host_target_triple, |ctx| {
                     ctx.target_triple.clone()
                 });
-            let pkg_impact = tier1_package_impact(
+            let (pkg_impact, tier1_guard) = tier1_package_impact_with_guard(
                 &db,
                 sr,
                 &pkg_root,
@@ -537,6 +538,8 @@ fn analyze(
             );
             if pkg_impact != PackageRustImpact::Clean {
                 rust_impact.packages.insert(sr, pkg_impact);
+            } else if let Some(guard) = tier1_guard {
+                tier2_guards.push(guard);
             }
         }
     }
@@ -549,13 +552,18 @@ fn analyze(
     // Tier 2: if a native test run has a cached baseline symbol-hash snapshot
     // for `commit`, narrow any Tier-1 `DirtyAll` packages to the exact BAML
     // items whose compiled machine-code / shared-static closure changed.
-    let tier2_guards = if let Some(ctx) = rust_ctx
+    if let Some(ctx) = rust_ctx
         && tier1_rust_dirty
     {
-        narrow_with_tier2(&db, package, top, commit, ctx, &mut rust_impact)
-    } else {
-        Vec::new()
-    };
+        tier2_guards.extend(narrow_with_tier2(
+            &db,
+            package,
+            top,
+            commit,
+            ctx,
+            &mut rust_impact,
+        ));
+    }
 
     // Any raw edit to a Rust-managed file (even a comment-only edit where
     // Tier 2 returns `Clean`) or any dirty Tier-1 Rust input can be observed by

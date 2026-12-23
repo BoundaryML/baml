@@ -140,23 +140,50 @@ pub(crate) fn tier1_package_impact(
     target_triple: &str,
     rust_options: RustOptions,
 ) -> PackageRustImpact {
+    tier1_package_impact_with_guard(
+        db,
+        root,
+        pkg_root,
+        home_dir,
+        top,
+        base_commit,
+        target_triple,
+        rust_options,
+    )
+    .0
+}
+
+/// Like [`tier1_package_impact`], also returning a [`DiscoveryInputGuard`] when
+/// a Rust-bearing package is proven [`PackageRustImpact::Clean`] so callers can
+/// re-verify that no Rust input changed between analysis and execution.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tier1_package_impact_with_guard(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+    pkg_root: &Path,
+    home_dir: &Path,
+    top: &Path,
+    base_commit: &str,
+    target_triple: &str,
+    rust_options: RustOptions,
+) -> (PackageRustImpact, Option<DiscoveryInputGuard>) {
     // 0ms fast path for pure-BAML packages.
     match project::has_rust(db, root) {
-        Ok(false) => return PackageRustImpact::Clean,
+        Ok(false) => return (PackageRustImpact::Clean, None),
         Ok(true) => {}
-        Err(_) => return PackageRustImpact::DirtyAll,
+        Err(_) => return (PackageRustImpact::DirtyAll, None),
     }
 
     let pkg_root = real_path(pkg_root);
     let home_dir = real_path(home_dir);
     let home = Home::new(home_dir.clone());
     let Ok(profile) = resolve_profile(&home, rust_options.rust_profile) else {
-        return PackageRustImpact::DirtyAll;
+        return (PackageRustImpact::DirtyAll, None);
     };
 
     // 1. Check home-level Cargo workspace / toolchain / config files.
     if home_cargo_config_changed(&home_dir, top, base_commit).unwrap_or(true) {
-        return PackageRustImpact::DirtyAll;
+        return (PackageRustImpact::DirtyAll, None);
     }
 
     // 2. Discover exact local path crates + transitive external crate names via
@@ -168,21 +195,21 @@ pub(crate) fn tier1_package_impact(
     } else {
         None
     }) else {
-        return PackageRustImpact::DirtyAll;
+        return (PackageRustImpact::DirtyAll, None);
     };
 
     // Check local path crates (both `pkg_root` and any sibling path crates).
     for local_dir in &closure.local_dirs {
         let Ok(dir) = dunce::canonicalize(local_dir) else {
-            return PackageRustImpact::DirtyAll;
+            return (PackageRustImpact::DirtyAll, None);
         };
         if !dir.starts_with(top) {
-            return PackageRustImpact::DirtyAll;
+            return (PackageRustImpact::DirtyAll, None);
         }
         let is_pkg = dir == pkg_root;
         if local_crate_dir_changed(&dir, &home_dir, top, base_commit, is_pkg, false).unwrap_or(true)
         {
-            return PackageRustImpact::DirtyAll;
+            return (PackageRustImpact::DirtyAll, None);
         }
     }
 
@@ -193,13 +220,16 @@ pub(crate) fn tier1_package_impact(
         && scoped_cargo_lock_changed(&home_dir, top, base_commit, &closure.lockfile_packages)
             .unwrap_or(true)
     {
-        return PackageRustImpact::DirtyAll;
+        return (PackageRustImpact::DirtyAll, None);
     }
 
     // 3. Verify content-addressed provenance recorded by a prior native build
     //    for THIS exact `(target_triple, profile, strict, features, sources,
     //    scoped Cargo.lock)` fingerprint, and confirm every `.d` / `build.rs`
     //    watched input still matches both its build-time digest and `base_commit`.
+    let Some(cargo_config_fingerprint) = compute_cargo_config_fingerprint(&home_dir, top) else {
+        return (PackageRustImpact::DirtyAll, None);
+    };
     let Some(fingerprint) = compute_tier1_fingerprint(
         &pkg_root,
         &home_dir,
@@ -209,13 +239,47 @@ pub(crate) fn tier1_package_impact(
         rust_options.strict,
         &closure,
     ) else {
-        return PackageRustImpact::DirtyAll;
+        return (PackageRustImpact::DirtyAll, None);
     };
-    if !verify_tier1_provenance(&home_dir, top, base_commit, &fingerprint).unwrap_or(false) {
-        return PackageRustImpact::DirtyAll;
+    let Ok(Some(record)) =
+        verify_tier1_provenance_record(&home_dir, top, base_commit, &fingerprint)
+    else {
+        return (PackageRustImpact::DirtyAll, None);
+    };
+    let Some(input_stamps) = collect_input_stamps(&pkg_root, &home_dir, top, &closure) else {
+        return (PackageRustImpact::DirtyAll, None);
+    };
+    // Re-check fingerprint after capturing write stamps so an edit during stamp
+    // collection cannot produce a mismatched `(fingerprint, input_stamps)` guard.
+    if compute_tier1_fingerprint(
+        &pkg_root,
+        &home_dir,
+        top,
+        target_triple,
+        profile,
+        rust_options.strict,
+        &closure,
+    )
+    .as_deref()
+        != Some(fingerprint.as_str())
+    {
+        return (PackageRustImpact::DirtyAll, None);
     }
+    let guard = DiscoveryInputGuard {
+        pkg_root,
+        home_dir,
+        top: top.to_path_buf(),
+        triple: target_triple.to_owned(),
+        profile,
+        rust_options,
+        cargo_config_fingerprint,
+        fingerprint,
+        input_stamps,
+        record,
+        link_check: None,
+    };
 
-    PackageRustImpact::Clean
+    (PackageRustImpact::Clean, Some(guard))
 }
 
 /// Attempt to narrow any [`PackageRustImpact::DirtyAll`] packages in `impact`
@@ -536,26 +600,30 @@ pub(crate) fn record_clean_symbol_hashes(
         }
     }
 
+    // Every package compiled into the shared staticlib archive must be verified
+    // clean at `verified.commit` (both Rust inputs AND loaded BAML view) before
+    // publishing any HEAD baseline, so an unverified sibling's uncommitted
+    // constructor (`#[ctor]` / `.init_array`) cannot contaminate `init_hash`.
     let mut clean_hashes: BTreeMap<String, PackageSymbolHashes> = BTreeMap::new();
     for pkg in packages {
         let Ok(pkg_dir) = dunce::canonicalize(&pkg.dir) else {
-            continue;
+            return;
         };
         if !verified.packages.contains(&pkg_dir) {
-            continue;
+            return;
         }
         let Some(&sr) = root_by_dir.get(&pkg_dir) else {
-            continue;
+            return;
         };
         let Some(pkg_key) = repo_rel_key(&top, &pkg_dir) else {
-            continue;
+            return;
         };
         // Prove the loaded BAML view for `sr` and all of its visible BAML
         // dependencies matches `verified.commit` (no uncommitted `.baml` or
         // `baml.toml` edits, and in-memory `db` files match disk) so connector
         // crates generated from modified BAML are never published under HEAD.
         if !baml_view_clean_at_commit(db, sr, &top, &verified.commit, &dirty_files) {
-            continue;
+            return;
         }
         // Only cache clean HEAD hashes.
         if tier1_package_impact(
@@ -569,7 +637,7 @@ pub(crate) fn record_clean_symbol_hashes(
             rust_options,
         ) != PackageRustImpact::Clean
         {
-            continue;
+            return;
         }
         let connectors = package_connectors(db, sr, &home.dir);
         if connectors.is_empty() {
@@ -586,6 +654,9 @@ pub(crate) fn record_clean_symbol_hashes(
                 hashed.with_build_context(shared_features, link_fingerprint.to_owned()),
             );
         }
+    }
+    if clean_hashes.is_empty() {
+        return;
     }
 
     let _ = symbol_hash::save_snapshot(
@@ -2235,6 +2306,9 @@ pub(crate) struct DiscoveryInputGuard {
     fingerprint: String,
     input_stamps: BTreeMap<PathBuf, Option<FileWriteStamp>>,
     record: Tier1InputRecord,
+    /// Optional separately-linked native library check captured during Tier 2
+    /// discovery: `(link_inputs, linked_libs, expected_link_fingerprint)`.
+    link_check: Option<(crate::native_link::ExtraLinkInputs, Vec<String>, String)>,
 }
 
 impl DiscoveryInputGuard {
@@ -2311,6 +2385,14 @@ impl DiscoveryInputGuard {
             {
                 return false;
             }
+        }
+        if let Some((link, linked_libs, expected_link_fp)) = &self.link_check
+            && symbol_hash::compute_link_fingerprint(link, linked_libs, None)
+                .ok()
+                .as_deref()
+                != Some(expected_link_fp.as_str())
+        {
+            return false;
         }
         true
     }
@@ -2505,6 +2587,7 @@ pub(super) fn verify_discovery_build_inputs(
     profile: baml_db::manifest::RustProfile,
     rust_options: RustOptions,
     pre: &PreBuildTier1Snapshot,
+    link_check: Option<&(crate::native_link::ExtraLinkInputs, Vec<String>, String)>,
     dep_info_files: &BTreeMap<String, BTreeSet<PathBuf>>,
     build_script_dep_info_files: &BTreeMap<String, BTreeSet<PathBuf>>,
     build_script_outputs: &BTreeMap<String, BTreeSet<PathBuf>>,
@@ -2603,6 +2686,7 @@ pub(super) fn verify_discovery_build_inputs(
                 fingerprint: post_fp,
                 input_stamps: post_stamps,
                 record,
+                link_check: link_check.cloned(),
             },
         );
     }
@@ -2781,48 +2865,58 @@ pub(super) fn record_verified_tier1_inputs(
 /// Verify that a content-addressed [`Tier1InputRecord`] exists for
 /// `fingerprint` and that every recorded watched input and default-tracked
 /// directory still matches BOTH its build-time digest and `base_commit`.
+fn verify_tier1_provenance_record(
+    home_dir: &Path,
+    top: &Path,
+    base_commit: &str,
+    fingerprint: &str,
+) -> Result<Option<Tier1InputRecord>> {
+    let path = tier1_record_path(home_dir, fingerprint);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    let Ok(record): Result<Tier1InputRecord, _> = serde_json::from_str(&text) else {
+        return Ok(None);
+    };
+    for (watched, build_digest) in &record.watched_paths {
+        let Some(resolved) = canonicalize_or_resolve_missing(watched, top) else {
+            return Ok(None);
+        };
+        if !resolved.starts_with(top) {
+            return Ok(None);
+        }
+        if hash_watched_path(&resolved, home_dir, false).as_deref() != Some(build_digest.as_str()) {
+            return Ok(None);
+        }
+        if path_changed_vs_commit(&resolved, top, base_commit)? {
+            return Ok(None);
+        }
+    }
+    for (manifest_dir, build_digest) in &record.default_tracked_dirs {
+        let Some(resolved) = canonicalize_or_resolve_missing(manifest_dir, top) else {
+            return Ok(None);
+        };
+        if !resolved.starts_with(top) {
+            return Ok(None);
+        }
+        if hash_watched_path(&resolved, home_dir, true).as_deref() != Some(build_digest.as_str()) {
+            return Ok(None);
+        }
+        if local_crate_dir_changed(&resolved, home_dir, top, base_commit, false, true)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(record))
+}
+
+#[cfg(test)]
 fn verify_tier1_provenance(
     home_dir: &Path,
     top: &Path,
     base_commit: &str,
     fingerprint: &str,
 ) -> Result<bool> {
-    let path = tier1_record_path(home_dir, fingerprint);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(false);
-    };
-    let Ok(record): Result<Tier1InputRecord, _> = serde_json::from_str(&text) else {
-        return Ok(false);
-    };
-    for (watched, build_digest) in &record.watched_paths {
-        let Some(resolved) = canonicalize_or_resolve_missing(watched, top) else {
-            return Ok(false);
-        };
-        if !resolved.starts_with(top) {
-            return Ok(false);
-        }
-        if hash_watched_path(&resolved, home_dir, false).as_deref() != Some(build_digest.as_str()) {
-            return Ok(false);
-        }
-        if path_changed_vs_commit(&resolved, top, base_commit)? {
-            return Ok(false);
-        }
-    }
-    for (manifest_dir, build_digest) in &record.default_tracked_dirs {
-        let Some(resolved) = canonicalize_or_resolve_missing(manifest_dir, top) else {
-            return Ok(false);
-        };
-        if !resolved.starts_with(top) {
-            return Ok(false);
-        }
-        if hash_watched_path(&resolved, home_dir, true).as_deref() != Some(build_digest.as_str()) {
-            return Ok(false);
-        }
-        if local_crate_dir_changed(&resolved, home_dir, top, base_commit, false, true)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(verify_tier1_provenance_record(home_dir, top, base_commit, fingerprint)?.is_some())
 }
 
 /// Walk `path` components left-to-right to normalize ordinary paths (including
@@ -4038,6 +4132,7 @@ checksum = "bbbb"
             profile,
             opts,
             &pre,
+            None,
             &dep_map,
             &empty,
             &empty,
@@ -4060,6 +4155,7 @@ checksum = "bbbb"
             profile,
             opts,
             &pre,
+            None,
             &dep_map,
             &empty,
             &empty,
