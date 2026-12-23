@@ -32,7 +32,10 @@
 //! table's existing snapshot/rollback when a consumer arrives.
 
 use baml_compiler2_ast::ExprId;
-use baml_type::interned::{InferInterface, InferTy, InterfaceVocabulary, Ty, TyVocabulary};
+use baml_type::{
+    interned::{InferInterface, InferTy, InterfaceVocabulary, Ty, TyVocabulary},
+    normalize::normalize_interned,
+};
 
 use super::InferenceContext;
 
@@ -434,14 +437,10 @@ impl<'db> InferenceContext<'db> {
                 }
                 // The bound's subject is judged canonically too: a type is its
                 // value set, so `true | false` written as a type argument is
-                // `bool`, `1 | int` is `int` and `int | never` is `int`, each
-                // one concrete type. Only a union still a union once
-                // canonical, or a literal written alone, is abstract.
-                if let InferTy::Union(..) = bound_subject.kind()
-                    && let Ok(closed) = baml_type::interned::ClosedTy::try_from(&bound_subject)
-                {
-                    bound_subject = self.canonicalize_unions(&closed).into_ty();
-                    bound_subject = self.expand_alias_ty(&bound_subject);
+                // `bool`, `int | never` is `int` and the variant of a
+                // one-variant enum is the enum, each one concrete type.
+                if let Ok(closed) = baml_type::interned::ClosedTy::try_from(&bound_subject) {
+                    bound_subject = normalize_interned(&closed, &self.facts).into_ty();
                 }
                 if purpose == GoalPurpose::Coercion {
                     match ty.kind() {
