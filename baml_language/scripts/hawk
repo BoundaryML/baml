@@ -43,6 +43,7 @@ fi
 external_crates=(
   aws_sigv4
   baml_bridge
+  baml_native_rt
   bridge_cffi
   bridge_ctypes
   forked_google_cloud_auth

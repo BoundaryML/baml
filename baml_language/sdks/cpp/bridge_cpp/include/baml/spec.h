@@ -63,7 +63,7 @@ inline std::shared_ptr<capability_state> decode_capability(
 }
 
 // An instance of a standard-library class whose fields are the runtime's own
-// (`reflect.Package`, `reflect.Session`, `reflect.CompileArtifact`): the
+// (`reflect.Package`, `reflect.CompileArtifact`): the
 // engine's instance, held by reference. The engine sends the handle with a
 // `ty` naming the class, which keeps union alternatives of distinct such
 // classes apart; one that names no class, or another, is not this one.

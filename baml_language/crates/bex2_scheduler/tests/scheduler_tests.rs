@@ -1,0 +1,2763 @@
+//! Comprehensive unit & stress tests for `bex2_scheduler`:
+//! - Guard-paged `BexTaskStack`s and bounded `StackPool`
+//! - `ChaseLevDeque` multi-thread push/pop/batch-steal conservation
+//! - Pooled refcounted `WaiterNode`s & `FutureObject` lock-free settlement
+//! - `CancelToken` DAG propagation
+//! - `SemaphoreCoordinator` single & multi-semaphore atomic admission
+//! - GC-relocation-invariant `AtomicLockTable` identity IDs
+//! - `AArch64` naked `enter_task`, `baml_rt_yield`, `baml_rt_sleep`, `baml_rt_io_wait`,
+//!   `wake_task_from_io`, and `TelemetryHooks`
+
+// These exercise the native stack-switching scheduler.
+#![cfg(not(stackless))]
+#![allow(unsafe_code, clippy::cast_ptr_alignment)]
+
+use std::{
+    alloc::{Layout, alloc_zeroed, dealloc},
+    ptr::{self, NonNull},
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+use std::{sync::atomic::AtomicI64, time::Instant};
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
+use bex2_abi::{FUTURE_PENDING, OSWorker, Runtime, value_as_raw_ptr, value_to_parts};
+use bex2_heap::{StackMaps, class_alloc_size, instance_alloc_size};
+use bex2_heap_types::{
+    ArenaMap, ClassAttributes, ClassKind, ClassObject, FUTURE_CANCELLED, FUTURE_READY,
+    FutureObject, InstanceObject, ObjectLayout, RustPayloadKind, SharedStr, ThinPtr,
+    TombstoneObject, TypeTag, Value, write_header,
+};
+use bex2_scheduler::{
+    AwaitAnyGroup, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner, ChaseLevDeque,
+    DEQUE_CAPACITY, MAX_POOLED_STACKS, RUNTIME_STACK_RESERVE, Scheduler, StackPool, TaskIdInner,
+    WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE, WaiterPool, baml_rt_channel_deadline_ns,
+    baml_rt_channel_new, baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast,
+    baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq, extract_atomic_key_ids,
+    extract_delay_nanos, extract_rust_handle_arc, future_read_settled, future_settle,
+    future_status, future_try_push_waiter, instance_identity_id,
+};
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+use bex2_scheduler::{
+    CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_TIMED_OUT, ChannelInner, TelemetryHooks,
+    alloc_rust_task_closure, baml_rt_channel_capacity, baml_rt_channel_close,
+    baml_rt_channel_is_closed, baml_rt_channel_last_status, baml_rt_channel_len,
+    baml_rt_channel_wait, baml_rt_future_cancel, baml_rt_semaphore_admit, baml_rt_semaphore_new,
+    baml_rt_semaphore_wait_permit, baml_rt_task_id_hash, baml_rt_task_id_to_string,
+    monotonic_now_ns, semaphore_permit, task_await_future, task_io_wait, task_sleep_ns,
+    task_spawn_simple, task_yield, wake_task_from_io,
+};
+
+struct TestClassBox {
+    ptr: NonNull<u8>,
+    layout: Layout,
+}
+
+impl TestClassBox {
+    fn new(name: &str, field_count: u16, kind: ClassKind) -> Self {
+        let size = class_alloc_size(usize::from(field_count));
+        let layout = Layout::from_size_align(size, 16).unwrap();
+        let ptr = NonNull::new(unsafe { alloc_zeroed(layout) }).unwrap();
+        let prefix = ptr::slice_from_raw_parts_mut(ptr.cast::<TombstoneObject>().as_ptr(), 0)
+            as *mut ClassObject;
+        unsafe {
+            write_header(ptr.as_ptr(), ObjectLayout::Class);
+            (&raw mut (*prefix).field_count).write(field_count);
+            (&raw mut (*prefix).type_args).write(0);
+            (&raw mut (*prefix).kind).write(kind);
+            (&raw mut (*prefix).type_tag).write(TypeTag::from_raw(100));
+            (&raw mut (*prefix).name).write(SharedStr::from(name));
+            (&raw mut (*prefix).package).write(None);
+            (&raw mut (*prefix).namespace_path).write(None);
+            (&raw mut (*prefix).methods).write(ArenaMap::empty());
+            (&raw mut (*prefix).cleanup).write(bex2_heap_types::ArenaOption::None);
+            (&raw mut (*prefix).attrs).write(ClassAttributes {
+                description: None,
+                alias: None,
+                stream_done: false,
+                redact: false,
+                other: (),
+            });
+            (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
+        }
+        Self { ptr, layout }
+    }
+
+    fn thin(&self) -> ThinPtr<ClassObject> {
+        unsafe { ThinPtr::from_addr(self.ptr.cast()) }
+    }
+
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    fn as_raw(&self) -> *const u8 {
+        self.ptr.as_ptr().cast_const()
+    }
+}
+
+impl Drop for TestClassBox {
+    fn drop(&mut self) {
+        let prefix = ptr::slice_from_raw_parts_mut(self.ptr.cast::<TombstoneObject>().as_ptr(), 0)
+            as *mut ClassObject;
+        unsafe {
+            ptr::drop_in_place(&raw mut (*prefix).name);
+            dealloc(self.ptr.as_ptr(), self.layout);
+        }
+    }
+}
+
+#[test]
+fn task_stack_guard_page_and_bounded_pool() {
+    // 1. Guard-page hardening mode (`BAML_STACK_GUARD_PAGES=1`): per-stack guard page + bounded pool.
+    let guard_pool = StackPool::with_guard_pages(128 * 1024, 1, true);
+    let mut stacks = Vec::new();
+    for _ in 0..(MAX_POOLED_STACKS + 32) {
+        let s = guard_pool.acquire_task_stack();
+        assert_eq!(s.usable_size(), 128 * 1024);
+        assert_eq!((s.stack_hi() as usize) % 16, 0);
+        assert_eq!(
+            s.stack_limit() as usize,
+            (s.stack_lo() as usize) + RUNTIME_STACK_RESERVE
+        );
+        assert!(s.guard_size() >= 4096);
+        assert_eq!(
+            s.stack_lo() as usize,
+            (s.guard_base() as usize) + s.guard_size()
+        );
+        assert!(!s.is_arena_owned());
+        stacks.push(s);
+    }
+
+    // Releasing more than MAX_POOLED_STACKS caps the pool at MAX_POOLED_STACKS.
+    for s in stacks {
+        guard_pool.release(s);
+    }
+    assert_eq!(guard_pool.pooled_count(), MAX_POOLED_STACKS);
+
+    // Main stack (8 MiB) is never pooled on release.
+    let main_s = guard_pool.allocate_main_stack();
+    assert_eq!(main_s.usable_size(), 8 * 1024 * 1024);
+    guard_pool.release(main_s);
+    assert_eq!(guard_pool.pooled_count(), MAX_POOLED_STACKS);
+
+    // 2. Default slab-mapped virtual arena mode: 256 stacks per 1 OS VMA + madvise scavenging!
+    let arena_pool = StackPool::with_guard_pages(128 * 1024, 1, false);
+    let mut arena_stacks = Vec::new();
+    for _ in 0..(MAX_POOLED_STACKS + 32) {
+        let s = arena_pool.acquire_task_stack();
+        assert_eq!(s.usable_size(), 128 * 1024);
+        assert!(s.is_arena_owned());
+        assert_eq!(s.guard_size(), 0);
+        assert_eq!(
+            s.stack_limit() as usize,
+            (s.stack_lo() as usize) + RUNTIME_STACK_RESERVE
+        );
+        arena_stacks.push(s);
+    }
+    // 288 concurrent stacks require only 2 contiguous arenas (2 OS VMAs instead of 576!).
+    assert_eq!(arena_pool.arena_count(), 2);
+    for s in arena_stacks {
+        arena_pool.release(s);
+    }
+    assert_eq!(arena_pool.warm_count(), MAX_POOLED_STACKS);
+    assert_eq!(arena_pool.scavenged_count(), 32);
+
+    // Explicitly verify direct BexTaskStack allocation & drop.
+    let direct = BexTaskStack::allocate(64 * 1024);
+    assert!(direct.usable_size() >= 64 * 1024);
+}
+
+#[test]
+fn chase_lev_deque_multithreaded_steal_conservation() {
+    const TOTAL: usize = 8_000;
+    const THIEVES: usize = 4;
+
+    let victim = Arc::new(ChaseLevDeque::<usize>::new());
+    let done = Arc::new(AtomicBool::new(false));
+    let stolen_sum = Arc::new(AtomicUsize::new(0));
+    let stolen_count = Arc::new(AtomicUsize::new(0));
+    let barrier = Arc::new(Barrier::new(THIEVES + 1));
+
+    let mut handles = Vec::new();
+    for _ in 0..THIEVES {
+        let v = Arc::clone(&victim);
+        let d = Arc::clone(&done);
+        let s_sum = Arc::clone(&stolen_sum);
+        let s_cnt = Arc::clone(&stolen_count);
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            let local = ChaseLevDeque::<usize>::new();
+            b.wait();
+            loop {
+                if let Some(p) = local.pop_bottom().or_else(|| {
+                    v.steal_half_into(&local, |overflow| {
+                        s_sum.fetch_add(overflow as usize, Ordering::Relaxed);
+                        s_cnt.fetch_add(1, Ordering::Relaxed);
+                    })
+                }) {
+                    s_sum.fetch_add(p as usize, Ordering::Relaxed);
+                    s_cnt.fetch_add(1, Ordering::Relaxed);
+                } else if d.load(Ordering::Acquire) {
+                    if let Some(p) = local.pop_bottom().or_else(|| v.steal_one()) {
+                        s_sum.fetch_add(p as usize, Ordering::Relaxed);
+                        s_cnt.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        break;
+                    }
+                } else {
+                    thread::yield_now();
+                }
+            }
+        }));
+    }
+
+    barrier.wait();
+    let mut owner_sum = 0usize;
+    let mut owner_count = 0usize;
+    let mut spilled = Vec::new();
+
+    for i in 1..=TOTAL {
+        let ptr = i as *mut usize;
+        if let Err(unpushed) = victim.push_bottom(ptr) {
+            victim.spill_half(&mut spilled);
+            spilled.push(unpushed);
+        }
+        if i % 3 == 0
+            && let Some(p) = victim.pop_bottom()
+        {
+            owner_sum += p as usize;
+            owner_count += 1;
+        }
+    }
+    while let Some(p) = victim.pop_bottom() {
+        owner_sum += p as usize;
+        owner_count += 1;
+    }
+    for p in spilled {
+        owner_sum += p as usize;
+        owner_count += 1;
+    }
+    done.store(true, Ordering::Release);
+
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    let total_count = owner_count + stolen_count.load(Ordering::Acquire);
+    let total_sum = owner_sum + stolen_sum.load(Ordering::Acquire);
+    let expected_sum = TOTAL * (TOTAL + 1) / 2;
+    assert_eq!(total_count, TOTAL);
+    assert_eq!(total_sum, expected_sum);
+    assert_eq!(DEQUE_CAPACITY, 256);
+}
+
+#[test]
+fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let pool = WaiterPool::new();
+
+    // Allocate 2 pending FutureObjects (rooted across allocations for `BAML_GC_STRESS=1`).
+    let f1_val = worker.alloc_future_val(101);
+    let r_f1 = worker.push_root(f1_val);
+    let f2_val = worker.alloc_future_val(102);
+    let r_f2 = worker.push_root(f2_val);
+    let f1 = value_as_raw_ptr(worker.get_root(r_f1)).cast::<FutureObject>();
+    let f2 = value_as_raw_ptr(worker.get_root(r_f2)).cast::<FutureObject>();
+
+    // Register an AwaitAnyGroup across both futures.
+    let fake_task = 0x1000usize as *mut BexTask;
+    let group = AwaitAnyGroup::allocate(fake_task, 7);
+    unsafe { (*group).add_ref() };
+    let n1 = pool.acquire(WAITER_KIND_AWAIT_ANY, group as usize, 0);
+    unsafe { (*group).add_ref() };
+    let n2 = pool.acquire(WAITER_KIND_AWAIT_ANY, group as usize, 1);
+
+    unsafe {
+        assert!(future_try_push_waiter(f1, n1).is_ok());
+        assert!(future_try_push_waiter(f2, n2).is_ok());
+    }
+
+    // Settle f2 first -> winner is index 1, wakes fake_task ONCE!
+    let mut woken = Vec::new();
+    let settled = unsafe {
+        future_settle(
+            worker.heap(),
+            f2,
+            FUTURE_READY,
+            Value::int(999),
+            Value::NULL,
+            &pool,
+            |t, g| {
+                woken.push((t, g));
+            },
+        )
+    };
+    assert!(settled);
+    assert_eq!(woken, vec![(fake_task, 7)]);
+    assert_eq!(unsafe { (*group).winner() }, Some(1));
+
+    // Waiting task wakes early and drops its refs on n1, n2, and group BEFORE f1 settles!
+    unsafe {
+        pool.release(n1);
+        pool.release(n2);
+        AwaitAnyGroup::release(group);
+    }
+
+    // Later, loser f1 settles — n1 and group MUST still be alive (no UAF!) and MUST NOT wake again!
+    woken.clear();
+    let settled_f1 = unsafe {
+        future_settle(
+            worker.heap(),
+            f1,
+            FUTURE_CANCELLED,
+            Value::NULL,
+            Value::NULL,
+            &pool,
+            |t, g| {
+                woken.push((t, g));
+            },
+        )
+    };
+    assert!(settled_f1);
+    assert!(woken.is_empty(), "loser settlement must not double-wake");
+
+    assert_eq!(unsafe { future_status(f2) }, FUTURE_READY);
+    assert_eq!(unsafe { future_status(f1) }, FUTURE_CANCELLED);
+    let (st, v, _) = unsafe { future_read_settled(f2) };
+    assert_eq!(st, FUTURE_READY);
+    assert_eq!(v.as_int(), Some(999));
+
+    // Pushing onto an already-settled future returns Err.
+    let late_node = pool.acquire(WAITER_KIND_SINGLE, fake_task as usize, 1);
+    assert!(unsafe { future_try_push_waiter(f2, late_node) }.is_err());
+    unsafe {
+        pool.release(late_node);
+        pool.release(late_node);
+    }
+    assert_eq!(unsafe { future_status(f2) }, FUTURE_READY);
+    assert_ne!(unsafe { future_status(f2) }, FUTURE_PENDING);
+}
+
+#[test]
+fn cancel_token_dag_is_one_directional_and_cascades() {
+    let parent = CancelTokenInner::new();
+    let other = CancelTokenInner::new();
+    let combined = CancelTokenInner::any(&[Arc::clone(&parent), Arc::clone(&other)]);
+    let leaf = CancelTokenInner::new();
+    CancelTokenInner::link_child(&combined, &leaf);
+
+    // Cancelling child does NOT affect parents.
+    let child_only = CancelTokenInner::any(&[Arc::clone(&parent)]);
+    let mut wakes = Vec::new();
+    assert!(child_only.fire(&mut wakes));
+    assert!(!child_only.fire(&mut wakes)); // idempotent
+    assert!(child_only.is_cancelled());
+    assert!(!parent.is_cancelled());
+    assert!(!combined.is_cancelled());
+
+    // Cancelling `other` cascades to `combined` and `leaf`, leaving `parent` untouched.
+    assert!(other.fire(&mut wakes));
+    assert!(other.is_cancelled());
+    assert!(combined.is_cancelled());
+    assert!(leaf.is_cancelled());
+    assert!(!parent.is_cancelled());
+}
+
+#[test]
+fn atomic_lock_identity_survives_moving_cheney_gc() {
+    let test_class = TestClassBox::new("Account", 1, ClassKind::empty());
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+
+    let inst_a = unsafe { worker.alloc_instance_val(test_class.thin()) };
+    let r_a = worker.push_root(inst_a);
+    let inst_b = unsafe { worker.alloc_instance_val(test_class.thin()) };
+    let r_b = worker.push_root(inst_b);
+    let inst_a = worker.get_root(r_a);
+    let inst_b = worker.get_root(r_b);
+
+    let id_a_before = unsafe {
+        instance_identity_id(
+            inst_a.as_object().cast::<InstanceObject>(),
+            &rt.heap,
+            sched.atomic_locks.identity_counter(),
+        )
+    };
+    let id_b_before = unsafe {
+        instance_identity_id(
+            inst_b.as_object().cast::<InstanceObject>(),
+            &rt.heap,
+            sched.atomic_locks.identity_counter(),
+        )
+    };
+    assert_ne!(id_a_before, 0);
+    assert_ne!(id_b_before, 0);
+    assert_ne!(id_a_before, id_b_before);
+
+    // Force a Cheney semi-space flip relocating both instances!
+    let addr_a_before = value_as_raw_ptr(worker.get_root(r_a));
+    worker.collect(0);
+    let inst_a_after = worker.get_root(r_a);
+    assert_ne!(
+        value_as_raw_ptr(inst_a_after),
+        addr_a_before,
+        "Cheney GC must relocate across semi-spaces"
+    );
+    // Run several more GC cycles to verify multi-cycle preservation.
+    for _ in 0..4 {
+        worker.collect(0);
+    }
+    let inst_a_after = worker.get_root(r_a);
+    let inst_b_after = worker.get_root(r_b);
+
+    // Identity IDs MUST remain identical after relocation!
+    let ids_a = extract_atomic_key_ids(
+        inst_a_after,
+        &rt.heap,
+        sched.atomic_locks.identity_counter(),
+    );
+    let ids_b = extract_atomic_key_ids(
+        inst_b_after,
+        &rt.heap,
+        sched.atomic_locks.identity_counter(),
+    );
+    assert_eq!(ids_a, vec![id_a_before]);
+    assert_eq!(ids_b, vec![id_b_before]);
+
+    sched.detach();
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
+    static TELEM_SPAWN: AtomicUsize = AtomicUsize::new(0);
+    static TELEM_PARK: AtomicUsize = AtomicUsize::new(0);
+    static TELEM_RESUME: AtomicUsize = AtomicUsize::new(0);
+    static TELEM_GC: AtomicUsize = AtomicUsize::new(0);
+
+    fn on_spawn(_: *mut BexTask, _: *mut BexTask) {
+        TELEM_SPAWN.fetch_add(1, Ordering::Relaxed);
+    }
+    fn on_park(_: *mut BexTask) {
+        TELEM_PARK.fetch_add(1, Ordering::Relaxed);
+    }
+    fn on_resume(_: *mut BexTask) {
+        TELEM_RESUME.fetch_add(1, Ordering::Relaxed);
+    }
+    fn on_gc(_: u64, _: u64, _: bex2_heap::GcStats) {
+        TELEM_GC.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // Trampoline running on the 8 MiB root BexTaskStack that exercises:
+    // 1. `baml_rt_yield`
+    // 2. `baml_rt_sleep(10ms)`
+    // 3. `baml_rt_io_wait` woken from an external OS thread via `wake_task_from_io`
+    // 4. Explicit GC triggering `on_gc_complete`
+    static IO_RESULT: AtomicI64 = AtomicI64::new(0);
+
+    unsafe extern "C" fn test_root_trampoline(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        // 1. Cooperative yield across SwitchFrame.
+        worker = unsafe { task_yield(worker) };
+
+        // 2. Sleep 15ms via scheduler timer heap.
+        let t0 = Instant::now();
+        worker = unsafe { task_sleep_ns(worker, 15_000_000, false) };
+        assert!(
+            t0.elapsed() >= Duration::from_millis(10),
+            "sleep returned too early: {:?}",
+            t0.elapsed()
+        );
+
+        // 3. Exercise Phase 3 `task_io_wait` + `wake_task_from_io` from a background thread!
+        let w = unsafe { &mut *worker };
+        let task_ptr = w.ext.current_task.cast::<BexTask>();
+        let task_gen = unsafe { (*task_ptr).generation(Ordering::Acquire) };
+        let rt_ptr = Arc::as_ptr(w.runtime()) as usize;
+        let task_addr = task_ptr as usize;
+        unsafe { (*task_ptr).io_notified.store(false, Ordering::Release) };
+
+        let waker_thread = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(10));
+            IO_RESULT.store(42, Ordering::Release);
+            unsafe {
+                wake_task_from_io(
+                    rt_ptr as *const Runtime,
+                    task_addr as *mut BexTask,
+                    task_gen,
+                );
+            }
+        });
+        worker = unsafe { task_io_wait(worker, 0xDEAD, 0) };
+        waker_thread.join().unwrap();
+        assert_eq!(IO_RESULT.load(Ordering::Acquire), 42);
+
+        // 4. Trigger GC while on root BexTaskStack (using live post-migration worker).
+        unsafe { (&mut *worker).collect(0) };
+
+        unsafe { *out = Value::int(777) };
+        worker
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+    sched.set_telemetry_hooks(TelemetryHooks {
+        on_worker_idle: None,
+        on_task_spawn: Some(on_spawn),
+        on_task_park: Some(on_park),
+        on_task_resume: Some(on_resume),
+        on_gc_complete: Some(on_gc),
+    });
+
+    // Verify lazy worker startup: 0 background threads before any spawn!
+    assert!(!sched.workers_spawned());
+
+    let res =
+        unsafe { sched.run_rust_root_task(&mut worker, test_root_trampoline, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(res.as_int(), Some(777));
+    assert!(TELEM_PARK.load(Ordering::Acquire) >= 2);
+    assert!(TELEM_RESUME.load(Ordering::Acquire) >= 3);
+    assert!(TELEM_GC.load(Ordering::Acquire) >= 1);
+
+    sched.detach();
+}
+
+// ============================================================================
+// Adversarial Remediation Regression Tests
+// ============================================================================
+
+#[test]
+fn cancel_token_link_child_cascades_when_parent_already_cancelled() {
+    let parent = CancelTokenInner::new();
+    let child = CancelTokenInner::new();
+    let grandchild = CancelTokenInner::new();
+
+    let fake_task = 0x2000usize as *mut BexTask;
+    assert!(!grandchild.register_task(fake_task, 9));
+    CancelTokenInner::link_child(&child, &grandchild);
+
+    // Cancel `parent` BEFORE linking `child`.
+    let mut initial_wakes = Vec::new();
+    assert!(parent.fire(&mut initial_wakes));
+    assert!(initial_wakes.is_empty());
+    assert!(!child.is_cancelled());
+    assert!(!grandchild.is_cancelled());
+
+    // Linking `child` under an already-cancelled `parent` MUST cascade through
+    // `child -> grandchild` and return `grandchild`'s registered `(task, gen)`!
+    let cascade_wakes = CancelTokenInner::link_child(&parent, &child);
+    assert!(child.is_cancelled());
+    assert!(grandchild.is_cancelled());
+    assert_eq!(cascade_wakes, vec![(fake_task, 9)]);
+}
+
+#[test]
+fn future_id_is_invariant_across_settlement_and_gc_relocation() {
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let pool = WaiterPool::new();
+
+    let f1 = worker.alloc_future_val(0x1_0000_0001);
+    let r1 = worker.push_root(f1);
+    let f2 = worker.alloc_future_val(0x1_0000_0002);
+    let r2 = worker.push_root(f2);
+    let f1 = worker.get_root(r1);
+    let f2 = worker.get_root(r2);
+
+    let (h1, p1) = value_to_parts(f1);
+    let (h2, p2) = value_to_parts(f2);
+    let id1_pending = unsafe { baml_rt_future_id(h1, p1) };
+    let id2_pending = unsafe { baml_rt_future_id(h2, p2) };
+    assert_ne!(id1_pending, 0);
+    assert_ne!(id2_pending, 0);
+    assert_ne!(id1_pending, id2_pending);
+
+    // Relocate across GC while still pending.
+    let addr1_before = value_as_raw_ptr(worker.get_root(r1));
+    let f1_was_nursery = worker.heap().in_nursery(addr1_before as usize);
+    worker.collect(0);
+    let f1_moved = worker.get_root(r1);
+    if f1_was_nursery {
+        assert_ne!(value_as_raw_ptr(f1_moved), addr1_before);
+    }
+    let (h1m, p1m) = value_to_parts(f1_moved);
+    assert_eq!(unsafe { baml_rt_future_id(h1m, p1m) }, id1_pending);
+
+    // Settle f1 (clears `task` to null): ID must remain unchanged!
+    let fut1_ptr = value_as_raw_ptr(f1_moved).cast::<FutureObject>();
+    assert!(unsafe {
+        future_settle(
+            worker.heap(),
+            fut1_ptr,
+            FUTURE_READY,
+            Value::int(123),
+            Value::NULL,
+            &pool,
+            |_, _| {},
+        )
+    });
+    assert_eq!(unsafe { baml_rt_future_id(h1m, p1m) }, id1_pending);
+
+    // Relocate across multiple Cheney GCs AFTER settlement: ID must remain invariant!
+    for _ in 0..4 {
+        worker.collect(0);
+    }
+    let f1_final = worker.get_root(r1);
+    let f2_final = worker.get_root(r2);
+    let (h1f, p1f) = value_to_parts(f1_final);
+    let (h2f, p2f) = value_to_parts(f2_final);
+    assert_eq!(unsafe { baml_rt_future_id(h1f, p1f) }, id1_pending);
+    assert_eq!(unsafe { baml_rt_future_id(h2f, p2f) }, id2_pending);
+}
+
+#[test]
+fn atomic_lock_table_release_all_cleans_queued_tickets_and_static_instance_does_not_write_rodata() {
+    let static_cls = TestClassBox::new("StaticKey", 0, ClassKind::empty());
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+
+    // Non-heap InstanceObject (simulating read-only `.rodata` memory).
+    let inst_layout = Layout::from_size_align(instance_alloc_size(0), 16).unwrap();
+    let inst_mem = NonNull::new(unsafe { alloc_zeroed(inst_layout) }).unwrap();
+    let prefix = ptr::slice_from_raw_parts_mut(inst_mem.cast::<TombstoneObject>().as_ptr(), 0)
+        as *mut InstanceObject;
+    unsafe {
+        write_header(inst_mem.as_ptr(), ObjectLayout::Instance);
+        (&raw mut (*prefix).type_args).write(0);
+        (&raw mut (*prefix).fields).write(0);
+        (&raw mut (*prefix).type_tag).write(TypeTag::from_raw(100));
+        (&raw mut (*prefix).class).write(static_cls.thin());
+        (&raw mut (*prefix).identity_id).write(AtomicU32::new(0));
+    }
+    let static_inst = unsafe { ThinPtr::<InstanceObject>::from_addr(inst_mem.cast()) };
+
+    let id1 = unsafe {
+        instance_identity_id(static_inst, &rt.heap, sched.atomic_locks.identity_counter())
+    };
+    let id2 = unsafe {
+        instance_identity_id(static_inst, &rt.heap, sched.atomic_locks.identity_counter())
+    };
+    assert_ne!(id1, 0);
+    assert_eq!(id1, id2);
+    assert_eq!(
+        unsafe { static_inst.as_ref().identity_id().load(Ordering::Acquire) },
+        0,
+        "non-heap instance identity_id must never be mutated"
+    );
+    unsafe { dealloc(inst_mem.as_ptr(), inst_layout) };
+
+    // Queue task_b and task_c behind task_a on key `id1`; terminate task_b abnormally
+    // while its ticket is still queued, then release task_a -> task_c MUST be granted!
+    let task_a = 0x3000usize as *mut BexTask;
+    let task_b = 0x3100usize as *mut BexTask;
+    let task_c = 0x3200usize as *mut BexTask;
+
+    assert!(sched.atomic_locks.enter(task_a, 1, &[id1]).is_none());
+    let ticket_b = sched
+        .atomic_locks
+        .enter(task_b, 2, &[id1])
+        .expect("task_b must wait");
+    let ticket_c = sched
+        .atomic_locks
+        .enter(task_c, 3, &[id1])
+        .expect("task_c must wait");
+
+    // Abnormal termination of task_b must cancel & remove ticket_b from waiters.
+    let _ = sched.atomic_locks.release_all_for_task(task_b, 2);
+    assert!(ticket_b.cancelled.load(Ordering::Acquire));
+
+    // Releasing task_a must skip cancelled task_b and immediately grant & wake task_c!
+    let wakes = sched.atomic_locks.exit(task_a, 1, &[id1]);
+    assert_eq!(wakes, vec![(task_c, 3)]);
+    assert!(sched.atomic_locks.is_granted(&ticket_c));
+
+    sched.detach();
+}
+
+#[test]
+fn extract_delay_nanos_handles_twos_complement_bigint() {
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+
+    assert_eq!(extract_delay_nanos(Value::int(-5)), 0);
+    assert_eq!(extract_delay_nanos(Value::int(0)), 0);
+    assert_eq!(extract_delay_nanos(Value::int(42)), 42);
+
+    let zero = worker.alloc_bigint_i128_val(0);
+    assert_eq!(extract_delay_nanos(zero), 0);
+
+    let neg = worker.alloc_bigint_i128_val(-100);
+    assert_eq!(extract_delay_nanos(neg), 0);
+
+    let small = worker.alloc_bigint_i128_val(12_345);
+    assert_eq!(extract_delay_nanos(small), 12_345);
+
+    // 2^63 requires two limbs `[1 << 63, 0]` in two's complement!
+    let above_i64_max = worker.alloc_bigint_i128_val(i128::from(i64::MAX) + 1);
+    assert_eq!(extract_delay_nanos(above_i64_max), 1u64 << 63);
+
+    let u64_max = worker.alloc_bigint_i128_val(i128::from(u64::MAX));
+    assert_eq!(extract_delay_nanos(u64_max), u64::MAX);
+
+    let huge = worker.alloc_bigint_i128_val(i128::from(u64::MAX) + 10);
+    assert_eq!(extract_delay_nanos(huge), u64::MAX);
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
+    static WAITER_PARKED: AtomicBool = AtomicBool::new(false);
+    static WAITER_WOKE: AtomicBool = AtomicBool::new(false);
+    static WRAPPER_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
+
+    #[cfg(target_arch = "aarch64")]
+    #[unsafe(naked)]
+    unsafe extern "C" fn bridge_wait_permit(
+        _worker: *mut OSWorker,
+        _held_hdr: u64,
+        _held_pay: u64,
+        _shielded: usize,
+    ) -> *mut OSWorker {
+        core::arch::naked_asm!(
+            "sub sp, sp, #80",
+            "stp x29, x30, [sp, #0]",
+            "stp x19, x21, [sp, #16]",
+            "mov x29, sp",
+            "mov x21, x0",
+            "ldr x9, [x21, #{ANCHOR_HEAD_OFF}]",
+            "str x9, [sp, #32]",
+            "str x29, [sp, #40]",
+            "stp xzr, xzr, [sp, #48]",
+            "str xzr, [sp, #64]",
+            "add x9, sp, #32",
+            "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
+            "mov x0, x1",
+            "mov x1, x2",
+            "mov x2, x3",
+            "bl {wait_fn}",
+            "ldr x9, [sp, #32]",
+            "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
+            "mov x0, x21",
+            "ldp x19, x21, [sp, #16]",
+            "ldp x29, x30, [sp, #0]",
+            "add sp, sp, #80",
+            "ret",
+            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+            wait_fn = sym baml_rt_semaphore_wait_permit,
+        );
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    #[unsafe(naked)]
+    unsafe extern "C" fn bridge_wait_permit(
+        _worker: *mut OSWorker,
+        _held_hdr: u64,
+        _held_pay: u64,
+        _shielded: usize,
+    ) -> *mut OSWorker {
+        core::arch::naked_asm!(
+            "push rbp",
+            "mov rbp, rsp",
+            "push rbx",
+            "push r15",
+            "sub rsp, 48",
+            "mov r15, rdi",
+            "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
+            "mov [rsp + 0], r10",
+            "mov [rsp + 8], rbp",
+            "mov qword ptr [rsp + 16], 0",
+            "mov qword ptr [rsp + 24], 0",
+            "mov qword ptr [rsp + 32], 0",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
+            "mov rdi, rsi",
+            "mov rsi, rdx",
+            "mov rdx, rcx",
+            "call {wait_fn}",
+            "mov r10, [rsp + 0]",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+            "mov rax, r15",
+            "add rsp, 48",
+            "pop r15",
+            "pop rbx",
+            "pop rbp",
+            "ret",
+            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+            wait_fn = sym baml_rt_semaphore_wait_permit,
+        );
+    }
+
+    unsafe extern "C" fn waiter_child(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        // Read shared semaphore from global slot 0 and request a permit (will queue).
+        let sem_val = unsafe { (&*worker).get_global(0) };
+        let (sem_hdr, sem_pay) = value_to_parts(sem_val);
+        let mut held = Value::NULL;
+        unsafe {
+            baml_rt_semaphore_admit(worker, sem_hdr, sem_pay, &raw mut held);
+        }
+        WAITER_PARKED.store(true, Ordering::Release);
+        // Park waiting on `held` until GC reclaims the root task's leaked `Permit`!
+        let (held_hdr, held_pay) = value_to_parts(held);
+        worker = unsafe { bridge_wait_permit(worker, held_hdr, held_pay, 0) };
+        WAITER_WOKE.store(true, Ordering::Release);
+        unsafe { *out = Value::int(555) };
+        worker
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cls_raw = WRAPPER_CLS_ADDR.load(Ordering::Acquire) as *const u8;
+        // 1. Create capacity-1 Semaphore and root it in global slot 0.
+        let mut sem_val = Value::NULL;
+        unsafe {
+            baml_rt_semaphore_new(worker, cls_raw, 1, &raw mut sem_val);
+            (&mut *worker).set_global(0, sem_val);
+        }
+
+        // 2. Acquire the sole permit and keep it rooted in global slot 2 ONLY until
+        //    `waiter_child` has queued on the exhausted semaphore (so even under
+        //    `BAML_GC_STRESS=1`, `permit1` is reclaimed AFTER `waiter_child` parks).
+        {
+            let sem_live = unsafe { (&*worker).get_global(0) };
+            let (sem_hdr, sem_pay) = value_to_parts(sem_live);
+            let mut held1 = Value::NULL;
+            unsafe {
+                baml_rt_semaphore_admit(worker, sem_hdr, sem_pay, &raw mut held1);
+                let permit1 = semaphore_permit(&mut *worker, cls_raw, held1);
+                (&mut *worker).set_global(2, permit1);
+            }
+        }
+
+        // 3. Spawn child task that blocks on the exhausted semaphore.
+        let clo = alloc_rust_task_closure(unsafe { &mut *worker }, waiter_child, &[]);
+        let (w1, child_fut) = unsafe { task_spawn_simple(worker, clo) };
+        worker = w1;
+        unsafe { (&mut *worker).set_global(1, child_fut) };
+
+        // Yield until child has queued on the semaphore.
+        while !WAITER_PARKED.load(Ordering::Acquire) {
+            worker = unsafe { task_yield(worker) };
+        }
+        // Give child one more scheduling turn to enter `TASK_PARKED`.
+        worker = unsafe { task_yield(worker) };
+
+        // 4. Drop the last root to `permit1` (WITHOUT calling `Permit.release()`) and
+        //    force Stop-The-World Cheney GC so `PermitDropGuard::drop` runs AFTER STW
+        //    resumes and wakes `waiter_child`!
+        unsafe {
+            (&mut *worker).set_global(2, Value::NULL);
+            (&mut *worker).collect(0);
+        }
+
+        // 5. Await child future — must wake cleanly via `PermitDropGuard::drop`!
+        let fut_live = unsafe { (&*worker).get_global(1) };
+        let (w2, res) = unsafe { task_await_future(worker, fut_live, false) };
+        worker = w2;
+        assert!(WAITER_WOKE.load(Ordering::Acquire));
+        unsafe { *out = res };
+        worker
+    }
+
+    let wrapper_class = TestClassBox::new("Wrapper", 0, ClassKind::RUST);
+    WRAPPER_CLS_ADDR.store(wrapper_class.as_raw() as usize, Ordering::Release);
+    WAITER_PARKED.store(false, Ordering::SeqCst);
+    WAITER_WOKE.store(false, Ordering::SeqCst);
+
+    let rt = Runtime::new(3, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root_body, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(res.as_int(), Some(555));
+    sched.detach();
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn io_wait_dekker_stress_never_loses_wakeup() {
+    use std::sync::atomic::AtomicUsize;
+
+    const ITERS: usize = 2_000;
+    static COMPLETED: AtomicUsize = AtomicUsize::new(0);
+    static GO: AtomicUsize = AtomicUsize::new(0);
+    static DONE: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let w = unsafe { &mut *worker };
+        let task_ptr = w.ext.current_task.cast::<BexTask>();
+        let task_gen = unsafe { (*task_ptr).generation(Ordering::Acquire) };
+        let rt_ptr = Arc::as_ptr(w.runtime()) as usize;
+        let task_addr = task_ptr as usize;
+
+        // Dedicated OS waker thread tightly racing `wake_task_from_io` against `task_io_wait`
+        // (exercises the ARM64 Dekker store/load race between `TASK_PARKING` and `io_notified`).
+        let waker = thread::spawn(move || {
+            let mut last_seen = 0usize;
+            while !DONE.load(Ordering::Acquire) {
+                let cur = GO.load(Ordering::Acquire);
+                if cur > last_seen {
+                    last_seen = cur;
+                    unsafe {
+                        wake_task_from_io(
+                            rt_ptr as *const Runtime,
+                            task_addr as *mut BexTask,
+                            task_gen,
+                        );
+                    }
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+        });
+
+        for iter in 1..=ITERS {
+            unsafe { (*task_ptr).io_notified.store(false, Ordering::SeqCst) };
+            GO.store(iter, Ordering::Release);
+            worker = unsafe { task_io_wait(worker, 0, 0) };
+            COMPLETED.fetch_add(1, Ordering::Relaxed);
+        }
+
+        DONE.store(true, Ordering::Release);
+        waker.join().unwrap();
+        unsafe { *out = Value::int(i64::try_from(ITERS).unwrap()) };
+        worker
+    }
+
+    COMPLETED.store(0, Ordering::SeqCst);
+    GO.store(0, Ordering::SeqCst);
+    DONE.store(false, Ordering::SeqCst);
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root_body, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(res.as_int(), Some(i64::try_from(ITERS).unwrap()));
+    assert_eq!(COMPLETED.load(Ordering::Acquire), ITERS);
+    sched.detach();
+}
+
+/// `NB-48`: Verifies multi-key `AtomicLockTable` waiters never block unrelated free keys,
+/// and canonical nested order (`A -> B` while another waiter wants `[A, B]`) never deadlocks!
+#[test]
+fn nb48_atomic_lock_multi_key_nonblocking_and_canonical_nested_order() {
+    let table = bex2_scheduler::AtomicLockTable::new();
+    let task_a = 0x4000usize as *mut BexTask;
+    let task_b = 0x4100usize as *mut BexTask;
+    let task_c = 0x4200usize as *mut BexTask;
+
+    // Task A acquires key 1.
+    assert!(table.enter(task_a, 1, &[1]).is_none());
+
+    // Task B waits on [1, 2] (blocked because key 1 is held by A).
+    let ticket_b = table
+        .enter(task_b, 2, &[1, 2])
+        .expect("task_b must wait on [1, 2]");
+
+    // Task C asks for FREE key 2 — MUST acquire immediately (NOT blocked by B's ungrantable [1, 2])!
+    assert!(
+        table.enter(task_c, 3, &[2]).is_none(),
+        "free key 2 must not be blocked by multi-key waiter B"
+    );
+    let wakes_c = table.exit(task_c, 3, &[2]);
+    assert!(wakes_c.is_empty());
+
+    // Canonical nested order: Task A (already holding 1) now acquires 2 while B waits on [1, 2].
+    // With cross-key blocking removed, A acquires 2 immediately with ZERO deadlock!
+    assert!(
+        table.enter(task_a, 1, &[2]).is_none(),
+        "canonical nested lock 1 -> 2 must not deadlock behind waiter B on [1, 2]"
+    );
+
+    // Task A releases 2, then 1 -> Task B is granted BOTH [1, 2] and woken!
+    assert!(table.exit(task_a, 1, &[2]).is_empty());
+    let wakes_a = table.exit(task_a, 1, &[1]);
+    assert_eq!(wakes_a, vec![(task_b, 2)]);
+    assert!(table.is_granted(&ticket_b));
+
+    // Generation safety (`NB-113`): stale gen for task_b cannot release task_b's lock!
+    assert!(table.exit(task_b, 999, &[1, 2]).is_empty());
+    let ticket_c2 = table
+        .enter(task_c, 4, &[1])
+        .expect("key 1 still held by task_b");
+    let wakes_b = table.exit(task_b, 2, &[1, 2]);
+    assert_eq!(wakes_b, vec![(task_c, 4)]);
+    assert!(table.is_granted(&ticket_c2));
+}
+
+/// `NB-58`: Verifies the wait-free-consumer Treiber batch stack preserves exact FIFO order
+/// and conserves all items under multi-producer contention.
+#[test]
+fn nb58_batch_stack_preserves_fifo_and_conserves_items() {
+    use bex2_scheduler::{BexTaskSlab, RunItem, VyukovMpscQueue};
+
+    let slab = Arc::new(BexTaskSlab::new());
+    let q = VyukovMpscQueue::new();
+
+    // Single-producer exact FIFO check via `pop_one`:
+    let mut pushed = Vec::with_capacity(200);
+    for _ in 0..200 {
+        let t = slab.allocate();
+        pushed.push(t);
+        q.push(RunItem::from_bex_task(t));
+    }
+    let mut popped = Vec::with_capacity(200);
+    while let Some(item) = q.pop_one() {
+        popped.push(item.as_bex_task().unwrap());
+    }
+    assert_eq!(
+        popped, pushed,
+        "Treiber batch stack must deliver exact FIFO"
+    );
+
+    // Batch pop FIFO check:
+    let mut batch_out = Vec::with_capacity(200);
+    for &t in &pushed {
+        q.push(RunItem::from_bex_task(t));
+    }
+    loop {
+        let mut extras = Vec::new();
+        let Some(first) = q.pop_batch(15, |extra| {
+            extras.push(extra.as_bex_task().unwrap());
+            true
+        }) else {
+            break;
+        };
+        batch_out.push(first.as_bex_task().unwrap());
+        batch_out.extend(extras);
+    }
+    assert_eq!(
+        batch_out, pushed,
+        "pop_batch must preserve exact FIFO order across batches"
+    );
+
+    // Multi-producer conservation check (4 producers × 128 tasks = 512 distinct tasks):
+    let mut mp_tasks: Vec<Vec<usize>> = Vec::new();
+    let mut expected_set = Vec::new();
+    for _ in 0..4 {
+        let mut chunk = Vec::with_capacity(128);
+        for _ in 0..128 {
+            let t = slab.allocate() as usize;
+            chunk.push(t);
+            expected_set.push(t);
+        }
+        mp_tasks.push(chunk);
+    }
+    expected_set.sort_unstable();
+
+    let q = Arc::new(VyukovMpscQueue::new());
+    let mut handles = Vec::new();
+    for chunk in mp_tasks {
+        let q_bg = Arc::clone(&q);
+        handles.push(thread::spawn(move || {
+            for addr in chunk {
+                q_bg.push(RunItem::from_bex_task(addr as *mut BexTask));
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let mut seen = Vec::new();
+    while let Some(item) = q.pop_one() {
+        seen.push(item.as_bex_task().unwrap() as usize);
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, expected_set);
+
+    // Cleanly free all allocated slab tasks.
+    for t in pushed {
+        unsafe { slab.free(t) };
+    }
+    for addr in expected_set {
+        unsafe { slab.free(addr as *mut BexTask) };
+    }
+}
+
+/// `NB-60`: Verifies indexed 4-ary `TimerHeap::cancel` and `BexScheduler::cancel_timer`
+/// remove cancelled timers in `O(log_4 N)` before firing.
+#[test]
+fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
+    use std::{ffi::c_void, sync::atomic::AtomicUsize};
+
+    use bex2_scheduler::{TimerEntry, TimerHeap, TimerTarget, monotonic_now_ns};
+
+    static FIRED: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn cb(_ctx: *mut c_void) {
+        FIRED.fetch_add(1, Ordering::SeqCst);
+    }
+
+    let mut heap = TimerHeap::new();
+    let mut handles = Vec::new();
+    for i in 0..64u64 {
+        let deadline = 1_000 + ((i * 37) % 64) * 10;
+        let (slab_idx, gen_val) = heap.push(TimerEntry {
+            deadline_ns: deadline,
+            seq: i,
+            target: TimerTarget::BexTask {
+                task: ((usize::try_from(i).unwrap() + 1) * 16) as *mut BexTask,
+                task_gen: u32::try_from(i).unwrap(),
+            },
+        });
+        handles.push((i, slab_idx, gen_val));
+    }
+    assert_eq!(heap.len(), 64);
+
+    // Cancel all even timers; double-cancel must return None!
+    for &(i, slab_idx, gen_val) in &handles {
+        if i % 2 == 0 {
+            assert!(heap.cancel(slab_idx, gen_val).is_some());
+            assert!(heap.cancel(slab_idx, gen_val).is_none());
+        }
+    }
+    assert_eq!(heap.len(), 32);
+
+    let mut expired = Vec::new();
+    let next = heap.drain_expired(u64::MAX, &mut expired);
+    assert_eq!(next, u64::MAX);
+    assert_eq!(expired.len(), 32);
+    for target in expired {
+        match target {
+            TimerTarget::BexTask { task_gen, .. } => assert_eq!(task_gen % 2, 1),
+            TimerTarget::NativeCallback { .. } => panic!("unexpected callback"),
+        }
+    }
+
+    // Scheduler-level `arm_native_timer_cancellable` + `cancel_timer`:
+    FIRED.store(0, Ordering::SeqCst);
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+    let h = sched.arm_native_timer_cancellable(
+        monotonic_now_ns().saturating_add(5_000_000),
+        cb,
+        ptr::null_mut(),
+    );
+    assert!(h.is_valid());
+    assert!(
+        sched.cancel_timer(h),
+        "first cancel must remove armed timer"
+    );
+    assert!(!sched.cancel_timer(h), "second cancel must return false");
+    thread::sleep(Duration::from_millis(15));
+    sched.poll_expired_timers();
+    assert_eq!(FIRED.load(Ordering::SeqCst), 0);
+    sched.detach();
+}
+
+/// `NB-50`: Verifies `try_poll_io_from_preempt_monitor` releases `poller_claimed` with `SeqCst`
+/// and immediately wakes an idle `OSWorker` when `!is_poller_parked()` and waiters exist.
+#[test]
+fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
+    use std::{ffi::c_void, sync::atomic::AtomicUsize};
+
+    use bex2_scheduler::{IoPollerOps, IoWakeCallbackFn};
+
+    struct PreemptMonitorMock {
+        has_waiters: AtomicBool,
+        blocking_polls: AtomicUsize,
+        nonblocking_polls: AtomicUsize,
+        woken: AtomicBool,
+    }
+
+    unsafe extern "C" fn poll_nb(
+        state: *mut c_void,
+        _cb: IoWakeCallbackFn,
+        _ctx: *mut c_void,
+    ) -> usize {
+        let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
+        m.nonblocking_polls.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+
+    unsafe extern "C" fn poll_blk(
+        state: *mut c_void,
+        _timeout_ns: u64,
+        _cb: IoWakeCallbackFn,
+        _ctx: *mut c_void,
+    ) -> usize {
+        let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
+        m.blocking_polls.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(5));
+        0
+    }
+
+    unsafe extern "C" fn wake_fn(state: *mut c_void) {
+        let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
+        m.woken.store(true, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn has_waiters_fn(state: *mut c_void) -> u8 {
+        let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
+        u8::from(m.has_waiters.load(Ordering::Acquire))
+    }
+
+    static OPS: IoPollerOps = IoPollerOps {
+        poll_nonblocking: poll_nb,
+        poll_blocking: poll_blk,
+        wake: wake_fn,
+        has_waiters: has_waiters_fn,
+    };
+
+    let mock = Box::new(PreemptMonitorMock {
+        has_waiters: AtomicBool::new(true),
+        blocking_polls: AtomicUsize::new(0),
+        nonblocking_polls: AtomicUsize::new(0),
+        woken: AtomicBool::new(false),
+    });
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+    let mock_ptr = ptr::from_ref(&*mock).cast_mut().cast::<c_void>();
+    unsafe { sched.set_local_io_poller(&raw const OPS, mock_ptr) };
+
+    // Warm the process monotonic clock epoch before sleeping so at least
+    // `NETPOLL_PREEMPT_MONITOR_INTERVAL_NS` (2 ms) has elapsed (`last_netpoll_ns == 0`) even
+    // when running isolated in a fresh `nextest` process.
+    let _ = bex2_scheduler::monotonic_now_ns();
+    thread::sleep(Duration::from_millis(4));
+
+    // Calling `try_poll_io_from_preempt_monitor` invokes `poll_nonblocking`, releases `poller_claimed`
+    // with `SeqCst`, and checks `!is_poller_parked()` cleanly without wedging `poller_claimed`!
+    sched.try_poll_io_from_preempt_monitor();
+    assert_eq!(mock.nonblocking_polls.load(Ordering::SeqCst), 1);
+
+    // Calling again after interval must still succeed (proving `poller_claimed` was released).
+    thread::sleep(Duration::from_millis(4));
+    sched.try_poll_io_from_preempt_monitor();
+    assert_eq!(mock.nonblocking_polls.load(Ordering::SeqCst), 2);
+
+    sched.detach();
+}
+
+/// `NB-93`/`NB-94`: Attempting to park (`return_to_scheduler`) while
+/// `worker.ext.rust_depth != 0` immediately aborts via `baml_rt_park_invalid_state`.
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn nb93_park_with_nonzero_rust_depth_hard_traps() {
+    if std::env::var_os("BAML_NB93_TRAP_CHILD").is_some() {
+        unsafe extern "C" fn park_with_rust_depth(
+            worker: *mut OSWorker,
+            _args: *const Value,
+            _argc: usize,
+            _out: *mut Value,
+        ) -> *mut OSWorker {
+            unsafe { (&mut *worker).ext.rust_depth = 1 };
+            unsafe { task_yield(worker) }
+        }
+
+        let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let mut worker = OSWorker::new(Arc::clone(&rt));
+        let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+        let _ =
+            unsafe { sched.run_rust_root_task(&mut worker, park_with_rust_depth, ptr::null(), 0) };
+        unreachable!("parking with rust_depth=1 must abort");
+    }
+
+    let exe = std::env::current_exe().expect("current test binary");
+    let out = std::process::Command::new(exe)
+        .env("BAML_NB93_TRAP_CHILD", "1")
+        .args([
+            "--exact",
+            "nb93_park_with_nonzero_rust_depth_hard_traps",
+            "--nocapture",
+        ])
+        .output()
+        .expect("spawn child test");
+    assert!(
+        !out.status.success(),
+        "child must abort when parking with rust_depth=1"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("FATAL(bex2_scheduler): invalid park state")
+            && stderr.contains("rust_depth=1"),
+        "expected baml_rt_park_invalid_state abort message, got:\n{stderr}"
+    );
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn rust_closure_trampoline_under_anchor_enforces_rust_depth() {
+    unsafe extern "C" fn observe_depth(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        if !out.is_null() {
+            unsafe { *out = Value::int(i64::from((&*worker).ext.rust_depth)) };
+        }
+        worker
+    }
+    unsafe extern "C" fn park_nested(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        assert_eq!(unsafe { (&*worker).ext.rust_depth }, 1);
+        unsafe { task_yield(worker) }
+    }
+    unsafe extern "C" fn call_nested(
+        worker: *mut OSWorker,
+        args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let do_park = unsafe { (*args).as_boolean() == Some(true) };
+        let fn_ptr = if do_park { park_nested } else { observe_depth };
+        let clo = alloc_rust_task_closure(unsafe { &mut *worker }, fn_ptr, &[]);
+        let mut res = Value::NULL;
+        unsafe {
+            bex2_scheduler::baml_rt_rust_closure_trampoline(
+                worker.cast::<std::ffi::c_void>(),
+                &raw const clo,
+                1,
+                &raw mut res,
+                ptr::null(),
+                0,
+            );
+        }
+        assert_eq!(unsafe { (&*worker).ext.rust_depth }, 0);
+        if !out.is_null() {
+            unsafe { *out = res };
+        }
+        worker
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    if std::env::var_os("BAML_RUST_CLO_TRAP_CHILD").is_some() {
+        let arg = Value::boolean(true);
+        let _ = unsafe { sched.run_rust_root_task(&mut worker, call_nested, &raw const arg, 1) };
+        unreachable!("parking inside nested baml_rt_rust_closure_trampoline must abort");
+    }
+
+    let arg = Value::boolean(false);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, call_nested, &raw const arg, 1) };
+    assert_eq!(res.as_int(), Some(1));
+    assert_eq!(worker.ext.rust_depth, 0);
+
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("BAML_RUST_CLO_TRAP_CHILD", "1")
+        .args([
+            "--exact",
+            "rust_closure_trampoline_under_anchor_enforces_rust_depth",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("FATAL(bex2_scheduler): invalid park state")
+            && stderr.contains("rust_depth=1"),
+        "got:\n{stderr}"
+    );
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn cancelled_parent_spawn_loop_skips_task_and_stack_allocation() {
+    static SPAWN_HOOKS: AtomicUsize = AtomicUsize::new(0);
+    static CHILD_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+    fn on_spawn(_parent: *mut BexTask, _child: *mut BexTask) {
+        SPAWN_HOOKS.fetch_add(1, Ordering::SeqCst);
+    }
+    unsafe extern "C" fn unreachable_child(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        CHILD_RUNS.fetch_add(1, Ordering::SeqCst);
+        worker
+    }
+    unsafe extern "C" fn root(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cur_task = unsafe { (&*worker).ext.current_task.cast::<BexTask>() };
+        let tok = bex2_scheduler::CancelTokenInner::new();
+        let mut wakes = Vec::new();
+        unsafe {
+            bex2_scheduler::CancelNode::attach_ext_token(
+                &raw mut (*cur_task).cancel,
+                (*cur_task).generation(Ordering::Acquire),
+                &tok,
+                &mut wakes,
+            );
+        }
+        let sched = Scheduler::from_worker(unsafe { &*worker }).unwrap();
+        assert!(sched.fire_cancel_token(&tok));
+
+        let clo = alloc_rust_task_closure(unsafe { &mut *worker }, unreachable_child, &[]);
+        unsafe { (&mut *worker).set_global(0, clo) };
+        let (live_before, arenas_before) = (sched.tasks.live_count(), sched.stacks.arena_count());
+
+        for i in 0..5_000usize {
+            let (w_next, fut_val) = unsafe { task_spawn_simple(worker, (&*worker).get_global(0)) };
+            worker = w_next;
+            let fut = bex2_scheduler::value_as_future(fut_val).unwrap();
+            assert_eq!(unsafe { future_status(fut) }, FUTURE_CANCELLED);
+            if i < 2 {
+                unsafe { (&mut *worker).set_global(1 + i, fut_val) };
+            }
+        }
+        assert_eq!(sched.tasks.live_count(), live_before);
+        assert_eq!(sched.stacks.arena_count(), arenas_before);
+
+        // Awaiting two pre-cancelled futures must deliver distinct Cancelled exception instances.
+        let (w1, _) = unsafe { task_await_future(worker, (&*worker).get_global(1), true) };
+        worker = w1;
+        let (exc1, _) = unsafe { (&mut *worker).take_exception() }.expect("fut 1 cancelled");
+        unsafe { (&mut *worker).set_global(1, exc1) };
+        let (w2, _) = unsafe { task_await_future(worker, (&*worker).get_global(2), true) };
+        worker = w2;
+        let (exc2, _) = unsafe { (&mut *worker).take_exception() }.expect("fut 2 cancelled");
+        let exc1_live = unsafe { (&*worker).get_global(1) };
+        assert!(exc1_live.is_panic() && exc2.is_panic());
+        assert_ne!(
+            exc1_live.to_words(),
+            exc2.to_words(),
+            "awaited cancelled futures must not alias a single mutable Cancelled instance"
+        );
+        if !out.is_null() {
+            unsafe { *out = Value::int(5_000) };
+        }
+        worker
+    }
+
+    SPAWN_HOOKS.store(0, Ordering::SeqCst);
+    CHILD_RUNS.store(0, Ordering::SeqCst);
+    let rt = Runtime::new(3, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    sched.set_telemetry_hooks(TelemetryHooks {
+        on_task_spawn: Some(on_spawn),
+        ..TelemetryHooks::default()
+    });
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+    assert_eq!(res.as_int(), Some(5_000));
+    assert_eq!(SPAWN_HOOKS.load(Ordering::SeqCst), 0);
+    assert_eq!(CHILD_RUNS.load(Ordering::SeqCst), 0);
+    assert_eq!(sched.stacks.arena_count(), 0);
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn native_future_lifecycle_self_waker_shutdown_and_no_waker_drop() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Poll, Waker},
+    };
+
+    static SELF_POLLED: AtomicBool = AtomicBool::new(false);
+    static SELF_DROPPED: AtomicUsize = AtomicUsize::new(0);
+    static ORPHAN_DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+    struct SelfWakingFuture(Option<Waker>);
+    impl Future for SelfWakingFuture {
+        type Output = ();
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            self.0 = Some(cx.waker().clone());
+            SELF_POLLED.store(true, Ordering::SeqCst);
+            Poll::Pending
+        }
+    }
+    impl Drop for SelfWakingFuture {
+        fn drop(&mut self) {
+            SELF_DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct SchedOwningNoWakerFuture(Option<Arc<Scheduler>>);
+    impl Future for SchedOwningNoWakerFuture {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+            Poll::Pending
+        }
+    }
+    impl Drop for SchedOwningNoWakerFuture {
+        fn drop(&mut self) {
+            let _ = self.0.take();
+            ORPHAN_DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    SELF_POLLED.store(false, Ordering::SeqCst);
+    SELF_DROPPED.store(0, Ordering::SeqCst);
+    ORPHAN_DROPPED.store(0, Ordering::SeqCst);
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    {
+        let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+        // 1. Self-waking idle future with dropped handle must be cleaned up on scheduler drop.
+        drop(sched.spawn_native_future(SelfWakingFuture(None)));
+        // 2. Future owning Arc<Scheduler> with no retained Waker must drop once its handle drops
+        //    (the weak registry must NOT keep it alive and leak the scheduler).
+        drop(sched.spawn_native_future(SchedOwningNoWakerFuture(Some(Arc::clone(&sched)))));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (!SELF_POLLED.load(Ordering::SeqCst) || ORPHAN_DROPPED.load(Ordering::SeqCst) == 0)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(SELF_POLLED.load(Ordering::SeqCst));
+        assert_eq!(ORPHAN_DROPPED.load(Ordering::SeqCst), 1);
+        assert_eq!(SELF_DROPPED.load(Ordering::SeqCst), 0);
+        sched.shutdown_background_workers(&mut worker);
+        assert_eq!(Arc::strong_count(&sched), 1);
+    }
+    assert_eq!(SELF_DROPPED.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn native_future_double_panic_payload_does_not_unwind() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    static SURVIVOR_RAN: AtomicBool = AtomicBool::new(false);
+    struct PanickingPayload;
+    impl Drop for PanickingPayload {
+        fn drop(&mut self) {
+            panic!("secondary panic while dropping panic payload");
+        }
+    }
+    struct DoublePanicFuture;
+    impl Future for DoublePanicFuture {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+            std::panic::panic_any(PanickingPayload);
+        }
+    }
+
+    SURVIVOR_RAN.store(false, Ordering::SeqCst);
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+    let h_bad = sched.spawn_native_future(DoublePanicFuture);
+    let h_ok = sched.spawn_native_future(async {
+        SURVIVOR_RAN.store(true, Ordering::SeqCst);
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while (!h_bad.is_completed() || !h_ok.is_completed()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(h_bad.is_completed() && h_ok.is_completed() && SURVIVOR_RAN.load(Ordering::SeqCst));
+    sched.shutdown_background_workers(&mut worker);
+}
+
+// ============================================================================
+// Bounded / Rendezvous / Unbounded Channels & TaskId Tests
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+unsafe extern "C" fn bridge_channel_wait(
+    _worker: *mut OSWorker,
+    _val_hdr: u64,
+    _val_pay: u64,
+    _ch_pay: u64,
+    _flags: usize,
+    _deadline_ns: usize,
+    _out_val: *mut Value,
+) -> *mut OSWorker {
+    core::arch::naked_asm!(
+        "sub sp, sp, #80",
+        "stp x29, x30, [sp, #0]",
+        "mov x29, sp",
+        "stp x19, x21, [sp, #16]",
+        "mov x21, x0",
+        "mov x19, x6",
+        // Push AnchorSegment at `[sp + 32..72]`
+        "ldr x9, [x21, #{ANCHOR_HEAD_OFF}]",
+        "str x9, [sp, #32]",
+        "str x29, [sp, #40]",
+        "str xzr, [sp, #48]",
+        "str xzr, [sp, #56]",
+        "str xzr, [sp, #64]",
+        "add x9, sp, #32",
+        "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
+        // Shift args: (x1..x5) -> (x0..x4)
+        "mov x0, x1",
+        "mov x1, x2",
+        "mov x2, x3",
+        "mov x3, x4",
+        "mov x4, x5",
+        "bl {wait_fn}",
+        // Store returned Value (x0, x1) into `*out_val` (x19) if non-null
+        "cbz x19, 1f",
+        "stp x0, x1, [x19, #0]",
+        "1:",
+        // Pop AnchorSegment and return live x21
+        "ldr x9, [sp, #32]",
+        "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
+        "mov x0, x21",
+        "ldp x19, x21, [sp, #16]",
+        "ldp x29, x30, [sp, #0]",
+        "add sp, sp, #80",
+        "ret",
+        ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        wait_fn = sym baml_rt_channel_wait,
+    );
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[unsafe(naked)]
+unsafe extern "C" fn bridge_channel_wait(
+    _worker: *mut OSWorker,
+    _val_hdr: u64,
+    _val_pay: u64,
+    _ch_pay: u64,
+    _flags: usize,
+    _deadline_ns: usize,
+    _out_val: *mut Value,
+) -> *mut OSWorker {
+    core::arch::naked_asm!(
+        "push rbp",
+        "mov rbp, rsp",
+        "push rbx",
+        "push r15",
+        "sub rsp, 48",
+        "mov r15, rdi",
+        "mov rbx, [rbp + 16]",
+        // Push AnchorSegment at `[rsp + 0..40]`
+        "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
+        "mov [rsp + 0], r10",
+        "mov [rsp + 8], rbp",
+        "mov qword ptr [rsp + 16], 0",
+        "mov qword ptr [rsp + 24], 0",
+        "mov qword ptr [rsp + 32], 0",
+        "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
+        // Shift args: (rsi, rdx, rcx, r8, r9) -> (rdi, rsi, rdx, rcx, r8)
+        "mov rdi, rsi",
+        "mov rsi, rdx",
+        "mov rdx, rcx",
+        "mov rcx, r8",
+        "mov r8, r9",
+        "call {wait_fn}",
+        "test rbx, rbx",
+        "jz 1f",
+        "mov [rbx + 0], rax",
+        "mov [rbx + 8], rdx",
+        "1:",
+        "mov r10, [rsp + 0]",
+        "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+        "mov rax, r15",
+        "add rsp, 48",
+        "pop r15",
+        "pop rbx",
+        "pop rbp",
+        "ret",
+        ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        wait_fn = sym baml_rt_channel_wait,
+    );
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+unsafe fn helper_channel_new(worker: *mut OSWorker, cls_raw: *const u8, cap: i64) -> Value {
+    let (ty_h, ty_p) = value_to_parts(Value::NULL);
+    let mut ch = Value::NULL;
+    unsafe { baml_rt_channel_new(worker, cls_raw, cap, ty_h, ty_p, &raw mut ch) };
+    ch
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+unsafe fn helper_spawn_global(
+    worker: *mut OSWorker,
+    f: unsafe extern "C" fn(*mut OSWorker, *const Value, usize, *mut Value) -> *mut OSWorker,
+    slot: usize,
+) -> *mut OSWorker {
+    let clo = alloc_rust_task_closure(unsafe { &mut *worker }, f, &[]);
+    let (w, fut) = unsafe { task_spawn_simple(worker, clo) };
+    unsafe { (&mut *w).set_global(slot, fut) };
+    w
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+unsafe fn helper_await_global(worker: *mut OSWorker, slot: usize) -> (*mut OSWorker, Value) {
+    let fut = unsafe { (&*worker).get_global(slot) };
+    unsafe { task_await_future(worker, fut, false) }
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+unsafe fn helper_wait_waiters(
+    mut worker: *mut OSWorker,
+    ch_slot: usize,
+    is_send: bool,
+    min_count: usize,
+) -> *mut OSWorker {
+    let ch = unsafe { (&*worker).get_global(ch_slot) };
+    let ch_arc = extract_rust_handle_arc::<ChannelInner>(ch).expect("ChannelInner");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while ch_arc.parked_waiter_count(is_send) < min_count {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {min_count} waiters to park"
+        );
+        worker = unsafe { task_yield(worker) };
+    }
+    worker
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn run_rust_class_test(
+    class_name: &str,
+    cls_addr: &AtomicUsize,
+    globals: usize,
+    root_body: unsafe extern "C" fn(
+        *mut OSWorker,
+        *const Value,
+        usize,
+        *mut Value,
+    ) -> *mut OSWorker,
+    expected: i64,
+) {
+    let cls_box = TestClassBox::new(class_name, 0, ClassKind::RUST);
+    cls_addr.store(cls_box.ptr.as_ptr() as usize, Ordering::Release);
+    let rt = Runtime::new(globals, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 4);
+    let result = unsafe { sched.run_rust_root_task(&mut worker, root_body, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(result.as_int(), Some(expected));
+    sched.shutdown_background_workers(&mut worker);
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+unsafe fn helper_channel_send(
+    mut worker: *mut OSWorker,
+    ch: Value,
+    val: Value,
+    deadline_ns: u64,
+) -> (*mut OSWorker, u8) {
+    let (ch_hdr, ch_pay) = value_to_parts(ch);
+    let (val_hdr, val_pay) = value_to_parts(val);
+    let fast = unsafe { baml_rt_channel_try_send_fast(worker, ch_hdr, ch_pay, val_hdr, val_pay) };
+    if fast == i64::from(CHANNEL_WAIT_OK) || fast == i64::from(CHANNEL_WAIT_CLOSED) {
+        return (worker, u8::try_from(fast).unwrap());
+    }
+    let mut ignored = Value::NULL;
+    worker = unsafe {
+        bridge_channel_wait(
+            worker,
+            val_hdr,
+            val_pay,
+            ch_pay,
+            1, // is_send = 1, shielded = 0
+            usize::try_from(deadline_ns).unwrap(),
+            &raw mut ignored,
+        )
+    };
+    let status = u8::try_from(unsafe { baml_rt_channel_last_status(worker) }).unwrap();
+    (worker, status)
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+unsafe fn helper_channel_recv(
+    mut worker: *mut OSWorker,
+    ch: Value,
+    deadline_ns: u64,
+) -> (*mut OSWorker, u8, Value) {
+    let (ch_hdr, ch_pay) = value_to_parts(ch);
+    let mut out = Value::NULL;
+    let fast = unsafe { baml_rt_channel_try_recv_fast(worker, ch_hdr, ch_pay, &raw mut out) };
+    if fast == i64::from(CHANNEL_WAIT_OK) || fast == i64::from(CHANNEL_WAIT_CLOSED) {
+        return (worker, u8::try_from(fast).unwrap(), out);
+    }
+    worker = unsafe {
+        bridge_channel_wait(
+            worker,
+            0,
+            0,
+            ch_pay,
+            0, // is_send = 0, shielded = 0
+            usize::try_from(deadline_ns).unwrap(),
+            &raw mut out,
+        )
+    };
+    let status = u8::try_from(unsafe { baml_rt_channel_last_status(worker) }).unwrap();
+    (worker, status, out)
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn channel_bounded_unbounded_rendezvous_fifo_and_backpressure() {
+    static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
+    static RENDEZVOUS_SENT: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn bounded_producer(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        for i in 0..32i64 {
+            let ch = unsafe { (&*worker).get_global(0) };
+            let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(i), 0) };
+            worker = w;
+            assert_eq!(st, CHANNEL_WAIT_OK);
+        }
+        unsafe { *out = Value::int(32) };
+        worker
+    }
+
+    unsafe extern "C" fn rendezvous_sender(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let ch = unsafe { (&*worker).get_global(1) };
+        let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(777), 0) };
+        worker = w;
+        assert_eq!(st, CHANNEL_WAIT_OK);
+        RENDEZVOUS_SENT.store(true, Ordering::Release);
+        unsafe { *out = Value::int(1) };
+        worker
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cls_raw = CH_CLS_ADDR.load(Ordering::Acquire) as *const u8;
+
+        // 1. Unbounded channel (`capacity < 0`): capacity == null, FIFO order.
+        let unb = unsafe { helper_channel_new(worker, cls_raw, -1) };
+        let (uh, up) = value_to_parts(unb);
+        let mut cap_v = Value::int(-1);
+        unsafe { baml_rt_channel_capacity(uh, up, &raw mut cap_v) };
+        assert!(cap_v.is_null());
+        for i in 10..20i64 {
+            let (vh, vp) = value_to_parts(Value::int(i));
+            assert_eq!(
+                unsafe { baml_rt_channel_try_send_fast(worker, uh, up, vh, vp) },
+                i64::from(CHANNEL_WAIT_OK)
+            );
+        }
+        assert_eq!(unsafe { baml_rt_channel_len(uh, up) }, 10);
+        for i in 10..20i64 {
+            let mut got = Value::NULL;
+            assert_eq!(
+                unsafe { baml_rt_channel_try_recv_fast(worker, uh, up, &raw mut got) },
+                i64::from(CHANNEL_WAIT_OK)
+            );
+            assert_eq!(got.as_int(), Some(i));
+        }
+        assert_eq!(unsafe { baml_rt_channel_len(uh, up) }, 0);
+
+        // 2. Bounded(2) backpressure & strict FIFO ordering across tasks.
+        let bch = unsafe { helper_channel_new(worker, cls_raw, 2) };
+        let (bh, bp) = value_to_parts(bch);
+        unsafe { baml_rt_channel_capacity(bh, bp, &raw mut cap_v) };
+        assert_eq!(cap_v.as_int(), Some(2));
+        unsafe { (&mut *worker).set_global(0, bch) };
+        worker = unsafe { helper_spawn_global(worker, bounded_producer, 2) };
+
+        for expected in 0..32i64 {
+            let ch = unsafe { (&*worker).get_global(0) };
+            let (w, st, val) = unsafe { helper_channel_recv(worker, ch, 0) };
+            worker = w;
+            assert_eq!(st, CHANNEL_WAIT_OK);
+            assert_eq!(val.as_int(), Some(expected));
+        }
+        let (w2, p_res) = unsafe { helper_await_global(worker, 2) };
+        worker = w2;
+        assert_eq!(p_res.as_int(), Some(32));
+
+        // 3. Rendezvous (capacity == 0): try_send/try_recv fail without peer, succeed with peer.
+        let rch = unsafe { helper_channel_new(worker, cls_raw, 0) };
+        let (rh, rp) = value_to_parts(rch);
+        unsafe { baml_rt_channel_capacity(rh, rp, &raw mut cap_v) };
+        assert_eq!(cap_v.as_int(), Some(0));
+        let (v1h, v1p) = value_to_parts(Value::int(1));
+        assert_eq!(
+            unsafe { baml_rt_channel_try_send_fast(worker, rh, rp, v1h, v1p) },
+            i64::from(CHANNEL_WAIT_TIMED_OUT)
+        );
+        let mut tmp = Value::NULL;
+        assert_eq!(
+            unsafe { baml_rt_channel_try_recv_fast(worker, rh, rp, &raw mut tmp) },
+            i64::from(CHANNEL_WAIT_TIMED_OUT)
+        );
+
+        unsafe { (&mut *worker).set_global(1, rch) };
+        RENDEZVOUS_SENT.store(false, Ordering::Release);
+        worker = unsafe { helper_spawn_global(worker, rendezvous_sender, 3) };
+
+        // Wait until rendezvous sender is parked, then `try_recv_fast` must pair directly!
+        let mut received = Value::NULL;
+        loop {
+            let (ch_h, ch_p) = value_to_parts(unsafe { (&*worker).get_global(1) });
+            if unsafe { baml_rt_channel_try_recv_fast(worker, ch_h, ch_p, &raw mut received) }
+                == i64::from(CHANNEL_WAIT_OK)
+            {
+                break;
+            }
+            worker = unsafe { task_yield(worker) };
+        }
+        assert_eq!(received.as_int(), Some(777));
+        let (w4, r_res) = unsafe { helper_await_global(worker, 3) };
+        worker = w4;
+        assert_eq!(r_res.as_int(), Some(1));
+        assert!(RENDEZVOUS_SENT.load(Ordering::Acquire));
+
+        unsafe { *out = Value::int(100) };
+        worker
+    }
+
+    run_rust_class_test("Channel", &CH_CLS_ADDR, 4, root_body, 100);
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn channel_close_wakes_parked_senders_and_drains_buffered_items() {
+    static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn blocked_sender(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(999), 0) };
+        worker = w;
+        assert_eq!(st, CHANNEL_WAIT_CLOSED);
+        unsafe { *out = Value::int(1) };
+        worker
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cls_raw = CH_CLS_ADDR.load(Ordering::Acquire) as *const u8;
+        let ch = unsafe { helper_channel_new(worker, cls_raw, 2) };
+        unsafe { (&mut *worker).set_global(0, ch) };
+
+        for v in [10i64, 20] {
+            let ch = unsafe { (&*worker).get_global(0) };
+            let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(v), 0) };
+            worker = w;
+            assert_eq!(st, CHANNEL_WAIT_OK);
+        }
+
+        // Spawn 2 senders that must park on the full channel.
+        worker = unsafe { helper_spawn_global(worker, blocked_sender, 1) };
+        worker = unsafe { helper_spawn_global(worker, blocked_sender, 2) };
+        worker = unsafe { helper_wait_waiters(worker, 0, true, 2) };
+
+        // Close idempotently twice: wakes both parked senders with CHANNEL_WAIT_CLOSED.
+        let (ch_h, ch_p) = value_to_parts(unsafe { (&*worker).get_global(0) });
+        assert_eq!(unsafe { baml_rt_channel_is_closed(ch_h, ch_p) }, 0);
+        unsafe { baml_rt_channel_close(worker, ch_h, ch_p) };
+        unsafe { baml_rt_channel_close(worker, ch_h, ch_p) };
+        assert_eq!(unsafe { baml_rt_channel_is_closed(ch_h, ch_p) }, 1);
+
+        for slot in [1usize, 2] {
+            let (w, r) = unsafe { helper_await_global(worker, slot) };
+            worker = w;
+            assert_eq!(r.as_int(), Some(1));
+        }
+
+        // Buffered items [10, 20] remain receivable after close, then Closed!
+        for expected in [Some(10i64), Some(20), None] {
+            let ch = unsafe { (&*worker).get_global(0) };
+            let (w, st, v) = unsafe { helper_channel_recv(worker, ch, 0) };
+            worker = w;
+            if let Some(exp) = expected {
+                assert_eq!(st, CHANNEL_WAIT_OK);
+                assert_eq!(v.as_int(), Some(exp));
+            } else {
+                assert_eq!(st, CHANNEL_WAIT_CLOSED);
+            }
+        }
+
+        unsafe { *out = Value::int(200) };
+        worker
+    }
+
+    run_rust_class_test("Channel", &CH_CLS_ADDR, 4, root_body, 200);
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn channel_timeouts_early_wake_and_closed_wins_over_timeout() {
+    static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn delayed_sender(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        worker = unsafe { helper_wait_waiters(worker, 0, false, 1) };
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(42), 0) };
+        worker = w;
+        assert_eq!(st, CHANNEL_WAIT_OK);
+        unsafe { *out = Value::int(1) };
+        worker
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cls_raw = CH_CLS_ADDR.load(Ordering::Acquire) as *const u8;
+        let ch = unsafe { helper_channel_new(worker, cls_raw, 1) };
+        unsafe { (&mut *worker).set_global(0, ch) };
+
+        // 1. `recv_timeout` expires when empty.
+        let (w, st, _) =
+            unsafe { helper_channel_recv(worker, ch, monotonic_now_ns() + 15_000_000) };
+        worker = w;
+        assert_eq!(st, CHANNEL_WAIT_TIMED_OUT);
+
+        // 2. `recv_timeout` parks first, then wakes cleanly once `delayed_sender` sends 42.
+        worker = unsafe { helper_spawn_global(worker, delayed_sender, 1) };
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (w, st, val) =
+            unsafe { helper_channel_recv(worker, ch, monotonic_now_ns() + 2_000_000_000) };
+        worker = w;
+        assert_eq!(st, CHANNEL_WAIT_OK);
+        assert_eq!(val.as_int(), Some(42));
+        let (w, _) = unsafe { helper_await_global(worker, 1) };
+        worker = w;
+
+        // 3. `send_timeout` expires when buffer is full.
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(1), 0) };
+        worker = w;
+        assert_eq!(st, CHANNEL_WAIT_OK);
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (w, st) = unsafe {
+            helper_channel_send(worker, ch, Value::int(2), monotonic_now_ns() + 15_000_000)
+        };
+        worker = w;
+        assert_eq!(st, CHANNEL_WAIT_TIMED_OUT);
+
+        // 4. `ChannelClosed` wins over `Timeout` on a closed channel (even with expired deadline).
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (ch_h, ch_p) = value_to_parts(ch);
+        unsafe { baml_rt_channel_close(worker, ch_h, ch_p) };
+        let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(3), 1) };
+        worker = w;
+        assert_eq!(st, CHANNEL_WAIT_CLOSED);
+
+        unsafe { *out = Value::int(300) };
+        worker
+    }
+
+    run_rust_class_test("Channel", &CH_CLS_ADDR, 4, root_body, 300);
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn channel_cancellation_race_stress_zero_lost_items() {
+    static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
+    const TOTAL_ITEMS: usize = 200;
+    static RECEIVED_SEEN: [AtomicUsize; TOTAL_ITEMS + 1] =
+        [const { AtomicUsize::new(0) }; TOTAL_ITEMS + 1];
+
+    unsafe extern "C" fn cancellable_receiver(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (w, st, val) = unsafe { helper_channel_recv(worker, ch, 0) };
+        worker = w;
+        if unsafe { (&*worker).has_exception() } {
+            unsafe { (&mut *worker).clear_exception() };
+            unsafe { *out = Value::int(-1) };
+            return worker;
+        }
+        if st == CHANNEL_WAIT_OK {
+            let v = usize::try_from(val.as_int().unwrap()).unwrap();
+            RECEIVED_SEEN[v].fetch_add(1, Ordering::Relaxed);
+        }
+        unsafe { *out = Value::int(1) };
+        worker
+    }
+
+    unsafe extern "C" fn producer_task(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        for i in 1..=TOTAL_ITEMS {
+            let ch = unsafe { (&*worker).get_global(0) };
+            let (w, st) = unsafe {
+                helper_channel_send(worker, ch, Value::int(i64::try_from(i).unwrap()), 0)
+            };
+            worker = w;
+            assert_eq!(st, CHANNEL_WAIT_OK);
+            if i % 7 == 0 {
+                worker = unsafe { task_yield(worker) };
+            }
+        }
+        let (ch_h, ch_p) = value_to_parts(unsafe { (&*worker).get_global(0) });
+        unsafe { baml_rt_channel_close(worker, ch_h, ch_p) };
+        unsafe { *out = Value::int(i64::try_from(TOTAL_ITEMS).unwrap()) };
+        worker
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cls_raw = CH_CLS_ADDR.load(Ordering::Acquire) as *const u8;
+        let ch = unsafe { helper_channel_new(worker, cls_raw, 4) };
+        unsafe { (&mut *worker).set_global(0, ch) };
+        for slot in &RECEIVED_SEEN {
+            slot.store(0, Ordering::Release);
+        }
+
+        // Deterministic parked-receiver cancellation: park on empty channel, cancel, then
+        // verify a subsequent send/recv is NOT consumed by the cancelled waiter.
+        worker = unsafe { helper_spawn_global(worker, cancellable_receiver, 2) };
+        worker = unsafe { helper_wait_waiters(worker, 0, false, 1) };
+        let (fh, fp) = value_to_parts(unsafe { (&*worker).get_global(2) });
+        assert_eq!(unsafe { baml_rt_future_cancel(worker, fh, fp) }, 1);
+        let (w, cancel_res) = unsafe { helper_await_global(worker, 2) };
+        worker = w;
+        assert_eq!(cancel_res.as_int(), Some(-1));
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(9999), 0) };
+        let (w, st2, got_sentinel) = unsafe { helper_channel_recv(w, (&*w).get_global(0), 0) };
+        worker = w;
+        assert_eq!(
+            (st, st2, got_sentinel.as_int()),
+            (CHANNEL_WAIT_OK, CHANNEL_WAIT_OK, Some(9999))
+        );
+
+        // Spawn producer concurrently with waves of receivers that get cancelled mid-flight!
+        worker = unsafe { helper_spawn_global(worker, producer_task, 1) };
+
+        for wave in 0..40 {
+            worker = unsafe { helper_spawn_global(worker, cancellable_receiver, 2) };
+            if wave % 2 == 0 {
+                let (fh, fp) = value_to_parts(unsafe { (&*worker).get_global(2) });
+                let _ = unsafe { baml_rt_future_cancel(worker, fh, fp) };
+            }
+            let (w, _) = unsafe { helper_await_global(worker, 2) };
+            worker = w;
+            if unsafe { (&*worker).has_exception() } {
+                unsafe { (&mut *worker).clear_exception() };
+            }
+        }
+
+        // Drain all remaining items until closed.
+        loop {
+            let ch = unsafe { (&*worker).get_global(0) };
+            let (w, st, val) = unsafe { helper_channel_recv(worker, ch, 0) };
+            worker = w;
+            if st == CHANNEL_WAIT_CLOSED {
+                break;
+            }
+            assert_eq!(st, CHANNEL_WAIT_OK);
+            let v = usize::try_from(val.as_int().unwrap()).unwrap();
+            RECEIVED_SEEN[v].fetch_add(1, Ordering::Relaxed);
+        }
+
+        let (w, _) = unsafe { helper_await_global(worker, 1) };
+        worker = w;
+
+        let expected_sum = i64::try_from(TOTAL_ITEMS * (TOTAL_ITEMS + 1) / 2).unwrap();
+        assert_eq!(RECEIVED_SEEN[0].load(Ordering::Acquire), 0);
+        for (i, slot) in RECEIVED_SEEN.iter().enumerate().skip(1) {
+            assert_eq!(
+                slot.load(Ordering::Acquire),
+                1,
+                "item {i} must be received exactly once"
+            );
+        }
+
+        unsafe { *out = Value::int(expected_sum) };
+        worker
+    }
+
+    run_rust_class_test(
+        "Channel",
+        &CH_CLS_ADDR,
+        4,
+        root_body,
+        i64::try_from(TOTAL_ITEMS * (TOTAL_ITEMS + 1) / 2).unwrap(),
+    );
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable() {
+    static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn rendezvous_gc_sender(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        // Allocate a fresh Nursery string long enough to be heap-allocated (`StringObject`).
+        let s = unsafe {
+            (&mut *worker).alloc_string_val("rendezvous-gc-payload-survives-minor-and-major-gc")
+        };
+        let ch = unsafe { (&*worker).get_global(1) };
+        let (w, st) = unsafe { helper_channel_send(worker, ch, s, 0) };
+        worker = w;
+        assert_eq!(st, CHANNEL_WAIT_OK);
+        unsafe { *out = Value::int(1) };
+        worker
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cls_raw = CH_CLS_ADDR.load(Ordering::Acquire) as *const u8;
+
+        // 1. Bounded channel holding freshly allocated Nursery strings in `buf`.
+        let ch = unsafe { helper_channel_new(worker, cls_raw, 8) };
+        unsafe { (&mut *worker).set_global(0, ch) };
+
+        for i in 0..8usize {
+            let text = format!("buffered-nursery-item-{i}-with-long-heap-string-payload");
+            let s = unsafe { (&mut *worker).alloc_string_val(&text) };
+            let ch = unsafe { (&*worker).get_global(0) };
+            let (w, st) = unsafe { helper_channel_send(worker, ch, s, 0) };
+            worker = w;
+            assert_eq!(st, CHANNEL_WAIT_OK);
+        }
+
+        // 2. Rendezvous channel with a parked sender holding a Nursery string in `waiter.slot`.
+        let rch = unsafe { helper_channel_new(worker, cls_raw, 0) };
+        unsafe { (&mut *worker).set_global(1, rch) };
+        worker = unsafe { helper_spawn_global(worker, rendezvous_gc_sender, 2) };
+        worker = unsafe { helper_wait_waiters(worker, 1, true, 1) };
+
+        // 3. Create an unreachable channel with a Weak observer to verify Major GC collects it!
+        //    Root `dead_ch` across `alloc_string_val` (which may trigger Minor GC under
+        //    `BAML_GC_STRESS=1`), then drop the root after taking the `Weak` reference.
+        let weak_dead = {
+            let mark = unsafe { (&*worker).root_mark() };
+            let dead_ch = unsafe { helper_channel_new(worker, cls_raw, 4) };
+            let r_dead = unsafe { (&mut *worker).push_root(dead_ch) };
+            let s = unsafe { (&mut *worker).alloc_string_val("garbage-string-in-dead-channel") };
+            let dead_ch_live = unsafe { (&*worker).get_root(r_dead) };
+            let (dh, dp) = value_to_parts(dead_ch_live);
+            let (sh, sp) = value_to_parts(s);
+            assert_eq!(
+                unsafe { baml_rt_channel_try_send_fast(worker, dh, dp, sh, sp) },
+                i64::from(CHANNEL_WAIT_OK)
+            );
+            let arc = extract_rust_handle_arc::<ChannelInner>(dead_ch_live).expect("ChannelInner");
+            unsafe { (&mut *worker).pop_roots_to(mark) };
+            Arc::downgrade(&arc)
+        };
+
+        // 4. Trigger 2 Minor GCs + 1 Major GC while items sit in `buf` AND in `waiter.slot`!
+        unsafe {
+            (&mut *worker).collect_minor(0);
+            (&mut *worker).collect_minor(0);
+            (&mut *worker).collect_major(0);
+        }
+        assert!(
+            weak_dead.upgrade().is_none(),
+            "unreachable Channel<T> must be collected by Major GC"
+        );
+
+        // 5. Receive and verify all 8 buffered strings survived Minor + Major GC intact.
+        for i in 0..8usize {
+            let ch = unsafe { (&*worker).get_global(0) };
+            let (w, st, val) = unsafe { helper_channel_recv(worker, ch, 0) };
+            worker = w;
+            assert_eq!(st, CHANNEL_WAIT_OK);
+            let expected = format!("buffered-nursery-item-{i}-with-long-heap-string-payload");
+            assert_eq!(
+                unsafe { bex2_heap::read_string_str(val) },
+                Some(expected.as_str())
+            );
+        }
+
+        // 6. Receive and verify the parked rendezvous sender's string survived Minor + Major GC!
+        let rch = unsafe { (&*worker).get_global(1) };
+        let (w, st, rval) = unsafe { helper_channel_recv(worker, rch, 0) };
+        worker = w;
+        assert_eq!(st, CHANNEL_WAIT_OK);
+        assert_eq!(
+            unsafe { bex2_heap::read_string_str(rval) },
+            Some("rendezvous-gc-payload-survives-minor-and-major-gc")
+        );
+        let (w, _) = unsafe { helper_await_global(worker, 2) };
+        worker = w;
+
+        unsafe { *out = Value::int(400) };
+        worker
+    }
+
+    run_rust_class_test("Channel", &CH_CLS_ADDR, 4, root_body, 400);
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn task_id_monotonic_stable_across_yield_and_never_reused_across_slab_recycling() {
+    use std::collections::HashSet;
+
+    static TID_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn child_get_task_id(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cls_raw = TID_CLS_ADDR.load(Ordering::Acquire) as *const u8;
+        let mut id_val = Value::NULL;
+        unsafe { baml_rt_task_id_current(worker, cls_raw, &raw mut id_val) };
+        let raw_id = extract_rust_handle_arc::<TaskIdInner>(id_val)
+            .expect("TaskIdInner")
+            .0;
+        unsafe { *out = Value::int(raw_id.cast_signed()) };
+        worker
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cls_raw = TID_CLS_ADDR.load(Ordering::Acquire) as *const u8;
+
+        // 1. Same task across yield and sleep gets identical TaskId (eq, hash, to_string).
+        let mut id1 = Value::NULL;
+        unsafe { baml_rt_task_id_current(worker, cls_raw, &raw mut id1) };
+        unsafe { (&mut *worker).set_global(0, id1) };
+
+        worker = unsafe { task_yield(worker) };
+        worker = unsafe { task_sleep_ns(worker, 2_000_000, false) };
+
+        let mark = unsafe { (&*worker).root_mark() };
+        let mut id2 = Value::NULL;
+        unsafe { baml_rt_task_id_current(worker, cls_raw, &raw mut id2) };
+        let r_id2 = unsafe { (&mut *worker).push_root(id2) };
+        let (h1, p1) = value_to_parts(unsafe { (&*worker).get_global(0) });
+        let (h2, p2) = value_to_parts(unsafe { (&*worker).get_root(r_id2) });
+        assert_eq!(unsafe { baml_rt_task_id_eq(h1, p1, h2, p2) }, 1);
+
+        let mut hash1 = Value::NULL;
+        let (h1, p1) = value_to_parts(unsafe { (&*worker).get_global(0) });
+        unsafe { baml_rt_task_id_hash(worker, h1, p1, &raw mut hash1) };
+        let r_hash1 = unsafe { (&mut *worker).push_root(hash1) };
+
+        let mut hash2 = Value::NULL;
+        let (h2, p2) = value_to_parts(unsafe { (&*worker).get_root(r_id2) });
+        unsafe { baml_rt_task_id_hash(worker, h2, p2, &raw mut hash2) };
+        let r_hash2 = unsafe { (&mut *worker).push_root(hash2) };
+
+        let read_bytes_vec = |val: Value| -> Option<Vec<u8>> {
+            if unsafe { bex2_abi::value_layout(val) } != Some(bex2_heap_types::ObjectLayout::Bytes)
+            {
+                return None;
+            }
+            let bytes = unsafe {
+                val.as_ptr()?
+                    .cast::<bex2_heap_types::BytesObject>()
+                    .as_ref()
+            };
+            Some(
+                bytes
+                    .as_atomic_slice()
+                    .iter()
+                    .map(|b| b.load(Ordering::Relaxed))
+                    .collect(),
+            )
+        };
+        let b1 = read_bytes_vec(unsafe { (&*worker).get_root(r_hash1) }).expect("hash1 Bytes");
+        let b2 = read_bytes_vec(unsafe { (&*worker).get_root(r_hash2) }).expect("hash2 Bytes");
+        assert!(!b1.is_empty());
+        assert_eq!(b1, b2);
+
+        let mut str_val = Value::NULL;
+        let (h1, p1) = value_to_parts(unsafe { (&*worker).get_global(0) });
+        unsafe { baml_rt_task_id_to_string(worker, h1, p1, &raw mut str_val) };
+        let s = unsafe { bex2_heap::read_string_str(str_val) }.expect("TaskId to_string");
+        assert!(s.starts_with("TaskId(") && s.ends_with(')'), "got {s}");
+
+        let root_raw = extract_rust_handle_arc::<TaskIdInner>(unsafe { (&*worker).get_global(0) })
+            .expect("TaskIdInner")
+            .0;
+        unsafe { (&mut *worker).pop_roots_to(mark) };
+
+        // 2. Spawn 1,500 short-lived tasks (recycles slab slots many times): every ID must be unique!
+        let mut seen = HashSet::from([root_raw]);
+        for _ in 0..1500 {
+            let clo = alloc_rust_task_closure(unsafe { &mut *worker }, child_get_task_id, &[]);
+            let (w, fut) = unsafe { task_spawn_simple(worker, clo) };
+            let (w, res) = unsafe { task_await_future(w, fut, false) };
+            worker = w;
+            let cid = res.as_int().expect("child task id").cast_unsigned();
+            assert!(
+                seen.insert(cid),
+                "TaskId {cid} was reused across slab recycling!"
+            );
+        }
+        assert_eq!(seen.len(), 1501);
+
+        unsafe { *out = Value::int(1501) };
+        worker
+    }
+
+    run_rust_class_test("TaskId", &TID_CLS_ADDR, 2, root_body, 1501);
+}
+
+#[test]
+fn standalone_worker_promoted_channel_remembers_nursery_refs_across_minor_gc() {
+    // Regression test: a standalone OSWorker (no attached Scheduler) creates a Channel,
+    // promotes it to Old-Gen, sends a fresh Nursery string into it, runs Minor GCs, and
+    // receives the intact string at its updated address.
+    let cls_box = TestClassBox::new("Channel", 0, ClassKind::RUST);
+    let cls_raw = cls_box.ptr.as_ptr().cast_const();
+    let mut worker = OSWorker::new_standalone(1, StackMaps::empty(), ptr::null());
+    let w_ptr = ptr::from_mut::<OSWorker>(worker.as_mut());
+
+    let (ty_h, ty_p) = value_to_parts(Value::NULL);
+    let mut ch = Value::NULL;
+    unsafe { baml_rt_channel_new(w_ptr, cls_raw, 4, ty_h, ty_p, &raw mut ch) };
+    worker.set_global(0, ch);
+
+    // Promote the Channel wrapper itself to Old-Gen (2 Minor GCs).
+    worker.collect_minor(0);
+    worker.collect_minor(0);
+    let ch_addr = worker
+        .get_global(0)
+        .as_ptr()
+        .expect("channel ptr")
+        .addr()
+        .as_ptr() as usize;
+    assert!(
+        !worker.heap().in_nursery(ch_addr),
+        "expected channel wrapper to be promoted to Old-Gen"
+    );
+
+    // Allocate a fresh Nursery string and send it via fast path (only reference is in `ch`).
+    let payload = "standalone-worker-old-channel-nursery-string-survives-minor-gc";
+    let s = worker.alloc_string_val(payload);
+    let (ch_h, ch_p) = value_to_parts(worker.get_global(0));
+    let (s_h, s_p) = value_to_parts(s);
+    assert_eq!(
+        unsafe { baml_rt_channel_try_send_fast(w_ptr, ch_h, ch_p, s_h, s_p) },
+        i64::from(CHANNEL_WAIT_OK)
+    );
+
+    // Run 2 Minor GCs so the Nursery string moves in `to_space` and then promotes to Old-Gen,
+    // verifying no Major GC escalation occurred (exercising the Minor remembered set).
+    let major_before = worker.heap().major_collections();
+    worker.collect_minor(0);
+    worker.collect_minor(0);
+    assert_eq!(
+        worker.heap().major_collections(),
+        major_before,
+        "expected minor collections without major GC escalation"
+    );
+
+    let (ch_h, ch_p) = value_to_parts(worker.get_global(0));
+    let mut got = Value::NULL;
+    assert_eq!(
+        unsafe { baml_rt_channel_try_recv_fast(w_ptr, ch_h, ch_p, &raw mut got) },
+        i64::from(CHANNEL_WAIT_OK)
+    );
+    assert_eq!(unsafe { bex2_heap::read_string_str(got) }, Some(payload));
+}
+
+#[test]
+fn direct_invocation_task_id_is_stable_and_unique_across_invocations_and_schedulers() {
+    let cls_box = TestClassBox::new("TaskId", 0, ClassKind::RUST);
+    let cls_raw = cls_box.ptr.as_ptr().cast_const();
+    let rt = Runtime::new(2, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let w_ptr = ptr::from_mut::<OSWorker>(worker.as_mut());
+
+    // 1. Direct invocation (current_task == null, matching Windows x86-64 CLI entry):
+    //    repeated `TaskId.current()` calls return equal IDs.
+    let sched1 = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    let mark = worker.root_mark();
+    let (mut a, mut b) = (Value::NULL, Value::NULL);
+    unsafe { baml_rt_task_id_current(w_ptr, cls_raw, &raw mut a) };
+    let ra = worker.push_root(a);
+    unsafe { baml_rt_task_id_current(w_ptr, cls_raw, &raw mut b) };
+    let rb = worker.push_root(b);
+    let (ah, ap) = value_to_parts(worker.get_root(ra));
+    let (bh, bp) = value_to_parts(worker.get_root(rb));
+    assert_eq!(unsafe { baml_rt_task_id_eq(ah, ap, bh, bp) }, 1);
+    let id_first = extract_rust_handle_arc::<TaskIdInner>(worker.get_root(ra))
+        .expect("TaskIdInner")
+        .0;
+
+    // 2. Starting a new direct invocation resets the worker's direct_task_id and mints a fresh one.
+    assert_eq!(worker.replace_direct_task_id(0), id_first);
+    let mut c = Value::NULL;
+    unsafe { baml_rt_task_id_current(w_ptr, cls_raw, &raw mut c) };
+    let id_second = extract_rust_handle_arc::<TaskIdInner>(c)
+        .expect("TaskIdInner")
+        .0;
+    assert!(id_second > id_first);
+    worker.pop_roots_to(mark);
+    sched1.shutdown_background_workers(&mut worker);
+    drop(sched1);
+
+    // 3. Replacing the scheduler on the same `Runtime` preserves monotonicity.
+    let sched2 = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    worker.replace_direct_task_id(0);
+    let mut d = Value::NULL;
+    unsafe { baml_rt_task_id_current(w_ptr, cls_raw, &raw mut d) };
+    let id_third = extract_rust_handle_arc::<TaskIdInner>(d)
+        .expect("TaskIdInner")
+        .0;
+    assert!(id_third > id_second);
+    sched2.shutdown_background_workers(&mut worker);
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn channel_deadlines_at_commit_closed_finality_and_middle_waiter_fifo() {
+    static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
+    static NEXT_ITEM: AtomicI64 = AtomicI64::new(0);
+
+    unsafe extern "C" fn sender_with_item(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let item = Value::int(NEXT_ITEM.load(Ordering::Acquire));
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (w, st) = unsafe { helper_channel_send(worker, ch, item, 0) };
+        worker = w;
+        if unsafe { (&*worker).has_exception() } {
+            unsafe { (&mut *worker).clear_exception() };
+            unsafe { *out = Value::int(-1) };
+            return worker;
+        }
+        unsafe { *out = Value::int(i64::from(st)) };
+        worker
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cls_raw = CH_CLS_ADDR.load(Ordering::Acquire) as *const u8;
+
+        // 1. Middle-waiter O(1) unlink preserves FIFO order of front and back waiters.
+        let ch = unsafe { helper_channel_new(worker, cls_raw, 1) };
+        unsafe { (&mut *worker).set_global(0, ch) };
+        let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(100), 0) };
+        worker = w;
+        assert_eq!(st, CHANNEL_WAIT_OK);
+
+        // Spawn 3 senders [1, 2, 3] sequentially, waiting for each to enroll so order is [1, 2, 3].
+        for (idx, val) in [(1usize, 1i64), (2, 2), (3, 3)] {
+            NEXT_ITEM.store(val, Ordering::Release);
+            worker = unsafe { helper_spawn_global(worker, sender_with_item, idx) };
+            worker = unsafe { helper_wait_waiters(worker, 0, true, idx) };
+        }
+
+        // Cancel middle waiter (2) and await its cancellation.
+        let (fh2, fp2) = value_to_parts(unsafe { (&*worker).get_global(2) });
+        let _ = unsafe { baml_rt_future_cancel(worker, fh2, fp2) };
+        let (w, _) = unsafe { helper_await_global(worker, 2) };
+        worker = w;
+        if unsafe { (&*worker).has_exception() } {
+            unsafe { (&mut *worker).clear_exception() };
+        }
+        let ch_arc = extract_rust_handle_arc::<ChannelInner>(unsafe { (&*worker).get_global(0) })
+            .expect("ChannelInner");
+        assert_eq!(ch_arc.send_waiter_count(), 2);
+
+        // Receive remaining items: must be [100, 1, 3] in strict FIFO order!
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let ch = unsafe { (&*worker).get_global(0) };
+            let (w, st, v) = unsafe { helper_channel_recv(worker, ch, 0) };
+            worker = w;
+            assert_eq!(st, CHANNEL_WAIT_OK);
+            got.push(v.as_int().unwrap());
+        }
+        assert_eq!(got, vec![100, 1, 3]);
+
+        for idx in [1usize, 3] {
+            let (w, r) = unsafe { helper_await_global(worker, idx) };
+            worker = w;
+            assert_eq!(r.as_int(), Some(i64::from(CHANNEL_WAIT_OK)));
+        }
+
+        // 2. Closed + drained channel stays terminal.
+        let (ch_h, ch_p) = value_to_parts(unsafe { (&*worker).get_global(0) });
+        unsafe { baml_rt_channel_close(worker, ch_h, ch_p) };
+        for _ in 0..2 {
+            let ch = unsafe { (&*worker).get_global(0) };
+            let (w, st, _) = unsafe { helper_channel_recv(worker, ch, 0) };
+            worker = w;
+            assert_eq!(st, CHANNEL_WAIT_CLOSED);
+        }
+
+        unsafe { *out = Value::int(500) };
+        worker
+    }
+
+    run_rust_class_test("Channel", &CH_CLS_ADDR, 4, root_body, 500);
+}
+
+#[test]
+fn unreachable_nursery_channel_does_not_resurrect_buffered_payload_on_minor_gc() {
+    struct DropCounter(Arc<AtomicUsize>);
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    let cls_box = TestClassBox::new("Channel", 0, ClassKind::RUST);
+    let cls_raw = cls_box.ptr.as_ptr().cast_const();
+    let mut worker = OSWorker::new_standalone(2, StackMaps::empty(), ptr::null());
+    let w_ptr = ptr::from_mut::<OSWorker>(worker.as_mut());
+
+    // 1. Allocate a Nursery Channel<T> and send a Nursery DropCounter into it, then
+    //    leave both unreachable and run ONE Minor GC. Neither may be resurrected!
+    let drops = Arc::new(AtomicUsize::new(0));
+    {
+        let mark = worker.root_mark();
+        let (ty_h, ty_p) = value_to_parts(Value::NULL);
+        let mut ch = Value::NULL;
+        unsafe { baml_rt_channel_new(w_ptr, cls_raw, 4, ty_h, ty_p, &raw mut ch) };
+        let r_ch = worker.push_root(ch);
+        let guard = worker.alloc_rust_handle(None, DropCounter(Arc::clone(&drops)));
+        let (ch_h, ch_p) = value_to_parts(worker.get_root(r_ch));
+        let (g_h, g_p) = value_to_parts(guard);
+        assert_eq!(
+            unsafe { baml_rt_channel_try_send_fast(w_ptr, ch_h, ch_p, g_h, g_p) },
+            i64::from(CHANNEL_WAIT_OK)
+        );
+        worker.pop_roots_to(mark);
+    }
+    worker.collect_minor(0);
+    assert_eq!(
+        drops.load(Ordering::Acquire),
+        1,
+        "unreachable Nursery Channel<T> resurrected its buffered Nursery payload on Minor GC"
+    );
+
+    // 2. A live Nursery Channel<T> promoted directly by Major GC must still register
+    //    subsequent Nursery sends in the Minor-GC remembered set.
+    let (ty_h, ty_p) = value_to_parts(Value::NULL);
+    let mut ch = Value::NULL;
+    unsafe { baml_rt_channel_new(w_ptr, cls_raw, 4, ty_h, ty_p, &raw mut ch) };
+    worker.set_global(0, ch);
+    worker.collect_major(0);
+    let ch_addr = worker
+        .get_global(0)
+        .as_ptr()
+        .expect("channel ptr")
+        .addr()
+        .as_ptr() as usize;
+    assert!(!worker.heap().in_nursery(ch_addr));
+
+    let msg = "post-major-gc-nursery-string-survives-minor-gc";
+    let s = worker.alloc_string_val(msg);
+    let (ch_h, ch_p) = value_to_parts(worker.get_global(0));
+    let (s_h, s_p) = value_to_parts(s);
+    assert_eq!(
+        unsafe { baml_rt_channel_try_send_fast(w_ptr, ch_h, ch_p, s_h, s_p) },
+        i64::from(CHANNEL_WAIT_OK)
+    );
+    let major_before = worker.heap().major_collections();
+    worker.collect_minor(0);
+    worker.collect_minor(0);
+    assert_eq!(worker.heap().major_collections(), major_before);
+
+    let (ch_h, ch_p) = value_to_parts(worker.get_global(0));
+    let mut got = Value::NULL;
+    assert_eq!(
+        unsafe { baml_rt_channel_try_recv_fast(w_ptr, ch_h, ch_p, &raw mut got) },
+        i64::from(CHANNEL_WAIT_OK)
+    );
+    assert_eq!(unsafe { bex2_heap::read_string_str(got) }, Some(msg));
+}
+
+#[test]
+fn huge_finite_channel_timeout_does_not_collide_with_infinite_sentinel() {
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+
+    let (nh, np) = value_to_parts(Value::NULL);
+    assert_eq!(unsafe { baml_rt_channel_deadline_ns(nh, np) }, u64::MAX);
+
+    let (zh, zp) = value_to_parts(Value::int(0));
+    assert_eq!(unsafe { baml_rt_channel_deadline_ns(zh, zp) }, 0);
+
+    for raw in [i128::from(u64::MAX), i128::from(u64::MAX) + 10] {
+        let big = worker.alloc_bigint_i128_val(raw);
+        let (bh, bp) = value_to_parts(big);
+        let dl = unsafe { baml_rt_channel_deadline_ns(bh, bp) };
+        assert!(
+            dl > 0 && dl < u64::MAX,
+            "huge finite timeout {raw} must stay finite (< u64::MAX), got {dl}"
+        );
+    }
+}

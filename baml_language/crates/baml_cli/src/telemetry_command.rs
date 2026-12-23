@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::{
     ExitCode,
-    output::{Command, CommandContext, Outcome, Report, Style},
+    output::{Command, CommandContext, Outcome, Report, Style, layout::Fields},
     telemetry,
 };
 
@@ -72,18 +72,19 @@ pub(crate) struct TelemetryStatus {
     pub config: PathBuf,
 }
 
-/// Format matches Next.js's `nextTelemetry`: bold header, colored status,
-/// short body, cyan "Learn more" URL.
 impl Report for TelemetryStatus {
     fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
-        writeln!(out, "{}", style.bold("BAML CLI Telemetry"))?;
-        let status_word = if self.enabled {
+        let status = if self.enabled {
             style.good("Enabled")
         } else {
             style.bad("Disabled")
         };
-        writeln!(out, "\nStatus: {status_word}")?;
-        writeln!(out, "Config: {}", style.dim(self.config.display()))?;
+        Fields::new(vec![
+            ("Status".into(), status),
+            ("Config".into(), style.dim(self.config.display())),
+        ])
+        .heading(style.accent("BAML CLI Telemetry"))
+        .write(out, style)?;
         if self.enabled {
             writeln!(
                 out,

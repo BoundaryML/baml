@@ -14,7 +14,11 @@
 #![allow(clippy::print_stderr)]
 
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    collections::BTreeSet,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -39,6 +43,20 @@ pub(crate) fn quiet() -> bool {
 pub(crate) fn print_note(message: impl std::fmt::Display) {
     if !quiet() {
         eprintln!("{message}");
+    }
+}
+
+/// [`print_warning`], unless the same warning was printed before. For what is
+/// found again each time a package is loaded.
+pub(crate) fn print_warning_once(message: impl std::fmt::Display) {
+    static PRINTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let message = message.to_string();
+    let is_new = PRINTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(message.clone());
+    if is_new {
+        print_warning(message);
     }
 }
 

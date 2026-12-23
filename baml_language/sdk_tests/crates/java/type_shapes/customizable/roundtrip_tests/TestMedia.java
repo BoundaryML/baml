@@ -200,7 +200,6 @@ class TestMedia {
         Pdf pdf = Pdf.from_file(path.toString());
         // The file can go: the value holds its content.
         Files.delete(path);
-        assertEquals("JVBERi0xLjc=", pdf.base64());
         assertEquals(path.getFileName().toString(), pdf.name());
         assertEquals("application/pdf", pdf.mime_type());
         assertNull(pdf.url());

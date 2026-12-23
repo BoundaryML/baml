@@ -25,7 +25,7 @@ pub mod trace_hooks;
 pub(crate) mod truthy;
 pub mod unify;
 
-use std::{cell::RefCell, path::PathBuf, sync::Arc};
+use std::{cell::RefCell, sync::Arc};
 
 use baml_compiler2_ast::{
     ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprField, PatId, Pattern,
@@ -47,8 +47,8 @@ use baml_compiler2_hir::{
 /// block-scoped binding; the bit itself is defined with `ParamTy`.
 pub(crate) use baml_type::SCOPED_PARAM_BIT;
 use baml_type::{
-    Freshness, Int63, Literal, Name,
-    interned::{ClosedTy, InferInterface, InferTy, Ty},
+    Freshness, Literal, Name,
+    interned::{ClosedTy, InferInterface, InferTy, Ty, TyVocabulary as _},
     normalize::canonical_union_interned,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
@@ -59,8 +59,8 @@ use self::{
 };
 use crate::{
     callable::{
-        callable_builtin_kind, callable_display_name, callable_generic_frame, callable_owner_type,
-        callable_signature, callable_takes_self, callable_throws_of, callable_user_generic_params,
+        callable_display_name, callable_generic_frame, callable_owner_type, callable_signature,
+        callable_takes_self, callable_throws_of, callable_user_generic_params,
         instantiate_callable_signature,
     },
     diagnostics::{
@@ -82,35 +82,75 @@ use crate::{
 
 /// Negate a numeric literal into the negative literal TYPE (ruling 2:
 /// `-1` is a type, TS parity). Freshness carries through. `None` skips
-/// the fold: non-numeric literals, and an int result outside BAML's i63
-/// value range (`-int.min_value()` = 2^62) - the unfolded dispatch result stands
-/// and the VM raises the catchable overflow, identical to the
-/// through-a-variable path (TIR's `fold_int` rule).
+/// the fold for non-numeric literals. Int negation wraps as the VM's does:
+/// `-int.min_value()` is `int.min_value()`.
 /// Where a type-qualified reference's OWN generic args come from -
 /// r-a's `substs_from_path` split: the call site's turbofish channel,
 /// or fresh variables for a value-position reference.
 #[derive(Clone, Copy)]
 enum OwnArgs {
     Call(ExprId),
+    /// A call whose first `usize` explicit type arguments were already
+    /// consumed by a generic class-alias qualifier (e.g. `Box<int>.new(1)`).
+    CallSkip(ExprId, usize),
     Fresh,
 }
 
-/// The written halves of a fully-qualified item reference's qualifier — the
-/// lowered `Self` type and the realized interface the determination road
-/// proved for it. Always both present or both absent: a spelling either
-/// writes the qualifier (`(Base as I).item`) or leaves the whole subject to
-/// inference (`I.item`), never half of each.
-struct WrittenQualifier<'a> {
-    qself: Ty,
-    realized: &'a baml_type::Interface,
+impl OwnArgs {
+    fn call_id(self) -> Option<ExprId> {
+        match self {
+            OwnArgs::Call(call) | OwnArgs::CallSkip(call, _) => Some(call),
+            OwnArgs::Fresh => None,
+        }
+    }
+
+    fn call_with_skip(self) -> Option<(ExprId, usize)> {
+        match self {
+            OwnArgs::Call(call) => Some((call, 0)),
+            OwnArgs::CallSkip(call, skip) => Some((call, skip)),
+            OwnArgs::Fresh => None,
+        }
+    }
+}
+
+/// A hole-carrying body annotation whose generic-argument well-formedness check
+/// is deferred until the fulfillment fixpoint has solved its holes.
+struct DeferredAnnotationWf {
+    type_ref: BodyTypeRefId,
+    ty: Ty,
+    extra_alias_checks: Vec<Ty>,
+    scoped_bounds: Vec<(baml_type::ParamTy, Vec<baml_type::Interface>)>,
+}
+
+/// Cached body-annotation lowering plus any intrinsic annotation diagnostics
+/// captured during a silent pattern probe so the committed walk still reports
+/// them exactly once.
+struct CachedAnnotation<'db> {
+    ty: Ty,
+    diags: Vec<PendingDiag<'db>>,
+    diags_emitted: bool,
+}
+
+/// The generic parameters, bounds, and body of a resolved type alias.
+struct ResolvedTypeAliasInfo {
+    params: Vec<baml_type::ParamTy>,
+    bounds: FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>>,
+    body: baml_type::Ty,
+}
+
+/// The written/alias-carried halves of a qualified item reference's qualifier:
+/// an optional written `Self` type (present in `(Base as I).item` and impl
+/// statics, absent in `Alias.item`), plus any pinned interface generic
+/// arguments and associated-type bindings.
+struct WrittenQualifier {
+    qself: Option<Ty>,
+    generics: Vec<Ty>,
+    associated_types: Vec<(baml_type::Name, Ty)>,
 }
 
 fn negate_literal(lit: &Literal, freshness: Freshness) -> Option<Ty> {
     let negated = match lit {
-        Literal::Int(n) => {
-            let v = Int63::new(n.checked_neg()?)?;
-            Literal::Int(v.get())
-        }
+        Literal::Int(n) => Literal::Int(n.wrapping_neg()),
         Literal::Bigint(n) => Literal::Bigint(-n.clone()),
         // The float's WRITTEN digits are preserved exactly: negation is a
         // sign-prefix toggle, never a parse/format round trip.
@@ -130,8 +170,8 @@ fn negate_literal(lit: &Literal, freshness: Freshness) -> Option<Ty> {
 /// Freshness merges - fresh operands make a fresh result, so bindings
 /// still widen (`let x = 1n + 2n` is `bigint`; only checked positions
 /// see `3n`). `None` skips the fold: non-literal operands, mixed
-/// bases, and any result the VM could not materialize (i63 overflow,
-/// the bigint allocation cap, division by zero, non-finite floats) -
+/// bases, and any result the VM could not materialize (the bigint
+/// allocation cap, division by zero, non-finite floats) -
 /// the unfolded dispatch result stands and the runtime raises the
 /// same catchable error the through-a-variable path gets.
 fn const_fold_binary(op: baml_compiler2_ast::BinaryOp, lhs: &Ty, rhs: &Ty) -> Option<Ty> {
@@ -146,24 +186,25 @@ fn const_fold_binary(op: baml_compiler2_ast::BinaryOp, lhs: &Ty, rhs: &Ty) -> Op
     };
     let lit = |value: Literal| Ty::intern(InferTy::Literal(value, freshness));
     let boolean = |value: bool| Some(lit(Literal::Bool(value)));
-    let int = |value: i64| Int63::new(value).map(|value| lit(Literal::Int(value.get())));
+    let int = |value: i64| Some(lit(Literal::Int(value)));
     match (a, b) {
         (Literal::Int(a), Literal::Int(b)) => {
             let (a, b) = (*a, *b);
             match op {
-                BinaryOp::Add => int(a.checked_add(b)?),
-                BinaryOp::Sub => int(a.checked_sub(b)?),
-                BinaryOp::Mul => int(a.checked_mul(b)?),
-                BinaryOp::Div => int(a.checked_div(b)?),
-                BinaryOp::Mod => int(a.checked_rem(b)?),
+                // Int arithmetic wraps, as the VM's does.
+                BinaryOp::Add => int(a.wrapping_add(b)),
+                BinaryOp::Sub => int(a.wrapping_sub(b)),
+                BinaryOp::Mul => int(a.wrapping_mul(b)),
+                BinaryOp::Div if b != 0 => int(a.wrapping_div(b)),
+                BinaryOp::Mod if b != 0 => int(a.wrapping_rem(b)),
                 BinaryOp::BitAnd => Some(lit(Literal::Int(a & b))),
                 BinaryOp::BitOr => Some(lit(Literal::Int(a | b))),
                 BinaryOp::BitXor => Some(lit(Literal::Int(a ^ b))),
                 // The same semantic value used by the VM defines folding.
                 // Negative counts remain unfolded so runtime dispatch raises
                 // the typed `NegativeBitShift` panic.
-                BinaryOp::Shl => Some(lit(Literal::Int(Int63::new(a)?.shift_left(b).ok()?.get()))),
-                BinaryOp::Shr => Some(lit(Literal::Int(Int63::new(a)?.shift_right(b).ok()?.get()))),
+                BinaryOp::Shl => int(baml_type::int::shl(a, b).ok()?),
+                BinaryOp::Shr => int(baml_type::int::shr(a, b).ok()?),
                 BinaryOp::Eq => boolean(a == b),
                 BinaryOp::Ne => boolean(a != b),
                 BinaryOp::Lt => boolean(a < b),
@@ -498,7 +539,7 @@ pub struct ResolvedPath<'db, T = baml_type::Ty> {
 }
 
 /// A path expression whose leading written segments name a top-level `let`
-/// (a global variable, a client, or a Session's persisted binding): bare
+/// (a global variable or a client): bare
 /// `x` in the binding's own namespace, `root.ns.x` / `dep.ns.x`
 /// elsewhere. Recorded by the checker so MIR loads the global without
 /// re-resolving the spelling, and so the initialization-order analysis reads
@@ -1007,10 +1048,6 @@ enum PendingDiag<'db> {
     AssignmentToGlobal {
         target: ExprId,
         name: baml_type::Name,
-        is_client: bool,
-    },
-    TopLevelLetCycle {
-        expr: ExprId,
     },
     UnresolvedMember {
         expr: ExprId,
@@ -1038,11 +1075,6 @@ enum PendingDiag<'db> {
     /// E0147: a written `_` in an expression-position type argument.
     ExprPositionHole {
         expr: ExprId,
-    },
-    /// E0150: an `int` literal outside the VM's i63 value range.
-    IntLiteralOutOfRange {
-        expr: ExprId,
-        value: i64,
     },
     /// BEP-044 method disambiguation: `member` on `base` is declared by
     /// two or more realized-distinct interfaces (rustc's E0034 shape) -
@@ -1224,16 +1256,10 @@ enum PendingDiag<'db> {
         class_name: baml_type::DeclName,
         companion: baml_type::type_kind::BuiltinCompanion,
     },
-    /// A class literal for a `@@rust_type` class.
+    /// A class literal for a `rust class`.
     CannotConstructOpaqueClass {
         expr: ExprId,
         class_name: baml_type::DeclName,
-    },
-    /// A builtin lowered at its call site, referenced other than as a
-    /// direct call's callee.
-    CallSiteBuiltinValue {
-        expr: ExprId,
-        reference: String,
     },
     NotCallable {
         expr: ExprId,
@@ -1318,6 +1344,9 @@ enum PendingDiag<'db> {
         expr: ExprId,
     },
     FunctionFieldNeedsParens {
+        expr: ExprId,
+    },
+    ExplicitCleanupCall {
         expr: ExprId,
     },
     TupleIndexOutOfRange {
@@ -1576,6 +1605,20 @@ pub struct InferenceResult<'db, T = baml_type::Ty> {
     /// Coercion steps per expression (r-a's `expr_adjustments` shape).
     /// S16: MIR synthesizes the recorded coercions instead of re-deciding.
     pub expr_adjustments: FxHashMap<ExprId, Box<[Adjustment<T>]>>,
+    /// The type a null test leaves, keyed by the expression that tests:
+    /// for each optional link (`a?.b`, `a?.[i]`, `f?.(..)`, `a?.m(..)`'s
+    /// callee) the type of the value it reads past the test, and for
+    /// `a ?? b` the type of `a` without `null`. MIR declares the local the
+    /// value moves into after the test with it. A variable `x` in `x += v`
+    /// has the type it is read at here, which a test may have narrowed.
+    pub present_types: FxHashMap<ExprId, T>,
+    /// The owner's own parameter that every `unknown` in its INFERRED
+    /// effect traces to: each contribution carrying `unknown` is a call
+    /// of that one parameter, whose written clause is `throws unknown`.
+    /// `None` when the clause is closed, when nothing throws `unknown`, or
+    /// when any `unknown` enters elsewhere. A caller's E0096 help names the
+    /// parameter only from here.
+    pub unknown_throws_param: Option<Name>,
 }
 
 /// The working instantiation: the engine records in its native interned
@@ -1601,11 +1644,197 @@ impl<T> InferenceResult<'_, T> {
             call_plans: FxHashMap::default(),
             type_bindings: FxHashMap::default(),
             expr_adjustments: FxHashMap::default(),
+            present_types: FxHashMap::default(),
+            unknown_throws_param: None,
         }
     }
 }
 
+impl<'db, T> MemberResolution<'db, T> {
+    /// This resolution with each type it carries converted by `convert`.
+    fn try_map_types<U, E>(
+        self,
+        convert: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<MemberResolution<'db, U>, E> {
+        Ok(match self {
+            MemberResolution::Field { class, field } => MemberResolution::Field { class, field },
+            MemberResolution::Variant { enum_loc, variant } => {
+                MemberResolution::Variant { enum_loc, variant }
+            }
+            MemberResolution::Free { func } => MemberResolution::Free { func },
+            MemberResolution::Method { callee, receiver } => MemberResolution::Method {
+                callee: match callee {
+                    MethodCallee::Inherent(func) => MethodCallee::Inherent(func),
+                    MethodCallee::Virtual {
+                        interface,
+                        view,
+                        method,
+                    } => MethodCallee::Virtual {
+                        interface,
+                        view: convert(view)?,
+                        method,
+                    },
+                    MethodCallee::Concrete {
+                        impl_block,
+                        func,
+                        frame_type_args,
+                    } => MethodCallee::Concrete {
+                        impl_block,
+                        func,
+                        frame_type_args: frame_type_args
+                            .into_iter()
+                            .map(&mut *convert)
+                            .collect::<Result<_, E>>()?,
+                    },
+                },
+                receiver,
+            },
+            MemberResolution::InterfaceVirtualField {
+                interface,
+                view,
+                field_index,
+                field,
+            } => MemberResolution::InterfaceVirtualField {
+                interface,
+                view: convert(view)?,
+                field_index,
+                field,
+            },
+        })
+    }
+}
+
+impl<T> CallPlan<T> {
+    /// This plan with each type it carries converted by `convert`.
+    fn try_map_types<U, E>(
+        self,
+        convert: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<CallPlan<U>, E> {
+        let CallPlan {
+            bindings,
+            argument_layout,
+            type_args,
+            own_offset,
+            explicit,
+            slots,
+        } = self;
+        Ok(CallPlan {
+            bindings,
+            argument_layout,
+            type_args: type_args
+                .into_iter()
+                .map(&mut *convert)
+                .collect::<Result<_, E>>()?,
+            own_offset,
+            explicit,
+            slots: slots
+                .into_iter()
+                .map(|CallTypeArgPlan { ty, emission_ty }| {
+                    Ok(CallTypeArgPlan {
+                        ty: convert(ty)?,
+                        emission_ty: convert(emission_ty)?,
+                    })
+                })
+                .collect::<Result<_, E>>()?,
+        })
+    }
+}
+
 impl<'db, T> InferenceResult<'db, T> {
+    /// This result in another type vocabulary: every type it records
+    /// converted by `convert`, everything else as it was. Each struct
+    /// converts by exhaustive match or field list, so a type-carrying field
+    /// cannot be added without its conversion appearing here.
+    pub fn try_map_types<U, E>(
+        self,
+        mut convert: impl FnMut(T) -> Result<U, E>,
+    ) -> Result<InferenceResult<'db, U>, E> {
+        fn table<K: std::hash::Hash + Eq, T, U, E>(
+            table: FxHashMap<K, T>,
+            convert: &mut impl FnMut(T) -> Result<U, E>,
+        ) -> Result<FxHashMap<K, U>, E> {
+            table
+                .into_iter()
+                .map(|(key, ty)| Ok((key, convert(ty)?)))
+                .collect()
+        }
+        let InferenceResult {
+            type_of_expr,
+            type_of_pat,
+            throws,
+            type_mismatches,
+            non_exhaustive_matches,
+            diagnostics,
+            member_resolutions,
+            path_resolutions,
+            global_roots,
+            call_plans,
+            type_bindings,
+            expr_adjustments,
+            present_types,
+            unknown_throws_param,
+        } = self;
+        Ok(InferenceResult {
+            type_of_expr: table(type_of_expr, &mut convert)?,
+            type_of_pat: table(type_of_pat, &mut convert)?,
+            throws: convert(throws)?,
+            type_mismatches: type_mismatches
+                .into_iter()
+                .map(|(expr, (expected, actual))| {
+                    Ok((expr, (convert(expected)?, convert(actual)?)))
+                })
+                .collect::<Result<_, E>>()?,
+            non_exhaustive_matches,
+            diagnostics,
+            member_resolutions: member_resolutions
+                .into_iter()
+                .map(|(expr, resolution)| Ok((expr, resolution.try_map_types(&mut convert)?)))
+                .collect::<Result<_, E>>()?,
+            path_resolutions: path_resolutions
+                .into_iter()
+                .map(|(expr, path)| {
+                    let segments = path
+                        .segments
+                        .into_iter()
+                        .map(|segment| {
+                            Ok(ResolvedPathSegment {
+                                ty: convert(segment.ty)?,
+                                resolution: segment
+                                    .resolution
+                                    .map(|resolution| resolution.try_map_types(&mut convert))
+                                    .transpose()?,
+                            })
+                        })
+                        .collect::<Result<_, E>>()?;
+                    Ok((expr, ResolvedPath { segments }))
+                })
+                .collect::<Result<_, E>>()?,
+            global_roots,
+            call_plans: call_plans
+                .into_iter()
+                .map(|(expr, plan)| Ok((expr, plan.try_map_types(&mut convert)?)))
+                .collect::<Result<_, E>>()?,
+            type_bindings,
+            expr_adjustments: expr_adjustments
+                .into_iter()
+                .map(|(expr, adjustments)| {
+                    let adjustments = Vec::from(adjustments)
+                        .into_iter()
+                        .map(|adjustment| {
+                            Ok(Adjustment {
+                                kind: adjustment.kind,
+                                target: convert(adjustment.target)?,
+                            })
+                        })
+                        .collect::<Result<_, E>>()?;
+                    Ok((expr, adjustments))
+                })
+                .collect::<Result<_, E>>()?,
+            present_types: table(present_types, &mut convert)?,
+            unknown_throws_param,
+        })
+    }
+
     /// What the callee expression of a call resolves to. A value-rooted
     /// `a.b.c()` records its ladder in `path_resolutions`, and the call
     /// targets the last rung.
@@ -1822,7 +2051,7 @@ fn infer_function_body_cycle_initial<'db>(
     InferenceResult::default()
 }
 
-type LetOwnerKey = (PathBuf, u32);
+type LetOwnerKey = (baml_base::SourceFile, u32);
 
 thread_local! {
     static IN_FLIGHT_LET_OWNERS: RefCell<std::collections::HashSet<LetOwnerKey>> =
@@ -1833,7 +2062,7 @@ fn let_owner_key(
     db: &dyn baml_compiler2_hir::Db,
     let_binding: baml_compiler2_hir::loc::LetLoc<'_>,
 ) -> LetOwnerKey {
-    (let_binding.file(db).path(db), let_binding.id(db).as_u32())
+    (let_binding.file(db), let_binding.id(db).as_u32())
 }
 
 fn let_owner_is_in_flight(
@@ -1855,7 +2084,7 @@ impl InFlightLetOwner {
         let_binding: baml_compiler2_hir::loc::LetLoc<'_>,
     ) -> Self {
         let key = let_owner_key(db, let_binding);
-        let inserted = IN_FLIGHT_LET_OWNERS.with(|owners| owners.borrow_mut().insert(key.clone()));
+        let inserted = IN_FLIGHT_LET_OWNERS.with(|owners| owners.borrow_mut().insert(key));
         Self { key, inserted }
     }
 }
@@ -1907,9 +2136,9 @@ fn infer_function_body<'db>(
     infer_body_impl(db, BodyOwnerId::Function(function))
 }
 
-/// TRACKED (S2/S3): top-level `let` bodies. Session submissions can retain
-/// mutually recursive lets, so the query has an error-typed cycle seed while
-/// the explicit in-flight set normally diagnoses before Salsa must recover.
+/// TRACKED (S2/S3): top-level `let` bodies. Mutually recursive lets are an
+/// error, so the query has an error-typed cycle seed while the explicit
+/// in-flight set normally diagnoses before Salsa must recover.
 #[salsa::tracked(returns(ref), cycle_initial = infer_let_body_cycle_initial)]
 fn infer_let_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -1964,16 +2193,119 @@ pub fn infer_body<'db>(
     }
 }
 
-/// Count of body inferences run this process - the bytecode cache's
-/// warm-run evidence counter (a warm compile with full seeds should keep
-/// this near zero for clean files).
-static BODY_INFERENCES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// A body's inference result in the run-time type vocabulary: what code
+/// generation lowers from.
+pub type CheckedInferenceResult<'db> =
+    InferenceResult<'db, baml_type::RuntimeTy<baml_type::DeclName>>;
+
+// SAFETY: This type owns its data. Its database lifetime only appears
+// in Salsa identities; it contains no references into query storage.
+#[allow(unsafe_code)]
+unsafe impl salsa::SalsaValue for CheckedInferenceResult<'_> {}
+
+/// Why a body has no [`CheckedInferenceResult`]: it did not check clean.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UncheckedBody {
+    /// The body has an error diagnostic.
+    ErrorDiagnostic,
+    /// A recorded type carries the error sentinel, the trace of a report.
+    ErrorSentinel {
+        site: RecordedSite,
+        ty: baml_type::Ty,
+    },
+}
+
+// SAFETY: This type owns its data and names no database lifetime.
+#[allow(unsafe_code)]
+unsafe impl salsa::SalsaValue for UncheckedBody {}
+
+impl std::fmt::Display for UncheckedBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UncheckedBody::ErrorDiagnostic => {
+                f.write_str("code generation reached a body with an error diagnostic")
+            }
+            UncheckedBody::ErrorSentinel { site, ty } => write!(
+                f,
+                "the error sentinel survived to code generation at {site:?}: {ty:?}"
+            ),
+        }
+    }
+}
+
+/// [`infer_body`]'s result for a body that checked clean, with every type
+/// it records in the run-time vocabulary. A body with an error diagnostic,
+/// or one that records the error sentinel, has none: code generation runs
+/// only for a world that checked clean, so reaching it with such a body is
+/// an internal inconsistency the caller reports.
+pub fn checked_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: BodyOwnerId<'db>,
+) -> Result<&'db CheckedInferenceResult<'db>, &'db UncheckedBody> {
+    match owner {
+        BodyOwnerId::Function(function) => checked_function_body(db, function),
+        BodyOwnerId::Let(let_binding) => checked_let_body(db, let_binding),
+        BodyOwnerId::ParameterDefaults(function) => checked_parameter_defaults(db, function),
+    }
+    .as_ref()
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_function_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(db, infer_function_body(db, function))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_let_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(db, infer_let_body(db, let_binding))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_parameter_defaults<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(db, infer_parameter_defaults(db, function))
+}
+
+fn checked_body_impl<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    result: &InferenceResult<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    if result
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == crate::diagnostics::DiagnosticSeverity::Error)
+    {
+        return Err(UncheckedBody::ErrorDiagnostic);
+    }
+    // The run-time vocabulary is the plain one without the error sentinel,
+    // so the narrowing refuses exactly the types `first_error_site` finds.
+    if let Some((site, ty)) = result.first_error_site() {
+        return Err(UncheckedBody::ErrorSentinel {
+            site,
+            ty: ty.clone(),
+        });
+    }
+    Ok(result
+        .clone()
+        .try_map_types(|ty| {
+            let expanded = crate::facts::expand_generic_aliases(db, &ty);
+            baml_type::RuntimeTy::try_from(expanded)
+        })
+        .unwrap_or_else(|_| unreachable!("no recorded type carries the error sentinel")))
+}
 
 fn infer_body_impl<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
 ) -> InferenceResult<'db> {
-    BODY_INFERENCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let body = baml_compiler2_hir::body::body(db, owner);
     // The owner's generic frame makes `T` in body annotations resolve; the
     // signature gives parameter references their types and the body its
@@ -1981,18 +2313,7 @@ fn infer_body_impl<'db>(
     let (frame, param_tys, return_ty, declared) = match owner {
         BodyOwnerId::Function(function) => {
             let signature = function_signature(db, function);
-            // A malformed `cleanup` is reported at its signature (E0144).
-            // Its body, run-once guard included, is written for the
-            // finalizer's unit return and owes the declared one nothing.
-            let return_ty = match crate::cleanup::cleanup_method(db, function) {
-                Some(
-                    crate::cleanup::CleanupMethod::Malformed
-                    | crate::cleanup::CleanupMethod::Native,
-                ) => Ty::error(),
-                Some(crate::cleanup::CleanupMethod::Finalizer) | None => {
-                    crate::impls::interned_ty(&signature.ret)
-                }
-            };
+            let return_ty = crate::impls::interned_ty(&signature.ret);
             (
                 function_generic_frame(db, function),
                 signature
@@ -2101,11 +2422,57 @@ fn infer_body_impl<'db>(
             ctx.check_tag_values(arena);
             ctx.backfill_untyped_patterns(arena);
         }
+    } else if let BodyOwnerId::Function(function) = owner
+        && baml_compiler2_hir::item_data::function_data(db, function)
+            .trust_me_bro
+            .is_some()
+    {
+        let invalid_anchor = body.expr_body().and_then(|expr_body| {
+            let valid = expr_body.root_expr.is_some_and(|root| {
+                matches!(
+                    &expr_body.exprs[root],
+                    Expr::Block {
+                        stmts,
+                        tail_expr: Some(tail),
+                        ..
+                    } if stmts.is_empty()
+                        && match &expr_body.exprs[*tail] {
+                            Expr::Literal(Literal::String(_)) => true,
+                            Expr::Template {
+                                tag: baml_compiler2_ast::TemplateTag::Default { .. },
+                                segments,
+                            } => segments
+                                .iter()
+                                .all(|seg| matches!(seg, baml_compiler2_ast::TemplateSegment::Text(_))),
+                            _ => false,
+                        }
+                )
+            });
+            (!valid).then(|| {
+                expr_body.root_expr.map_or_else(
+                    || {
+                        crate::diagnostics::DiagnosticLocation::Span(
+                            baml_compiler2_hir::item_data::function_source_map(db, function).span,
+                        )
+                    },
+                    crate::diagnostics::DiagnosticLocation::Expr,
+                )
+            })
+        });
+        let mut result = ctx.finish(None);
+        if let Some(anchor) = invalid_anchor {
+            result.diagnostics.push(crate::diagnostics::TirDiagnostic {
+                error: crate::diagnostics::TirTypeError::InvalidTrustMeBroBody {
+                    message: "`//baml:trust_me_bro` function body must be a single string or plain backtick literal containing inline MIR".to_string(),
+                },
+                severity: crate::diagnostics::DiagnosticSeverity::Error,
+                primary: anchor,
+                related: Vec::new(),
+            });
+        }
+        return result;
     } else if let Some(expr_body) = body.expr_body() {
         ctx.infer_expr_body(expr_body);
-    }
-    if let Some(arena) = body.expr_body() {
-        ctx.report_call_site_builtin_values(arena);
     }
     ctx.finish(body.expr_body())
 }
@@ -2288,7 +2655,7 @@ struct InferenceContext<'db> {
     /// with these rigid parameters.
     scoped_type_bindings: Vec<ScopedTypeBinding>,
     /// The body this run infers. The full identity, not just its function,
-    /// lets a Session top-level let's malformed self-reference fail closed
+    /// lets a top-level let's malformed self-reference fail closed
     /// instead of recursively asking Salsa for the inference result being
     /// built, and tells a defaults arena from its function's body.
     owner: BodyOwnerId<'db>,
@@ -2308,6 +2675,16 @@ struct InferenceContext<'db> {
     throws_channels: Vec<ThrowsChannel>,
     /// Explicit, closed contracts whose coverage is checked after inference.
     throws_contracts: Vec<ThrowsContract>,
+    /// Calls (keyed by call and by callee expression) whose `unknown` effect
+    /// enters through a function-typed parameter that writes `throws
+    /// unknown`: the parameter an E0096 at that expression names.
+    unknown_throws_params: FxHashMap<ExprId, crate::diagnostics::UnknownThrowsParam>,
+    /// Callee expressions of direct calls to the owner's own parameter
+    /// whose written clause is `throws unknown`, keyed by the CALLEE only:
+    /// the contribution recorded there is that call's effect alone. A
+    /// `catch` re-records its merged remainder at the call or base
+    /// expression, never here, so a merged fact is never attributed.
+    own_unknown_param_callees: FxHashMap<ExprId, Name>,
     /// Every `_` hole instantiated as a fresh table variable, with the
     /// site it was written at. A hole whose class is still unsolved at
     /// finalize reports E0147 `CannotInferType` there (rustc's E0282
@@ -2319,7 +2696,16 @@ struct InferenceContext<'db> {
     /// read the SAME lowered type - and so the same instantiated hole
     /// vars - for one `BodyTypeRefId`. Without this, a `_` hole instantiates
     /// once per consumer and only the demand-connected copy solves.
-    annotation_cache: FxHashMap<BodyTypeRefId, Ty>,
+    annotation_cache: FxHashMap<BodyTypeRefId, CachedAnnotation<'db>>,
+    /// Nesting depth of silent pattern probes (e.g. catch-arm claim probing)
+    /// that truncate `journals.pending_diags` after running. Annotations first
+    /// lowered inside a silent probe stash their intrinsic diagnostics in
+    /// `annotation_cache` and flush them on the committed walk.
+    silent_probe_depth: u32,
+    /// Hole-carrying body annotations whose generic-argument bounds could not
+    /// be judged at lowering time: re-checked at `finish` once inference solves
+    /// their holes, with the lexical `let type` bounds active at the site.
+    deferred_annotation_wf: Vec<DeferredAnnotationWf>,
     /// Per-body memoization of ground canonical forms. Inference-bearing types
     /// bypass it because their meaning changes as the table solves variables.
     canonical_cache: baml_type::normalize::InternedCanonicalCache,
@@ -2407,7 +2793,11 @@ impl<'db> InferenceContext<'db> {
             baml_compiler2_hir::body::body_scope(db, owner).map(|scope| scope.file_scope_id(db));
         InferenceContext {
             db,
-            facts: Facts::with_bounds(db, owner_declared_bounds(db, owner)),
+            facts: Facts::with_bounds(
+                db,
+                owner.file(db).source_root(db),
+                owner_declared_bounds(db, owner),
+            ),
             index: baml_compiler2_hir::file_semantic_index(db, owner_file),
             owner_scope,
             lambda_params: FxHashMap::default(),
@@ -2423,9 +2813,13 @@ impl<'db> InferenceContext<'db> {
                 contributions: Vec::new(),
             }],
             throws_contracts: Vec::new(),
+            unknown_throws_params: FxHashMap::default(),
+            own_unknown_param_callees: FxHashMap::default(),
             hole_vars: Vec::new(),
             diagnosed_infer_vars: rustc_hash::FxHashSet::default(),
             annotation_cache: FxHashMap::default(),
+            silent_probe_depth: 0,
+            deferred_annotation_wf: Vec::new(),
             canonical_cache: baml_type::normalize::InternedCanonicalCache::default(),
             suppressions: Suppressions::default(),
             table: InferenceTable::new(),
@@ -2704,10 +3098,18 @@ impl<'db> InferenceContext<'db> {
             return UnitVerdict::Unjudged;
         };
         let expected = self.table.resolve_completely(expected);
-        if matches!(expected.kind(), InferTy::Error) {
+        let expanded = if matches!(
+            expected.kind(),
+            InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..)
+        ) {
+            self.expand_alias_ty(&expected)
+        } else {
+            expected.clone()
+        };
+        if matches!(expanded.kind(), InferTy::Error) {
             return UnitVerdict::Admitted;
         }
-        if may_become_unit(&expected) {
+        if may_become_unit(&expanded) {
             UnitVerdict::Pending(expected)
         } else if self.cached_equivalent(&expected, &Ty::null()) {
             UnitVerdict::Admitted
@@ -2973,17 +3375,13 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// The global's name when this run checks a source global variable's
-    /// initializer (not a client's, not a Session binding's): the owner
-    /// whose top-level `return` is refused.
+    /// initializer: the owner whose top-level `return` is refused.
     fn global_initializer(&self) -> Option<baml_type::Name> {
         let BodyOwnerId::Let(binding) = self.owner else {
             return None;
         };
-        crate::globals::is_source_global(self.db, binding).then(|| {
-            baml_compiler2_hir::item_data::let_data(self.db, binding)
-                .name
-                .clone()
-        })
+        let data = baml_compiler2_hir::item_data::let_data(self.db, binding);
+        (data.origin == baml_compiler2_ast::LetOrigin::Source).then(|| data.name.clone())
     }
 
     /// Whether reports of `what`'s kind stay quiet at the current point.
@@ -3006,23 +3404,7 @@ impl<'db> InferenceContext<'db> {
 
     fn infer_expr(&mut self, body: &ExprBody, expr: ExprId, expected: &Expectation) -> Ty {
         let ty = match &body.exprs[expr] {
-            Expr::Literal(lit) => {
-                // An `int` literal whose value doesn't fit i63 (a valid i64
-                // like 2^62, but out of `int` range) would otherwise reach
-                // the VM and panic at engine load. Reject it here (E0150,
-                // pointing at `bigint`) and substitute an in-range
-                // placeholder so a failed compile can't carry the bad value
-                // forward - TIR's rule verbatim.
-                let lit = if let Literal::Int(v) = lit
-                    && Int63::new(*v).is_none()
-                {
-                    self.report(PendingDiag::IntLiteralOutOfRange { expr, value: *v });
-                    &Literal::Int(0)
-                } else {
-                    lit
-                };
-                Ty::intern(InferTy::Literal(lit.clone(), Freshness::Fresh))
-            }
+            Expr::Literal(lit) => Ty::intern(InferTy::Literal(lit.clone(), Freshness::Fresh)),
             Expr::Null => Ty::null(),
             // A byte-string literal (`b"..."`) IS a `uint8array` value -
             // its own expr kind, not a `Literal` (no literal TYPE per
@@ -3193,6 +3575,7 @@ impl<'db> InferenceContext<'db> {
                             crate::lower::HolePolicy::Allowed,
                         );
                         self.queue_body_lowering_diagnostics(diagnostics);
+                        self.check_body_type_ref_wf(target_ref, &lowered);
                         self.reject_expr_position_holes(&lowered, expr)
                     } else {
                         Ty::error()
@@ -3629,7 +4012,7 @@ impl<'db> InferenceContext<'db> {
             Expr::OptionalMemberAccess { base, member } => {
                 let base_ty = self.infer_expr(body, *base, &Expectation::None);
                 self.check_needless_chain(body, expr, *base, &base_ty);
-                let nonnull = self.peel_chain_null(&base_ty);
+                let nonnull = self.peel_chain_null(expr, &base_ty);
                 self.field_access(expr, &nonnull, member)
             }
             Expr::OptionalCall { callee, args } => {
@@ -3638,7 +4021,7 @@ impl<'db> InferenceContext<'db> {
                 });
                 self.report_mounted_reserved_call(expr, *callee);
                 self.check_needless_chain(body, expr, *callee, &callee_ty);
-                let nonnull = self.peel_chain_null(&callee_ty);
+                let nonnull = self.peel_chain_null(expr, &callee_ty);
                 let args = args.clone();
                 self.check_call_args(body, expr, *callee, &nonnull, false, &args)
             }
@@ -3673,6 +4056,35 @@ impl<'db> InferenceContext<'db> {
                 Ty::error()
             }
         };
+        // Any expression whose resolved type is the uninhabited `never` type
+        // (e.g. a call to a `-> never` function like `baml.sys.panic`) cannot
+        // return normally, so control flow after it diverges — matching
+        // `return` and `throw` for flow-sensitive narrowing (`NB-134`).
+        // `Ty::error()` is `InferTy::Error`, not `InferTy::Never`, so parse/type
+        // errors never falsely diverge.
+        let resolved = self.table.resolve_completely(&ty);
+        let is_never = matches!(resolved.kind(), InferTy::Never)
+            || (matches!(
+                resolved.kind(),
+                InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..)
+            ) && {
+                let expanded = self.expand_alias_ty(&resolved);
+                matches!(expanded.kind(), InferTy::Never)
+                    || (!expanded.has_error()
+                        && matches!(expanded.kind(), InferTy::Union(..))
+                        && ClosedTy::try_from(&expanded).is_ok_and(|closed| {
+                            matches!(
+                                self.canonical_cache
+                                    .normalize(&closed, &self.facts)
+                                    .as_ty()
+                                    .kind(),
+                                InferTy::Never
+                            )
+                        }))
+            });
+        if is_never {
+            self.set_diverges(Diverges::Always);
+        }
         self.report_unspecialized_generic_method_value(body, expr, expected, &ty);
         self.result.type_of_expr.insert(expr, ty.clone());
         ty
@@ -4580,6 +4992,21 @@ impl<'db> InferenceContext<'db> {
         )
     }
 
+    /// Lower a body-position annotation (`let`, pattern, lambda slot) with
+    /// pinned hole-carrying interface aliases preserved for deferred bound
+    /// checking and existential completion.
+    fn lower_body_annotation_type_ref(
+        &mut self,
+        type_ref: BodyTypeRefId,
+    ) -> (baml_type::LoweringTy, Vec<crate::lower::LoweringDiag>) {
+        let type_refs = Arc::clone(&self.type_refs);
+        self.lower.lower_body_annotation_type_ref(
+            &type_refs.store,
+            type_refs.raw_id(type_ref),
+            &self.scoped_type_params(),
+        )
+    }
+
     fn lower_scoped_type_path(
         &self,
         head: PathHead,
@@ -4738,9 +5165,18 @@ impl<'db> InferenceContext<'db> {
                 // value, so it dispatches on the peeled type (the
                 // corpus pins the skip semantics).
                 let lhs = if matches!(body.exprs[target], Expr::OptionalChain { .. }) {
+                    // Outside the chain's own frame, so the null is removed
+                    // here; MIR reads the place at this type.
                     let resolved = self.structurally_resolve(&lhs);
-                    self.remove_null(&resolved)
+                    let present = self.remove_null(&resolved);
+                    self.result.present_types.insert(target, present.clone());
+                    present
                 } else {
+                    // The place is recorded at its declared type, the one it
+                    // is written at; MIR reads it at this one.
+                    if binding.is_some() {
+                        self.result.present_types.insert(target, lhs.clone());
+                    }
                     lhs
                 };
                 let rhs = self.infer_expr(body, value, &Expectation::None);
@@ -4765,21 +5201,15 @@ impl<'db> InferenceContext<'db> {
             && let Some(root) = self.result.global_roots.get(&target).copied()
             && root.segments == segments.len()
         {
-            let (name, is_client) = match root.binding {
+            let name = match root.binding {
                 DeclRef::Source(binding) => {
-                    let data = baml_compiler2_hir::item_data::let_data(self.db, binding);
-                    (
-                        data.name.clone(),
-                        matches!(data.origin, baml_compiler2_ast::ast::LetOrigin::Client),
-                    )
+                    baml_compiler2_hir::item_data::let_data(self.db, binding)
+                        .name
+                        .clone()
                 }
-                DeclRef::External(binding) => (binding.head(self.db).name().clone(), false),
+                DeclRef::External(binding) => binding.head(self.db).name().clone(),
             };
-            self.report(PendingDiag::AssignmentToGlobal {
-                target,
-                name,
-                is_client,
-            });
+            self.report(PendingDiag::AssignmentToGlobal { target, name });
         }
         if let Some(declared) = &declared {
             self.result.type_of_expr.insert(target, declared.clone());
@@ -4910,14 +5340,35 @@ impl<'db> InferenceContext<'db> {
         // Keep the normalization shape-directed: expanding every alias here
         // would erase nominal alias identity from unrelated diagnostics.
         if matches!(actual.kind(), InferTy::Function { .. })
-            && matches!(expected.kind(), InferTy::TypeAlias(..))
+            && matches!(
+                expected.kind(),
+                InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..)
+            )
         {
             expected = self.expand_alias_ty(&expected);
         }
-        if matches!(actual.kind(), InferTy::TypeAlias(..))
-            && matches!(expected.kind(), InferTy::Function { .. })
+        if matches!(
+            actual.kind(),
+            InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..)
+        ) && matches!(expected.kind(), InferTy::Function { .. })
         {
             actual = self.expand_alias_ty(&actual);
+        }
+        // Generic type aliases are always acyclic and transparent; when
+        // inference variables are present and neither side is a bare var
+        // (which should preserve the alias name as its bound), unfold
+        // generic aliases so structural rules (union arms, classes, lists,
+        // tuples, etc.) can infer through them.
+        if !matches!(actual.kind(), InferTy::InferVar { .. })
+            && !matches!(expected.kind(), InferTy::InferVar { .. })
+            && (actual.has_infer() || expected.has_infer())
+        {
+            if matches!(actual.kind(), InferTy::GenericTypeAlias(..)) {
+                actual = self.expand_alias_ty(&actual);
+            }
+            if matches!(expected.kind(), InferTy::GenericTypeAlias(..)) {
+                expected = self.expand_alias_ty(&expected);
+            }
         }
         // Normalize-then-relate (rustc's FnCtxt normalize-before-unify;
         // r-a's `normalize_projection_ty` during unification): a GROUND
@@ -5070,9 +5521,62 @@ impl<'db> InferenceContext<'db> {
                 let (naked, targets): (Vec<Ty>, Vec<Ty>) = members
                     .into_iter()
                     .partition(|member| matches!(member.kind(), InferTy::InferVar { .. }));
+                let closed_targets: Vec<Ty> = if naked.is_empty() {
+                    targets
+                        .iter()
+                        .filter(|target| !target.has_infer())
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let has_alias = |ty: &Ty| {
+                    matches!(
+                        ty.kind(),
+                        InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..)
+                    )
+                };
+                let expanded_targets: Vec<Ty> = if !naked.is_empty()
+                    && (targets.iter().any(has_alias) || actual_members.iter().any(has_alias))
+                {
+                    targets
+                        .iter()
+                        .map(|target| self.expand_alias_ty(target))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let mut closed_union: Option<Ty> = None;
                 let remainder: Vec<Ty> = actual_members
                     .into_iter()
-                    .filter(|member| !targets.contains(member))
+                    .filter(|member| {
+                        if targets.contains(member) {
+                            return false;
+                        }
+                        if !expanded_targets.is_empty() {
+                            let expanded_member = self.expand_alias_ty(member);
+                            if expanded_targets.contains(&expanded_member) {
+                                return false;
+                            }
+                        }
+                        if !naked.is_empty() || member.has_infer() {
+                            return true;
+                        }
+                        if closed_targets
+                            .iter()
+                            .any(|target| self.cached_subtype(member, target))
+                        {
+                            return false;
+                        }
+                        if closed_targets.len() > 1 {
+                            let union = closed_union
+                                .get_or_insert_with(|| union_of_tys(&self.facts, &closed_targets));
+                            if self.cached_subtype(member, union) {
+                                return false;
+                            }
+                        }
+                        true
+                    })
                     .collect();
                 if remainder.is_empty() {
                     // Every source constituent found an identical target
@@ -5091,10 +5595,25 @@ impl<'db> InferenceContext<'db> {
                 if naked.is_empty()
                     && let [source] = remainder.as_slice()
                 {
+                    let expanded_source = if matches!(source.kind(), InferTy::GenericTypeAlias(..))
+                    {
+                        self.expand_alias_ty(source)
+                    } else {
+                        source.clone()
+                    };
                     let matching: Vec<Ty> = targets
                         .iter()
                         .filter(|target| {
-                            target.has_infer() && same_head_constructor(source, target)
+                            if !target.has_infer() {
+                                return false;
+                            }
+                            let expanded_target =
+                                if matches!(target.kind(), InferTy::GenericTypeAlias(..)) {
+                                    self.expand_alias_ty(target)
+                                } else {
+                                    (*target).clone()
+                                };
+                            same_head_constructor(&expanded_source, &expanded_target)
                         })
                         .cloned()
                         .collect();
@@ -5359,10 +5878,15 @@ impl<'db> InferenceContext<'db> {
     /// a mismatch whose two sides FINALIZE to the same type - the first
     /// catch of the error-channel contract.
     fn eq_piece(&mut self, a: &Ty, b: &Ty) -> bool {
-        let a = self.table.resolve_completely(a);
-        let b = self.table.resolve_completely(b);
+        let mut a = self.table.resolve_completely(a);
+        let mut b = self.table.resolve_completely(b);
         if !a.has_infer() && !b.has_infer() {
             return self.cached_equivalent(&a, &b);
+        }
+        let bare_var = |ty: &Ty| matches!(ty.kind(), InferTy::InferVar { .. });
+        if !bare_var(&a) && !bare_var(&b) {
+            a = self.expand_generic_aliases_deep(&a, 16);
+            b = self.expand_generic_aliases_deep(&b, 16);
         }
         // A projection whose base still carries variables cannot relate
         // structurally - rustc keeps the pair as a lazy `Projection`
@@ -5769,6 +6293,7 @@ impl<'db> InferenceContext<'db> {
                 // gives the fallback no shape: `cb ?? (x) -> { x }`
                 // returned as `unknown` still types `x` from `cb`.
                 let inner = self.remove_null(&lhs_ty);
+                self.result.present_types.insert(expr, inner.clone());
                 let rhs_expectation = match expected.adjust_for_branches(&mut self.table) {
                     enclosing @ Expectation::HasType(_)
                         if self.expectation_shapes(body, rhs, &enclosing) =>
@@ -5922,7 +6447,7 @@ impl<'db> InferenceContext<'db> {
         let subject = if optional {
             // Chain semantics: the base's null peels here and the
             // enclosing OptionalChain boundary re-unions it.
-            self.peel_chain_null(&base_ty)
+            self.peel_chain_null(expr, &base_ty)
         } else {
             base_ty
         };
@@ -6032,9 +6557,7 @@ impl<'db> InferenceContext<'db> {
                 // discipline): dispatch through `Negate` is the semantic
                 // gate above; a literal operand then constant-FOLDS to
                 // the negated literal, preserving freshness, so `-1` has
-                // type `-1`. An i63-range overflow (`-INT_MIN`) skips the
-                // fold and keeps the dispatch result - the VM throws the
-                // same catchable IntegerOverflow either way.
+                // type `-1`.
                 let resolved = self.table.resolve_completely(&ty);
                 if let InferTy::Literal(lit, freshness) = resolved.kind()
                     && !dispatched.has_error()
@@ -6263,7 +6786,7 @@ impl<'db> InferenceContext<'db> {
     /// the non-null part - TS short-circuit semantics. The rest of the
     /// chain is skipped when the base is null, so the chain's first `?.`
     /// link sets the point the boundary rejoins from.
-    fn peel_chain_null(&mut self, ty: &Ty) -> Ty {
+    fn peel_chain_null(&mut self, link: ExprId, ty: &Ty) -> Ty {
         let resolved = self.structurally_resolve(ty);
         let nonnull = self.remove_null(&resolved);
         let chain = self
@@ -6278,6 +6801,7 @@ impl<'db> InferenceContext<'db> {
             let skip = self.skip_point();
             self.chains[chain].skip = Some(skip);
         }
+        self.result.present_types.insert(link, nonnull.clone());
         nonnull
     }
 
@@ -6340,7 +6864,6 @@ impl<'db> InferenceContext<'db> {
         self.seed_implicit_llm_schema(body, call, callee, args);
         let ret = self.check_call_args(body, call, callee, &callee_fn_ty, bound_receiver, args);
         self.report_constant_regex_pattern(body, call, callee);
-        self.default_uncontracted_session_eval(body, call, callee);
         ret
     }
 
@@ -6438,58 +6961,6 @@ impl<'db> InferenceContext<'db> {
             message: error.message,
             offset,
         });
-    }
-
-    /// A builtin lowered where it is called (`log.info`, `baml.spawn.__spawn`,
-    /// ...) has no function value, so every reference to one that is not a
-    /// direct call's callee is refused. Judged over the resolution tables MIR
-    /// lowers from, so no value road can miss it.
-    fn report_call_site_builtin_values(&mut self, body: &ExprBody) {
-        let callees: FxHashSet<ExprId> = body
-            .exprs
-            .iter()
-            .filter_map(|(_, expr)| match expr {
-                // A specialization called through parentheses (`(f<T>)(x)`)
-                // is a value that is then called; the direct spelling puts
-                // the type arguments on the call (`f<T>(x)`).
-                Expr::Call { callee, .. }
-                    if !matches!(body.exprs[*callee], Expr::GenericApply { .. }) =>
-                {
-                    Some(*callee)
-                }
-                // A tagged template calls its tag; which functions may be
-                // tags is the template's own check.
-                Expr::Template {
-                    tag: baml_compiler2_ast::TemplateTag::Custom { tag, .. },
-                    ..
-                } => Some(*tag),
-                _ => None,
-            })
-            .collect();
-        let resolutions = self.result.member_resolutions.iter().chain(
-            self.result
-                .path_resolutions
-                .iter()
-                .filter_map(|(expr, path)| Some((expr, path.final_member_resolution()?))),
-        );
-        let mut values: Vec<ExprId> = resolutions
-            .filter(|(expr, _)| !callees.contains(expr))
-            .filter(|(_, resolution)| {
-                resolution
-                    .callable(self.db)
-                    .and_then(|callable| callable_builtin_kind(self.db, callable))
-                    .is_some_and(baml_compiler2_ast::BuiltinKind::lowers_at_call_site)
-            })
-            .map(|(&expr, _)| expr)
-            .collect();
-        values.sort_unstable();
-        values.dedup();
-        for expr in values {
-            self.report(PendingDiag::CallSiteBuiltinValue {
-                expr,
-                reference: body.display_expr(expr),
-            });
-        }
     }
 
     fn report_mounted_reserved_call(&mut self, call: ExprId, callee: ExprId) {
@@ -6665,65 +7136,6 @@ impl<'db> InferenceContext<'db> {
             .unify(&schema_arg, &crate::impls::interned_ty(&target_ret));
     }
 
-    fn default_uncontracted_session_eval(&mut self, body: &ExprBody, call: ExprId, callee: ExprId) {
-        let callee_name = match &body.exprs[callee] {
-            Expr::Path(segments) => segments.last(),
-            Expr::MemberAccess { member, .. } | Expr::OptionalMemberAccess { member, .. } => {
-                Some(member)
-            }
-            _ => None,
-        };
-        if callee_name.is_none_or(|name| name.as_str() != "eval") {
-            return;
-        }
-        if self.type_refs.expr_type_args.contains_key(&call) {
-            return;
-        }
-        let Some(MemberResolution::Method {
-            callee: MethodCallee::Inherent(DeclRef::Source(func)),
-            receiver: Receiver::Bound,
-        }) = self.result.member_resolutions.get(&callee).cloned()
-        else {
-            return;
-        };
-        let Some(qtn) = callable_owner_type(self.db, DeclRef::Source(func)) else {
-            return;
-        };
-        if !self.lang().is(baml_base::LangPackage::Reflect, qtn.root())
-            || !qtn.namespace().is_empty()
-            || qtn.name().as_str() != "Session"
-            || baml_compiler2_hir::item_data::function_data(self.db, func)
-                .name
-                .as_str()
-                != "eval"
-        {
-            return;
-        }
-        let signature = function_signature(self.db, func);
-        let owner_count = callable_generic_frame(self.db, DeclRef::Source(func)).own_start;
-        let Some((index, _)) = signature
-            .generic_params
-            .iter()
-            .enumerate()
-            .skip(owner_count)
-            .find(|(_, param)| !baml_type::is_synthetic_effect_param(param.name()))
-        else {
-            return;
-        };
-        let Some(arg) = self
-            .result
-            .call_plans
-            .get(&call)
-            .and_then(|plan| plan.type_args.get(index))
-            .cloned()
-        else {
-            return;
-        };
-        if arg.has_infer() {
-            let _ = self.table.unify(&arg, &Ty::intern(InferTy::Unknown));
-        }
-    }
-
     /// The argument/return half of a call, shared by ordinary calls and
     /// `?.()` (which strips the callee's null first): labeled args match
     /// by name, lambdas check in the second pass, the callee's throws
@@ -6757,10 +7169,11 @@ impl<'db> InferenceContext<'db> {
                         .get(baml_base::LangPackage::Trace)
                         .map_or_else(Ty::error, |root| {
                             syntactic_union(&["Options", "ReservedSpan"].map(|name| {
-                                Ty::intern(InferTy::Class(
+                                crate::lower::class_ty(
+                                    self.lang(),
                                     baml_type::DeclName::in_root(root, vec![], Name::new(name)),
-                                    Box::new([]),
-                                ))
+                                    Vec::new(),
+                                )
                             }))
                         });
                 self.check_expr(body, arg.expr, &expected);
@@ -6850,6 +7263,19 @@ impl<'db> InferenceContext<'db> {
             return Ty::error();
         };
         let callee_throws = throws.clone();
+        // An `unknown` effect is worth explaining if a closed clause later
+        // refuses it (E0096). The violation reports at the callee, or at the
+        // call when an enclosing `catch` re-records what its arms left.
+        if matches!(callee_throws.kind(), InferTy::Unknown)
+            && let Some(param) = self.unknown_throws_param_of_callee(callee)
+        {
+            if param.callee.is_none() {
+                self.own_unknown_param_callees
+                    .insert(callee, param.param.clone());
+            }
+            self.unknown_throws_params.insert(callee, param.clone());
+            self.unknown_throws_params.insert(call, param);
+        }
         self.record_throw(callee, &callee_throws);
         // A bound method call: the receiver already fills the `self` slot,
         // so written arguments match against the remaining parameters.
@@ -7238,7 +7664,7 @@ impl<'db> InferenceContext<'db> {
                 let member = member.clone();
 
                 let receiver = self.infer_expr(body, *base, &Expectation::None);
-                let nonnull = self.peel_chain_null(&receiver);
+                let nonnull = self.peel_chain_null(callee, &receiver);
                 let (ty, bound, resolution) = self.member_callee(call, callee, &nonnull, &member);
                 self.result.type_of_expr.insert(callee, ty.clone());
                 if let Some(resolution) = resolution {
@@ -7294,9 +7720,7 @@ impl<'db> InferenceContext<'db> {
                             segments: root_len,
                         },
                     );
-                    let root = self
-                        .global_value_ty(callee, binding)
-                        .unwrap_or_else(Ty::error);
+                    let root = self.global_value_ty(binding).unwrap_or_else(Ty::error);
                     let (receiver, mut steps) =
                         self.walk_path_members(callee, root, &receiver_segments[root_len..]);
                     let (ty, bound, resolution) =
@@ -7512,6 +7936,16 @@ impl<'db> InferenceContext<'db> {
             if resolved.has_infer()
                 && let Some(interface_member) = self.probe_impl_member(&resolved, member, call)
             {
+                // This fallback intentionally omits recording a member resolution
+                // (see above), so check the explicit-cleanup ban here before
+                // returning `None`.
+                if !self.suppressed(Suppress::MemberProbe)
+                    && self
+                        .declarer_resolution(&interface_member.declarer, member, Receiver::Bound)
+                        .is_some_and(|res| is_cleanup_method_resolution(self.db, &res))
+                {
+                    self.report(PendingDiag::ExplicitCleanupCall { expr: member_expr });
+                }
                 let (ty, bound) = self.interface_member_callee(interface_member, call, true);
                 return (ty, bound, None);
             }
@@ -8111,8 +8545,8 @@ impl<'db> InferenceContext<'db> {
             });
             return Ty::error();
         }
-        // A top-level `let` — a global variable, a client, or a Session's
-        // persisted binding — named by the path's leading segments: bare
+        // A global variable named by the
+        // path's leading segments: bare
         // (`x`) in its own namespace, qualified from a package head
         // (`root.ns.x`, `dep.x`) anywhere else; the remaining segments are
         // member accesses on its value. Every other value tier runs first
@@ -8131,7 +8565,7 @@ impl<'db> InferenceContext<'db> {
                     segments: root_len,
                 },
             );
-            let Some(root_ty) = self.global_value_ty(expr, binding) else {
+            let Some(root_ty) = self.global_value_ty(binding) else {
                 return Ty::error();
             };
             let (ty, steps) = self.walk_path_members(expr, root_ty, &segments[root_len..]);
@@ -8221,7 +8655,12 @@ impl<'db> InferenceContext<'db> {
         position: crate::lower::TypePosition,
     ) -> Vec<Ty> {
         match own {
-            OwnArgs::Call(call) => self.instantiation_args_at(call, params, Some(callee), position),
+            OwnArgs::Call(call) => {
+                self.instantiation_args_at_offset(call, 0, params, Some(callee), position)
+            }
+            OwnArgs::CallSkip(call, skip) => {
+                self.instantiation_args_at_offset(call, skip, params, Some(callee), position)
+            }
             OwnArgs::Fresh => params
                 .iter()
                 .map(|param| self.fresh_required_arg(param, anchor))
@@ -8254,14 +8693,13 @@ impl<'db> InferenceContext<'db> {
     fn item_projection_value(
         &mut self,
         interface: InterfaceRef<'db>,
-        written: Option<&WrittenQualifier<'_>>,
+        written: Option<&WrittenQualifier>,
         member: &baml_type::Name,
         own: OwnArgs,
         anchor: ExprId,
         record_at: Option<ExprId>,
     ) -> Option<Ty> {
-        let qself = written.map(|written| &written.qself);
-        let realized = written.map(|written| written.realized);
+        let qself = written.and_then(|written| written.qself.as_ref());
         // The interface's own declaration of `member` (required and default
         // alike), its frame, the interface's declared generic count, and the
         // interface's head, wherever the interface is declared. The frame is
@@ -8347,14 +8785,14 @@ impl<'db> InferenceContext<'db> {
         let dispatch = crate::callable::callable_self_dispatch(self.db, method);
         let iface_ref = InferInterface::new(
             iface_qtn.clone(),
-            // The WRITTEN arguments: `Conv<int>` and `Conv<string>` are
-            // different interfaces, so a message naming a bare `Conv` would
+            // The WRITTEN/alias-carried arguments: `Conv<int>` and `Conv<string>`
+            // are different interfaces, so a message naming a bare `Conv` would
             // not say which one the reference meant. Empty for the inferred
             // spelling, which wrote none. Associated types stay empty — they
             // are determined rather than written, and naming them would
             // over-specify the message.
-            realized.map_or_else(Box::default, |realized| {
-                realized.generics.iter().map(Ty::from_plain).collect()
+            written.map_or_else(Box::default, |written| {
+                written.generics.iter().cloned().collect()
             }),
             Box::new([]),
         );
@@ -8368,23 +8806,22 @@ impl<'db> InferenceContext<'db> {
         });
         instantiation.push(self_slot);
         for (index, param) in frame_params.iter().enumerate() {
-            // Realized generics first, then realized associated types by name;
-            // an unrealized slot (the `Interface.item` spelling, which has no
-            // subject to realize against) stays a fresh variable the call's
-            // arguments solve.
+            // Realized generics first (from a written qualifier or an interface
+            // alias); an unrealized slot (the bare `Interface.item` spelling,
+            // which has no subject to realize against) stays a fresh variable
+            // the call's arguments solve.
             // The pinned group IS the declared generics — associated types
             // are not frame slots, so the index maps 1:1; a realization that
             // comes up short leaves the slot fresh.
-            let realized_arg =
-                realized.and_then(|realized| realized.generics.get(index).map(Ty::from_plain));
+            let realized_arg = written.and_then(|written| written.generics.get(index).cloned());
             instantiation.push(match realized_arg {
                 Some(arg) => arg,
                 None => self.fresh_required_arg(param, anchor),
             });
         }
         // The slot's interface at the frame's generics group (`Self` is slot 0).
-        let view =
-            InferInterface::new(iface_qtn, instantiation[1..].into(), Box::new([])).existential();
+        let view = InferInterface::new(iface_qtn.clone(), instantiation[1..].into(), Box::new([]))
+            .existential();
         let own_args = self.own_instantiation_with_bounds(
             own,
             own_params,
@@ -8393,22 +8830,27 @@ impl<'db> InferenceContext<'db> {
             crate::lower::TypePosition::Existential,
         );
         instantiation.extend(own_args);
-        match own {
-            OwnArgs::Call(call) => {
-                instantiation = self.write_call_type_args(call, &instantiation, 0);
-            }
-            OwnArgs::Fresh => {
-                // A VALUE reference has no call site, but MIR still needs the
-                // (eventually solved) frame to resolve the callable — record
-                // it as a plan keyed by the reference expression itself, the
-                // same channel a call's instantiation rides. Writeback
-                // grounds it once inference finishes.
-                let plan = self.result.call_plans.entry(anchor).or_default();
-                plan.type_args.clone_from(&instantiation);
-                plan.own_offset = 0;
-            }
+        if let Some((call, skip)) = own.call_with_skip() {
+            instantiation = self.write_call_type_args_with_skip(call, &instantiation, 0, skip);
+        } else {
+            // A VALUE reference has no call site, but MIR still needs the
+            // (eventually solved) frame to resolve the callable — record
+            // it as a plan keyed by the reference expression itself, the
+            // same channel a call's instantiation rides. Writeback
+            // grounds it once inference finishes.
+            let plan = self.result.call_plans.entry(anchor).or_default();
+            plan.type_args.clone_from(&instantiation);
+            plan.own_offset = 0;
         }
-        self.register_callable_instantiation(method, &instantiation, anchor);
+        let self_pins = written
+            .filter(|written| !written.associated_types.is_empty())
+            .map(|written| (&iface_qtn, written.associated_types.as_slice()));
+        self.register_callable_instantiation_with_self_pins(
+            method,
+            &instantiation,
+            anchor,
+            self_pins,
+        );
         if let Some(record_at) = record_at {
             // The slot is what is statically known - interface plus member -
             // recorded for default and required methods alike, and UNBOUND:
@@ -8462,6 +8904,7 @@ impl<'db> InferenceContext<'db> {
             let (ty, diagnostics) =
                 this.lower_body_type_ref_at(type_ref, position, crate::lower::HolePolicy::Allowed);
             this.queue_body_lowering_diagnostics(diagnostics);
+            this.check_body_type_ref_wf(type_ref, &ty);
             this.reject_expr_position_holes(&ty, expr)
         };
         let qself = lower(self, anchors.qself, crate::lower::TypePosition::Existential);
@@ -8570,8 +9013,9 @@ impl<'db> InferenceContext<'db> {
         self.item_projection_value(
             interface,
             Some(&WrittenQualifier {
-                qself,
-                realized: &realized,
+                qself: Some(qself),
+                generics: realized.generics.iter().map(Ty::from_plain).collect(),
+                associated_types: Vec::new(),
             }),
             &member,
             own,
@@ -8620,8 +9064,13 @@ impl<'db> InferenceContext<'db> {
         anchor: ExprId,
         record_at: Option<ExprId>,
     ) -> Option<Ty> {
-        let (interface, _) = self.interface_static_method(head, prefix, member)?;
-        self.item_projection_value(interface, None, member, own, anchor, record_at)
+        let (interface, pinned, consumed) =
+            self.interface_static_method(head, prefix, member, own, anchor)?;
+        let own = match (own, consumed) {
+            (OwnArgs::Call(call), skip) if skip > 0 => OwnArgs::CallSkip(call, skip),
+            (own, _) => own,
+        };
+        self.item_projection_value(interface, pinned.as_ref(), member, own, anchor, record_at)
     }
 
     /// TIER: a class-qualified static (`Array.filled`, `float.nan`,
@@ -8643,13 +9092,18 @@ impl<'db> InferenceContext<'db> {
     ) -> Option<Ty> {
         // The qualifier is resolved ONCE, to the class it denotes wherever
         // that class is declared; each tier below then reads that class.
-        let Some((class, pinned)) = self.static_class_for(head, prefix) else {
+        let Some((class, pinned, consumed)) = self.static_class_for(head, prefix, own, anchor)
+        else {
             let written = self.lower_scoped_type_path(head, prefix);
             if written.contains_error() {
                 return None;
             }
             let target = crate::impls::interned_ty(&crate::lower::reject_holes(&written));
             return self.impl_static_value(target, member, own, anchor, record_at);
+        };
+        let own = match (own, consumed) {
+            (OwnArgs::Call(call), skip) if skip > 0 => OwnArgs::CallSkip(call, skip),
+            (own, _) => own,
         };
         let inherent = match class {
             DeclRef::Source(class) => self.source_class_static_value(
@@ -8700,8 +9154,26 @@ impl<'db> InferenceContext<'db> {
         };
         let (instantiation, own_offset) = match (own, pinned) {
             (OwnArgs::Call(call), Some(owner_args)) => {
-                let own_args =
-                    self.instantiation_args_at(call, &row.generic_params, Some(member), position);
+                let own_args = self.instantiation_args_at_offset(
+                    call,
+                    0,
+                    &row.generic_params,
+                    Some(member),
+                    position,
+                );
+                let own_offset = owner_args.len();
+                let mut instantiation = owner_args;
+                instantiation.extend(own_args);
+                (instantiation, own_offset)
+            }
+            (OwnArgs::CallSkip(call, skip), Some(owner_args)) => {
+                let own_args = self.instantiation_args_at_offset(
+                    call,
+                    skip,
+                    &row.generic_params,
+                    Some(member),
+                    position,
+                );
                 let own_offset = owner_args.len();
                 let mut instantiation = owner_args;
                 instantiation.extend(own_args);
@@ -8710,6 +9182,11 @@ impl<'db> InferenceContext<'db> {
             (OwnArgs::Call(call), None) => {
                 let instantiation =
                     self.instantiation_args_at(call, &frame, Some(member), position);
+                (instantiation, 0)
+            }
+            (OwnArgs::CallSkip(call, skip), None) => {
+                let instantiation =
+                    self.instantiation_args_at_offset(call, skip, &frame, Some(member), position);
                 (instantiation, 0)
             }
             (OwnArgs::Fresh, Some(mut owner_args)) => {
@@ -8729,8 +9206,9 @@ impl<'db> InferenceContext<'db> {
                 0,
             ),
         };
-        let instantiation = if let OwnArgs::Call(call) = own {
-            let instantiation = self.write_call_type_args(call, &instantiation, own_offset);
+        let instantiation = if let Some((call, skip)) = own.call_with_skip() {
+            let instantiation =
+                self.write_call_type_args_with_skip(call, &instantiation, own_offset, skip);
             self.register_callable_instantiation(callable, &instantiation, anchor);
             instantiation
         } else {
@@ -8811,6 +9289,7 @@ impl<'db> InferenceContext<'db> {
                             crate::lower::HolePolicy::Allowed,
                         );
                         self.queue_body_lowering_diagnostics(diagnostics);
+                        self.check_body_type_ref_wf(*type_ref, &lowered);
                         self.reject_expr_position_holes(&lowered, anchor)
                     })
                     .collect();
@@ -8882,8 +9361,9 @@ impl<'db> InferenceContext<'db> {
         self.item_projection_value(
             interface,
             Some(&WrittenQualifier {
-                qself,
-                realized: &realized,
+                qself: Some(qself),
+                generics: realized.generics.iter().map(Ty::from_plain).collect(),
+                associated_types: Vec::new(),
             }),
             member,
             own,
@@ -8939,8 +9419,9 @@ impl<'db> InferenceContext<'db> {
                 0,
             ),
         };
-        if let OwnArgs::Call(call) = own {
-            let instantiation = self.write_call_type_args(call, &instantiation, own_offset);
+        if let Some((call, skip)) = own.call_with_skip() {
+            let instantiation =
+                self.write_call_type_args_with_skip(call, &instantiation, own_offset, skip);
             self.register_callable_instantiation(DeclRef::Source(method), &instantiation, anchor);
             if let Some(record_at) = record_at {
                 self.write_member_resolution(
@@ -9055,10 +9536,12 @@ impl<'db> InferenceContext<'db> {
     /// vars); `Some` pins it (an alias expansion carries its target's
     /// args).
     fn static_class_for(
-        &self,
+        &mut self,
         head: PathHead,
         prefix: &[baml_type::Name],
-    ) -> Option<(ClassRef<'db>, Option<Vec<Ty>>)> {
+        own: OwnArgs,
+        anchor: ExprId,
+    ) -> Option<(ClassRef<'db>, Option<Vec<Ty>>, usize)> {
         use baml_compiler2_hir::contributions::Definition;
 
         use crate::{lower::ResolvedTypeDefinition, package_interface::ExportedType};
@@ -9066,26 +9549,53 @@ impl<'db> InferenceContext<'db> {
         if self.scoped_type_param_heads(head, prefix) {
             return None;
         }
-        match self.lower.resolve_type(head, prefix) {
+        let resolved = self.lower.resolve_type(head, prefix);
+        let alias_info = match resolved {
             Some(ResolvedTypeDefinition::Source(Definition::Class(class))) => {
-                return Some((DeclRef::Source(class), None));
+                return Some((DeclRef::Source(class), None, 0));
             }
-            Some(ResolvedTypeDefinition::Exported(exported)) => {
-                if let ExportedType::Class { qtn, .. } = exported.as_ref()
-                    && let Some(class) = mounted_class_loc(self.db, qtn)
-                {
-                    return Some((DeclRef::External(class), None));
+            Some(ResolvedTypeDefinition::Exported(ref exported))
+                if matches!(exported.as_ref(), ExportedType::Class { .. }) =>
+            {
+                let ExportedType::Class { qtn, .. } = exported.as_ref() else {
+                    unreachable!()
+                };
+                if let Some(class) = mounted_class_loc(self.db, qtn) {
+                    return Some((DeclRef::External(class), None, 0));
                 }
+                None
             }
-            Some(ResolvedTypeDefinition::Source(_)) | None => {}
+            Some(ref def) => self
+                .resolved_type_alias_info(def)
+                .filter(|info| !info.params.is_empty()),
+            None => None,
+        };
+        if let Some(alias_info) = alias_info {
+            let (_, target, consumed) = self.instantiate_qualifier_generic_alias(
+                alias_info,
+                prefix,
+                own,
+                anchor,
+                |this, probed| {
+                    this.class_ref_for_ty(probed)
+                        .map(|(class_ref, _)| class_ref)
+                },
+            )?;
+            let (class_ref, pinned) = self.class_ref_for_ty(&target)?;
+            return Some((class_ref, Some(pinned), consumed));
         }
         let ty = self.static_qualifier_ty(head, prefix)?;
-        if let Some((class, args)) = crate::method_resolution::receiver_class(&self.facts, &ty, 8) {
-            return Some((DeclRef::Source(class), Some(args)));
+        let (class_ref, args) = self.class_ref_for_ty(&ty)?;
+        Some((class_ref, Some(args), 0))
+    }
+
+    fn class_ref_for_ty(&self, ty: &Ty) -> Option<(ClassRef<'db>, Vec<Ty>)> {
+        if let Some((class, args)) = crate::method_resolution::receiver_class(&self.facts, ty, 8) {
+            return Some((DeclRef::Source(class), args));
         }
-        let (qtn, args) = crate::method_resolution::external_class_for_type(&self.facts, &ty, 8)?;
+        let (qtn, args) = crate::method_resolution::external_class_for_type(&self.facts, ty, 8)?;
         let class = mounted_class_loc(self.db, &qtn)?;
-        Some((DeclRef::External(class), Some(args)))
+        Some((DeclRef::External(class), args))
     }
 
     /// A class's generic frame, wherever it is declared.
@@ -9112,8 +9622,18 @@ impl<'db> InferenceContext<'db> {
     /// the target; our lazy-alias design expands at the demand point.
     fn static_qualifier_ty(&self, head: PathHead, prefix: &[baml_type::Name]) -> Option<Ty> {
         let builtin = match prefix {
-            [single] => baml_type::compiler_aliases::by_spelling(single.as_str())
-                .and_then(|alias| alias.lower_class(&[])),
+            [single] => {
+                baml_type::compiler_aliases::by_spelling(single.as_str()).and_then(|alias| {
+                    match alias.construction {
+                        // `image` names its class, wherever the qualifier is.
+                        baml_type::compiler_aliases::Construction::Class => {
+                            let name = alias.definition?.decl_name(self.lang())?;
+                            Some(crate::lower::class_ty(self.lang(), name, Vec::new()))
+                        }
+                        _ => alias.lower_class(&[]),
+                    }
+                })
+            }
             _ => None,
         };
         let ty = builtin.unwrap_or_else(|| {
@@ -9127,38 +9647,211 @@ impl<'db> InferenceContext<'db> {
         Some(ty)
     }
 
-    /// The method a TYPE-QUALIFIED interface path names
-    /// (`IqDescribable.describe` - Rust's `Trait::method`, r-a's
-    /// value-namespace trait path), wherever the interface is declared.
-    /// Interface methods are ordinary items since the uniform restructure,
-    /// so the ordinary signature road serves: `Self` instantiates fresh and
-    /// its implements-bound rides along through the callable's frame,
-    /// solved by the call's arguments.
-    fn interface_static_method(
+    /// Extracts `(generic_params, bounds, body)` if `def` is a source or
+    /// exported type alias.
+    fn resolved_type_alias_info(
         &self,
+        def: &crate::lower::ResolvedTypeDefinition<'db>,
+    ) -> Option<ResolvedTypeAliasInfo> {
+        use baml_compiler2_hir::contributions::Definition;
+
+        use crate::{lower::ResolvedTypeDefinition, package_interface::ExportedType};
+
+        match def {
+            ResolvedTypeDefinition::Source(Definition::TypeAlias(alias)) => {
+                Some(ResolvedTypeAliasInfo {
+                    params: crate::lower::type_alias_generic_frame(self.db, *alias),
+                    bounds: crate::lower::type_alias_generic_bounds(self.db, *alias),
+                    body: crate::lower::type_alias_value(self.db, *alias),
+                })
+            }
+            ResolvedTypeDefinition::Exported(exported) => match exported.as_ref() {
+                ExportedType::TypeAlias {
+                    generic_params,
+                    generic_param_bounds,
+                    resolved,
+                    ..
+                } => {
+                    let bounds = generic_params
+                        .iter()
+                        .cloned()
+                        .zip(generic_param_bounds.iter().cloned())
+                        .collect();
+                    Some(ResolvedTypeAliasInfo {
+                        params: generic_params.clone(),
+                        bounds,
+                        body: resolved.clone(),
+                    })
+                }
+                _ => None,
+            },
+            ResolvedTypeDefinition::Source(_) => None,
+        }
+    }
+
+    /// Probes a generic type alias qualifier (`Alias<T>.member`) before
+    /// committing diagnostics, fresh type variables, or bounds: if `accept`
+    /// recognizes the expanded probe target, commits the written/fresh args,
+    /// registers the alias's declared bounds, and returns `(accepted,
+    /// expanded_target, consumed_type_args)`.
+    fn instantiate_qualifier_generic_alias<T>(
+        &mut self,
+        alias: ResolvedTypeAliasInfo,
+        prefix: &[baml_type::Name],
+        own: OwnArgs,
+        anchor: ExprId,
+        accept: impl FnOnce(&Self, &Ty) -> Option<T>,
+    ) -> Option<(T, Ty, usize)> {
+        let written = own
+            .call_id()
+            .and_then(|call| self.type_refs.expr_type_args.get(&call).cloned())
+            .unwrap_or_default();
+        let lowered_written: Vec<_> = written
+            .iter()
+            .take(alias.params.len())
+            .map(|&type_ref| {
+                self.lower_body_type_ref_at(
+                    type_ref,
+                    crate::lower::TypePosition::Existential,
+                    crate::lower::HolePolicy::Allowed,
+                )
+            })
+            .collect();
+        let probe_bindings: FxHashMap<baml_type::ParamTy, Ty> = alias
+            .params
+            .iter()
+            .enumerate()
+            .map(|(idx, param)| {
+                let arg = if let Some((lowered, _)) = lowered_written.get(idx) {
+                    crate::impls::interned_ty(&crate::lower::reject_holes(lowered))
+                } else if !written.is_empty() {
+                    Ty::error()
+                } else {
+                    Ty::intern(InferTy::TypeVar(param.clone()))
+                };
+                (param.clone(), arg)
+            })
+            .collect();
+        let interned_body = crate::impls::interned_ty(&alias.body);
+        let probed = self.expand_alias_ty(&interned_body.substitute_bindings(&probe_bindings));
+        let accepted = accept(self, &probed)?;
+
+        let consumed = written.len().min(alias.params.len());
+        if !written.is_empty() && written.len() < alias.params.len() {
+            let callee = prefix
+                .last()
+                .cloned()
+                .unwrap_or_else(|| baml_type::Name::new(""));
+            self.report(PendingDiag::WrongTypeArgArity {
+                expr: anchor,
+                callee,
+                expected: alias.params.len(),
+                got: written.len(),
+            });
+        }
+        let mut alias_args = Vec::with_capacity(alias.params.len());
+        let mut lowered_iter = written.iter().copied().zip(lowered_written);
+        for param in &alias.params {
+            if let Some((type_ref, (lowered, diagnostics))) = lowered_iter.next() {
+                self.queue_body_lowering_diagnostics(diagnostics);
+                self.check_body_type_ref_wf(type_ref, &lowered);
+                alias_args.push(self.reject_expr_position_holes(&lowered, anchor));
+            } else if !written.is_empty() {
+                alias_args.push(Ty::error());
+            } else {
+                alias_args.push(self.fresh_required_arg(param, anchor));
+            }
+        }
+        self.register_param_bounds(&alias.bounds, &alias_args, anchor);
+        let bindings: FxHashMap<baml_type::ParamTy, Ty> =
+            alias.params.into_iter().zip(alias_args).collect();
+        let target = self.expand_alias_ty(&interned_body.substitute_bindings(&bindings));
+        Some((accepted, target, consumed))
+    }
+
+    fn interface_has_method(&self, interface: InterfaceRef<'db>, member: &baml_type::Name) -> bool {
+        match interface {
+            DeclRef::Source(interface) => self.interface_method_loc(interface, member).is_some(),
+            DeclRef::External(interface) => {
+                extern_interface_method(self.db, interface.head(self.db), member).is_some()
+            }
+        }
+    }
+
+    /// The interface (and any alias-carried generic arguments / associated-type
+    /// pins, plus how many written turbofish arguments the alias consumed) that
+    /// a TYPE-QUALIFIED interface path names (`IqDescribable.describe`,
+    /// `IntSink.consume`, `MySink<int>.consume`), wherever the interface or
+    /// alias is declared.
+    fn interface_static_method(
+        &mut self,
         head: PathHead,
         prefix: &[baml_type::Name],
         member: &baml_type::Name,
-    ) -> Option<(InterfaceRef<'db>, FunctionRef<'db>)> {
-        use crate::lower::ResolvedTypeDefinition;
+        own: OwnArgs,
+        anchor: ExprId,
+    ) -> Option<(InterfaceRef<'db>, Option<WrittenQualifier>, usize)> {
+        use crate::{lower::ResolvedTypeDefinition, package_interface::ExportedType};
 
         if self.scoped_type_param_heads(head, prefix) {
             return None;
         }
-        match self.lower.resolve_type(head, prefix)? {
+        let resolved = self.lower.resolve_type(head, prefix)?;
+        match resolved {
             ResolvedTypeDefinition::Source(Definition::Interface(interface)) => {
-                let method = self.interface_method_loc(interface, member)?;
-                Some((DeclRef::Source(interface), DeclRef::Source(method)))
+                let interface = DeclRef::Source(interface);
+                self.interface_has_method(interface, member)
+                    .then_some((interface, None, 0))
             }
-            ResolvedTypeDefinition::Source(_) => None,
-            ResolvedTypeDefinition::Exported(exported) => match exported.as_ref() {
-                crate::package_interface::ExportedType::Interface { qtn, .. } => {
-                    let interface = crate::extern_loc::mounted_interface_loc(self.db, qtn)?;
-                    let method = extern_interface_method(self.db, interface.head(self.db), member)?;
-                    Some((DeclRef::External(interface), DeclRef::External(method)))
-                }
-                _ => None,
-            },
+            ResolvedTypeDefinition::Exported(ref exported)
+                if matches!(exported.as_ref(), ExportedType::Interface { .. }) =>
+            {
+                let ExportedType::Interface { qtn, .. } = exported.as_ref() else {
+                    unreachable!()
+                };
+                let interface =
+                    DeclRef::External(crate::extern_loc::mounted_interface_loc(self.db, qtn)?);
+                self.interface_has_method(interface, member)
+                    .then_some((interface, None, 0))
+            }
+            other => {
+                let alias_info = self.resolved_type_alias_info(&other)?;
+                let (interface, target, consumed) = if alias_info.params.is_empty() {
+                    let target = self.expand_alias_ty(&crate::impls::interned_ty(&alias_info.body));
+                    let InferTy::Interface(qtn, ..) = target.kind() else {
+                        return None;
+                    };
+                    let interface = self.interface_ref_for(qtn)?;
+                    if !self.interface_has_method(interface, member) {
+                        return None;
+                    }
+                    (interface, target, 0)
+                } else {
+                    self.instantiate_qualifier_generic_alias(
+                        alias_info,
+                        prefix,
+                        own,
+                        anchor,
+                        |this, probed| {
+                            let InferTy::Interface(qtn, ..) = probed.kind() else {
+                                return None;
+                            };
+                            let interface = this.interface_ref_for(qtn)?;
+                            this.interface_has_method(interface, member)
+                                .then_some(interface)
+                        },
+                    )?
+                };
+                let InferTy::Interface(_, generics, associated_types) = target.kind() else {
+                    return None;
+                };
+                let qualifier = WrittenQualifier {
+                    qself: None,
+                    generics: generics.to_vec(),
+                    associated_types: associated_types.to_vec(),
+                };
+                Some((interface, Some(qualifier), consumed))
+            }
         }
     }
 
@@ -9463,6 +10156,16 @@ impl<'db> InferenceContext<'db> {
         instantiation: &[Ty],
         at: ExprId,
     ) {
+        self.register_callable_instantiation_with_self_pins(callable, instantiation, at, None);
+    }
+
+    fn register_callable_instantiation_with_self_pins(
+        &mut self,
+        callable: FunctionRef<'db>,
+        instantiation: &[Ty],
+        at: ExprId,
+        self_pins: Option<(&baml_type::DeclName, &[(baml_type::Name, Ty)])>,
+    ) {
         for param in effect_only_params(self.db, callable) {
             if let Some(arg) = instantiation.get(param.index() as usize)
                 && let InferTy::InferVar { var, .. } = arg.kind()
@@ -9489,9 +10192,22 @@ impl<'db> InferenceContext<'db> {
                 // Declared bounds are plain; the obligation machinery's
                 // vocabulary is interned — ingest once per bound.
                 let bound = InferInterface::from_constraint(bound);
+                let mut interface = substitute_interface_params(&bound, instantiation);
+                if param.index() == 0
+                    && let Some((iface_name, pins)) = self_pins
+                    && !pins.is_empty()
+                    && interface.name == *iface_name
+                    && interface.associated_types.is_empty()
+                {
+                    interface = InferInterface::new(
+                        interface.name.clone(),
+                        interface.generics.clone(),
+                        pins.iter().cloned().collect(),
+                    );
+                }
                 self.register_obligation(obligations::Obligation::implements(
                     arg.clone(),
-                    substitute_interface_params(&bound, instantiation),
+                    interface,
                     at,
                     call_bound_purpose(param, frame.own_start),
                 ));
@@ -9511,28 +10227,22 @@ impl<'db> InferenceContext<'db> {
         at: ExprId,
     ) {
         let bounds = crate::lower::class_generic_bounds(self.db, class);
+        self.register_param_bounds(&bounds, instantiation, at);
+    }
+
+    fn register_param_bounds(
+        &mut self,
+        bounds: &FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>>,
+        instantiation: &[Ty],
+        at: ExprId,
+    ) {
         for (param, param_bounds) in bounds {
             let Some(arg) = instantiation.get(param.index() as usize) else {
                 continue;
             };
             for bound in param_bounds {
-                // Declared bounds are plain; the obligation machinery's
-                // vocabulary is interned — ingest once per bound.
-                let bound = InferInterface::from_constraint(&bound);
-                let bound = &bound;
-                let interface = baml_type::interned::InferInterface::new(
-                    bound.name.clone(),
-                    bound
-                        .generics
-                        .iter()
-                        .map(|generic| substitute_params(generic, instantiation))
-                        .collect(),
-                    bound
-                        .associated_types
-                        .iter()
-                        .map(|(name, ty)| (name.clone(), substitute_params(ty, instantiation)))
-                        .collect(),
-                );
+                let bound = InferInterface::from_constraint(bound);
+                let interface = substitute_interface_params(&bound, instantiation);
                 self.register_obligation(obligations::Obligation::implements(
                     arg.clone(),
                     interface,
@@ -9572,11 +10282,22 @@ impl<'db> InferenceContext<'db> {
         callee: Option<&baml_type::Name>,
         position: crate::lower::TypePosition,
     ) -> Vec<Ty> {
-        let written = self
+        self.instantiation_args_at_offset(site, 0, generic_params, callee, position)
+    }
+
+    fn instantiation_args_at_offset(
+        &mut self,
+        site: ExprId,
+        skip: usize,
+        generic_params: &[baml_type::ParamTy],
+        callee: Option<&baml_type::Name>,
+        position: crate::lower::TypePosition,
+    ) -> Vec<Ty> {
+        let written: Vec<_> = self
             .type_refs
             .expr_type_args
             .get(&site)
-            .cloned()
+            .map(|args| args.get(skip..).unwrap_or(&[]).to_vec())
             .unwrap_or_default();
         // Explicit turbofish counts against the WRITABLE params (synthetic
         // effect params are elaboration's, never spelled).
@@ -9624,6 +10345,7 @@ impl<'db> InferenceContext<'db> {
             } else {
                 self.queue_body_lowering_diagnostics(diagnostics);
             }
+            self.check_body_type_ref_wf(*type_ref, &lowered);
             let ty = self.reject_expr_position_holes(&lowered, site);
             slots.push(CallTypeArgPlan {
                 ty: ty.clone(),
@@ -9900,51 +10622,74 @@ impl<'db> InferenceContext<'db> {
             return Err(ConstructorMiss::TypeParameter);
         }
         let db = self.db;
-        let alias_value = match self.lower.resolve_type(head, type_name.segments()) {
-            None => return Err(ConstructorMiss::Unresolved),
-            Some(ResolvedTypeDefinition::Source(Definition::Class(class))) => {
-                return Ok((DeclRef::Source(class), None));
-            }
-            Some(ResolvedTypeDefinition::Source(Definition::TypeAlias(alias))) => {
-                crate::lower::type_alias_value(db, alias)
-            }
-            Some(ResolvedTypeDefinition::Source(_)) => return Err(ConstructorMiss::Unresolved),
-            Some(ResolvedTypeDefinition::Exported(exported)) => match exported.as_ref() {
-                ExportedType::Class { qtn, .. } => {
-                    return mounted_class_loc(db, qtn)
-                        .map(|class| (DeclRef::External(class), None))
-                        .ok_or(ConstructorMiss::Unresolved);
-                }
-                ExportedType::TypeAlias { resolved, .. } => resolved.clone(),
-                ExportedType::Enum { .. } | ExportedType::Interface { .. } => {
-                    return Err(ConstructorMiss::Unresolved);
-                }
-            },
-        };
-        let short = baml_type::Name::new(type_name.leaf().as_str());
-        // An alias takes no arguments of its own: written ones are an arity
-        // error, and the class's come from the alias's definition.
-        let written = self
-            .type_refs
-            .expr_type_args
-            .get(&object)
-            .map_or(0, |args| args.len());
-        if written > 0 {
-            self.report(PendingDiag::AliasTakesNoTypeArgs {
-                expr: object,
-                name: short.clone(),
-                got: written,
-            });
+        let resolved = self
+            .lower
+            .resolve_type(head, type_name.segments())
+            .ok_or(ConstructorMiss::Unresolved)?;
+        if let ResolvedTypeDefinition::Source(Definition::Class(class)) = resolved {
+            return Ok((DeclRef::Source(class), None));
         }
-        let Some((head, args)) = self.class_denoted_by(alias_value.clone()) else {
+        if let ResolvedTypeDefinition::Exported(ref exported) = resolved
+            && let ExportedType::Class { qtn, .. } = exported.as_ref()
+        {
+            return mounted_class_loc(db, qtn)
+                .map(|class| (DeclRef::External(class), None))
+                .ok_or(ConstructorMiss::Unresolved);
+        }
+        let ResolvedTypeAliasInfo {
+            params: alias_params,
+            bounds: alias_bounds,
+            body: alias_value,
+        } = self
+            .resolved_type_alias_info(&resolved)
+            .ok_or(ConstructorMiss::Unresolved)?;
+        let short = baml_type::Name::new(type_name.leaf().as_str());
+        let alias_args = if alias_params.is_empty() {
+            // A non-generic alias takes no arguments of its own: written ones
+            // are an arity error, and the class's come from the alias's body.
+            let written = self
+                .type_refs
+                .expr_type_args
+                .get(&object)
+                .map_or(0, |args| args.len());
+            if written > 0 {
+                self.report(PendingDiag::AliasTakesNoTypeArgs {
+                    expr: object,
+                    name: short.clone(),
+                    got: written,
+                });
+            }
+            Vec::new()
+        } else {
+            let args = self.instantiation_args(object, &alias_params, Some(&short));
+            self.register_param_bounds(&alias_bounds, &args, object);
+            args
+        };
+        let bindings: FxHashMap<baml_type::ParamTy, Ty> = alias_params
+            .into_iter()
+            .zip(alias_args.iter().cloned())
+            .collect();
+        let interned_body = crate::impls::interned_ty(&alias_value);
+        let substituted = if bindings.is_empty() {
+            interned_body
+        } else {
+            interned_body.substitute_bindings(&bindings)
+        };
+        let Some((head, pinned)) = self.class_denoted_by(&substituted) else {
+            for arg in &alias_args {
+                self.table.taint_vars_in(arg);
+            }
+            let denotes = ClosedTy::try_from(&substituted)
+                .map(|closed| closed.to_plain())
+                .unwrap_or(alias_value);
             self.report(PendingDiag::AliasNotConstructible {
                 expr: object,
                 name: short,
-                denotes: alias_value,
+                denotes,
             });
             return Err(ConstructorMiss::Reported);
         };
-        let pinned = Some(args.iter().map(crate::impls::interned_ty).collect());
+        let pinned = Some(pinned);
         match crate::facts::definition_of(db, &head) {
             Some(Definition::Class(class)) => Ok((DeclRef::Source(class), pinned)),
             Some(_) => Err(ConstructorMiss::Unresolved),
@@ -9955,25 +10700,13 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// The class `ty` denotes once aliases are expanded: a class itself, or
-    /// an alias chain ending in one. A chain that revisits an alias is a
-    /// declaration cycle (rejected at its declaration) and denotes no class.
-    fn class_denoted_by(
-        &self,
-        mut ty: baml_type::Ty,
-    ) -> Option<(baml_type::DeclName, Vec<baml_type::Ty>)> {
-        let mut visited: Vec<baml_type::DeclName> = Vec::new();
-        loop {
-            match ty {
-                baml_type::Ty::Class(head, args) => return Some((head, args.to_vec())),
-                baml_type::Ty::TypeAlias(name) => {
-                    if visited.contains(&name) {
-                        return None;
-                    }
-                    ty = crate::facts::uncached_alias_def(self.db, &name)?;
-                    visited.push(name);
-                }
-                _ => return None,
-            }
+    /// an alias chain ending in one. A cyclic alias chain never reaches a
+    /// class and denotes none.
+    fn class_denoted_by(&self, ty: &Ty) -> Option<(baml_type::DeclName, Vec<Ty>)> {
+        let expanded = self.expand_alias_ty(ty);
+        match expanded.kind() {
+            InferTy::Class(head, args) => Some((head.clone(), args.to_vec())),
+            _ => None,
         }
     }
 
@@ -10024,7 +10757,7 @@ impl<'db> InferenceContext<'db> {
             return Ty::error();
         }
         let class_data = baml_compiler2_hir::item_data::class_data(db, class);
-        if class_data.attrs.rust_type.is_some() {
+        if class_data.rust_type.is_some() {
             return self.refuse_opaque_construction(body, object, class_name, fields, spreads);
         }
         let field_types = crate::lower::class_field_types(db, class);
@@ -10123,7 +10856,7 @@ impl<'db> InferenceContext<'db> {
             fields,
             !spreads.is_empty(),
         );
-        let object_ty = Ty::intern(InferTy::Class(object_head, instantiation.into()));
+        let object_ty = crate::lower::class_ty(self.lang(), object_head, instantiation);
         // A spread source must BE the constructed class at the same
         // arguments (fields are invariant slots): checking against the
         // object's own type both enforces that and lets `Left {
@@ -10134,7 +10867,7 @@ impl<'db> InferenceContext<'db> {
         object_ty
     }
 
-    /// A class literal for a `@@rust_type` class. Only the class's own native
+    /// A class literal for a `rust class`. Only the class's own native
     /// functions create its state, so the literal is refused. The members are
     /// still walked, so their own errors report.
     fn refuse_opaque_construction(
@@ -10283,7 +11016,7 @@ impl<'db> InferenceContext<'db> {
             fields,
             !spreads.is_empty(),
         );
-        let object_ty = Ty::intern(InferTy::Class(class_name, instantiation.into_boxed_slice()));
+        let object_ty = crate::lower::class_ty(self.lang(), class_name, instantiation);
         for spread in spreads {
             self.check_expr(body, spread.expr, &object_ty);
         }
@@ -10948,9 +11681,14 @@ impl<'db> InferenceContext<'db> {
             }),
             MemberDeclarer::ImplMethod { func, .. } => match func {
                 DeclRef::Source(func) => self.declaring_interface_of_method(*func),
-                // A served package's row does not carry its declaring
-                // interface, so the message stays the general one.
-                DeclRef::External(_) => None,
+                // A served row's dispatch slot names its interface.
+                DeclRef::External(func) => match func.slot(self.db) {
+                    crate::callable::ExternalCallTarget::Interface { interface, .. } => {
+                        Some(interface.name().clone())
+                    }
+                    crate::callable::ExternalCallTarget::Free { .. }
+                    | crate::callable::ExternalCallTarget::Method { .. } => None,
+                },
             },
             // FIELD declarers cannot reach here — the only caller has already
             // required `member.is_method`.
@@ -11083,6 +11821,24 @@ impl<'db> InferenceContext<'db> {
         crate::impls::expand_alias_head(ty, &self.facts)
     }
 
+    /// Recursively expands `GenericTypeAlias` occurrences (bounded by `fuel`)
+    /// so structural unification in `eq_piece` sees through transparent
+    /// generic aliases without touching non-generic (potentially recursive)
+    /// `TypeAlias` heads.
+    fn expand_generic_aliases_deep(&self, ty: &Ty, fuel: u8) -> Ty {
+        if fuel == 0 {
+            return ty.clone();
+        }
+        if matches!(ty.kind(), InferTy::GenericTypeAlias(..)) {
+            let expanded = self.expand_alias_ty(ty);
+            if expanded == *ty {
+                return expanded;
+            }
+            return self.expand_generic_aliases_deep(&expanded, fuel - 1);
+        }
+        ty.map_children(|child| self.expand_generic_aliases_deep(child, fuel))
+    }
+
     /// The sole concrete function type at a callback root: `ty` itself, or
     /// the unique function member nested through unions and type aliases.
     ///
@@ -11116,7 +11872,7 @@ impl<'db> InferenceContext<'db> {
                         .iter()
                         .all(|member| collect(this, member, callback, fuel.saturating_sub(1)))
                 }
-                InferTy::TypeAlias(..) => false,
+                InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..) => false,
                 _ => true,
             }
         }
@@ -11370,30 +12126,34 @@ impl<'db> InferenceContext<'db> {
     /// leave the recursive JSON alias hiding its list and map arms. Two
     /// distinct accepted arms are ambiguous and give no context.
     ///
-    /// Each alias expands at most once per search, so recursive aliases
-    /// terminate without a depth limit; a depth limit would make the answer
-    /// depend on how many aliases spell the same type.
+    /// Each instantiated alias application expands at most once per recursion
+    /// path (with a finite depth backstop for non-regular cycles like
+    /// `Bad<T> = Bad<T[]>`), so both sibling union arms and nested applications
+    /// of the same generic alias with different arguments (e.g.
+    /// `Opt<Opt<string[]>>`) are visited while cycles terminate cleanly.
     fn unique_expected_arm<T>(
         &self,
         ty: &Ty,
         pick: impl Fn(&Ty) -> Option<T>,
         same: impl Fn(&T, &T) -> bool,
     ) -> Option<T> {
+        const MAX_ALIAS_EXPAND_DEPTH: usize = 64;
+
         fn search<T>(
             this: &InferenceContext<'_>,
             ty: &Ty,
             pick: &impl Fn(&Ty) -> Option<T>,
             same: &impl Fn(&T, &T) -> bool,
-            expanded: &mut Vec<baml_type::DeclName>,
+            expanded: &mut Vec<Ty>,
             found: &mut Option<T>,
         ) -> bool {
             match ty.kind() {
                 InferTy::TypeAlias(name) => {
-                    if expanded.contains(name) {
+                    if expanded.len() >= MAX_ALIAS_EXPAND_DEPTH || expanded.contains(ty) {
                         return true;
                     }
-                    expanded.push(name.clone());
-                    match baml_type::normalize::TypeContext::alias_def(&this.facts, name) {
+                    expanded.push(ty.clone());
+                    let ok = match baml_type::normalize::TypeContext::alias_def(&this.facts, name) {
                         Some(expansion) => search(
                             this,
                             &Ty::from_plain(&expansion),
@@ -11403,7 +12163,29 @@ impl<'db> InferenceContext<'db> {
                             found,
                         ),
                         None => true,
+                    };
+                    expanded.pop();
+                    ok
+                }
+                InferTy::GenericTypeAlias(name, args) => {
+                    if expanded.len() >= MAX_ALIAS_EXPAND_DEPTH || expanded.contains(ty) {
+                        return true;
                     }
+                    expanded.push(ty.clone());
+                    let ok = match baml_type::normalize::TypeContext::generic_alias_template(
+                        &this.facts,
+                        name,
+                    ) {
+                        Some((params, body)) => {
+                            let bindings: FxHashMap<baml_type::ParamTy, Ty> =
+                                params.into_iter().zip(args.iter().cloned()).collect();
+                            let expansion = Ty::from_plain(&body).substitute_bindings(&bindings);
+                            search(this, &expansion, pick, same, expanded, found)
+                        }
+                        None => true,
+                    };
+                    expanded.pop();
+                    ok
                 }
                 InferTy::Union(members) => {
                     let members = members.to_vec();
@@ -11467,11 +12249,7 @@ impl<'db> InferenceContext<'db> {
     ///
     /// `None` (after diagnosing) when an unannotated global's type depends
     /// on itself.
-    fn global_value_ty(
-        &mut self,
-        expr: ExprId,
-        binding: crate::extern_loc::GlobalRef<'db>,
-    ) -> Option<Ty> {
+    fn global_value_ty(&mut self, binding: crate::extern_loc::GlobalRef<'db>) -> Option<Ty> {
         let binding = match binding {
             DeclRef::Source(binding) => binding,
             DeclRef::External(binding) => {
@@ -11490,11 +12268,6 @@ impl<'db> InferenceContext<'db> {
             // reported once, deterministically, as E0181 by
             // `crate::globals`. Reporting it here too would be order-
             // dependent and would advise an annotation that cannot help.
-            if !self.suppressed(Suppress::MemberProbe)
-                && !crate::globals::is_source_global(self.db, binding)
-            {
-                self.report(PendingDiag::TopLevelLetCycle { expr });
-            }
             return None;
         }
         // The initializer's own type is the EXPRESSION type, so a fresh
@@ -11545,7 +12318,7 @@ impl<'db> InferenceContext<'db> {
 
     /// The head an ITEM reading of a value path is read from: HIR's
     /// recorded reading when no binding claims the path. A binding-headed
-    /// path is read as an item in exactly one case — a session root `let`
+    /// path is read as an item in exactly one case — a top-level `let`
     /// spelled like a package path (`qualified_path_root_is_top_level_let`)
     /// — and then the head is the one its name has.
     fn item_head(&self, expr: ExprId, segments: &[baml_type::Name]) -> PathHead {
@@ -11644,51 +12417,359 @@ impl<'db> InferenceContext<'db> {
     /// single entry for every type written inside a body (let ascriptions,
     /// lambda signature slots, turbofish go through `instantiation_args`).
     fn lower_body_annotation(&mut self, type_ref: BodyTypeRefId) -> Ty {
-        if let Some(cached) = self.annotation_cache.get(&type_ref) {
-            return cached.clone();
+        if let Some(cached) = self.annotation_cache.get_mut(&type_ref) {
+            if self.silent_probe_depth == 0 && !cached.diags_emitted {
+                cached.diags_emitted = true;
+                self.journals
+                    .pending_diags
+                    .extend(std::mem::take(&mut cached.diags));
+            }
+            return cached.ty.clone();
         }
-        let (lowered, diagnostics) = self.lower_body_type_ref_at(
-            type_ref,
-            crate::lower::TypePosition::Existential,
-            crate::lower::HolePolicy::Allowed,
-        );
+        let diags_start = self.journals.pending_diags.len();
+        let (lowered, diagnostics) = self.lower_body_annotation_type_ref(type_ref);
         self.queue_body_lowering_diagnostics(diagnostics);
         // Written-type well-formedness (rustc's wfcheck at body
         // annotations): generic arguments must satisfy their heads'
-        // declared bounds. Hole-carrying annotations skip - their holes
-        // solve first and the instantiation sites judge them.
-        if !lowered.contains_hole() {
-            let owner_env = self
-                .wf_scope_env
-                .get_or_init(|| match self.owner_function() {
-                    Some(function) => crate::lower::function_generic_bounds(self.db, function)
-                        .into_iter()
-                        .collect(),
-                    None => rustc_hash::FxHashMap::default(),
-                });
-            // A bounded `let type` binding in scope carries its own bounds.
-            let mut scoped_bounds = self
+        // declared bounds. Hole-carrying annotations defer to `finish`
+        // so their holes solve first and then every head (generic aliases,
+        // classes, interfaces) has its declared bounds checked.
+        let mut instantiated = self.instantiate_holes(&lowered, HoleAnchor::TypeRef(type_ref));
+        if lowered.contains_hole() {
+            let scoped_bounds = self
                 .scoped_type_bindings
                 .iter()
                 .filter(|binding| !binding.bounds.is_empty())
-                .peekable();
-            let env = if scoped_bounds.peek().is_none() {
-                std::borrow::Cow::Borrowed(owner_env)
+                .map(|binding| (binding.parameter.clone(), binding.bounds.clone()))
+                .collect();
+            let mut extra_alias_checks = Vec::new();
+            instantiated = self.complete_preserved_hole_interface_aliases(
+                &instantiated,
+                type_ref,
+                &mut extra_alias_checks,
+            );
+            self.deferred_annotation_wf.push(DeferredAnnotationWf {
+                type_ref,
+                ty: instantiated.clone(),
+                extra_alias_checks,
+                scoped_bounds,
+            });
+        } else {
+            self.check_body_type_ref_wf(type_ref, &lowered);
+        }
+        let in_probe = self.silent_probe_depth > 0;
+        let cached = CachedAnnotation {
+            ty: instantiated.clone(),
+            diags: if in_probe {
+                self.journals.pending_diags.split_off(diags_start)
+            } else {
+                Vec::new()
+            },
+            diags_emitted: !in_probe,
+        };
+        self.annotation_cache.insert(type_ref, cached);
+        instantiated
+    }
+
+    fn check_body_type_ref_wf(&mut self, type_ref: BodyTypeRefId, lowered: &baml_type::LoweringTy) {
+        let owner_env = self.owner_wf_scope_env();
+        // A bounded `let type` binding in scope carries its own bounds.
+        let mut scoped_bounds = self
+            .scoped_type_bindings
+            .iter()
+            .filter(|binding| !binding.bounds.is_empty())
+            .peekable();
+        let env = if scoped_bounds.peek().is_none() {
+            std::borrow::Cow::Borrowed(owner_env)
+        } else {
+            let mut env = owner_env.clone();
+            env.extend(
+                scoped_bounds.map(|binding| (binding.parameter.clone(), binding.bounds.clone())),
+            );
+            std::borrow::Cow::Owned(env)
+        };
+        for error in crate::interfaces::type_generic_bound_errors(self.db, &env, lowered) {
+            self.report(PendingDiag::AnnotWf { type_ref, error });
+        }
+    }
+
+    fn owner_wf_scope_env(&self) -> &FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>> {
+        self.wf_scope_env
+            .get_or_init(|| match self.owner_function() {
+                Some(function) => crate::lower::function_generic_bounds(self.db, function)
+                    .into_iter()
+                    .collect(),
+                None => FxHashMap::default(),
+            })
+    }
+
+    /// Existential completion for bounded generic interface aliases preserved
+    /// through lowering because they carried `_` holes — both unpinned
+    /// (`let x: A<_> = v`) and pinned (`let x: A<_, Item = string> = v`) where
+    /// `type A<T extends Marker> = I<T>`. Every unfolded alias application is
+    /// recorded in `extra_alias_checks` (sharing the exact same `InferVar`s) so
+    /// `deferred_annotation_wf` enforces `A`'s declared bounds once holes
+    /// solve, while the binding receives the completed existential interface
+    /// (written pins validated, defaulted pins filled, missing required pins
+    /// reported).
+    fn complete_preserved_hole_interface_aliases(
+        &mut self,
+        ty: &Ty,
+        type_ref: baml_compiler2_hir::body_type_refs::BodyTypeRefId,
+        extra_alias_checks: &mut Vec<Ty>,
+    ) -> Ty {
+        let (alias_qtn, alias_args, written_pins) = match ty.kind() {
+            InferTy::GenericTypeAlias(qtn, args) => (qtn.clone(), args.clone(), None),
+            InferTy::Interface(qtn, args, pins)
+                if crate::lower::is_type_alias_qtn(self.db, qtn) =>
+            {
+                (qtn.clone(), args.clone(), Some(pins.clone()))
+            }
+            InferTy::Interface(iface_qtn, iface_args, existing_pins) => {
+                let iface_qtn = iface_qtn.clone();
+                let iface_args: Vec<Ty> = iface_args
+                    .iter()
+                    .map(|a| {
+                        self.complete_preserved_hole_interface_aliases(
+                            a,
+                            type_ref,
+                            extra_alias_checks,
+                        )
+                    })
+                    .collect();
+                let pins: Vec<(Name, Ty)> = existing_pins
+                    .iter()
+                    .map(|(n, t)| {
+                        (
+                            n.clone(),
+                            self.complete_preserved_hole_interface_aliases(
+                                t,
+                                type_ref,
+                                extra_alias_checks,
+                            ),
+                        )
+                    })
+                    .collect();
+                return self
+                    .complete_interface_existential_pins(
+                        iface_qtn.clone(),
+                        iface_args.clone(),
+                        pins.clone(),
+                        false,
+                        type_ref,
+                    )
+                    .unwrap_or_else(|| {
+                        Ty::intern(InferTy::Interface(
+                            iface_qtn,
+                            iface_args.into(),
+                            pins.into(),
+                        ))
+                    });
+            }
+            _ => {
+                return ty.map_children(|child| {
+                    self.complete_preserved_hole_interface_aliases(
+                        child,
+                        type_ref,
+                        extra_alias_checks,
+                    )
+                });
+            }
+        };
+        let completed_args: Vec<Ty> = alias_args
+            .iter()
+            .map(|a| {
+                self.complete_preserved_hole_interface_aliases(a, type_ref, extra_alias_checks)
+            })
+            .collect();
+        let has_written_pins = written_pins.is_some();
+        let completed_written: Vec<(Name, Ty)> = written_pins
+            .map(|pins| {
+                pins.iter()
+                    .map(|(n, t)| {
+                        (
+                            n.clone(),
+                            self.complete_preserved_hole_interface_aliases(
+                                t,
+                                type_ref,
+                                extra_alias_checks,
+                            ),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let alias_ty = Ty::intern(InferTy::GenericTypeAlias(alias_qtn, completed_args.into()));
+        if has_written_pins {
+            extra_alias_checks.push(alias_ty.clone());
+        }
+        let expanded = self.expand_alias_ty(&alias_ty);
+        if let InferTy::Interface(iface_qtn, iface_args, existing_pins) = expanded.kind() {
+            let iface_qtn = iface_qtn.clone();
+            let iface_args: Vec<Ty> = iface_args
+                .iter()
+                .map(|a| {
+                    self.complete_preserved_hole_interface_aliases(a, type_ref, extra_alias_checks)
+                })
+                .collect();
+            let mut pins: Vec<(Name, Ty)> = existing_pins
+                .iter()
+                .map(|(n, t)| {
+                    (
+                        n.clone(),
+                        self.complete_preserved_hole_interface_aliases(
+                            t,
+                            type_ref,
+                            extra_alias_checks,
+                        ),
+                    )
+                })
+                .collect();
+            pins.extend(completed_written);
+            if let Some(completed) = self.complete_interface_existential_pins(
+                iface_qtn.clone(),
+                iface_args.clone(),
+                pins.clone(),
+                has_written_pins,
+                type_ref,
+            ) {
+                if !has_written_pins {
+                    extra_alias_checks.push(alias_ty);
+                }
+                return completed;
+            }
+            if has_written_pins {
+                pins.sort_by(|(a, _), (b, _)| a.cmp(b));
+                return Ty::intern(InferTy::Interface(
+                    iface_qtn,
+                    iface_args.into(),
+                    pins.into(),
+                ));
+            }
+        } else if has_written_pins {
+            return expanded;
+        }
+        alias_ty
+    }
+
+    fn complete_interface_existential_pins(
+        &mut self,
+        iface_qtn: baml_type::DeclName,
+        iface_args: Vec<Ty>,
+        raw_pins: Vec<(Name, Ty)>,
+        validate_written_pins: bool,
+        type_ref: baml_compiler2_hir::body_type_refs::BodyTypeRefId,
+    ) -> Option<Ty> {
+        let meta = crate::lower::interface_assoc_meta(self.db, &iface_qtn)?;
+        if !validate_written_pins && meta.associated_types.is_empty() {
+            return None;
+        }
+        let mut errors = Vec::new();
+        let mut pins = if validate_written_pins {
+            let declared: Vec<Name> = meta
+                .associated_types
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect();
+            let validated =
+                crate::lower::validate_interface_pins(&iface_qtn, &declared, raw_pins, &mut errors);
+            if !validated.is_empty() {
+                let plain_args: Vec<baml_type::Ty> = iface_args
+                    .iter()
+                    .map(|arg| {
+                        ClosedTy::try_from(arg).map_or(baml_type::Ty::Error, |c| c.to_plain())
+                    })
+                    .collect();
+                let plain_pins: Vec<(Name, baml_type::Ty)> = validated
+                    .iter()
+                    .filter_map(|(name, ty)| {
+                        ClosedTy::try_from(ty)
+                            .ok()
+                            .map(|c| (name.clone(), c.to_plain()))
+                    })
+                    .collect();
+                if !plain_pins.is_empty() {
+                    let lowered = baml_type::Ty::Interface(
+                        iface_qtn.clone(),
+                        plain_args.into(),
+                        plain_pins.into(),
+                    );
+                    errors.extend(crate::lower::bound_binding_violations(self.db, &lowered));
+                }
+            }
+            validated
+        } else {
+            raw_pins
+        };
+        crate::lower::complete_existential_pins(
+            &iface_qtn,
+            &meta.associated_types,
+            &mut pins,
+            Ty::error,
+            |default, so_far| {
+                let self_ty = Ty::intern(InferTy::Interface(
+                    iface_qtn.clone(),
+                    iface_args.clone().into(),
+                    so_far.to_vec().into(),
+                ));
+                let mut bindings: FxHashMap<baml_type::ParamTy, Ty> = meta
+                    .generic_params
+                    .iter()
+                    .cloned()
+                    .zip(iface_args.iter().cloned())
+                    .collect();
+                bindings.insert(meta.self_param.clone(), self_ty);
+                Ty::from_plain(default).substitute_bindings(&bindings)
+            },
+            &mut errors,
+        );
+        for error in errors {
+            self.report(PendingDiag::AnnotWf { type_ref, error });
+        }
+        Some(Ty::intern(InferTy::Interface(
+            iface_qtn,
+            iface_args.into(),
+            pins.into(),
+        )))
+    }
+
+    /// Re-checks generic-argument bounds for hole-carrying body annotations
+    /// once the fulfillment fixpoint has solved their holes. Any hole that
+    /// stayed unsolved maps back to `LoweringTy::Infer` (skipped by
+    /// `type_generic_bound_errors`, already diagnosed as `CannotInferType`).
+    fn check_deferred_annotation_wf(&mut self) {
+        let deferred = std::mem::take(&mut self.deferred_annotation_wf);
+        if deferred.is_empty() {
+            return;
+        }
+        let owner_env = self.owner_wf_scope_env().clone();
+        for DeferredAnnotationWf {
+            type_ref,
+            ty,
+            extra_alias_checks,
+            scoped_bounds,
+        } in deferred
+        {
+            let env = if scoped_bounds.is_empty() {
+                std::borrow::Cow::Borrowed(&owner_env)
             } else {
                 let mut env = owner_env.clone();
-                env.extend(
-                    scoped_bounds
-                        .map(|binding| (binding.parameter.clone(), binding.bounds.clone())),
-                );
+                env.extend(scoped_bounds);
                 std::borrow::Cow::Owned(env)
             };
-            for error in crate::interfaces::type_generic_bound_errors(self.db, &env, &lowered) {
-                self.report(PendingDiag::AnnotWf { type_ref, error });
+            let mut reported = Vec::new();
+            for (idx, check_ty) in std::iter::once(ty).chain(extra_alias_checks).enumerate() {
+                let lowering_ty = ty_to_lowering_ty(&self.table.resolve_completely(&check_ty));
+                for error in
+                    crate::interfaces::type_generic_bound_errors(self.db, &env, &lowering_ty)
+                {
+                    if idx == 0 || !reported.contains(&error) {
+                        reported.push(error.clone());
+                        self.report(PendingDiag::AnnotWf { type_ref, error });
+                    }
+                }
             }
         }
-        let instantiated = self.instantiate_holes(&lowered, HoleAnchor::TypeRef(type_ref));
-        self.annotation_cache.insert(type_ref, instantiated.clone());
-        instantiated
     }
 
     /// The `process_user_written_ty` funnel (rust-analyzer's discipline):
@@ -11756,6 +12837,12 @@ impl<'db> InferenceContext<'db> {
                     .collect(),
             ),
             LoweringTyShape::Class(name, args) => InferTy::Class(
+                name.clone(),
+                args.iter()
+                    .map(|arg| self.ingest_lowered(arg, policy))
+                    .collect(),
+            ),
+            LoweringTyShape::GenericTypeAlias(name, args) => InferTy::GenericTypeAlias(
                 name.clone(),
                 args.iter()
                     .map(|arg| self.ingest_lowered(arg, policy))
@@ -11878,6 +12965,28 @@ impl<'db> InferenceContext<'db> {
         // An arm's binding would carry the fact's type past the block that
         // scoped it.
         let channel = self.drop_escaping_effects(channel, None);
+        // What the arms leave is re-recorded at `base`. When `base` is a
+        // call that carries an E0096 parameter marker, the marker stays only
+        // if that call's callee is the sole source of `unknown` in the base:
+        // an argument that also throws `unknown` (`f((tool.run)())`) makes
+        // the merged fact unattributable.
+        if let Some(marker) = self.unknown_throws_params.get(&base).cloned() {
+            let mut sole = true;
+            for (at, contribution) in &channel {
+                if *at == base || self.unknown_throws_params.get(at) == Some(&marker) {
+                    continue;
+                }
+                let finalized = self.finalize_incoming_effect(contribution);
+                let resolved = self.table.resolve_completely(&finalized);
+                if self.effect_may_be_unknown(&resolved) {
+                    sole = false;
+                    break;
+                }
+            }
+            if !sole {
+                self.unknown_throws_params.remove(&base);
+            }
+        }
         self.flow = entry_flow;
         // catch discharges a SET of throw FACTS, never a value of a
         // union type (match scrutinizes values; catch removes facts):
@@ -11912,12 +13021,12 @@ impl<'db> InferenceContext<'db> {
         let mut arm_tys = vec![base_ty];
         let mut all_arms_diverge = Diverges::Always;
         let clause_facts = facts.clone();
-        // The panics this clause's arms trap, for a clause that must
-        // cover them all.
-        // A nested catch's own handlers may raise fresh panics even when
-        // they trap every panic from their base. Without inferred panic
-        // effects, each boundary must cover the full panic family itself.
-        let mut trapped_panics: Vec<Ty> = Vec::new();
+        // Whether an earlier arm in this clause traps every panic (via a
+        // wildcard in `catch_all_panics` or a total arm matching
+        // `baml.panics.Panic`). A nested catch's own handlers may raise fresh
+        // panics even when they trap every panic from their base. Without
+        // inferred panic effects, each boundary must cover `baml.panics.Panic`
+        // itself.
         let mut traps_every_panic = false;
         let clause_binding_ty = if facts.is_empty() {
             Ty::never()
@@ -11940,7 +13049,7 @@ impl<'db> InferenceContext<'db> {
                         Some(baml_compiler2_hir::contributions::Definition::Class(_))
                     ) || mounted_class_loc(self.db, context).is_some()
                 }) {
-                Some(context) => Ty::intern(InferTy::Class(context, Box::new([]))),
+                Some(context) => crate::lower::class_ty(self.lang(), context, Vec::new()),
                 None => Ty::error(),
             };
             self.result.type_of_pat.insert(context, context_ty);
@@ -11952,7 +13061,9 @@ impl<'db> InferenceContext<'db> {
             // bindings recorded here are overwritten by the walk against
             // the arm's scrutinee, and that walk is the one that reports.
             let pending_before = self.journals.pending_diags.len();
+            self.silent_probe_depth += 1;
             let probe = self.lower_pattern(body, arm.pattern, &Ty::intern(InferTy::Unknown));
+            self.silent_probe_depth -= 1;
             self.journals.pending_diags.truncate(pending_before);
             // A claim the probe could not decide - an interface pattern
             // whose instantiation only the facts can determine, a name that
@@ -11994,31 +13105,38 @@ impl<'db> InferenceContext<'db> {
                     may.push(fact.clone());
                 }
             }
-            // The panic side-rule: a claim naming `baml.panics.*`
-            // types is ALWAYS live - panics are catchable at runtime
-            // but never part of a `throws` contract, so they fold in
-            // beside the facts without consulting them.
-            // A wildcard or bare bind in a clause whose wildcards trap
-            // panics traps every one, so it is live however many errors
-            // earlier arms drained.
+            // The panic side-rule: a claim naming panic types (classes
+            // implementing `baml.panics.Panic`, `baml.panics.Panic` itself,
+            // sub-interfaces requiring it, or type parameters bounded by it)
+            // is ALWAYS live - panics are catchable at runtime but never part
+            // of a `throws` contract, so they fold in beside the facts without
+            // consulting them.
+            // A wildcard or bare bind in a clause whose wildcards trap panics
+            // traps every panic (`baml.panics.Panic`), so it is live however
+            // many errors earlier arms drained (until an earlier arm already
+            // trapped every panic).
             let wildcard_traps_panics = takes_everything && clause.kind.wildcard_traps_panics();
             if wildcard_traps_panics {
-                // The panics no earlier arm trapped reach it beside
-                // whatever errors remain.
-                if !traps_every_panic {
-                    let untrapped = self.panics_not_trapped(&trapped_panics);
-                    if untrapped.is_empty() && may.is_empty() && had_facts {
+                if traps_every_panic {
+                    if may.is_empty() && had_facts {
                         self.report(PendingDiag::UnreachableArm {
                             expr: arm.body,
                             warning: true,
                         });
                     }
-                    may.extend(untrapped);
+                } else {
+                    if let Some(panic_iface) = self.panic_interface_ty() {
+                        may.push(panic_iface);
+                    }
+                    traps_every_panic = true;
                 }
-                traps_every_panic = true;
             } else if let Some(panic) = self.panic_subset(&claim) {
-                if claim_is_total {
-                    trapped_panics.push(panic.clone());
+                if claim_is_total
+                    && self
+                        .panic_interface_ty()
+                        .is_some_and(|all_panics| self.provable_subtype(&all_panics, &panic))
+                {
+                    traps_every_panic = true;
                 }
                 may.push(panic);
             } else if had_facts && may.is_empty() && !claim.has_error() {
@@ -12057,7 +13175,7 @@ impl<'db> InferenceContext<'db> {
             // to `e` (`Boom => e.m` sees `Boom`, not the whole set).
             let entry_flow = self.flow.clone();
             if let Some(binding) = self.binding_for_pattern(clause.binding) {
-                self.flow.insert(binding, outcome.matched_ty.clone());
+                self.flow.insert(binding, outcome.matched_ty);
             }
             self.set_diverges(Diverges::Maybe);
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
@@ -12075,7 +13193,6 @@ impl<'db> InferenceContext<'db> {
                 clause.kind,
                 &clause_facts,
                 &facts,
-                &trapped_panics,
                 traps_every_panic,
             );
             // The clause promised to handle everything that reached it:
@@ -12097,20 +13214,18 @@ impl<'db> InferenceContext<'db> {
         self.join(&arm_tys)
     }
 
-    /// The `baml.panics.*` component of a catch claim (alias-aware,
-    /// union members collected) - the types an arm may always trap.
     /// E0062 for a clause that must cover what reaches it: `unhandled` are
     /// the error facts its arms left, out of `received`; a clause that must
-    /// also cover panics reports the `baml.panics.*` classes its arms do not
-    /// trap. Errors are spelled widened (a thrown `"oops"` is a missing
-    /// `string`), as the `throws` contract reports them.
+    /// also cover panics (`catch_all_panics`) requires an arm trapping
+    /// `baml.panics.Panic` (explicitly or via `_`) because `baml.panics.Panic`
+    /// is an open interface. Errors are spelled widened (a thrown `"oops"` is
+    /// a missing `string`), as the `throws` contract reports them.
     fn judge_catch_coverage(
         &mut self,
         at: ExprId,
         kind: baml_compiler2_ast::CatchClauseKind,
         received: &[Ty],
         unhandled: &[Ty],
-        trapped_panics: &[Ty],
         traps_every_panic: bool,
     ) {
         if unhandled.iter().any(Ty::has_error) {
@@ -12129,10 +13244,11 @@ impl<'db> InferenceContext<'db> {
             .iter()
             .map(|leaf| leaf.spell(&self.viewpoint()))
             .collect();
-        if kind.requires_panic_coverage() && !traps_every_panic {
-            for panic in self.panics_not_trapped(trapped_panics) {
-                missing.push(self.plain_finalized(&panic).spell(&self.viewpoint()));
-            }
+        if kind.requires_panic_coverage()
+            && !traps_every_panic
+            && let Some(panic_iface) = self.panic_interface_ty()
+        {
+            missing.push(self.plain_finalized(&panic_iface).spell(&self.viewpoint()));
         }
         if missing.is_empty() {
             return;
@@ -12147,40 +13263,41 @@ impl<'db> InferenceContext<'db> {
         });
     }
 
-    /// `baml.panics.Panic`, the alias naming every panic class.
-    fn every_panic(&self) -> Option<Ty> {
-        let alias = self.lang_decl(baml_base::LangPackage::Baml, &["panics"], "Panic")?;
-        Some(Ty::intern(InferTy::TypeAlias(alias)))
+    /// The `baml.panics.Panic` open marker interface type, if `baml` is installed.
+    fn panic_interface_ty(&self) -> Option<Ty> {
+        let head = crate::layout::panic_interface_head(self.db)?;
+        Some(Ty::intern(InferTy::Interface(
+            head,
+            Box::new([]),
+            Box::new([]),
+        )))
     }
 
-    /// The `baml.panics.*` classes no type in `trapped` covers. When none
-    /// is covered, the single `baml.panics.Panic` alias stands for them all.
-    fn panics_not_trapped(&mut self, trapped: &[Ty]) -> Vec<Ty> {
-        let Some(alias) = self.every_panic() else {
-            return Vec::new();
-        };
-        let every_panic = self.expand_alias_ty(&alias);
-        let members: Vec<Ty> = match every_panic.kind() {
-            InferTy::Union(members) => members.to_vec(),
-            InferTy::Class(..) => vec![every_panic.clone()],
-            _ => return Vec::new(),
-        };
-        let trapped = if trapped.is_empty() {
-            return vec![alias];
-        } else {
-            self.union_of(trapped)
-        };
-        let missing: Vec<Ty> = members
-            .into_iter()
-            .filter(|panic| !self.provable_subtype(panic, &trapped))
-            .collect();
-        missing
+    /// Whether an already-expanded non-union type is a panic type:
+    /// - a class declaring in-body `implements baml.panics.Panic {}`;
+    /// - `baml.panics.Panic` or an interface transitively requiring it;
+    /// - a type parameter bounded by a panic interface.
+    fn is_panic_leaf(&self, ty: &Ty) -> bool {
+        match ty.kind() {
+            InferTy::Class(qtn, _) => crate::layout::class_head_is_panic(self.db, qtn),
+            InferTy::Interface(qtn, _, _) => crate::layout::interface_head_is_panic(self.db, qtn),
+            InferTy::TypeVar(param) => self.facts.bounds().get(param).is_some_and(|bounds| {
+                bounds
+                    .iter()
+                    .any(|bound| crate::layout::interface_head_is_panic(self.db, &bound.name))
+            }),
+            _ => false,
+        }
     }
 
+    /// The panic component of a catch claim (alias-aware, union members
+    /// collected) - the types an arm may always trap.
     fn panic_subset(&mut self, claim: &Ty) -> Option<Ty> {
         let expanded = self.expand_alias_ty(claim);
+        if self.is_panic_leaf(&expanded) {
+            return Some(expanded);
+        }
         match expanded.kind() {
-            InferTy::Class(qtn, _) if qtn.is_panic_type(self.lang()) => Some(expanded.clone()),
             InferTy::Union(members) => {
                 let members = members.to_vec();
                 let panics: Vec<Ty> = members
@@ -12197,16 +13314,18 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// The non-`baml.panics.*` component of a thrown type - what a `throw`
-    /// actually contributes to the channel.
+    /// The non-panic component of a thrown type - what a `throw` actually
+    /// contributes to the channel.
     ///
     /// The complement of [`Self::panic_subset`]: that one keeps the half a
     /// catch arm may always trap, this one keeps the half a `throws` clause
     /// must account for. `None` means the type was panics all the way down.
     fn non_panic_subset(&mut self, ty: &Ty) -> Option<Ty> {
         let expanded = self.expand_alias_ty(ty);
+        if self.is_panic_leaf(&expanded) {
+            return None;
+        }
         match expanded.kind() {
-            InferTy::Class(qtn, _) if qtn.is_panic_type(self.lang()) => None,
             InferTy::Union(members) => {
                 let members = members.to_vec();
                 let rest: Vec<Ty> = members
@@ -12219,7 +13338,7 @@ impl<'db> InferenceContext<'db> {
                     Some(self.union_of(&rest))
                 }
             }
-            _ => Some(expanded.clone()),
+            _ => Some(expanded),
         }
     }
 
@@ -12438,14 +13557,28 @@ impl<'db> InferenceContext<'db> {
             out: &mut std::collections::BTreeSet<baml_type::Ty>,
         ) {
             for leaf in crate::throw_facts::flatten_declared_ty_to_facts(ty) {
-                let baml_type::Ty::TypeAlias(name) = &leaf else {
-                    out.insert(leaf);
-                    continue;
-                };
-                if seen.insert(leaf.clone())
-                    && let Some(target) = baml_type::normalize::TypeContext::alias_def(facts, name)
-                {
-                    visit(facts, &target, seen, out);
+                match &leaf {
+                    baml_type::Ty::TypeAlias(name) => {
+                        if seen.insert(leaf.clone())
+                            && let Some(target) =
+                                baml_type::normalize::TypeContext::alias_def(facts, name)
+                        {
+                            visit(facts, &target, seen, out);
+                        }
+                    }
+                    baml_type::Ty::GenericTypeAlias(name, args) => {
+                        if seen.insert(leaf.clone())
+                            && let Some(target) =
+                                baml_type::normalize::TypeContext::generic_alias_def(
+                                    facts, name, args,
+                                )
+                        {
+                            visit(facts, &target, seen, out);
+                        }
+                    }
+                    _ => {
+                        out.insert(leaf);
+                    }
                 }
             }
         }
@@ -12488,7 +13621,12 @@ impl<'db> InferenceContext<'db> {
         let written_aliases: Vec<baml_type::Ty> =
             crate::package_interface::flatten_ty_to_facts(&rendered_plain(&declared))
                 .into_iter()
-                .filter(|fact| matches!(fact, baml_type::Ty::TypeAlias(..)))
+                .filter(|fact| {
+                    matches!(
+                        fact,
+                        baml_type::Ty::TypeAlias(..) | baml_type::Ty::GenericTypeAlias(..)
+                    )
+                })
                 .collect();
         let alias_members: std::collections::BTreeSet<baml_type::Ty> = written_aliases
             .iter()
@@ -12590,7 +13728,10 @@ impl<'db> InferenceContext<'db> {
         let mut extra_types: Vec<String> = declared_facts
             .iter()
             .filter(|decl| {
-                let covered = if matches!(decl, baml_type::Ty::TypeAlias(..)) {
+                let covered = if matches!(
+                    decl,
+                    baml_type::Ty::TypeAlias(..) | baml_type::Ty::GenericTypeAlias(..)
+                ) {
                     // A clause names an alias to share one error set across
                     // functions, so the alias is judged as written: it is
                     // extraneous only when nothing it stands for is thrown.
@@ -12638,6 +13779,141 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
+    /// What the help of an E0096 whose uncovered type is `unknown` is
+    /// spelled from: `declared` split around `baml.errors.UnknownError`, and
+    /// the parameter recorded for the call at `at`, if any.
+    fn unknown_throws_help(
+        &self,
+        declared: &baml_type::Ty,
+        at: ExprId,
+    ) -> crate::diagnostics::UnknownThrowsHelp {
+        let unknown_error =
+            self.lang_decl(baml_base::LangPackage::Baml, &["errors"], "UnknownError");
+        let is_unknown_error = |ty: &baml_type::Ty| {
+            matches!(ty, baml_type::Ty::Class(name, args)
+                if args.is_empty() && Some(name) == unknown_error.as_ref())
+        };
+        let members: Vec<baml_type::Ty> = match declared {
+            baml_type::Ty::Never => Vec::new(),
+            baml_type::Ty::Union(members) => members.to_vec(),
+            other => vec![other.clone()],
+        };
+        crate::diagnostics::UnknownThrowsHelp {
+            declares_unknown_error: members.iter().any(is_unknown_error),
+            known: throws_clause_union(
+                members
+                    .into_iter()
+                    .filter(|member| !is_unknown_error(member)),
+            )
+            .unwrap_or(baml_type::Ty::Never),
+            param: self.unknown_throws_params.get(&at).cloned(),
+        }
+    }
+
+    /// The function-typed parameter whose WRITTEN `throws unknown` is where
+    /// the `unknown` thrown by calling `callee` enters: a parameter of the
+    /// enclosing function called directly, or a parameter of the source
+    /// function `callee` names. An omitted clause is an effect variable
+    /// solved per call, never `unknown`, so only a written one matches; a
+    /// parameter typed through an alias is skipped because an alias body
+    /// must keep its clause. Asked while the walk is at the call, where the
+    /// callee's scope is current.
+    fn unknown_throws_param_of_callee(
+        &self,
+        callee: ExprId,
+    ) -> Option<crate::diagnostics::UnknownThrowsParam> {
+        fn writes_unknown_throws(ty: &baml_type::Ty) -> bool {
+            match ty {
+                baml_type::Ty::Function { throws, .. } => {
+                    matches!(**throws, baml_type::Ty::Unknown)
+                }
+                baml_type::Ty::Union(members) => members.iter().any(writes_unknown_throws),
+                _ => false,
+            }
+        }
+        if let Some(PathResolution::Local(binding)) = self.path_resolution(callee)
+            && let BindingKind::Parameter(index) = binding.kind
+            && Some(binding.scope) == self.owner_scope
+            && let Some(function) = self.owner_function()
+            && let Some(param_ty) = self.param_tys.get(index)
+            && let InferTy::Function { throws, .. } = param_ty.kind()
+            && matches!(throws.kind(), InferTy::Unknown)
+        {
+            let data = baml_compiler2_hir::item_data::function_data(self.db, function);
+            return Some(crate::diagnostics::UnknownThrowsParam {
+                param: data.params.get(index)?.name.clone(),
+                callee: None,
+            });
+        }
+        // Anything else names its callee through a resolution: a free
+        // function, or a method reached through a value (`tools.apply(f)`).
+        // Its parameter is named only when the callee's own inference traced
+        // every `unknown` it throws to that parameter: an unused parameter
+        // that writes `throws unknown` is not where the effect enters.
+        let DeclRef::Source(function) = self.result.callee_resolution(callee)?.callable(self.db)?
+        else {
+            return None;
+        };
+        let traced = infer_function_body(self.db, function)
+            .unknown_throws_param
+            .as_ref()?;
+        let param = callable_signature(self.db, DeclRef::Source(function))
+            .params
+            .iter()
+            .find(|param| {
+                param.name.as_ref() == Some(traced) && writes_unknown_throws(&param.ty)
+            })?;
+        Some(crate::diagnostics::UnknownThrowsParam {
+            param: param.name.clone()?,
+            callee: Some(
+                baml_compiler2_hir::item_data::function_data(self.db, function)
+                    .name
+                    .clone(),
+            ),
+        })
+    }
+
+    /// Whether an effect may be `unknown` at its root: through unions and
+    /// type aliases (`type AnyError = unknown`), not inside containers. Out
+    /// of fuel counts as yes, so a deep or recursive alias never yields an
+    /// attribution.
+    fn effect_may_be_unknown(&self, ty: &Ty) -> bool {
+        fn walk(this: &InferenceContext<'_>, ty: &Ty, fuel: u8) -> bool {
+            match ty.kind() {
+                InferTy::Unknown => true,
+                InferTy::Union(members) => members.iter().any(|member| walk(this, member, fuel)),
+                InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..) => {
+                    fuel == 0 || walk(this, &this.expand_alias_ty(ty), fuel - 1)
+                }
+                _ => false,
+            }
+        }
+        walk(self, ty, 8)
+    }
+
+    /// The one own parameter every `unknown` among the owner's effect
+    /// contributions comes from (see `InferenceResult::unknown_throws_param`).
+    /// `contributions` and `resolved` are parallel: the raw entries and
+    /// their finalized types.
+    fn sole_unknown_throws_param(
+        &self,
+        contributions: &[(ExprId, Ty)],
+        resolved: &[Ty],
+    ) -> Option<Name> {
+        let mut found: Option<Name> = None;
+        for ((at, _), ty) in contributions.iter().zip(resolved) {
+            if !self.effect_may_be_unknown(ty) {
+                continue;
+            }
+            let param = self.own_unknown_param_callees.get(at)?;
+            match &found {
+                Some(name) if name != param => return None,
+                _ => found = Some(param.clone()),
+            }
+        }
+        found
+    }
+
     /// One effect contribution: a thrown value or a callee's throws,
     /// accumulated into the current channel and, when the owner DECLARED
     /// its clause, checked against that contract - including when the
@@ -12648,13 +13924,14 @@ impl<'db> InferenceContext<'db> {
             return;
         }
         // Panics are RAISED, not thrown: catchable at runtime, but never part
-        // of a `throws` contract. `throw baml.panics.X` therefore contributes
-        // nothing to the channel - it re-raises, exactly as `baml.sys.panic`
-        // does, and a catch's wildcard arm tests for panics and lets them
-        // pass unless its clause traps them. A throw whose type
-        // mixes panics with ordinary errors contributes only the ordinary
-        // half. Untouched when no panic is present, so every other throw
-        // records exactly the type it always did.
+        // of a `throws` contract. Throwing any panic type (a class implementing
+        // `baml.panics.Panic`, `baml.panics.Panic` or a sub-interface requiring
+        // it, or a type parameter bounded by it) therefore contributes nothing
+        // to the channel - it re-raises, exactly as `baml.sys.panic` does, and
+        // a catch's wildcard arm tests for panics and lets them pass unless its
+        // clause traps them. A throw whose type mixes panics with ordinary
+        // errors contributes only the ordinary half. Untouched when no panic is
+        // present, so every other throw records exactly the type it always did.
         let ty = if self.panic_subset(ty).is_some() {
             match self.non_panic_subset(ty) {
                 Some(rest) => rest,
@@ -12714,7 +13991,21 @@ impl<'db> InferenceContext<'db> {
         type_args: &[Ty],
         own_offset: usize,
     ) -> Vec<Ty> {
-        let explicit = self.type_refs.expr_type_args.contains_key(&call);
+        self.write_call_type_args_with_skip(call, type_args, own_offset, 0)
+    }
+
+    fn write_call_type_args_with_skip(
+        &mut self,
+        call: ExprId,
+        type_args: &[Ty],
+        own_offset: usize,
+        skip: usize,
+    ) -> Vec<Ty> {
+        let explicit = self
+            .type_refs
+            .expr_type_args
+            .get(&call)
+            .is_some_and(|args| args.len() > skip);
         let type_args = type_args.to_vec();
         let plan = self.result.call_plans.entry(call).or_default();
         plan.type_args.clone_from(&type_args);
@@ -13334,6 +14625,7 @@ impl<'db> InferenceContext<'db> {
             }
         }
         self.settle_stalled_obligations();
+        self.check_deferred_annotation_wf();
         // An escape refused on a road with no anchor after its block had
         // closed (a pattern walk's deposit resolved late) has no block
         // tail left to report at; the body is the last enclosing scope.
@@ -13384,6 +14676,8 @@ impl<'db> InferenceContext<'db> {
                     .iter()
                     .map(|(_, ty)| self.finalize_ty(ty).into_ty())
                     .collect();
+                self.result.unknown_throws_param =
+                    self.sole_unknown_throws_param(&contributions, &resolved);
                 if let Some(named) = declared {
                     resolved.push(named);
                 }
@@ -13394,7 +14688,18 @@ impl<'db> InferenceContext<'db> {
                 }
             }
         };
-        if let ThrowsClause::Closed(declared) = self.throws_channels[0].clause.clone()
+        // Interface default methods declare a throws contract for all overriding
+        // implementors (e.g. `throws Self.Error` on a no-op visitor hook). Their
+        // default body does not have to exercise every declared error type —
+        // only illegal panic types are checked in `lower.rs`.
+        let is_interface_default_method = self.owner_function().is_some_and(|function| {
+            matches!(
+                baml_compiler2_hir::item_data::method_owner(self.db, function),
+                Some(baml_compiler2_hir::item_data::MethodOwner::Interface(_))
+            )
+        });
+        if !is_interface_default_method
+            && let ThrowsClause::Closed(declared) = self.throws_channels[0].clause.clone()
             && let Some(root) = self.body_root
         {
             self.throws_contracts.push(ThrowsContract {
@@ -13412,6 +14717,7 @@ impl<'db> InferenceContext<'db> {
             .type_of_expr
             .values_mut()
             .chain(result.type_of_pat.values_mut())
+            .chain(result.present_types.values_mut())
         {
             *ty = self.finalize_ty(ty).into_ty();
         }
@@ -13448,28 +14754,6 @@ impl<'db> InferenceContext<'db> {
                 DiagnosticLocation, DiagnosticSeverity, TirDiagnostic, TirTypeError,
             };
             let mut diags: Vec<TirDiagnostic<'db>> = Vec::new();
-            if let Some(body) = body {
-                for (expr, node) in body.exprs.iter() {
-                    if !matches!(node, Expr::Map { .. }) {
-                        continue;
-                    }
-                    let Some(ty) = result.type_of_expr.get(&expr) else {
-                        continue;
-                    };
-                    let InferTy::Map { key, .. } = ty.kind() else {
-                        continue;
-                    };
-                    let key = self.plain_finalized(key);
-                    if !crate::interfaces::map_key_is_hashable(self.db, &self.facts, &key) {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::InvalidMapKeyType { key },
-                            severity: DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(expr),
-                            related: Vec::new(),
-                        });
-                    }
-                }
-            }
             for (location, error) in unresolved_infer_diagnostics {
                 diags.push(TirDiagnostic {
                     error,
@@ -13522,7 +14806,7 @@ impl<'db> InferenceContext<'db> {
                             context,
                             found: self.materialize_ty(actual),
                         },
-                        severity: DiagnosticSeverity::Error,
+                        severity: crate::diagnostics::DiagnosticSeverity::Error,
                         primary: DiagnosticLocation::Expr(tail),
                         related: Vec::new(),
                     });
@@ -13538,7 +14822,7 @@ impl<'db> InferenceContext<'db> {
                             expected: self.materialize_ty(expected),
                             got: self.materialize_ty(actual),
                         },
-                        severity: DiagnosticSeverity::Error,
+                        severity: crate::diagnostics::DiagnosticSeverity::Error,
                         primary: DiagnosticLocation::Expr(expr),
                         related: Vec::new(),
                     });
@@ -13657,6 +14941,9 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::FunctionFieldNeedsParens { expr } => {
                         (TirTypeError::FunctionFieldNeedsParens, expr)
                     }
+                    PendingDiag::ExplicitCleanupCall { expr } => {
+                        (TirTypeError::ExplicitCleanupCall, expr)
+                    }
                     PendingDiag::TupleElementAssign { expr } => {
                         (TirTypeError::TupleElementNotAssignable, expr)
                     }
@@ -13691,7 +14978,6 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::ItemShadowsPackage { expr, name } => {
                         (TirTypeError::ItemShadowsPackage { name }, expr)
                     }
-                    PendingDiag::TopLevelLetCycle { expr } => (TirTypeError::CannotInferType, expr),
                     PendingDiag::UnresolvedMember { expr, base, member } => (
                         TirTypeError::UnresolvedMember {
                             base_type: self.plain_finalized(&base),
@@ -13705,7 +14991,7 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::AnnotWf { type_ref, error } => {
                         diags.push(TirDiagnostic {
                             error,
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::BodyTypeRef(type_ref),
                             related: Vec::new(),
                         });
@@ -13745,16 +15031,13 @@ impl<'db> InferenceContext<'db> {
                         };
                         diags.push(TirDiagnostic {
                             error,
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(at),
                             related,
                         });
                         continue;
                     }
                     PendingDiag::ExprPositionHole { expr } => (TirTypeError::CannotInferType, expr),
-                    PendingDiag::IntLiteralOutOfRange { expr, value } => {
-                        (TirTypeError::IntegerLiteralOutOfRange { value }, expr)
-                    }
                     PendingDiag::AmbiguousMember {
                         expr,
                         base,
@@ -14062,9 +15345,6 @@ impl<'db> InferenceContext<'db> {
                         TirTypeError::CannotConstructOpaqueClass { class_name },
                         expr,
                     ),
-                    PendingDiag::CallSiteBuiltinValue { expr, reference } => {
-                        (TirTypeError::CallSiteBuiltinValue { reference }, expr)
-                    }
                     PendingDiag::CannotConstructBuiltinCompanion {
                         expr,
                         class_name,
@@ -14146,7 +15426,7 @@ impl<'db> InferenceContext<'db> {
                         };
                         diags.push(TirDiagnostic {
                             error,
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),
                         });
@@ -14220,7 +15500,7 @@ impl<'db> InferenceContext<'db> {
                                 field_name,
                                 suggestions,
                             },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
                         });
@@ -14261,7 +15541,7 @@ impl<'db> InferenceContext<'db> {
                                     method_name: member,
                                     self_ty: self.materialize_ty(&slot),
                                 },
-                                severity: DiagnosticSeverity::Error,
+                                severity: crate::diagnostics::DiagnosticSeverity::Error,
                                 primary: DiagnosticLocation::Expr(expr),
                                 related: Vec::new(),
                             });
@@ -14306,7 +15586,7 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::ScrutineeTypeMustBeKnown { expr, full_type } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::TypeMustBeKnown { full_type },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),
                         });
@@ -14317,7 +15597,7 @@ impl<'db> InferenceContext<'db> {
                             error: TirTypeError::ListPatternNeverMatches {
                                 scrutinee: self.plain_finalized(&scrutinee),
                             },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
                         });
@@ -14326,7 +15606,7 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::UninferredPatternTypeParam { pat, name } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::CannotInferTypeParameter { name },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
                         });
@@ -14335,7 +15615,7 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::UninferredPatternAssociatedType { pat, name } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::CannotInferAssociatedType { name },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
                         });
@@ -14360,7 +15640,7 @@ impl<'db> InferenceContext<'db> {
                                 inferred,
                                 needs_declaration,
                             },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(at),
                             related: Vec::new(),
                         });
@@ -14369,20 +15649,16 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::ReturnOutsideFunctionBody { at, context } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::ReturnOutsideFunctionBody { context },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: at,
                             related: Vec::new(),
                         });
                         continue;
                     }
-                    PendingDiag::AssignmentToGlobal {
-                        target,
-                        name,
-                        is_client,
-                    } => {
+                    PendingDiag::AssignmentToGlobal { target, name } => {
                         diags.push(TirDiagnostic {
-                            error: TirTypeError::AssignmentToGlobal { name, is_client },
-                            severity: DiagnosticSeverity::Error,
+                            error: TirTypeError::AssignmentToGlobal { name },
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(target),
                             related: Vec::new(),
                         });
@@ -14391,7 +15667,7 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::BoundedLetTypeRequiresElse { stmt, name } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::BoundedLetTypeRequiresElse { name },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Stmt(stmt),
                             related: Vec::new(),
                         });
@@ -14400,7 +15676,7 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::DeferEscape { at, keyword } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::DeferControlFlowEscape { keyword },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: at,
                             related: Vec::new(),
                         });
@@ -14413,7 +15689,7 @@ impl<'db> InferenceContext<'db> {
                     } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::LoopControlOutsideLoop { keyword, barrier },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Stmt(stmt),
                             related: Vec::new(),
                         });
@@ -14426,7 +15702,7 @@ impl<'db> InferenceContext<'db> {
                     } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::LoopControlInLoopHeader { keyword, slot },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Stmt(stmt),
                             related: Vec::new(),
                         });
@@ -14502,7 +15778,7 @@ impl<'db> InferenceContext<'db> {
                                 expected: context.to_plain(),
                                 admits_unit,
                             },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary,
                             related: Vec::new(),
                         });
@@ -14515,7 +15791,7 @@ impl<'db> InferenceContext<'db> {
                     } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::UnresolvedPropertyShorthand { name, suggestions },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),
                         });
@@ -14541,7 +15817,7 @@ impl<'db> InferenceContext<'db> {
                                 lhs: self.plain_finalized(&lhs),
                                 rhs: self.plain_finalized(&rhs),
                             },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(at),
                             related: Vec::new(),
                         });
@@ -14553,7 +15829,7 @@ impl<'db> InferenceContext<'db> {
                                 op,
                                 ty: self.plain_finalized(&ty),
                             },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(at),
                             related: Vec::new(),
                         });
@@ -14584,7 +15860,7 @@ impl<'db> InferenceContext<'db> {
                         };
                         diags.push(TirDiagnostic {
                             error,
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::ObjectFieldName(object, value),
                             related: Vec::new(),
                         });
@@ -14600,7 +15876,7 @@ impl<'db> InferenceContext<'db> {
                                 class_name,
                                 field_names,
                             },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(object),
                             related: Vec::new(),
                         });
@@ -14635,7 +15911,7 @@ impl<'db> InferenceContext<'db> {
                                     declared: declared.to_plain(),
                                     concrete_throws: None,
                                 },
-                                severity: DiagnosticSeverity::Error,
+                                severity: crate::diagnostics::DiagnosticSeverity::Error,
                                 primary: DiagnosticLocation::Expr(at),
                                 related: Vec::new(),
                             });
@@ -14646,6 +15922,15 @@ impl<'db> InferenceContext<'db> {
                         ) else {
                             continue;
                         };
+                        let declared_plain = declared.to_plain();
+                        let unknown_help = match &extra_union {
+                            baml_type::Ty::Unknown => true,
+                            baml_type::Ty::Union(members) => members
+                                .iter()
+                                .any(|member| matches!(member, baml_type::Ty::Unknown)),
+                            _ => false,
+                        }
+                        .then(|| self.unknown_throws_help(&declared_plain, at));
                         // The error-CHANNEL pin (B-1082): a surviving
                         // violation also records on the mismatch channel
                         // at the thrown value. This runs AFTER the
@@ -14654,13 +15939,14 @@ impl<'db> InferenceContext<'db> {
                         result
                             .type_mismatches
                             .entry(at)
-                            .or_insert((declared.clone().into_ty(), extra.clone().into_ty()));
+                            .or_insert((declared.into_ty(), extra.clone().into_ty()));
                         diags.push(TirDiagnostic {
                             error: TirTypeError::ThrowsContractViolation {
-                                declared: declared.to_plain(),
+                                declared: declared_plain,
                                 extra: extra_union,
+                                unknown_help,
                             },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Expr(at),
                             related: Vec::new(),
                         });
@@ -14671,12 +15957,16 @@ impl<'db> InferenceContext<'db> {
                         expected,
                         found,
                     } => {
+                        let expected = self.plain_finalized(&expected);
+                        let got = self.plain_finalized(&found);
+                        // A hole in the pattern's type, `[..let r: (_)[]]`,
+                        // was filled with what the pattern has to take.
+                        if expected == got {
+                            continue;
+                        }
                         diags.push(TirDiagnostic {
-                            error: TirTypeError::TypeMismatch {
-                                expected: self.plain_finalized(&expected),
-                                got: self.plain_finalized(&found),
-                            },
-                            severity: DiagnosticSeverity::Error,
+                            error: TirTypeError::TypeMismatch { expected, got },
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
                         });
@@ -14692,7 +15982,7 @@ impl<'db> InferenceContext<'db> {
                                 scrutinee: self.plain_finalized(&scrutinee),
                                 tested: self.plain_finalized(&tested),
                             },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
                         });
@@ -14706,7 +15996,7 @@ impl<'db> InferenceContext<'db> {
                         diags.push(TirDiagnostic {
                             error: crate::diagnostics::removed_reflect_spelling(&name)
                                 .unwrap_or(TirTypeError::UnresolvedType { name, suggestions }),
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
                         });
@@ -14715,7 +16005,7 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::RestNotBinding { pat } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::RestSubPatternNotBinding,
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
                         });
@@ -14733,7 +16023,7 @@ impl<'db> InferenceContext<'db> {
                                 first_type: self.plain_finalized(&first),
                                 other_type: self.plain_finalized(&other),
                             },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
                         });
@@ -14744,7 +16034,7 @@ impl<'db> InferenceContext<'db> {
                             error: TirTypeError::GenericClassDestructureRequiresTypeArgs {
                                 class_name,
                             },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
                         });
@@ -14753,7 +16043,7 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::BodyAnnot { type_ref, kind } => {
                         diags.push(TirDiagnostic {
                             error: crate::lower::lowering_diag_error(&kind),
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::BodyTypeRef(type_ref),
                             related: Vec::new(),
                         });
@@ -14762,7 +16052,7 @@ impl<'db> InferenceContext<'db> {
                     PendingDiag::RefutableLet { pat, context } => {
                         diags.push(TirDiagnostic {
                             error: TirTypeError::RefutablePatternInLet { context },
-                            severity: DiagnosticSeverity::Error,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),
                         });
@@ -14795,6 +16085,37 @@ impl<'db> InferenceContext<'db> {
             }
             if let Some(body) = body {
                 reachability::add_diagnostics(body, &result, &self.loop_verdicts, &mut diags);
+            }
+            // Ban explicit user calls and method-value references to
+            // `baml.Cleanup.cleanup` across every dispatch form (direct,
+            // optional, bound method value, class-static UFCS, interface-
+            // qualified, qualified-as, generic bound, dynamic interface, and
+            // intermediate path segments). Compiler-generated GC finalizer
+            // dispatch does not go through expression member resolution.
+            let mut explicit_cleanup_exprs: rustc_hash::FxHashSet<ExprId> =
+                rustc_hash::FxHashSet::default();
+            for (&expr, resolution) in &result.member_resolutions {
+                if is_cleanup_method_resolution(self.db, resolution) {
+                    explicit_cleanup_exprs.insert(expr);
+                }
+            }
+            for (&expr, path) in &result.path_resolutions {
+                if path.segments.iter().any(|segment| {
+                    segment
+                        .resolution
+                        .as_ref()
+                        .is_some_and(|res| is_cleanup_method_resolution(self.db, res))
+                }) {
+                    explicit_cleanup_exprs.insert(expr);
+                }
+            }
+            for expr in explicit_cleanup_exprs {
+                diags.push(TirDiagnostic {
+                    error: TirTypeError::ExplicitCleanupCall,
+                    severity: DiagnosticSeverity::Error,
+                    primary: DiagnosticLocation::Expr(expr),
+                    related: Vec::new(),
+                });
             }
             // The finish fixpoint may re-attempt a failing obligation
             // once per round - identical findings collapse to one.
@@ -15027,6 +16348,10 @@ impl<'db> InferenceContext<'db> {
     /// and `implements` blocks on classes both answer). A projection the
     /// oracle cannot determine stays the error sentinel: iteration over
     /// a type with no `Iterable` evidence has no element type.
+    ///
+    /// The loop calls `iter` and `next`, so it throws what they throw: the
+    /// projection `(coll as baml.iter.Iterable).Error`, recorded at the
+    /// collection as a call records its callee's throws.
     fn iteration_item(&mut self, collection: &Ty, at: ExprId) -> Ty {
         let Some(iterable_decl) =
             self.lang_decl(baml_base::LangPackage::Baml, &["iter"], "Iterable")
@@ -15049,9 +16374,14 @@ impl<'db> InferenceContext<'db> {
             obligations::GoalPurpose::Coercion,
         ));
         let existential = iterable.existential();
+        let error = Ty::intern(InferTy::AssociatedTypeProjection {
+            base: collection.clone(),
+            interface: iterable.clone(),
+            member: baml_type::Name::new("Error"),
+        });
         let projection = Ty::intern(InferTy::AssociatedTypeProjection {
             base: collection.clone(),
-            interface: iterable,
+            interface: iterable.clone(),
             member: baml_type::Name::new("Item"),
         });
         let reduced = self.structurally_resolve(&projection);
@@ -15079,7 +16409,39 @@ impl<'db> InferenceContext<'db> {
                 }
             }
         }
+        // A projection has one base. A loop over a union of collections runs
+        // one member's `iter` and `next`, so it throws what any of them
+        // throws: each member's own `Error`.
+        let members = self.iterated_members(collection);
+        if members.len() > 1 {
+            for member in members {
+                let error = Ty::intern(InferTy::AssociatedTypeProjection {
+                    base: member,
+                    interface: iterable.clone(),
+                    member: baml_type::Name::new("Error"),
+                });
+                let error = self.structurally_resolve(&error);
+                self.record_throw(at, &error);
+            }
+        } else {
+            let error = self.structurally_resolve(&error);
+            self.record_throw(at, &error);
+        }
         reduced
+    }
+
+    /// The collections a loop over `collection` may iterate: the members of
+    /// a union, an alias of one expanded, else `collection` itself.
+    fn iterated_members(&mut self, collection: &Ty) -> Vec<Ty> {
+        let resolved = self.table.resolve_completely(collection);
+        let expanded = self.expand_alias_ty(&resolved);
+        match expanded.kind() {
+            InferTy::Union(members) => members
+                .iter()
+                .flat_map(|member| self.iterated_members(member))
+                .collect(),
+            _ => vec![resolved],
+        }
     }
 
     /// Rebuilds `ty` with every union node in canonical form, bottom-up.
@@ -15550,7 +16912,10 @@ impl<'db> InferenceContext<'db> {
         // recursive aliases expose their root while keeping back-edges named.
         // Recorded types retain their written names; only structure demands
         // use this spelling. Open/error types stay on the structural path.
-        if matches!(resolved.kind(), InferTy::TypeAlias(..) | InferTy::Union(..)) {
+        if matches!(
+            resolved.kind(),
+            InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..) | InferTy::Union(..)
+        ) {
             if !resolved.has_error()
                 && let Ok(closed) = ClosedTy::try_from(&resolved)
             {
@@ -15711,7 +17076,8 @@ impl<'db> InferenceContext<'db> {
         member: &baml_type::Ty,
     ) -> baml_type::unify::Overlap {
         use baml_type::normalize::TypeContext as _;
-        let aliases = self.overlap_alias_map();
+        let info = baml_compiler2_hir::file_package::file_package(self.db, self.owner_file);
+        let aliases = crate::interfaces::normalized_alias_map(self.db, info.root);
         let enum_variants = |qtn: &baml_type::DeclName| self.facts.enum_variants(qtn);
         let implements = |ty: &baml_type::Ty, iface: &baml_type::Interface| {
             self.facts.implements_interface(ty, iface)
@@ -16233,6 +17599,7 @@ fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -
         },
         Plain::Tuple(..)
         | Plain::Class(..)
+        | Plain::GenericTypeAlias(..)
         | Plain::Interface(..)
         | Plain::List(..)
         | Plain::Map { .. }
@@ -16246,7 +17613,6 @@ fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -
         | Plain::Bool
         | Plain::Null
         | Plain::Uint8Array
-        | Plain::Media(..)
         | Plain::Literal(..)
         | Plain::Enum(..)
         | Plain::EnumVariant(..)
@@ -16366,170 +17732,15 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// Materialize the finalized working result into the public plain
-    /// artifact - the LAST step of `finish`. Every value conversion routes
-    /// through the total boundary edge
-    /// ([`materialize_ty`](Self::materialize_ty) /
-    /// [`materialize_interface`](Self::materialize_interface)), so no
-    /// interned handle escapes inference; every struct converts by
-    /// exhaustive match/field-list, so a new type-carrying field cannot be
-    /// added without its materialization appearing here.
+    /// artifact - the LAST step of `finish`. Every type converts through the
+    /// total boundary edge ([`materialize_ty`](Self::materialize_ty)), so no
+    /// interned handle escapes inference.
     fn materialize_result(&mut self, working: WorkingResult<'db>) -> InferenceResult<'db> {
-        let InferenceResult {
-            type_of_expr,
-            type_of_pat,
-            throws,
-            type_mismatches,
-            non_exhaustive_matches,
-            diagnostics,
-            member_resolutions,
-            path_resolutions,
-            global_roots,
-            call_plans,
-            type_bindings,
-            expr_adjustments,
-        } = working;
-        InferenceResult {
-            type_of_expr: type_of_expr
-                .into_iter()
-                .map(|(expr, ty)| (expr, self.materialize_ty(&ty)))
-                .collect(),
-            type_of_pat: type_of_pat
-                .into_iter()
-                .map(|(pat, ty)| (pat, self.materialize_ty(&ty)))
-                .collect(),
-            throws: self.materialize_ty(&throws),
-            type_mismatches: type_mismatches
-                .into_iter()
-                .map(|(expr, (expected, actual))| {
-                    (
-                        expr,
-                        (self.materialize_ty(&expected), self.materialize_ty(&actual)),
-                    )
-                })
-                .collect(),
-            non_exhaustive_matches,
-            diagnostics,
-            member_resolutions: member_resolutions
-                .into_iter()
-                .map(|(expr, resolution)| (expr, self.materialize_member_resolution(resolution)))
-                .collect(),
-            path_resolutions: path_resolutions
-                .into_iter()
-                .map(|(expr, path)| {
-                    (
-                        expr,
-                        ResolvedPath {
-                            segments: path
-                                .segments
-                                .into_iter()
-                                .map(|segment| ResolvedPathSegment {
-                                    ty: self.materialize_ty(&segment.ty),
-                                    resolution: segment.resolution.map(|resolution| {
-                                        self.materialize_member_resolution(resolution)
-                                    }),
-                                })
-                                .collect(),
-                        },
-                    )
-                })
-                .collect(),
-            global_roots,
-            call_plans: call_plans
-                .into_iter()
-                .map(|(expr, plan)| (expr, self.materialize_call_plan(plan)))
-                .collect(),
-            type_bindings,
-            expr_adjustments: expr_adjustments
-                .into_iter()
-                .map(|(expr, adjustments)| {
-                    (
-                        expr,
-                        adjustments
-                            .into_iter()
-                            .map(|adjustment| Adjustment {
-                                kind: adjustment.kind,
-                                target: self.materialize_ty(&adjustment.target),
-                            })
-                            .collect(),
-                    )
-                })
-                .collect(),
-        }
-    }
-
-    fn materialize_member_resolution(
-        &mut self,
-        resolution: MemberResolution<'db, Ty>,
-    ) -> MemberResolution<'db> {
-        match resolution {
-            MemberResolution::Field { class, field } => MemberResolution::Field { class, field },
-            MemberResolution::Variant { enum_loc, variant } => {
-                MemberResolution::Variant { enum_loc, variant }
-            }
-            MemberResolution::Free { func } => MemberResolution::Free { func },
-            MemberResolution::Method { callee, receiver } => MemberResolution::Method {
-                callee: match callee {
-                    MethodCallee::Inherent(func) => MethodCallee::Inherent(func),
-                    MethodCallee::Virtual {
-                        interface,
-                        view,
-                        method,
-                    } => MethodCallee::Virtual {
-                        interface,
-                        view: self.materialize_ty(&view),
-                        method,
-                    },
-                    MethodCallee::Concrete {
-                        impl_block,
-                        func,
-                        frame_type_args,
-                    } => MethodCallee::Concrete {
-                        impl_block,
-                        func,
-                        frame_type_args: frame_type_args
-                            .iter()
-                            .map(|ty| self.materialize_ty(ty))
-                            .collect(),
-                    },
-                },
-                receiver,
-            },
-            MemberResolution::InterfaceVirtualField {
-                interface,
-                view,
-                field_index,
-                field,
-            } => MemberResolution::InterfaceVirtualField {
-                interface,
-                view: self.materialize_ty(&view),
-                field_index,
-                field,
-            },
-        }
-    }
-
-    fn materialize_call_plan(&mut self, plan: CallPlan<Ty>) -> CallPlan {
-        let CallPlan {
-            bindings,
-            argument_layout,
-            type_args,
-            own_offset,
-            explicit,
-            slots,
-        } = plan;
-        CallPlan {
-            bindings,
-            argument_layout,
-            type_args: type_args.iter().map(|ty| self.materialize_ty(ty)).collect(),
-            own_offset,
-            explicit,
-            slots: slots
-                .into_iter()
-                .map(|CallTypeArgPlan { ty, emission_ty }| CallTypeArgPlan {
-                    ty: self.materialize_ty(&ty),
-                    emission_ty: self.materialize_ty(&emission_ty),
-                })
-                .collect(),
+        match working
+            .try_map_types(|ty| Ok::<_, std::convert::Infallible>(self.materialize_ty(&ty)))
+        {
+            Ok(plain) => plain,
+            Err(never) => match never {},
         }
     }
 }
@@ -16600,7 +17811,6 @@ fn may_become_unit(ty: &Ty) -> bool {
         | InferTy::Bool
         | InferTy::Null
         | InferTy::Uint8Array
-        | InferTy::Media(..)
         | InferTy::Literal(..)
         | InferTy::Class(..)
         | InferTy::Interface(..)
@@ -16615,6 +17825,7 @@ fn may_become_unit(ty: &Ty) -> bool {
         | InferTy::Resource
         | InferTy::PromptAst
         | InferTy::TypeAlias(..)
+        | InferTy::GenericTypeAlias(..)
         | InferTy::TypeVar(..)
         | InferTy::Unknown
         | InferTy::Never
@@ -16664,6 +17875,37 @@ fn diagnostic_example_ty(ty: &Ty) -> Ty {
     match ty.kind() {
         InferTy::Error | InferTy::InferVar { .. } => Ty::int(),
         kind => Ty::intern(kind.map_children(diagnostic_example_ty)),
+    }
+}
+
+/// Whether `resolution` targets `baml.Cleanup.cleanup` (either virtually
+/// through `baml.Cleanup` or concretely through an `implements baml.Cleanup`
+/// block, in-package or imported via `.bmeta`). Inherent `cleanup` methods and
+/// unrelated interfaces named `cleanup` return `false`.
+fn is_cleanup_method_resolution<'db, T>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    resolution: &MemberResolution<'db, T>,
+) -> bool {
+    match resolution {
+        MemberResolution::Method {
+            callee: MethodCallee::Virtual {
+                interface, method, ..
+            },
+            ..
+        } => {
+            method.as_str() == baml_base::CLEANUP_METHOD
+                && crate::layout::interface_is_cleanup(db, *interface)
+        }
+        MemberResolution::Method {
+            callee: MethodCallee::Concrete {
+                impl_block, func, ..
+            },
+            ..
+        } => {
+            crate::callable::callable_display_name(db, *func).as_str() == baml_base::CLEANUP_METHOD
+                && crate::layout::impl_is_cleanup(db, *impl_block)
+        }
+        _ => false,
     }
 }
 
@@ -16805,7 +18047,7 @@ pub(crate) fn literal_base(literal: &Literal) -> InferTy {
 /// An operand's union alternatives for operator dispatch, literals widened
 /// to their bases regardless of freshness (dispatch is by base type; every
 /// alternative must support the operator).
-fn operand_members(lang: baml_base::LangRoots, ty: &Ty) -> Vec<Ty> {
+pub fn operand_members(lang: baml_base::LangRoots, ty: &Ty) -> Vec<Ty> {
     fn widen(lang: baml_base::LangRoots, ty: &Ty) -> Ty {
         match ty.kind() {
             InferTy::Literal(literal, _) => Ty::intern(literal_base(literal)),
@@ -16829,6 +18071,76 @@ fn operand_members(lang: baml_base::LangRoots, ty: &Ty) -> Vec<Ty> {
     match ty.kind() {
         InferTy::Union(members) => members.iter().map(|member| widen(lang, member)).collect(),
         _ => vec![widen(lang, ty)],
+    }
+}
+
+/// Converts a (possibly still open) interned type back into a `LoweringTy`
+/// for deferred annotation well-formedness checks: closed subtrees take the
+/// total `ClosedTy` path, and any still-unsolved `InferVar` becomes
+/// `LoweringTy::Infer` so bound checking skips unsolved holes without
+/// cascading.
+fn ty_to_lowering_ty(ty: &Ty) -> baml_type::LoweringTy {
+    if let Ok(closed) = ClosedTy::try_from(ty) {
+        return closed.to_plain().as_lowering_ty().clone();
+    }
+    let convert_all = |tys: &[Ty]| -> Box<[baml_type::LoweringTy]> {
+        tys.iter().map(ty_to_lowering_ty).collect()
+    };
+    let convert_pins = |pins: &[(Name, Ty)]| -> Box<[(Name, baml_type::LoweringTy)]> {
+        pins.iter()
+            .map(|(n, ty)| (n.clone(), ty_to_lowering_ty(ty)))
+            .collect()
+    };
+    match ty.kind() {
+        InferTy::InferVar { .. } => baml_type::LoweringTy::Infer,
+        InferTy::List(inner) => baml_type::LoweringTy::List(Box::new(ty_to_lowering_ty(inner))),
+        InferTy::Map { key, value } => baml_type::LoweringTy::Map {
+            key: Box::new(ty_to_lowering_ty(key)),
+            value: Box::new(ty_to_lowering_ty(value)),
+        },
+        InferTy::Union(members) => baml_type::LoweringTy::Union(convert_all(members)),
+        InferTy::Tuple(elements) => baml_type::LoweringTy::Tuple(convert_all(elements)),
+        InferTy::Class(name, args) => baml_type::LoweringTy::Class(name.clone(), convert_all(args)),
+        InferTy::GenericTypeAlias(name, args) => {
+            baml_type::LoweringTy::GenericTypeAlias(name.clone(), convert_all(args))
+        }
+        InferTy::Interface(name, args, pins) => {
+            baml_type::LoweringTy::Interface(name.clone(), convert_all(args), convert_pins(pins))
+        }
+        InferTy::Function {
+            params,
+            ret,
+            throws,
+        } => baml_type::LoweringTy::Function {
+            params: params
+                .iter()
+                .map(|param| baml_type::LoweringFunctionParamTy {
+                    name: param.name.clone(),
+                    ty: ty_to_lowering_ty(&param.ty),
+                    mode: param.mode,
+                })
+                .collect(),
+            ret: Box::new(ty_to_lowering_ty(ret)),
+            throws: Box::new(ty_to_lowering_ty(throws)),
+        },
+        InferTy::Future(value, error) => baml_type::LoweringTy::Future(
+            Box::new(ty_to_lowering_ty(value)),
+            Box::new(ty_to_lowering_ty(error)),
+        ),
+        InferTy::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } => baml_type::LoweringTy::AssociatedTypeProjection {
+            base: Box::new(ty_to_lowering_ty(base)),
+            interface: Box::new(baml_type::LoweringInterface::new(
+                interface.name.clone(),
+                convert_all(&interface.generics),
+                convert_pins(&interface.associated_types),
+            )),
+            member: member.clone(),
+        },
+        _ => unreachable!("closed leaves take the ClosedTy fast path"),
     }
 }
 
@@ -16860,5 +18172,330 @@ mod syntactic_union_tests {
         let nested = union(&[Ty::int(), Ty::string()]);
         let flat = syntactic_union(&[nested, Ty::int()]);
         assert_eq!(flat, union(&[Ty::int(), Ty::string()]));
+    }
+}
+
+#[cfg(test)]
+mod generic_alias_regression_tests {
+    use super::*;
+
+    fn infer_function_errors(source: &str, fn_name: &str) -> Vec<crate::diagnostics::TirTypeError> {
+        let (db, root) = crate::test_heads::make_test_db(source);
+        let func = crate::lower::test_find_function(&db, root, fn_name);
+        infer_body(&db, BodyOwnerId::Function(func))
+            .diagnostics
+            .iter()
+            .map(|d| d.error.clone())
+            .collect()
+    }
+
+    #[test]
+    fn nested_same_generic_alias_in_contextual_typing_does_not_hide_arm() {
+        let source = "\
+type Opt<T> = T | null
+function f<U>(xs: Opt<Opt<string[]>> | U[], x: U) -> U { x }
+function caller() -> int { f([\"x\"], 1) }
+";
+        let errors = infer_function_errors(source, "caller");
+        assert!(errors.is_empty(), "expected no errors, got {errors:?}");
+    }
+
+    #[test]
+    fn pinned_hole_generic_alias_retains_alias_bounds() {
+        let preamble = "\
+interface Marker {}
+interface I<T> { type Item }
+type A<T extends Marker> = I<T>
+";
+        let has_marker_mismatch = |errors: &[crate::diagnostics::TirTypeError]| {
+            errors.iter().any(|e| {
+                matches!(
+                    e,
+                    crate::diagnostics::TirTypeError::TypeMismatch {
+                        expected: baml_type::Ty::Interface(iface, ..),
+                        got: baml_type::Ty::Int,
+                    } if iface.name().as_str() == "Marker"
+                )
+            })
+        };
+
+        let top_bad = format!(
+            "{preamble}function check_fn(v: I<int, Item = string>) -> int {{ let x: A<_, Item = string> = v\n 1 }}"
+        );
+        let errors = infer_function_errors(&top_bad, "check_fn");
+        assert!(has_marker_mismatch(&errors), "top-level: got {errors:?}");
+
+        let nested_bad = format!(
+            "{preamble}class Box<T> {{ value T }}\nfunction check_fn(v: Box<I<int, Item = string>>) -> int {{ let x: Box<A<_, Item = string>> = v\n 1 }}"
+        );
+        let nested_errors = infer_function_errors(&nested_bad, "check_fn");
+        assert!(
+            has_marker_mismatch(&nested_errors),
+            "nested: got {nested_errors:?}"
+        );
+
+        let ok = format!(
+            "{preamble}class Good {{}}\nimplement Marker for Good {{}}\nfunction check_fn(v: I<Good, Item = string>) -> int {{ let x: A<_, Item = string> = v\n 1 }}"
+        );
+        let ok_errors = infer_function_errors(&ok, "check_fn");
+        assert!(ok_errors.is_empty(), "valid case: got {ok_errors:?}");
+    }
+
+    #[test]
+    fn catch_arm_hole_alias_keeps_missing_associated_type_binding_diagnostic() {
+        let source = "\
+interface Marker {}
+interface I<T> { type Item }
+type A<T extends Marker> = I<T>
+function fail() -> int throws string { throw \"boom\" }
+function check_fn() -> int {
+    fail() catch (e) {
+        _: A<_> => 1
+        _ => 2
+    }
+}
+";
+        let errors = infer_function_errors(source, "check_fn");
+        assert!(
+            errors.iter().any(|e| matches!(
+                e,
+                crate::diagnostics::TirTypeError::MissingAssociatedTypeBindings { .. }
+            )),
+            "expected `MissingAssociatedTypeBindings` on catch arm `_: A<_>`, got {errors:?}"
+        );
+    }
+
+    #[test]
+    fn nested_identity_generic_alias_admits_implicit_unit_hole() {
+        let source = "\
+type Id<T> = T
+function check_fn() -> int {
+    let x: Id<Id<_>> = { let y = 1; };
+    1
+}
+";
+        let (db, root) = crate::test_heads::make_test_db(source);
+        let func = crate::lower::test_find_function(&db, root, "check_fn");
+        let inferred = infer_body(&db, BodyOwnerId::Function(func));
+        let errors: Vec<_> = inferred
+            .diagnostics
+            .iter()
+            .map(|d| d.error.clone())
+            .collect();
+        assert!(errors.is_empty(), "expected no errors, got {errors:?}");
+        for ty in inferred.type_of_pat.values() {
+            assert!(
+                !baml_type::contains_error(ty),
+                "expected no error in pat type, got {ty:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn generic_alias_to_primitive_resolves_companion_static_method() {
+        use salsa::Setter as _;
+
+        #[salsa::db]
+        #[derive(Clone)]
+        struct MultiRootDb {
+            storage: salsa::Storage<Self>,
+            roots: Option<baml_base::SourceRootTable>,
+            lang: Option<baml_compiler2_hir::inputs::LangRootsInput>,
+        }
+        #[salsa::db]
+        impl salsa::Database for MultiRootDb {}
+        #[salsa::db]
+        impl baml_compiler2_hir::Db for MultiRootDb {
+            fn source_roots(&self) -> baml_base::SourceRootTable {
+                self.roots.expect("roots set")
+            }
+            fn lang_roots_input(&self) -> Option<baml_compiler2_hir::inputs::LangRootsInput> {
+                self.lang
+            }
+        }
+
+        let mut db = MultiRootDb {
+            storage: salsa::Storage::default(),
+            roots: None,
+            lang: None,
+        };
+        let baml_root = baml_base::SourceRoot::new(
+            &db,
+            baml_base::SourceRootKind::Stdlib,
+            Some(Name::new("baml")),
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        let baml_file = baml_base::SourceFile::new(
+            &db,
+            "class Float { function nan() -> float { 0.0 } }\n".to_string(),
+            baml_base::SourcePath::new("float.baml").unwrap(),
+            baml_base::FileId::new(0),
+            baml_root,
+        );
+        baml_root.set_files(&mut db).to(vec![baml_file]);
+
+        let user_root = baml_base::SourceRoot::new(
+            &db,
+            baml_base::SourceRootKind::Workspace,
+            None,
+            Vec::new(),
+            None,
+            vec![baml_base::Dependency {
+                name: Name::new("baml"),
+                root: baml_root,
+            }],
+        );
+        let user_file = baml_base::SourceFile::new(
+            &db,
+            "\
+type Id<T> = T
+function direct_fn() -> float { float.nan() }
+function check_fn() -> float { Id<float>.nan() }
+"
+            .to_string(),
+            baml_base::SourcePath::new("main.baml").unwrap(),
+            baml_base::FileId::new(1),
+            user_root,
+        );
+        user_root.set_files(&mut db).to(vec![user_file]);
+        db.roots = Some(baml_base::SourceRootTable::new(
+            &db,
+            vec![baml_root, user_root],
+        ));
+        let lang_roots =
+            baml_base::LangRoots::default().with(baml_base::LangPackage::Baml, baml_root);
+        db.lang = Some(baml_compiler2_hir::inputs::LangRootsInput::new(
+            &db, lang_roots,
+        ));
+
+        let direct = crate::lower::test_find_function(&db, user_root, "direct_fn");
+        let direct_errors: Vec<_> = infer_body(&db, BodyOwnerId::Function(direct))
+            .diagnostics
+            .iter()
+            .map(|d| d.error.clone())
+            .collect();
+        assert!(
+            direct_errors.is_empty(),
+            "direct `float.nan()` failed: {direct_errors:?}"
+        );
+
+        let func = crate::lower::test_find_function(&db, user_root, "check_fn");
+        let errors: Vec<_> = infer_body(&db, BodyOwnerId::Function(func))
+            .diagnostics
+            .iter()
+            .map(|d| d.error.clone())
+            .collect();
+        assert!(errors.is_empty(), "expected no errors, got {errors:?}");
+    }
+
+    #[test]
+    fn explicit_call_type_args_check_generic_alias_bounds() {
+        let source = "\
+interface Comparable {}
+class NotComparable {}
+class Good {}
+implement Comparable for Good {}
+type ComparableList<T extends Comparable> = T[]
+class TypeHolder {
+    function of<T>() -> int { 1 }
+}
+function take_type<T>() -> int { 1 }
+function bad_free() -> int { take_type<ComparableList<NotComparable>>() }
+function bad_static() -> int { TypeHolder.of<ComparableList<NotComparable>>() }
+function ok_free() -> int { take_type<ComparableList<Good>>() }
+";
+        let has_comparable_mismatch = |errors: &[crate::diagnostics::TirTypeError]| {
+            errors.iter().any(|e| {
+                matches!(
+                    e,
+                    crate::diagnostics::TirTypeError::TypeMismatch {
+                        expected: baml_type::Ty::Interface(iface, ..),
+                        got: baml_type::Ty::Class(cls, ..),
+                    } if iface.name().as_str() == "Comparable"
+                        && cls.name().as_str() == "NotComparable"
+                )
+            })
+        };
+
+        let free_errors = infer_function_errors(source, "bad_free");
+        assert!(
+            has_comparable_mismatch(&free_errors),
+            "bad_free: expected Comparable bound violation, got {free_errors:?}"
+        );
+        let static_errors = infer_function_errors(source, "bad_static");
+        assert!(
+            has_comparable_mismatch(&static_errors),
+            "bad_static: expected Comparable bound violation, got {static_errors:?}"
+        );
+        let ok_errors = infer_function_errors(source, "ok_free");
+        assert!(
+            ok_errors.is_empty(),
+            "ok_free: expected no errors, got {ok_errors:?}"
+        );
+    }
+
+    #[test]
+    fn hole_carrying_interface_and_alias_preserve_default_associated_type_holes() {
+        let preamble = "\
+interface I<T> { type Item = T }
+type A<T> = I<T>
+";
+        let ok_src = format!(
+            "{preamble}\
+function ok_fn(v: I<int, Item = int>) -> int {{
+    let x: A<_> = v
+    let y: I<_> = v
+    1
+}}
+"
+        );
+        let (db, root) = crate::test_heads::make_test_db(&ok_src);
+        let func = crate::lower::test_find_function(&db, root, "ok_fn");
+        let inferred = infer_body(&db, BodyOwnerId::Function(func));
+        assert!(
+            inferred.diagnostics.is_empty(),
+            "ok_fn: expected no errors, got {:?}",
+            inferred.diagnostics
+        );
+        for ty in inferred.type_of_pat.values() {
+            assert!(
+                !baml_type::contains_error(ty),
+                "ok_fn: binding type should not contain Error: {ty:?}"
+            );
+        }
+
+        let bad_alias = format!(
+            "{preamble}\
+function check_fn(v: I<int, Item = string>) -> int {{
+    let x: A<_> = v
+    1
+}}
+"
+        );
+        let alias_errors = infer_function_errors(&bad_alias, "check_fn");
+        assert!(
+            alias_errors
+                .iter()
+                .any(|e| matches!(e, crate::diagnostics::TirTypeError::TypeMismatch { .. })),
+            "bad_alias: expected TypeMismatch when Item disagrees with T, got {alias_errors:?}"
+        );
+
+        let bad_direct = format!(
+            "{preamble}\
+function check_fn(v: I<int, Item = string>) -> int {{
+    let y: I<_> = v
+    1
+}}
+"
+        );
+        let direct_errors = infer_function_errors(&bad_direct, "check_fn");
+        assert!(
+            direct_errors
+                .iter()
+                .any(|e| matches!(e, crate::diagnostics::TirTypeError::TypeMismatch { .. })),
+            "bad_direct: expected TypeMismatch when Item disagrees with T, got {direct_errors:?}"
+        );
     }
 }

@@ -1,8 +1,8 @@
 //! Array rest-pattern binding tests (B-531).
 //!
 //! Shared positive runtime cases live in
-//! `baml_src/ns_array_rest_binding/array_rest_binding.baml`; positive compiler
-//! cases live in `baml_src/ns_compiler/ns_positive_compilation`. Keep inferred
+//! `baml_src/array_rest_binding/array_rest_binding.baml`; positive compiler
+//! cases live in `baml_src/compiler/positive_compilation`. Keep inferred
 //! types and negative diagnostic assertions here.
 //!
 //! Semantics under test (the "Rust-parity subset"):
@@ -106,6 +106,29 @@ function f(xs: (int | string)[]) -> int {
     assert!(
         output.contains("type mismatch"),
         "narrowing the rest slice is statically dead; must be diagnosed, got:\n{output}"
+    );
+}
+
+/// The same for an element type the caller picks: coverage counts the fixed
+/// elements alone, so an accepted `int[]` would stand for every `T[]`, and a
+/// `string` would be read as an `int`.
+#[test]
+fn rest_binding_ascription_must_take_every_instantiation() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+function f<T>(xs: T[]) -> int {
+    match (xs) {
+        [..let r: int[]] => r.length(),
+    }
+}
+"#,
+    );
+    let output = render_tir(&db, file);
+    assert!(
+        output.contains("expected T[], got int[]"),
+        "an ascription that only some `T[]` satisfy must be rejected, got:\n{output}"
     );
 }
 

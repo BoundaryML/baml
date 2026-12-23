@@ -2,7 +2,7 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 // A constructor head is legal wherever the type it denotes would be (see
-// ns_alias_construction for the accepted forms). An alias of anything but a
+// alias_construction for the accepted forms). An alias of anything but a
 // class denotes nothing an object literal can construct, and the report
 // names what it denotes; an alias takes no type arguments of its own, the
 // class's come from the alias's definition.

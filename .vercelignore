@@ -25,13 +25,6 @@
 **/*.abi3.so
 
 # Entire trees the website build never reads (other products).
-# Keep /engine and /typescript: this root ignore file is shared by legacy
-# Vercel projects, and the old promptfiddle build compiles engine WASM from
-# typescript/apps/fiddle-web-app/vercel-build.sh.
-/jetbrains
-/languages
-/integ-tests
-/fern
 /docs
 /examples
 # NOTE: typescript2/pkg-playground/wasm is intentionally NOT ignored here. It is

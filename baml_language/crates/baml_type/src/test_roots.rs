@@ -8,7 +8,6 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{LazyLock, Mutex},
 };
 
@@ -40,7 +39,6 @@ fn create(world: &mut World, package: &str) -> SourceRoot {
     let unnamed = package == "user";
     let root = SourceRoot::new(
         db,
-        PathBuf::from(format!("<test>/{package}")),
         if unnamed {
             SourceRootKind::Workspace
         } else {
@@ -103,5 +101,6 @@ pub(crate) fn alias_ctx(aliases: &std::collections::HashMap<DeclName, Ty>) -> Al
     AliasEquivCtx {
         aliases,
         lang: lang(),
+        tuple_elements: crate::unify::TupleElements::StopAtDisjoint,
     }
 }

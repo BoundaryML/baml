@@ -97,6 +97,18 @@ function families() -> Family[] {
             expectation: Unfingerprinted { why: "shared wrapper scenario reports" },
         },
         Family {
+            name: "native-verify-",
+            expectation: Unfingerprinted { why: "native toolchain verification reports" },
+        },
+        Family {
+            name: "native-cross-pack-",
+            expectation: Unfingerprinted { why: "native cross-pack verification logs" },
+        },
+        Family {
+            name: "native-cross-packed-",
+            expectation: Unfingerprinted { why: "native cross-pack verification binaries" },
+        },
+        Family {
             name: "rust-wrapper-",
             expectation: Unfingerprinted { why: "the Rust reference does not link baml_artifact" },
         },
@@ -326,6 +338,9 @@ test "every artifact name belongs to exactly one family" {
         "rust-wrapper-x86_64-unknown-linux-musl",
         "wrapper-baml",
         "baml-wrapper-tests-x86_64-unknown-linux-gnu",
+        "native-verify-x86_64-unknown-linux-gnu",
+        "native-cross-pack-macos-musl-log",
+        "native-cross-packed-macos-musl",
         "baml-playground-dist",
         "baml-vscode-vsix",
         "rust-sdk-crate",

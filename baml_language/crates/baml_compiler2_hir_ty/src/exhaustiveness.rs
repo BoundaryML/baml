@@ -388,9 +388,6 @@ fn write_ty_identity<N: baml_type::Head + CtorHead>(out: &mut String, ty: &Ty<N>
         Ty::Bool => out.push_str("P:Bool"),
         Ty::Null => out.push_str("P:Null"),
         Ty::Uint8Array => out.push_str("P:Uint8Array"),
-        Ty::Media(kind) => {
-            let _ = write!(out, "P:{kind:?}");
-        }
         Ty::Tuple(elements) => {
             out.push_str("T:(");
             for (i, e) in elements.iter().enumerate() {
@@ -425,6 +422,19 @@ fn write_ty_identity<N: baml_type::Head + CtorHead>(out: &mut String, ty: &Ty<N>
         }
         Ty::TypeAlias(qtn) => {
             let _ = write!(out, "A:{}", qtn.ctor_identity());
+        }
+        Ty::GenericTypeAlias(qtn, args) => {
+            let _ = write!(out, "A:{}", qtn.ctor_identity());
+            if !args.is_empty() {
+                out.push('<');
+                for (i, arg) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_ty_identity(out, arg);
+                }
+                out.push('>');
+            }
         }
         Ty::TypeVar(name) => {
             let _ = write!(out, "V:{name}");
@@ -623,10 +633,10 @@ pub fn render_witness_pat(
     vp: &Viewpoint<'_>,
     w: &WitnessPat,
 ) -> String {
-    use std::fmt::Write as _;
-    match &w.ctor {
-        Ctor::Class(qtn, args) => {
-            let names: Vec<baml_type::Name> = match crate::facts::definition_of(db, qtn) {
+    w.render_with(
+        vp,
+        Some(
+            &|qtn: &DeclName| match crate::facts::definition_of(db, qtn) {
                 Some(baml_compiler2_hir::contributions::Definition::Class(class_loc)) => {
                     baml_compiler2_hir::item_data::class_data(db, class_loc)
                         .fields
@@ -645,47 +655,9 @@ pub fn render_witness_pat(
                             .collect()
                     })
                     .unwrap_or_default(),
-            };
-            let qtn_str = class_witness_head(vp, qtn, args);
-            if w.fields.is_empty() {
-                return format!("{qtn_str} {{}}");
-            }
-            let mut out = format!("{qtn_str} {{ ");
-            for (i, fld) in w.fields.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                let rendered = render_witness_pat(db, vp, fld);
-                if let Some(name) = names.get(i) {
-                    let _ = write!(out, "{name}: {rendered}");
-                } else {
-                    out.push_str(&rendered);
-                }
-            }
-            out.push_str(" }");
-            out
-        }
-        Ctor::UnionMember(_) => match w.fields.first() {
-            Some(inner) => {
-                let s = render_witness_pat(db, vp, inner);
-                if matches!(s.as_str(), "_") {
-                    w.render(vp)
-                } else {
-                    s
-                }
-            }
-            None => w.render(vp),
-        },
-        Ctor::Tuple(_) => {
-            let fields: Vec<String> = w
-                .fields
-                .iter()
-                .map(|fld| render_witness_pat(db, vp, fld))
-                .collect();
-            baml_type::render_tuple(&fields)
-        }
-        _ => w.render(vp),
-    }
+            },
+        ),
+    )
 }
 
 /// The head of a class witness: the class name, plus its type arguments when it
@@ -709,9 +681,19 @@ pub(crate) fn class_witness_head(vp: &Viewpoint<'_>, qtn: &DeclName, args: &[Ty]
     format!("{name}<{args}>")
 }
 
+/// Looks up a class's field names, to label a class witness's fields.
+type FieldNames<'a> = Option<&'a dyn Fn(&DeclName) -> Vec<baml_type::Name>>;
+
 impl WitnessPat {
     /// The witness as source-like text, with every type spelled from `vp`.
     pub fn render(&self, vp: &Viewpoint<'_>) -> String {
+        self.render_with(vp, None)
+    }
+
+    /// [`Self::render`], labelling class witnesses' fields through
+    /// `field_names`. The labels reach class, tuple and union-member
+    /// witnesses nested in one another, not those under a slice or interface.
+    fn render_with(&self, vp: &Viewpoint<'_>, field_names: FieldNames<'_>) -> String {
         use std::fmt::Write as _;
 
         let mut out = String::new();
@@ -737,42 +719,33 @@ impl WitnessPat {
                             Ctor::Wildcard | Ctor::NonExhaustive | Ctor::Missing
                         ) =>
                     {
-                        write!(f, "{}", inner.render(vp))
+                        write!(f, "{}", inner.render_with(vp, field_names))
                     }
                     _ => write_member_ty_witness(f, vp, member_ty),
                 },
                 Ctor::Type(ty) => write_type_witness(f, vp, ty),
                 Ctor::Class(qtn, args) => {
-                    let qtn = class_witness_head(vp, qtn, args);
-                    if self.fields.is_empty() {
-                        return write!(f, "{qtn} {{}}");
-                    }
-                    write!(f, "{qtn} {{ ")?;
-                    for (i, fld) in self.fields.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, ", ")?;
+                    let names = field_names.map(|names| names(qtn)).unwrap_or_default();
+                    let fields = self.fields.iter().enumerate().map(|(i, fld)| {
+                        let rendered = fld.render_with(vp, field_names);
+                        match names.get(i) {
+                            Some(name) => format!("{name}: {rendered}"),
+                            None => rendered,
                         }
-                        write!(f, "{}", fld.render(vp))?;
-                    }
-                    write!(f, " }}")
+                    });
+                    write_struct(f, &class_witness_head(vp, qtn, args), fields)
                 }
-                Ctor::Interface(ty) => {
-                    let ty = ty.spell(vp);
-                    if self.fields.is_empty() {
-                        return write!(f, "{ty} {{}}");
-                    }
-                    write!(f, "{ty} {{ ")?;
-                    for (i, fld) in self.fields.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, ", ")?;
-                        }
-                        write!(f, "{}", fld.render(vp))?;
-                    }
-                    write!(f, " }}")
-                }
+                Ctor::Interface(ty) => write_struct(
+                    f,
+                    &ty.spell(vp),
+                    self.fields.iter().map(|fld| fld.render(vp)),
+                ),
                 Ctor::Tuple(_) => {
-                    let fields: Vec<String> =
-                        self.fields.iter().map(|fld| fld.render(vp)).collect();
+                    let fields: Vec<String> = self
+                        .fields
+                        .iter()
+                        .map(|fld| fld.render_with(vp, field_names))
+                        .collect();
                     write!(f, "{}", baml_type::render_tuple(&fields))
                 }
                 Ctor::Slice(shape) => {
@@ -818,6 +791,18 @@ impl WitnessPat {
     }
 }
 
+/// `head { a, b }`, or `head {}` with no fields.
+fn write_struct(f: &mut String, head: &str, fields: impl Iterator<Item = String>) -> fmt::Result {
+    use std::fmt::Write as _;
+
+    let fields: Vec<String> = fields.collect();
+    if fields.is_empty() {
+        write!(f, "{head} {{}}")
+    } else {
+        write!(f, "{head} {{ {} }}", fields.join(", "))
+    }
+}
+
 fn write_type_witness(f: &mut String, vp: &Viewpoint<'_>, ty: &Ty) -> fmt::Result {
     use std::fmt::Write as _;
 
@@ -849,7 +834,6 @@ fn write_member_ty_witness(f: &mut String, vp: &Viewpoint<'_>, ty: &Ty) -> fmt::
         Ty::Bool => write!(f, "{}", PrimitiveType::Bool),
         Ty::Null => write!(f, "{}", PrimitiveType::Null),
         Ty::Uint8Array => write!(f, "{}", PrimitiveType::Uint8Array),
-        Ty::Media(kind) => write!(f, "{kind}"),
         // Interfaces are open-world, so a union-member witness names the
         // uncovered interface (`Animal`, `Slot<int>`) rather than collapsing to
         // a bare `_`. Rendered user-facing (no `user.` package prefix).
@@ -981,8 +965,6 @@ struct Row<'p> {
     /// Source-arm index (for unreachable-arm reporting). Multiple rows can
     /// share an arm idx if the arm contains an or-pattern that was expanded.
     arm: ArmId,
-    /// Has any later ctor-witness exposed this row as useful?
-    useful: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -1005,7 +987,6 @@ impl<'p> Matrix<'p> {
             .map(|(i, p)| Row {
                 pats: vec![p],
                 arm: ArmId(i),
-                useful: false,
             })
             .collect();
         Self {
@@ -1051,18 +1032,13 @@ impl<'p> Matrix<'p> {
                         for alt in &head.fields {
                             let mut pats: Vec<&DPat> = vec![alt];
                             pats.extend_from_slice(tail);
-                            new_rows.push(Row {
-                                pats,
-                                arm: row.arm,
-                                useful: row.useful,
-                            });
+                            new_rows.push(Row { pats, arm: row.arm });
                         }
                     }
                     _ => {
                         new_rows.push(Row {
                             pats: row.pats.clone(),
                             arm: row.arm,
-                            useful: row.useful,
                         });
                     }
                 }
@@ -1082,11 +1058,7 @@ impl<'p> Matrix<'p> {
                 Ctor::Wildcard => {
                     let mut pats: Vec<&DPat> = (0..arity).map(|i| &wild_pad[i]).collect();
                     pats.extend_from_slice(tail);
-                    new_rows.push(Row {
-                        pats,
-                        arm: row.arm,
-                        useful: row.useful,
-                    });
+                    new_rows.push(Row { pats, arm: row.arm });
                 }
                 _ => {
                     let interface_projection = match (&head.ctor, ctor) {
@@ -1154,11 +1126,7 @@ impl<'p> Matrix<'p> {
                         },
                     }
                     pats.extend_from_slice(tail);
-                    new_rows.push(Row {
-                        pats,
-                        arm: row.arm,
-                        useful: row.useful,
-                    });
+                    new_rows.push(Row { pats, arm: row.arm });
                 }
             }
         }
@@ -1200,22 +1168,16 @@ pub fn compute_match_usefulness(cx: &dyn PatCtx, arms: &[DPat], scrut_ty: Ty) ->
         };
     }
 
-    let mut matrix = Matrix::new(arms, scrut_ty);
+    let matrix = Matrix::new(arms, scrut_ty);
     let mut witness_matrix = WitnessMatrix::empty();
-    compute_exhaustiveness(cx, &mut matrix, &mut witness_matrix);
+    let mut arm_useful = vec![false; arms.len()];
+    compute_exhaustiveness(cx, &matrix, &mut witness_matrix, &mut arm_useful);
 
-    let used: FxHashSet<ArmId> = matrix
-        .rows
-        .iter()
-        .filter(|r| r.useful)
-        .map(|r| r.arm)
+    let unreachable_arms: Vec<ArmId> = arm_useful
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, useful)| (!useful).then_some(ArmId(idx)))
         .collect();
-    let mut unreachable_arms: Vec<ArmId> = (0..arms.len())
-        .map(ArmId)
-        .filter(|a| !used.contains(a))
-        .collect();
-    unreachable_arms.sort();
-    unreachable_arms.dedup();
 
     // Witnesses come only from alphabet branches (reachability-only branches
     // are excluded in `compute_exhaustiveness`), whose ctors are disjoint and
@@ -1327,20 +1289,25 @@ impl WitnessMatrix {
     }
 }
 
-/// The core recursion. Mutates `matrix` (marking rows useful) and `witnesses`
-/// (collecting missing-case witnesses).
+/// The core recursion. Marks reachable source arms in `arm_useful` in O(1)
+/// and collects missing-case witnesses in `witnesses`.
 ///
 /// The empty-matrix and all-wildcard shortcuts in `split_ctors` ensure
 /// recursion terminates on recursive types without an explicit depth guard.
-fn compute_exhaustiveness(cx: &dyn PatCtx, matrix: &mut Matrix<'_>, witnesses: &mut WitnessMatrix) {
+fn compute_exhaustiveness(
+    cx: &dyn PatCtx,
+    matrix: &Matrix<'_>,
+    witnesses: &mut WitnessMatrix,
+    arm_useful: &mut [bool],
+) {
     if matrix.col_count() == 0 {
         if matrix.rows.is_empty() {
             // Reachable leaf with no covering row: emit a unit witness that
             // will be wrapped by the unspecialize chain on the way out.
             witnesses.extend(WitnessMatrix::unit());
-        } else {
+        } else if let Some(slot) = arm_useful.get_mut(matrix.rows[0].arm.0) {
             // First row covers this leaf; later rows are unreachable.
-            matrix.rows[0].useful = true;
+            *slot = true;
         }
         return;
     }
@@ -1360,20 +1327,9 @@ fn compute_exhaustiveness(cx: &dyn PatCtx, matrix: &mut Matrix<'_>, witnesses: &
         let sub_tys = ctor_sub_tys(cx, ctor, &col_ty);
         let wild_pad: Vec<DPat> = sub_tys.iter().cloned().map(DPat::wildcard).collect();
 
-        let mut sub_matrix = matrix.specialize(cx, ctor, &sub_tys, &wild_pad);
+        let sub_matrix = matrix.specialize(cx, ctor, &sub_tys, &wild_pad);
         let mut sub_witnesses = WitnessMatrix::empty();
-        compute_exhaustiveness(cx, &mut sub_matrix, &mut sub_witnesses);
-
-        // Propagate "useful" flag back from sub-matrix rows to parent rows.
-        for sub_row in &sub_matrix.rows {
-            if sub_row.useful {
-                for parent_row in &mut matrix.rows {
-                    if parent_row.arm == sub_row.arm {
-                        parent_row.useful = true;
-                    }
-                }
-            }
-        }
+        compute_exhaustiveness(cx, &sub_matrix, &mut sub_witnesses, arm_useful);
 
         if !in_alphabet {
             // Reachability-only branch: its rows were marked useful above, but
@@ -1506,7 +1462,7 @@ fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
     // Slice types need a special split that treats variable-length patterns
     // as covering open-ended length classes — set membership isn't enough.
     if matches!(col_ty, Ty::List(_)) {
-        return split_slice_ctors(&present_no_wild, has_wildcard);
+        return split_slice_ctors(&present_no_wild);
     }
 
     let all = cx.enumerate_ctors(col_ty);
@@ -1553,12 +1509,25 @@ fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
         // `Type(null)` per Optional layer).
         let all = dedup_ctors(all);
         // Membership by `covers`, not equality: a present ctor with
-        // error-recovery args (`Box` with unresolved type args) covers its
-        // column ctor without being identity-equal to it, and must not
-        // resurface the ctor as missing.
+        // error-recovery args (`Box` with unresolved type args) or a broader
+        // `Type` test covers its column ctor without being identity-equal to it,
+        // and must not resurface the ctor as missing. Exact singletons /
+        // union-members are checked in O(1) via `present_set` so wide enums
+        // and wide class unions compute `missing` in O(|all| + |present|).
+        let present_set: FxHashSet<&Ctor> = present_no_wild.iter().collect();
+        let present_non_exact: Vec<&Ctor> = present_no_wild
+            .iter()
+            .filter(|p| match p {
+                Ctor::Type(ty) => !matches!(ty, Ty::EnumVariant(..) | Ty::Literal(..) | Ty::Null),
+                Ctor::UnionMember(_) => false,
+                _ => true,
+            })
+            .collect();
         let missing: Vec<Ctor> = all
             .iter()
-            .filter(|c| !present_no_wild.iter().any(|p| p.covers(c, cx)))
+            .filter(|c| {
+                !present_set.contains(c) && !present_non_exact.iter().any(|p| p.covers(c, cx))
+            })
             .cloned()
             .collect();
         // Possible-but-not-covering rows — a rigid `Type` (`let t: T` in a
@@ -1588,7 +1557,7 @@ fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
 /// into a finite set of `Fixed` lengths plus one open-ended `Variable` that
 /// covers all longer lengths. Each output slice is tagged as seen/unseen by
 /// the column.
-fn split_slice_ctors(present: &[Ctor], _has_wildcard: bool) -> CtorSplit {
+fn split_slice_ctors(present: &[Ctor]) -> CtorSplit {
     let column: Vec<&SliceShape> = present
         .iter()
         .filter_map(|c| {

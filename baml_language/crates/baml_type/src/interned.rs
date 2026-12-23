@@ -42,7 +42,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use crate::{DeclName, Freshness, FunctionParamMode, Name};
+use crate::{DefaultCompilerHead, Freshness, FunctionParamMode, Name};
 
 // -- Flags --------------------------------------------------------------------
 
@@ -286,7 +286,7 @@ impl InferInterface {
     /// order-insensitivity invariant (and `Interface::new`'s signature —
     /// slices sort in place, no `Vec` needed).
     pub fn new(
-        name: DeclName,
+        name: DefaultCompilerHead,
         generics: Box<[Ty]>,
         mut associated_types: Box<[(Name, Ty)]>,
     ) -> InferInterface {
@@ -354,7 +354,6 @@ pub fn for_each_child(kind: &InferTy, mut visit: impl FnMut(&Ty)) {
         | InferTy::Bool
         | InferTy::Null
         | InferTy::Uint8Array
-        | InferTy::Media(..)
         | InferTy::Literal(..)
         | InferTy::Enum(..)
         | InferTy::EnumVariant(..)
@@ -367,7 +366,7 @@ pub fn for_each_child(kind: &InferTy, mut visit: impl FnMut(&Ty)) {
         | InferTy::Never
         | InferTy::Error
         | InferTy::InferVar { .. } => {}
-        InferTy::Class(_, args) => args.iter().for_each(visit),
+        InferTy::Class(_, args) | InferTy::GenericTypeAlias(_, args) => args.iter().for_each(visit),
         InferTy::Interface(_, args, assoc) => {
             args.iter().for_each(&mut visit);
             assoc.iter().for_each(|(_, ty)| visit(ty));
@@ -420,7 +419,6 @@ impl InferTy {
             | InferTy::Bool
             | InferTy::Null
             | InferTy::Uint8Array
-            | InferTy::Media(..)
             | InferTy::Literal(..)
             | InferTy::Enum(..)
             | InferTy::EnumVariant(..)
@@ -435,6 +433,9 @@ impl InferTy {
             | InferTy::InferVar { .. } => self.clone(),
             InferTy::Class(name, args) => {
                 InferTy::Class(name.clone(), args.iter().map(&mut f).collect())
+            }
+            InferTy::GenericTypeAlias(name, args) => {
+                InferTy::GenericTypeAlias(name.clone(), args.iter().map(&mut f).collect())
             }
             InferTy::Interface(name, args, assoc) => InferTy::Interface(
                 name.clone(),
@@ -520,7 +521,6 @@ impl Ty {
             crate::Ty::Bool => InferTy::Bool,
             crate::Ty::Null => InferTy::Null,
             crate::Ty::Uint8Array => InferTy::Uint8Array,
-            crate::Ty::Media(kind) => InferTy::Media(*kind),
             crate::Ty::Literal(lit, freshness) => InferTy::Literal(lit.clone(), *freshness),
             crate::Ty::Class(name, args) => InferTy::Class(name.clone(), interned_all(args)),
             crate::Ty::Interface(name, args, assoc) => InferTy::Interface(
@@ -565,6 +565,9 @@ impl Ty {
             crate::Ty::Resource => InferTy::Resource,
             crate::Ty::PromptAst => InferTy::PromptAst,
             crate::Ty::TypeAlias(name) => InferTy::TypeAlias(name.clone()),
+            crate::Ty::GenericTypeAlias(name, args) => {
+                InferTy::GenericTypeAlias(name.clone(), interned_all(args))
+            }
             crate::Ty::TypeVar(param) => InferTy::TypeVar(param.clone()),
             crate::Ty::AssociatedTypeProjection {
                 base,
@@ -612,7 +615,6 @@ impl Ty {
             InferTy::Bool => crate::Ty::Bool,
             InferTy::Null => crate::Ty::Null,
             InferTy::Uint8Array => crate::Ty::Uint8Array,
-            InferTy::Media(kind) => crate::Ty::Media(*kind),
             InferTy::Literal(lit, freshness) => crate::Ty::Literal(lit.clone(), *freshness),
             InferTy::Class(name, args) => crate::Ty::Class(name.clone(), plain_all(args)),
             InferTy::Interface(name, args, assoc) => crate::Ty::Interface(
@@ -658,6 +660,9 @@ impl Ty {
             InferTy::Resource => crate::Ty::Resource,
             InferTy::PromptAst => crate::Ty::PromptAst,
             InferTy::TypeAlias(name) => crate::Ty::TypeAlias(name.clone()),
+            InferTy::GenericTypeAlias(name, args) => {
+                crate::Ty::GenericTypeAlias(name.clone(), plain_all(args))
+            }
             InferTy::TypeVar(param) => crate::Ty::TypeVar(param.clone()),
             InferTy::AssociatedTypeProjection {
                 base,
@@ -799,28 +804,6 @@ impl ClosedInterface {
     /// vocabulary has no inference variants.
     pub fn from_constraint(interface: &crate::Interface) -> ClosedInterface {
         ClosedInterface(InferInterface::from_constraint(interface))
-    }
-
-    /// A reference assembled from closed parts, TOTAL into the closed
-    /// world: a reference whose every carried type is closed is closed.
-    pub fn new(
-        name: DeclName,
-        generics: Box<[ClosedTy]>,
-        associated_types: Box<[(Name, ClosedTy)]>,
-    ) -> ClosedInterface {
-        ClosedInterface(InferInterface::new(
-            name,
-            generics
-                .into_vec()
-                .into_iter()
-                .map(ClosedTy::into_ty)
-                .collect(),
-            associated_types
-                .into_vec()
-                .into_iter()
-                .map(|(name, ty)| (name, ty.into_ty()))
-                .collect(),
-        ))
     }
 
     /// The underlying reference.
@@ -1082,7 +1065,7 @@ impl Ty {
 
 // -- Tests --------------------------------------------------------------------
 
-#[cfg(test)]
+#[cfg(all(test, feature = "salsa"))]
 mod tests {
     use super::*;
     use crate::{Literal, ParamTy};

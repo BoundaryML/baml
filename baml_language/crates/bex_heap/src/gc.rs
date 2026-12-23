@@ -357,7 +357,7 @@ impl BexHeap {
                 // SAFETY: nothing has moved, so every cell and class is intact.
                 let needs_finalizer = match unsafe { CellBody::at(cell) } {
                     CellBody::Instance(instance) => Self::needs_finalizer(instance),
-                    // SAFETY: as above; a `@@rust_type` instance is an object cell.
+                    // SAFETY: as above; a `rust class` instance is an object cell.
                     CellBody::Object(object) => unsafe {
                         Self::needs_finalizer_registration(&*object)
                     },
@@ -735,10 +735,6 @@ pub(crate) fn visit_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr))
                 | RustPayload::HttpServer(_)
                 | RustPayload::TlsKeys(_)
                 | RustPayload::HostValue(_)
-                | RustPayload::Image(_)
-                | RustPayload::Audio(_)
-                | RustPayload::Pdf(_)
-                | RustPayload::Video(_)
                 | RustPayload::Prompt(_) => {}
             }
         }
@@ -749,6 +745,7 @@ pub(crate) fn visit_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr))
         | Object::Bigint(_)
         | Object::Uint8Array(_)
         | Object::Float(_)
+        | Object::Int(_)
         | Object::Tombstone => {}
         #[cfg(feature = "heap_debug")]
         Object::Sentinel(_) => {}
@@ -841,7 +838,9 @@ fn visit_callable_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr)) {
         Object::Interface(interface) => {
             visit(&mut interface.owner);
             if let Some(default) = &mut interface.structural_default {
-                visit(&mut default.function_ptr);
+                for (_, ptr) in &mut default.method_ptrs {
+                    visit(ptr);
+                }
             }
             interface
                 .methods
@@ -864,6 +863,9 @@ fn visit_type_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr)) {
                 .methods
                 .values_mut()
                 .for_each(|method| visit(&mut method.function_ptr));
+            if let Some(cleanup) = &mut class.cleanup {
+                visit(&mut cleanup.function_ptr);
+            }
         }
         Object::Enum(enm) => enm.owner.edges_mut().iter_mut().for_each(&mut *visit),
         Object::TypeAlias(alias) => visit(&mut alias.owner),
@@ -883,7 +885,6 @@ fn visit_package_refs(
         .chain(package.type_aliases.values_mut())
         .chain(package.edges.values_mut().map(|edge| &mut edge.target))
         .chain(package.init.iter_mut())
-        .chain(package.test_init.iter_mut())
         .for_each(&mut *visit);
     if let Slots::Own { cells, .. } = &package.slots {
         for slot in cells.iter() {
@@ -1083,7 +1084,9 @@ mod tests {
     /// A compile-time class `C` with one `int` field.
     fn one_int_class() -> Object {
         Object::Class(Box::new(bex_vm_types::Class {
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("C")),
             body: bex_vm_types::ClassBody::Fields(vec![bex_vm_types::ClassField {
                 name: "x".to_string(),
@@ -1816,7 +1819,9 @@ mod tests {
             docstring: None,
             other: Default::default(),
             stream_done: false,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag: baml_type::typetag::TypeTag::from_i64(0),
             cleanup: None,
             methods: indexmap::IndexMap::new(),
@@ -1895,6 +1900,7 @@ mod tests {
             function: func_ptr,
             captures: Box::new([Value::object(captured), Value::int(7)]),
             captured_type_args: Box::new([]),
+            identity_id: bex_vm_types::IdentityId::new(),
         }));
 
         let roots = vec![closure_ptr];
@@ -2063,7 +2069,9 @@ mod tests {
             docstring: None,
             other: Default::default(),
             stream_done: false,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag: baml_type::typetag::TypeTag::from_i64(42),
             cleanup: None,
             methods: indexmap::IndexMap::new(),
@@ -2216,7 +2224,9 @@ mod tests {
             docstring: None,
             other: Default::default(),
             stream_done: false,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag,
             cleanup: None,
             methods: indexmap::IndexMap::new(),
@@ -2603,6 +2613,7 @@ mod tests {
             function: leaf_func,
             captures: Box::new([Value::object(leaf_for_closure_cap), Value::int(7)]),
             captured_type_args: Box::new([]),
+            identity_id: bex_vm_types::IdentityId::new(),
         }));
 
         // --- Container: Object::Cell ---
@@ -2621,7 +2632,9 @@ mod tests {
             docstring: None,
             other: Default::default(),
             stream_done: false,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag: baml_type::typetag::TypeTag::from_i64(0),
             cleanup: None,
             methods: indexmap::IndexMap::new(),
@@ -2849,25 +2862,19 @@ mod tests {
             const { std::cell::Cell::new(0) };
     }
 
-    /// A class whose `cleanup` method is `finalizer`, or with no finalizer.
+    /// A class whose `cleanup` finalizer is `finalizer`, or with no finalizer.
     fn class_object(finalizer: Option<HeapPtr>) -> Object {
         use baml_type::Name;
         use bex_vm_types::{Class, ClassMethodDef, ObjectIndex};
 
-        let methods: indexmap::IndexMap<Name, ClassMethodDef> = finalizer
-            .into_iter()
-            .map(|function_ptr| {
-                (
-                    Name::new("cleanup"),
-                    ClassMethodDef {
-                        function: ObjectIndex::from_raw(0),
-                        function_ptr,
-                    },
-                )
-            })
-            .collect();
+        let cleanup = finalizer.map(|function_ptr| ClassMethodDef {
+            function: ObjectIndex::from_raw(0),
+            function_ptr,
+        });
         Object::Class(Box::new(Class {
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("Resource")),
             body: bex_vm_types::ClassBody::Fields(vec![]),
             description: None,
@@ -2876,8 +2883,8 @@ mod tests {
             other: Default::default(),
             stream_done: false,
             type_tag: baml_type::typetag::TypeTag::from_i64(0),
-            cleanup: finalizer.map(|_| 0),
-            methods,
+            cleanup,
+            methods: Default::default(),
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
@@ -2991,14 +2998,14 @@ mod tests {
         assert!(finalizable_entries(&heap).is_empty());
     }
 
-    /// A `@@rust_type` instance's state, which this test never reads.
+    /// A `rust class` instance's state, which this test never reads.
     struct NoState;
 
     impl bex_vm_types::BexRustData for NoState {
         fn measure(&self, _: &mut bex_vm_types::Meter) {}
     }
 
-    /// `class_object(finalizer)`, tagged `@@rust_type` with a foreign kind.
+    /// `class_object(finalizer)`, tagged `rust class` with a foreign kind.
     fn tagged_class_object(finalizer: Option<HeapPtr>) -> Object {
         let Object::Class(mut class) = class_object(finalizer) else {
             unreachable!("class_object builds a class")
@@ -3016,7 +3023,7 @@ mod tests {
         ))
     }
 
-    /// A `@@rust_type` instance of a class with a finalizer is registered,
+    /// A `rust class` instance of a class with a finalizer is registered,
     /// finalized when it dies, and, once its own latch is set, neither
     /// finalized again nor kept on the list: exactly as a plain instance.
     #[test]
@@ -3040,7 +3047,7 @@ mod tests {
         );
         // The engine runs `cleanup`, whose guard latches the instance.
         let Object::RustInstance(finalized) = (unsafe { pending[0].0.get() }) else {
-            panic!("the finalizer seed is the `@@rust_type` instance");
+            panic!("the finalizer seed is the `rust class` instance");
         };
         assert!(finalized.cleaned.begin());
         assert!(!finalized.cleaned.begin(), "the latch runs `cleanup` once");
@@ -3050,7 +3057,7 @@ mod tests {
         assert!(finalizable_entries(&heap).is_empty());
     }
 
-    /// The walk that rebuilds an invalidated list finds `@@rust_type`
+    /// The walk that rebuilds an invalidated list finds `rust class`
     /// instances too.
     #[test]
     fn rebuilt_list_includes_rust_instances() {

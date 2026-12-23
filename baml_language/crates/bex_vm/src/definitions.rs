@@ -26,6 +26,7 @@ pub fn class_definition(class: &Class) -> ClassDefinition {
         docstring: class.docstring.clone(),
         alias: class.alias.clone(),
         stream_done: class.stream_done,
+        media: class.media,
         body: match class.buildable_fields() {
             Err(_) => ClassDefinitionBody::RuntimeOwned,
             Ok(fields) => ClassDefinitionBody::Fields(
@@ -84,6 +85,7 @@ pub fn parse_class(
             .collect(),
         stream_done: class.stream_done,
         unfillable,
+        media: class.media,
     })
 }
 
@@ -192,7 +194,9 @@ mod tests {
     #[test]
     fn class_definition_keeps_skipped_fields_flagged() {
         let class = Class {
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: LocalName::new(Vec::new(), Name::new("Person")),
             body: bex_vm_types::ClassBody::Fields(vec![
                 field("name", RuntimeTy::String, TyTemplate::String, false),

@@ -41,7 +41,7 @@ export default function Home() {
         <Review />
         <Roadmap />
         <Book
-          body="Build a feedback loop with BAML in a live walkthrough, or bring your stack to an engineering session with our team."
+          body="Bring production traces, dashboards, and alerts into your BAML workflow. Join a live walkthrough if you’d like help getting started."
           heading="Get started with Boundary"
         />
       </main>

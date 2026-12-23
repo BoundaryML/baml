@@ -524,6 +524,7 @@ fn fill_package_slots(
                 })
                 .collect(),
             metadata: pkg.metadata.clone(),
+            build_id: None,
             classes: resolve_members(heap, &pkg.classes),
             enums: resolve_members(heap, &pkg.enums),
             interfaces: resolve_members(heap, &pkg.interfaces),
@@ -538,11 +539,7 @@ fn fill_package_slots(
             init: pkg
                 .init
                 .map(|index| heap.compile_time_ptr(index.into_raw())),
-            test_init: pkg
-                .test_init
-                .map(|index| heap.compile_time_ptr(index.into_raw())),
             diagnostics: Vec::new(),
-            session: None,
         };
         heap.set_compile_time_object(slots.package_slot, Object::Package(Box::new(package)));
         // Every declaration knows its package: the edge a runtime declaration
@@ -756,14 +753,6 @@ impl StdlibHeads {
             .iter()
             .find(|(k, _)| *k == kind)
             .map(|(_, head)| *head)
-    }
-
-    /// Which media wrapper class `head` is, if any.
-    pub fn media_kind(&self, head: TypeHead) -> Option<ConcreteMediaKind> {
-        self.media
-            .iter()
-            .find(|(_, h)| *h == head)
-            .map(|(kind, _)| *kind)
     }
 
     /// The recursive `baml.json.json` alias, if the program loads it.

@@ -20,7 +20,6 @@ pub fn runtime_ty_structurally_equal<N: Clone + PartialEq>(
         | (T::Resource, T::Resource)
         | (T::PromptAst, T::PromptAst)
         | (T::Never, T::Never) => true,
-        (T::Media(left), T::Media(right)) => left == right,
         (T::Literal(left, ..), T::Literal(right, ..)) => left == right,
         (T::List(left), T::List(right)) => runtime_ty_structurally_equal(left, right),
         (

@@ -5,23 +5,18 @@ use std::collections::HashMap;
 
 use baml_base::{SourceFile, SourceRoot, SourceRootKind};
 use baml_compiler2_hir::{
-    contributions::Definition,
-    item_data::{
-        class_data, file_classes, file_functions, file_impls, file_interfaces, function_data,
-        interface_data, let_data,
-    },
-    loc::{DeclRef, FunctionLoc, LetLoc},
+    item_data::{class_data, file_classes, file_interfaces, function_data, interface_data},
+    loc::{DeclRef, FunctionLoc},
     package::edge_table,
 };
 use baml_compiler2_hir_ty::{
-    cleanup::{CleanupMethod, cleanup_method},
-    lower::qualify_def,
-    package_interface::{COMPILER_VERSION, export_interface, interface_digest},
+    layout::class_cleanup_method,
+    package_interface::{COMPILER_VERSION, dependencies_of, export_interface, interface_digest},
 };
-use baml_compiler2_mir::{RuntimeLowering, definition_display_name};
+use baml_compiler2_mir::{BcuLookup, BcuModule};
 use baml_linker_types::{
     CompilationUnit, EmittedPackage, ExportTable, InitTail, LocalRef, PackageRecord,
-    ProgramImplRuleFrag, ProgramMethodImplFrag, SessionInitializer,
+    ProgramImplRuleFrag, ProgramMethodImplFrag,
 };
 use bex_vm_types::{
     ClassMethodDef, DeclPath, Function, GlobalIndex, Object, ObjectIndex, ObjectPool,
@@ -31,30 +26,28 @@ use bex_vm_types::{
 };
 
 use super::{
-    Scope, TypePass,
+    TypePass,
     bodies::{BodyPass, RefTables},
 };
 use crate::{
-    ClassFieldSnapshot, LoweringError, OptLevel,
-    items::{
-        InitStep, bake_impl_rule, build_init_function, build_init_test_chainer, compile_let_helper,
-        impl_rule_target,
-    },
-    refs::{LocalTables, Own, PackageRefs, item_path},
+    ClassFieldSnapshot, OptLevel,
+    items::{anchor_impl_rule, compile_let_helper, compile_package_init},
+    refs::{LocalTables, Own, PackageRefs},
 };
 
 /// Everything after the code pass: the backfills that needed the bodies
 /// pooled, the rules, the record, the tail, and the tables.
 pub(super) fn finish<'db>(
     db: &'db dyn crate::Db,
+    resolver: &dyn BcuLookup<'db>,
+    module: &BcuModule,
     class_fields: &ClassFieldSnapshot<'db>,
     types: TypePass<'db>,
     bodies: BodyPass<'db>,
     opt: OptLevel,
-) -> Result<(EmittedPackage, Vec<SessionInitializer>), LoweringError> {
+) -> EmittedPackage {
     let TypePass {
         root,
-        scope,
         files,
         tables,
         mut classes,
@@ -63,7 +56,6 @@ pub(super) fn finish<'db>(
         aliases,
         mut exports,
         slotted,
-        lets,
     } = types;
     let BodyPass {
         code,
@@ -78,18 +70,13 @@ pub(super) fn finish<'db>(
     export_functions(&mut exports, &slotted, &offsets);
     fill_interface_defaults(db, &files, &tables, &mut interfaces, &placed);
     fill_class_methods(db, &files, &tables, &mut classes, &placed);
-    let mut refs = refs.attach(db, root, scope.own(&tables));
-    let impl_rules = bake_rules(db, root, &files, &offsets, &mut refs);
-    let (tail, initializers) = match emit_tail(db, class_fields, root, &files, &lets, opt, scope)? {
-        Some(parts) => (
-            Some(seal_tail(db, (parts.tail, parts.refs))),
-            parts.initializers,
-        ),
-        None => (None, Vec::new()),
-    };
+    let mut refs = refs.attach(db, root, Own::Unit(&tables));
+    let impl_rules = bake_rules(resolver, module, &offsets, &mut refs);
+    let tail = emit_tail(db, resolver, module, class_fields, root, opt)
+        .map(|parts| seal_tail(db, (parts.tail, parts.refs)));
 
     let unit = CompilationUnit {
-        dependencies: crate::refs::dependency_locators(db, &refs.deps),
+        dependencies: dependencies_of(db, &refs.deps),
         classes,
         enums,
         interfaces,
@@ -99,10 +86,11 @@ pub(super) fn finish<'db>(
         global_imports: refs.imports.globals.into_entries(),
         exports,
         impl_rules,
-    };
+    }
+    .in_deterministic_form();
     let record = package_record(db, root, &unit, tail.as_ref());
 
-    Ok((EmittedPackage { unit, record, tail }, initializers))
+    EmittedPackage { unit, record, tail }
 }
 
 /// Where each compiled function sits in the unit's object space.
@@ -167,22 +155,32 @@ fn fill_interface_defaults<'db>(
             }
             let head = baml_compiler2_hir_ty::lower::interface_qualified_name(db, interface);
             if let Some(kind) = baml_compiler2_hir_ty::impls::structural_interface(db, &head) {
-                let native = baml_compiler2_hir_ty::callable::lang_function(
-                    db,
-                    baml_base::LangPackage::Baml,
-                    &[],
-                    kind.native_function(),
-                )
-                .expect("a structural interface has its native implementation");
-                let baml_compiler2_hir::loc::DeclRef::Source(native) = native else {
-                    unreachable!("a structural interface and its native body compile together");
-                };
+                let mut methods = Vec::with_capacity(kind.native_methods().len());
+                let mut method_ptrs = Vec::with_capacity(kind.native_methods().len());
+                for &(method_name, native_name) in kind.native_methods() {
+                    let native = baml_compiler2_hir_ty::callable::lang_function(
+                        db,
+                        baml_base::LangPackage::Baml,
+                        &[],
+                        native_name,
+                    )
+                    .expect("a structural interface has its native implementation");
+                    let baml_compiler2_hir::loc::DeclRef::Source(native) = native else {
+                        unreachable!("a structural interface and its native body compile together");
+                    };
+                    let name = baml_type::Name::new(method_name);
+                    methods.push((
+                        name.clone(),
+                        placed
+                            .get(native)
+                            .expect("the structural native implementation was compiled"),
+                    ));
+                    method_ptrs.push((name, bex_vm_types::HeapPtr::null()));
+                }
                 def.structural_default = Some(bex_vm_types::types::StructuralDefault {
                     kind,
-                    function: placed
-                        .get(native)
-                        .expect("the structural native implementation was compiled"),
-                    function_ptr: bex_vm_types::HeapPtr::null(),
+                    methods,
+                    method_ptrs,
                 });
             }
         }
@@ -190,8 +188,7 @@ fn fill_interface_defaults<'db>(
 }
 
 /// Each class's inherent method table, over the bodies this unit compiled,
-/// and the position of its BEP-042 finalizer in that table — the checker
-/// decides which method is the finalizer; this records where it sits.
+/// and its optional `baml.Cleanup.cleanup` finalizer (BEP-042 / BEP-093).
 fn fill_class_methods<'db>(
     db: &'db dyn crate::Db,
     files: &[SourceFile],
@@ -207,23 +204,23 @@ fn fill_class_methods<'db>(
             };
             for &method in &class_data(db, class).methods {
                 let Some(function) = placed.get(method) else {
-                    debug_assert!(
-                        cleanup_method(db, method) != Some(CleanupMethod::Finalizer),
-                        "a class's finalizer is a method this unit placed"
-                    );
                     continue;
                 };
-                let (position, _) = object.methods.insert_full(
+                object.methods.insert(
                     function_data(db, method).name.clone(),
                     ClassMethodDef {
                         function,
                         function_ptr: bex_vm_types::HeapPtr::null(),
                     },
                 );
-                if cleanup_method(db, method) == Some(CleanupMethod::Finalizer) {
-                    debug_assert!(object.cleanup.is_none(), "a class has one finalizer");
-                    object.cleanup = Some(position);
-                }
+            }
+            if let Some(cleanup) = class_cleanup_method(db, class)
+                && let Some(function) = placed.get(cleanup)
+            {
+                object.cleanup = Some(ClassMethodDef {
+                    function,
+                    function_ptr: bex_vm_types::HeapPtr::null(),
+                });
             }
         }
     }
@@ -232,62 +229,58 @@ fn fill_class_methods<'db>(
 /// The `implements` rules, each against its interface's object — local or
 /// imported — and its provided bodies' code offsets.
 fn bake_rules<'db>(
-    db: &'db dyn crate::Db,
-    root: SourceRoot,
-    files: &[SourceFile],
+    lookup: &dyn BcuLookup<'db>,
+    module: &BcuModule,
     offsets: &HashMap<FunctionLoc<'db>, u32>,
     refs: &mut PackageRefs<'_, 'db>,
 ) -> Vec<ProgramImplRuleFrag> {
-    let lowering = RuntimeLowering::of(db, root);
     let mut rules = Vec::new();
-    for &file in files {
-        for &block in file_impls(db, file) {
-            let Some(target) = impl_rule_target(db, block, &lowering) else {
-                continue;
-            };
-            // Intern the interface only once the rule is known to bake: a
-            // rule dropped here must not leave an orphan import behind it.
-            let interface = target.interface;
-            let Some(rule) = bake_impl_rule(db, block, target, &lowering, refs) else {
-                continue;
-            };
-            let interface_head = refs.interface(interface);
-            let methods = rule
-                .methods
-                .iter()
-                .map(|(name, body)| {
-                    let code_offset = offsets.get(body).copied().unwrap_or_else(|| {
-                        unreachable!("impl method `{name}` has no pooled function object")
-                    });
-                    (
-                        name.clone(),
-                        ProgramMethodImplFrag {
-                            code_offset,
-                            frame: rule.frame.clone(),
-                        },
-                    )
-                })
-                .collect();
-            rules.push(ProgramImplRuleFrag {
-                interface_head,
-                for_ty_pattern: rule.for_ty_pattern,
-                generic_param_bounds: rule.generic_param_bounds,
-                interface_args: rule.interface_args,
-                interface_assoc: rule.interface_assoc,
-                methods,
-                field_links: rule.field_links,
+    for block_rule in &module.impl_rules {
+        let rule = anchor_impl_rule(lookup, block_rule, refs);
+        let interface = lookup
+            .resolve_interface(block_rule.interface)
+            .unwrap_or_else(|| {
+                unreachable!(
+                    "impl rule interface TypeDefId({}) must resolve",
+                    block_rule.interface.raw()
+                )
             });
-        }
+        let interface_head = refs.interface(interface);
+        let methods = rule
+            .methods
+            .iter()
+            .map(|(name, body)| {
+                let code_offset = offsets.get(body).copied().unwrap_or_else(|| {
+                    unreachable!("impl method `{name}` has no pooled function object")
+                });
+                (
+                    name.clone(),
+                    ProgramMethodImplFrag {
+                        code_offset,
+                        frame: rule.frame.clone(),
+                    },
+                )
+            })
+            .collect();
+        rules.push(ProgramImplRuleFrag {
+            interface_head,
+            for_ty_pattern: rule.for_ty_pattern,
+            generic_param_bounds: rule.generic_param_bounds,
+            interface_args: rule.interface_args,
+            interface_assoc: rule.interface_assoc,
+            methods,
+            field_links: rule.field_links,
+        });
     }
     rules
 }
 
 /// Give a tail its tables: the resolver's dependency and import tables.
 fn seal_tail(db: &dyn crate::Db, (mut tail, tail_refs): (InitTail, RefTables)) -> InitTail {
-    tail.dependencies = crate::refs::dependency_locators(db, &tail_refs.deps);
+    tail.dependencies = dependencies_of(db, &tail_refs.deps);
     tail.object_imports = tail_refs.imports.objects.into_entries();
     tail.global_imports = tail_refs.imports.globals.into_entries();
-    tail
+    tail.in_deterministic_form()
 }
 
 /// The whole-package product beside the unit: the interface a dependent
@@ -339,7 +332,8 @@ fn package_metadata(
     if let Some(tail) = &mut content.1 {
         normalize_for_unit_hash(&mut tail.objects);
     }
-    let mut hasher = CompilationUnitHasher::new(package_interface);
+    let claimed = root.claim(db);
+    let mut hasher = CompilationUnitHasher::new(package_interface, claimed.version.as_deref());
     borsh::BorshSerialize::serialize(&content, &mut hasher)
         .unwrap_or_else(|_| unreachable!("hashing a compiled package cannot fail"));
     let mut dependencies = Vec::new();
@@ -353,33 +347,28 @@ fn package_metadata(
         compilation_unit_hash: hasher.finish(),
         package_interface,
         dependencies,
-        claimed: root.claim(db),
+        claimed,
         compiler_version: COMPILER_VERSION.to_owned(),
     }
 }
 
-/// A tail before its tables are sealed, with what a submission's tail
-/// records in place of an `$init`.
+/// A tail before its tables are sealed.
 struct TailParts {
     tail: InitTail,
     refs: RefTables,
-    initializers: Vec<SessionInitializer>,
 }
 
-/// The package's `$init` / `$init_test` tail, compiled against a resolver of
+/// The package's `$init` tail, compiled against a resolver of
 /// its own in which the package's declarations are imports at `SELF`.
-/// `None` when the package has neither `let`s nor tests. A submission's
-/// tail holds the helpers of ITS `let`s only, recorded as initializers in
-/// dependency order instead of chained by an `$init`.
+/// `None` when the package has no `let`s.
 fn emit_tail<'db>(
     db: &'db dyn crate::Db,
+    lookup: &dyn BcuLookup<'db>,
+    module: &BcuModule,
     class_fields: &ClassFieldSnapshot<'db>,
     root: SourceRoot,
-    files: &[SourceFile],
-    lets: &[LetLoc<'db>],
     opt: OptLevel,
-    scope: Scope,
-) -> Result<Option<TailParts>, LoweringError> {
+) -> Option<TailParts> {
     let mut refs = PackageRefs::new(db, root, Own::Tail);
     let mut objects = ObjectPool::default();
     let mut slot_objects: Vec<u32> = Vec::new();
@@ -392,96 +381,46 @@ fn emit_tail<'db>(
     };
 
     // The init part: one helper per `let` in dependency order (see
-    // `baml_compiler2_hir_ty::globals`), then `$init`. A cycle is a reported
-    // compile error; its members are still placed, so emit never fails on one.
-    let sorted: Vec<(String, LetLoc<'db>)> =
-        baml_compiler2_hir_ty::globals::plan_global_init(db, lets)
-            .order
-            .into_iter()
-            .map(|binding| {
-                (
-                    definition_display_name(db, Definition::Let(binding)),
-                    binding,
-                )
-            })
-            .collect();
-    let mut init = None;
-    let mut initializers = Vec::new();
-    if !sorted.is_empty() {
-        let mut steps = Vec::with_capacity(sorted.len());
-        for (fq_name, binding) in &sorted {
-            let helper =
-                compile_let_helper(db, *binding, &mut refs, class_fields, &mut objects, 0, opt)?;
-            let (_, helper_slot) = pool(&mut objects, &mut slot_objects, helper);
-            match scope {
-                Scope::Package => {
-                    let target = refs.let_global(DeclRef::Source(*binding));
-                    steps.push(InitStep {
-                        helper: GlobalIndex::from_raw(helper_slot as usize),
-                        target,
-                        target_name: fq_name.clone(),
-                    });
-                }
-                Scope::Submission(_) => {
-                    let head =
-                        qualify_def(db, Definition::Let(*binding), &let_data(db, *binding).name);
-                    initializers.push(SessionInitializer {
-                        helper: helper_slot,
-                        target: item_path(&head),
-                    });
-                }
-            }
-        }
-        if matches!(scope, Scope::Package) {
-            let (index, _) = pool(&mut objects, &mut slot_objects, build_init_function(&steps));
-            init = Some(index);
-        }
-    }
-
-    // The test part: the chainer over the package's per-file test
-    // initializers, in file order.
-    let test_objects_start = u32::try_from(objects.len()).expect("tail fits u32");
-    let test_slots_start = u32::try_from(slot_objects.len()).expect("tail slots fit u32");
-    let mut parts = Vec::new();
-    for &file in files {
-        for &function in file_functions(db, file) {
-            if function_data(db, function).metadata.origin
-                != baml_compiler2_ast::FunctionOrigin::TestInitializer
-            {
-                continue;
-            }
-            let slot = refs
-                .function_slot(DeclRef::Source(function))
-                .unwrap_or_else(|| unreachable!("a test initializer owns a slot"));
-            parts.push(slot);
-        }
-    }
-    let mut init_test = None;
-    if !parts.is_empty() {
-        let (index, _) = pool(
+    // `baml_compiler2_hir_ty::globals`), then `$init`, which calls them. A
+    // cycle is a reported compile error; its members are still placed, so
+    // emit never fails on one.
+    for &(init_func_id, global_id) in &module.global_init_order {
+        let Some(DeclRef::Source(binding)) = lookup.resolve_global(global_id) else {
+            unreachable!(
+                "local global init GlobalId({}) must resolve to a source let",
+                global_id.raw()
+            );
+        };
+        let helper = compile_let_helper(
+            lookup,
+            module,
+            init_func_id,
+            binding,
+            &mut refs,
+            class_fields,
             &mut objects,
-            &mut slot_objects,
-            build_init_test_chainer(&parts),
+            0,
+            opt,
         );
-        init_test = Some(index);
+        let (_, helper_slot) = pool(&mut objects, &mut slot_objects, helper);
+        refs.initializers
+            .insert(binding, GlobalIndex::from_raw(helper_slot as usize));
     }
+    let init = compile_package_init(lookup, module, &mut refs, class_fields, &mut objects, opt)
+        .map(|init| pool(&mut objects, &mut slot_objects, init).0);
 
     if objects.is_empty() {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(TailParts {
+    Some(TailParts {
         tail: InitTail {
-            dependencies: Vec::new(),
+            dependencies: baml_linker_types::Dependencies::default(),
             objects: objects.into_iter().collect(),
             object_imports: Vec::new(),
             global_imports: Vec::new(),
             slot_objects,
             init,
-            init_test,
-            test_objects_start,
-            test_slots_start,
         },
         refs: RefTables::of(refs),
-        initializers,
-    }))
+    })
 }

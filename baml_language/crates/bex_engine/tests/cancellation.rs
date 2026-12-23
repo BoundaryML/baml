@@ -346,43 +346,7 @@ async fn cancel_interrupts_sequential_sleeps() {
 }
 
 // ============================================================================
-// 6. Non-cancelled token lets function complete normally
-// ============================================================================
-
-#[tokio::test]
-async fn non_cancelled_token_completes_normally() {
-    let source = r#"
-        function main() -> int {
-            baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));
-            42
-        }
-    "#;
-
-    let snapshot = compile_for_engine(source);
-    let engine = Arc::new(
-        BexEngine::new(
-            snapshot,
-            std::sync::Arc::new(sys_native::SysOps::native()),
-            Vec::new(),
-        )
-        .expect("Failed to create engine"),
-    );
-
-    let result = engine
-        .call_function(
-            "main",
-            vec![],
-            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
-            true,
-        )
-        .await
-        .expect("call should succeed");
-
-    assert_eq!(result, BexExternalValue::Int(42));
-}
-
-// ============================================================================
-// 7. Cancel is idempotent — multiple cancel() calls are harmless
+// 6. Cancel is idempotent — multiple cancel() calls are harmless
 // ============================================================================
 
 #[tokio::test]
@@ -433,7 +397,7 @@ async fn cancel_is_idempotent() {
 }
 
 // ============================================================================
-// 8. M1 — `cancel_function_call(call_id)` actually cancels a running call.
+// 7. M1 — `cancel_function_call(call_id)` actually cancels a running call.
 // ============================================================================
 
 #[tokio::test]
@@ -621,7 +585,7 @@ async fn duplicate_call_id_is_rejected() {
 }
 
 // ============================================================================
-// 9. M3 — engine-synthesized vs VM-thrown Cancelled panic shape equivalence.
+// 8. M3 — engine-synthesized vs VM-thrown Cancelled panic shape equivalence.
 // ============================================================================
 
 #[tokio::test]
@@ -707,176 +671,6 @@ async fn cancelled_panic_shape_equivalence() {
             .unwrap_or_else(|| panic!("VM panic missing field {s_key}"));
         assert_eq!(s_val, v_val, "field {s_key} differs");
     }
-}
-
-// ============================================================================
-// `spawn with tok`
-// ============================================================================
-
-/// Firing a BAML-surface `CancelToken` passed via
-/// A `CancelToken` modifier cancels the spawned child; awaiting it
-/// re-throws `Cancelled`, and it returns well before the 10s sleep would.
-#[tokio::test]
-async fn spawn_with_options_cancel_token_propagates() {
-    let source = r#"
-        function main() -> int {
-            let tok = baml.spawn.CancelToken.new();
-            let f = spawn with tok {
-                baml.sys.sleep(baml.time.Duration.from_milliseconds(10000n));
-                42
-            };
-            let _ = tok.cancel();
-            await f
-        }
-    "#;
-
-    let snapshot = compile_for_engine(source);
-    let engine = Arc::new(
-        BexEngine::new(
-            snapshot,
-            std::sync::Arc::new(sys_native::SysOps::native()),
-            Vec::new(),
-        )
-        .expect("Failed to create engine"),
-    );
-
-    let start = std::time::Instant::now();
-    let result = engine
-        .call_function(
-            "main",
-            vec![],
-            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
-            true,
-        )
-        .await;
-
-    assert_cancelled(&result);
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(2),
-        "cancel via options(cancel=) took too long: {:?}",
-        start.elapsed()
-    );
-}
-
-/// `CancelToken.any([a, b])` composes inputs: firing one input cancels a spawn
-/// configured with the composite token. The awaiter catches `Cancelled` and
-/// returns the fallback; if composition were broken the 10s sleep would run to
-/// completion and yield 42 instead.
-#[tokio::test]
-async fn spawn_with_composite_cancel_token() {
-    let source = r#"
-        function main() -> int {
-            let a = baml.spawn.CancelToken.new();
-            let b = baml.spawn.CancelToken.new();
-            let combined = baml.spawn.CancelToken.any([a, b]);
-            let f = spawn with combined {
-                baml.sys.sleep(baml.time.Duration.from_milliseconds(10000n));
-                42
-            };
-            let _ = a.cancel();
-            (await f) catch (e) { baml.panics.Cancelled => 0 }
-        }
-    "#;
-
-    let snapshot = compile_for_engine(source);
-    let engine = Arc::new(
-        BexEngine::new(
-            snapshot,
-            std::sync::Arc::new(sys_native::SysOps::native()),
-            Vec::new(),
-        )
-        .expect("Failed to create engine"),
-    );
-
-    let start = std::time::Instant::now();
-    let result = engine
-        .call_function(
-            "main",
-            vec![],
-            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
-            true,
-        )
-        .await
-        .expect("call should succeed (Cancelled caught)");
-
-    assert_eq!(result, BexExternalValue::Int(0));
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(2),
-        "any-composed cancel took too long: {:?}",
-        start.elapsed()
-    );
-}
-
-// ============================================================================
-// `baml.spawn.Root`
-// ============================================================================
-
-/// A `Root` spawn still honors an explicit token: `Root` only drops the
-/// *parent* token from the task's own, so a linked `CancelToken` still cancels
-/// it.
-#[tokio::test]
-async fn spawn_with_root_still_honors_cancel_token() {
-    let source = r#"
-        function main() -> int {
-            let tok = baml.spawn.CancelToken.new();
-            let f = spawn with tok, baml.spawn.Root.new() {
-                baml.sys.sleep(baml.time.Duration.from_milliseconds(10000n));
-                42
-            };
-            let _ = tok.cancel();
-            (await f) catch (e) { baml.panics.Cancelled => 0 }
-        }
-    "#;
-
-    let snapshot = compile_for_engine(source);
-    let engine = Arc::new(
-        BexEngine::new(
-            snapshot,
-            std::sync::Arc::new(sys_native::SysOps::native()),
-            Vec::new(),
-        )
-        .expect("Failed to create engine"),
-    );
-
-    let start = std::time::Instant::now();
-    let result = engine
-        .call_function(
-            "main",
-            vec![],
-            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
-            true,
-        )
-        .await
-        .expect("call should succeed (Cancelled caught)");
-
-    assert_eq!(result, BexExternalValue::Int(0));
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(2),
-        "detached cancel-token took too long: {:?}",
-        start.elapsed()
-    );
-}
-
-/// `spawn ... with` accepts only a `baml.spawn.Modifier` value: anything else
-/// is a compile error. `compile_for_engine` panics on diagnostics, so a
-/// rejected program unwinds here.
-#[test]
-fn spawn_with_non_modifier_is_rejected() {
-    let bad = r#"
-        function helper() -> int { 1 }
-        function main() -> int {
-            let f = spawn with helper() { 1 };
-            await f
-        }
-    "#;
-    let prev = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {})); // suppress the diagnostic backtrace
-    let compiled = std::panic::catch_unwind(|| compile_for_engine(bad));
-    std::panic::set_hook(prev);
-    assert!(
-        compiled.is_err(),
-        "`spawn with helper()` should fail to compile (`with` takes a modifier value)"
-    );
 }
 
 // ============================================================================

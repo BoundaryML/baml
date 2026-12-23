@@ -44,7 +44,7 @@ use ::bex_heap::{
     HeapPermit, HeapPermitManager, InactiveHeapPermit, PermitProof, Tlab, TlabHolder,
 };
 use ::bex_vm_types::{
-    FutureRead, HeapPtr, Object, ObjectType, RootHaver, RootVisitor, SessionEvalLease, Value,
+    FutureRead, HeapPtr, Object, ObjectType, RootHaver, RootVisitor, Value,
     errors::StackFrame,
     types::{FutureId, FutureInternalError, FutureType},
 };
@@ -257,25 +257,6 @@ impl FutureManagerGuard<'_> {
         // SAFETY: caller holds the heap permit via `self.proof`.
         let future = unsafe { entry.future_ref() }?;
         future.mark_cancelled();
-        Ok(())
-    }
-
-    /// Register a Session lease held by the producer of `id`. If user-side
-    /// cancellation already won the future race, registration releases the
-    /// lease immediately; otherwise `Future::settle_cancelled` releases it
-    /// before waking the awaiter.
-    pub fn register_session_lease(
-        &mut self,
-        id: FutureId,
-        lease: &SessionEvalLease,
-    ) -> Result<(), EngineError> {
-        let Some(entry) = self.holder().active_futures.get(&id) else {
-            lease.release();
-            return Ok(());
-        };
-        // SAFETY: caller holds the heap permit via `self.proof`.
-        let future = unsafe { entry.future_ref() }?;
-        future.register_session_lease(lease);
         Ok(())
     }
 

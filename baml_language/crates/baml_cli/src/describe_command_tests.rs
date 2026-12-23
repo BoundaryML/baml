@@ -22,7 +22,7 @@ fn plain() -> crate::paint::Painter {
 ///
 /// `files` is a list of `(relative_path, content)` pairs. The project root
 /// is set to `/test` so paths should be like `"types.baml"` or
-/// `"ns_llm/models.baml"`.
+/// `"llm/models.baml"`.
 fn make_db(files: &[(&str, &str)]) -> ProjectDatabase {
     let root = Path::new("/test");
     let mut db = ProjectDatabase::new();
@@ -35,7 +35,8 @@ fn make_db(files: &[(&str, &str)]) -> ProjectDatabase {
         .unwrap_or_else(|e| unreachable!("workspace root must be addable: {e}"));
     for (path, content) in files {
         let full_path = root.join(path);
-        db.add_or_update_file_in(workspace, &full_path, content);
+        db.add_or_update_file_in(workspace, &full_path, content)
+            .unwrap();
     }
     db
 }
@@ -158,7 +159,7 @@ function ExtractPoint(text: string) -> Point {
 /// A project with a 2-deep user namespace (`foo.bar`).
 fn deep_ns_project() -> ProjectDatabase {
     make_db(&[(
-        "ns_foo/ns_bar/types.baml",
+        "foo/bar/types.baml",
         r#"
 class Baz {
     field int
@@ -281,7 +282,7 @@ class Point {
 "#,
         ),
         (
-            "ns_llm/models.baml",
+            "llm/models.baml",
             r#"
 class Config {
     model string
@@ -700,14 +701,15 @@ implement Scale<string> for Meters {
     let labels: Vec<Option<&str>> = drill_ins.iter().map(|d| d.kind.implements()).collect();
     assert_eq!(
         labels,
+        // In file order, which is path order: `extra.baml`, then `scale.baml`.
         [
+            Some("Scale<string>"),
             Some("Scale<int>"),
-            Some("Scale<float>"),
-            Some("Scale<string>")
+            Some("Scale<float>")
         ]
     );
     // The cross-file method drills into ITS file, not the class's.
-    let cross_file = &drill_ins[2];
+    let cross_file = &drill_ins[0];
     assert!(
         cross_file.file_path.ends_with("extra.baml") && cross_file.full_body.contains("return 0"),
         "the drill-in must read the method from its own file, got {} with body:\n{}",
@@ -790,6 +792,23 @@ fn render_describe_function_with_docstring() {
     assert_eq!(descs.len(), 1);
     let output = capture_description(&db, &descs[0], 30);
     insta::assert_snapshot!(output);
+}
+
+#[test]
+fn describe_shows_what_calling_a_function_can_do() {
+    let db = make_db(&[(
+        "io.baml",
+        "function load(p: string) -> string {\n    baml.fs.read(p)\n}\n\nfunction apply(cb: () -> int) -> int {\n    cb()\n}\n",
+    )]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    for (name, effects) in [
+        ("load", "effects: FsRead"),
+        ("apply", "effects: whatever `cb` does"),
+    ] {
+        let descs = baml_ide::describe(&db, package(&db), &files, name);
+        let output = capture_description(&db, &descs[0], 30);
+        assert_eq!(output.lines().nth(1), Some(effects), "{output}");
+    }
 }
 
 // ── Dot-notation describe_by_definition tests ───────────────────────────────
@@ -1388,7 +1407,7 @@ fn describe_user_method_drill_in_shows_body() {
 }
 
 /// Drilling into a builtin method (`string.length`, via the alias) resolves and
-/// shows the signature, with the native body elided.
+/// shows its bodiless signature.
 #[test]
 fn describe_builtin_method_drill_in_via_alias() {
     let db = simple_project();
@@ -1396,10 +1415,6 @@ fn describe_builtin_method_drill_in_via_alias() {
     assert!(
         output.contains("function length(self) -> int"),
         "expected resolved builtin method signature:\n{output}"
-    );
-    assert!(
-        !output.contains("$rust_function"),
-        "native body marker must not appear:\n{output}"
     );
     assert!(
         !output.starts_with("NOT FOUND") && !output.starts_with("NO DESCRIPTION"),
@@ -1561,7 +1576,7 @@ fn render_describe_methods_respect_budget() {
     // every impl the class falls under, rustdoc parity — is part of it). What
     // the test pins is the *property* the helper checks — the hinted budget
     // is minimal and renders everything.
-    assert_eq!(assert_reported_budget_is_minimum(&db, &descs[0], 5), 131);
+    assert_eq!(assert_reported_budget_is_minimum(&db, &descs[0], 5), 132);
 }
 
 #[test]
@@ -1656,8 +1671,8 @@ fn render_keyword_class() {
 }
 
 #[test]
-fn render_keyword_generator() {
-    let output = capture_keyword("generator");
+fn render_keyword_bridge() {
+    let output = capture_keyword("bridge");
     insta::assert_snapshot!(output);
 }
 
@@ -1946,15 +1961,15 @@ fn dispatch_keyword_interfaces() {
 }
 
 #[test]
-fn dispatch_keyword_google_ai_documents_enterprise_vertex_delegation() {
+fn dispatch_keyword_google_ai_documents_gemini_client() {
     let db = simple_project();
     let output = describe_via_dispatch(&db, "google-ai");
     assert!(
         output.contains("Google AI Studio API")
             && output.contains("gemini-3.5-flash")
-            && output.contains("GOOGLE_GENAI_USE_ENTERPRISE=true")
-            && output.contains("passthrough to the `vertex-ai` backend"),
-        "google-ai documentation must explain enterprise delegation to Vertex AI:\n{output}"
+            && output.contains("GOOGLE_API_KEY")
+            && output.contains("google.GeminiClient.new"),
+        "google-ai documentation must explain the Gemini Developer API client:\n{output}"
     );
 }
 
@@ -1965,7 +1980,7 @@ fn dispatch_keyword_vertex_ai_documents_google_cloud_setup() {
     assert!(
         output.contains("Google Cloud Vertex AI")
             && output.contains("gemini-3.1-pro-preview")
-            && output.contains("location \"global\"")
+            && output.contains("location = \"global\"")
             && output.contains("GOOGLE_CLOUD_PROJECT")
             && output.contains("Application Default Credentials"),
         "vertex-ai documentation must explain Google Cloud setup:\n{output}"
@@ -2007,4 +2022,98 @@ fn dispatch_root_prefix_nonexistent() {
         output.starts_with("NOT FOUND:"),
         "expected NOT FOUND, got: {output}"
     );
+}
+
+#[test]
+fn no_refs_omits_references_section_and_preserves_methods() {
+    let db = make_db(&[(
+        "lib.baml",
+        r#"
+class Counter {
+    n: int
+    function inc(self) -> int { self.n + 1 }
+    function zero() -> Counter { Counter { n: 0 } }
+}
+
+function use_counter() -> int {
+    let c = Counter.zero();
+    c.inc()
+}
+"#,
+    )]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    let descs = baml_ide::describe::describe(&db, package(&db), &files, "Counter");
+    assert_eq!(descs.len(), 1);
+    let desc = &descs[0];
+    assert!(
+        !desc.references.is_empty(),
+        "fixture should have at least one reference"
+    );
+
+    let with_refs = capture_description(&db, desc, 60);
+    assert!(with_refs.contains("references ("), "{with_refs}");
+
+    let mut buf = Vec::new();
+    crate::describe_command::write_description_with_options(
+        &mut buf,
+        &plain(),
+        &db,
+        desc,
+        60,
+        Path::new("/test"),
+        crate::describe_command::DescribeOptions {
+            include_refs: false,
+            full_body: false,
+        },
+    )
+    .unwrap();
+    let without_refs = String::from_utf8(buf).unwrap();
+    assert!(
+        !without_refs.contains("references ("),
+        "expected --no-refs to omit references section:\n{without_refs}"
+    );
+    assert!(without_refs.contains("methods:"), "{without_refs}");
+    assert!(without_refs.contains("static_methods:"), "{without_refs}");
+}
+
+#[test]
+fn full_body_flag_shows_entire_body_without_truncation() {
+    let mut lines = String::from("function long_fn(x: int) -> int {\n    let acc = x;\n");
+    for i in 0..45 {
+        lines.push_str(&format!("    acc = acc + {i};\n"));
+    }
+    lines.push_str("    acc\n}\n");
+    let db = make_db(&[("long.baml", &lines)]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    let descs = baml_ide::describe::describe(&db, package(&db), &files, "long_fn");
+    assert_eq!(descs.len(), 1);
+    let desc = &descs[0];
+
+    let default_out = capture_description(&db, desc, 20);
+    assert!(
+        default_out.contains("skipped") || default_out.contains("[INFO] showing"),
+        "expected default tight budget to truncate long function:\n{default_out}"
+    );
+
+    let mut buf = Vec::new();
+    crate::describe_command::write_description_with_options(
+        &mut buf,
+        &plain(),
+        &db,
+        desc,
+        20,
+        Path::new("/test"),
+        crate::describe_command::DescribeOptions {
+            include_refs: false,
+            full_body: true,
+        },
+    )
+    .unwrap();
+    let full_out = String::from_utf8(buf).unwrap();
+    assert!(
+        !full_out.contains("skipped") && !full_out.contains("[INFO] showing"),
+        "expected --body to render full function without truncation:\n{full_out}"
+    );
+    assert!(full_out.contains("acc = acc + 44;"), "{full_out}");
+    assert!(!full_out.contains("references ("), "{full_out}");
 }

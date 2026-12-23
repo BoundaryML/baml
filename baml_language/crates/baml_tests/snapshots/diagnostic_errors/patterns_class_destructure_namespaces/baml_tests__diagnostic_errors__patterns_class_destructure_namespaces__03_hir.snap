@@ -2,6 +2,12 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === HIR ===
+class user.llm.openai.Box {
+  value: T
+}
+class user.llm.openai.Response {
+  score: int
+}
 function user.namespaced_class_destructure_unknown_field(response: root.llm.openai.Response) -> int  [expr] {
   {  } match (response) { root.llm.openai.Response { missing: missing } => 1, _ => 0 }
 }
@@ -13,10 +19,4 @@ function user.namespaced_generic_class_type_pattern_requires_type_args(boxed: ro
 }
 function user.namespaced_non_generic_class_type_pattern_rejects_type_args(response: root.llm.openai.Response) -> int  [expr] {
   {  } match (response) { root.llm.openai.Response<int> => 1 }
-}
-class user.llm.openai.Box {
-  value: T
-}
-class user.llm.openai.Response {
-  score: int
 }

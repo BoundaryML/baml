@@ -2,16 +2,14 @@
 //!
 //! Each sub-module implements one or more generated traits:
 //!
-//! - `array` — `BamlClassArray` (length, push, at, concat, ...)
+//! - `array` — `BamlClassArray` (push, concat, slice, ...)
 //! - `crypto` — `BamlClassCrypto{Aes128,Aes256}GcmSiv` (AEAD seal/open)
 //! - `float` — `BamlClassFloat` (predicates, rounding, math, trig, ...)
 //! - `int` — `BamlClassInt` (abs, min, max, clamp, bit ops, ...)
 //! - `string` — `BamlClassString` (length, trim, split, ...)
-//! - `map` — `BamlClassMap` (length, has, keys, values, ...)
+//! - `map` — `BamlClassMap` (has, get, set, delete, ...)
 //! - `media` — `BamlClassMedia{Pdf,Audio,Video,Image}` + `BamlNamespaceMedia`
-//! - `ops` — `BamlClassOps*` (`Equals`/`Compare` for primitives + containers)
-//! - `ops_math` — `BamlClassOps*` (`Add`/`Subtract`/`Multiply`/`Divide`/
-//!   `Remainder`/`Negate` for the numeric primitives)
+//! - `ops` — `BamlClassOps*` (`Equals` for `uint8array` + operator dispatch drivers)
 //! - `regex` — `BamlClassRegexRegex` + `BamlNamespaceRegex` (pattern
 //!   compilation, matching, splitting, template replacement)
 //! - `root` — `BamlPackageBaml` (`deep_copy`, the numeric-array
@@ -36,12 +34,10 @@ mod hashing;
 mod int;
 pub mod json;
 mod map;
-mod media;
+pub mod media;
 mod ops;
 pub(crate) use ops::{EnumEqualsMemo, equals_without_driver};
-mod ops_bitwise;
-mod ops_math;
-mod prompt;
+pub mod prompt;
 mod random;
 mod regex;
 pub(crate) mod resolve;
@@ -73,7 +69,7 @@ use indexmap::IndexMap;
 
 use crate::{
     BexVm,
-    errors::{VmBamlError, VmInternalError, VmRustFnError},
+    errors::{VmInternalError, VmRustFnError},
 };
 
 /// Result type for native functions.
@@ -102,6 +98,13 @@ pub enum NativeCallResult {
         callee: HeapPtr,
         args: Vec<Value>,
         type_args: Vec<bex_vm_types::RealizedTy>,
+        continuation: Box<dyn Continuation>,
+    },
+    /// Park the VM in `state` (e.g. `VmExecState::AwaitAny` or
+    /// `VmExecState::Checkpoint`), resuming by calling `continuation` with
+    /// `Value::NULL` once the engine resumes the VM.
+    Park {
+        state: crate::VmExecState,
         continuation: Box<dyn Continuation>,
     },
 }
@@ -143,6 +146,16 @@ pub(super) fn chain(
             callee,
             args,
             type_args,
+            continuation: Box::new(ChainedContinuation {
+                inner: continuation,
+                next,
+            }),
+        },
+        NativeCallResult::Park {
+            state,
+            continuation,
+        } => NativeCallResult::Park {
+            state,
             continuation: Box::new(ChainedContinuation {
                 inner: continuation,
                 next,
@@ -381,10 +394,6 @@ type NativeResolver = fn(&str) -> Option<NativeFunction>;
 const VM_NATIVE_PACKAGES: &[(&str, NativeResolver)] = &[
     ("baml.", PackageBamlImpl::get_native_fn),
     (
-        "testing.",
-        <crate::package_testing::PackageTestingImpl as crate::package_testing::BamlPackageTesting>::get_native_fn,
-    ),
-    (
         "ai.",
         <crate::package_ai::PackageAiImpl as crate::package_ai::BamlPackageAi>::get_native_fn,
     ),
@@ -398,13 +407,24 @@ const VM_NATIVE_PACKAGES: &[(&str, NativeResolver)] = &[
     ),
 ];
 
+/// Managed error handler for native-only `baml.url.*` functions invoked on the
+/// legacy VM: returns a `VmInternalError` through the normal error boundary
+/// rather than hitting a Rust panic on `NativeUnresolved`.
+fn unsupported_baml_url_in_vm(_vm: &mut BexVm, _args: &[Value]) -> NativeCallResult {
+    NativeCallResult::Error(VmRustFnError::InternalError(
+        VmInternalError::MissingNativeFunction {
+            name: "baml.url (native-only; run with `--native`)".to_string(),
+        },
+    ))
+}
+
 /// Resolves native function pointers for `NativeUnresolved` functions at load.
 ///
 /// Dispatch keys on the function's `native_key` (minted by emit for every
-/// `$rust_function` body), never its display name. Two shapes fail HERE, at
+/// `rust function` body), never its display name. Two shapes fail HERE, at
 /// load, rather than at first call: an unkeyed native body (no key can ever
 /// resolve it) and a VM-owned key with no native behind it (the package's
-/// generated trait requires an implementation for every `$rust_function` it
+/// generated trait requires an implementation for every `rust function` it
 /// declares). Keyed functions from other stdlib packages (`assert.*`, …)
 /// stay `NativeUnresolved` for a future implementation to
 /// wire up, and fail only if actually called.
@@ -416,7 +436,7 @@ pub fn attach_builtins(object: Object) -> Result<Object, VmInternalError> {
                 bex_vm_types::FunctionKind::SysOp(op) => bex_vm_types::FunctionKind::SysOp(op),
                 bex_vm_types::FunctionKind::NativeUnresolved => {
                     // Dispatch through the dedicated `native_key` (minted by
-                    // emit for `$rust_function` bodies), never the display
+                    // emit for `rust function` bodies), never the display
                     // name. Every `NativeUnresolved` function IS such a body,
                     // and emit keys every one — an UNKEYED body can never
                     // resolve, so it fails here at load instead of crashing
@@ -426,31 +446,45 @@ pub fn attach_builtins(object: Object) -> Result<Object, VmInternalError> {
                             name: function.name(),
                         });
                     };
-                    // Only VM-owned packages resolve here; keyed functions
-                    // from other stdlib packages (assert, testing, …) stay
-                    // unresolved for a future implementation to wire up.
-                    let owner = VM_NATIVE_PACKAGES
-                        .iter()
-                        .find(|(prefix, _)| key.starts_with(prefix))
-                        .map(|(_, resolve)| resolve);
-                    match owner {
-                        Some(resolve) => match resolve(key) {
-                            Some(native_function) => bex_vm_types::FunctionKind::Native(
-                                native_function as *const (),
-                                resolve(&format!("{key}$local")).map(|local| local as *const ()),
-                            ),
-                            // A VM-owned key with no native is a build error,
-                            // not a deferral: the package's generated trait
-                            // requires an implementation for every
-                            // `$rust_function` it declares. Report the KEY —
-                            // it is what the generated dispatch matched on.
-                            None => {
-                                return Err(VmInternalError::MissingNativeFunction {
-                                    name: key.to_string(),
-                                });
-                            }
-                        },
-                        None => bex_vm_types::FunctionKind::NativeUnresolved,
+                    // Native-only stdlib namespaces (implemented exclusively in
+                    // `std_*` crates for the `bex2` / Cranelift runtime) bind a
+                    // managed error stub on the legacy VM so programs referencing
+                    // their types (e.g. `baml.http.fetch`'s `string | baml.url.Url`)
+                    // still load and run, while invoking a `baml.url.*` native
+                    // returns a clean `VmInternalError` instead of panicking.
+                    if key.starts_with("baml.url.") {
+                        bex_vm_types::FunctionKind::Native(
+                            unsupported_baml_url_in_vm as *const (),
+                            None,
+                        )
+                    } else {
+                        // Only VM-owned packages resolve here; keyed functions
+                        // from other stdlib packages (assert, testing, …) stay
+                        // unresolved for a future implementation to wire up.
+                        let owner = VM_NATIVE_PACKAGES
+                            .iter()
+                            .find(|(prefix, _)| key.starts_with(prefix))
+                            .map(|(_, resolve)| resolve);
+                        match owner {
+                            Some(resolve) => match resolve(key) {
+                                Some(native_function) => bex_vm_types::FunctionKind::Native(
+                                    native_function as *const (),
+                                    resolve(&format!("{key}$local"))
+                                        .map(|local| local as *const ()),
+                                ),
+                                // A VM-owned key with no native is a build error,
+                                // not a deferral: the package's generated trait
+                                // requires an implementation for every
+                                // `rust function` it declares. Report the KEY —
+                                // it is what the generated dispatch matched on.
+                                None => {
+                                    return Err(VmInternalError::MissingNativeFunction {
+                                        name: key.to_string(),
+                                    });
+                                }
+                            },
+                            None => bex_vm_types::FunctionKind::NativeUnresolved,
+                        }
                     }
                 }
                 bex_vm_types::FunctionKind::Native(ptr, local) => {
@@ -469,7 +503,6 @@ pub fn attach_builtins(object: Object) -> Result<Object, VmInternalError> {
                 telemetry_registration: bex_vm_types::FunctionRegistration::default(),
                 telemetry_policy_id: function.telemetry_policy_id,
                 hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
-                compiled_body: function.compiled_body,
                 local_names: function.local_names,
                 debug_locals: function.debug_locals,
                 span: function.span,

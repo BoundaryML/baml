@@ -1,11 +1,11 @@
 [package]
-name = "no-listing-08-01-throws-never"
+name = "no_listing_08_01_throws_never"
 
 # [scripts]
 # dev = "-f main"
 
-# Add a client generator, then generate its SDK:
-#   baml generate add python/pydantic2
-#   baml generate
+# Add a client bridge or recipe, then build it:
+#   baml bridge add --language python --destination ../
+#   baml bridge build
 #
-# Run `baml generate add --help` to see every supported output type.
+# Run `baml bridge add --help` to see every supported language and recipe.

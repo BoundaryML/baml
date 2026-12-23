@@ -12,7 +12,7 @@
 //! sandbox.
 //!
 //! Exposed to BAML as the `ai.internal.*` sys-ops (see
-//! `baml_builtins2/baml_std/ai/ns_internal/auth.baml`), which the `google` and
+//! `baml_builtins2/baml_std/ai/internal/auth.baml`), which the `google` and
 //! `aws` client packages wrap.
 
 #![warn(clippy::disallowed_methods)]

@@ -48,7 +48,7 @@ pub(crate) enum GoTy {
     /// The class whose crossing is `Prompt` (`ai.Prompt`): a rendered prompt,
     /// carried by its own wire arm. Its Go surface is `baml_go.Prompt`.
     Prompt(Name),
-    /// A class whose crossing is `Opaque` (`reflect.Session`,
+    /// A class whose crossing is `Opaque` (`reflect.Package`,
     /// `sap._ParseCache<T>`, ...) at its type arguments: an instance only the
     /// engine builds, which Go holds as the reference it crossed as, in the
     /// class's generated wrapper, and passes back.
@@ -1460,7 +1460,7 @@ mod tests {
             )
         };
         let pool = SymbolPool::from([
-            declared("reflect.Session", ClassCrossing::Opaque),
+            declared("reflect.Package", ClassCrossing::Opaque),
             declared("baml.sap._ParseCache", ClassCrossing::Opaque),
             declared("ai.Prompt", ClassCrossing::Prompt),
             declared("ai.FunctionSpec", ClassCrossing::FunctionSpec),
@@ -1474,8 +1474,8 @@ mod tests {
             ))
         };
         assert_eq!(
-            class("reflect.Session", vec![]),
-            GoTy::Opaque(Name::from_dotted_path("reflect.Session"), Box::new([]))
+            class("reflect.Package", vec![]),
+            GoTy::Opaque(Name::from_dotted_path("reflect.Package"), Box::new([]))
         );
         assert_eq!(
             class("baml.sap._ParseCache", vec![Ty::Int]),

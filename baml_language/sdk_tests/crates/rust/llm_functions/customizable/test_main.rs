@@ -154,7 +154,7 @@ fn test_main_spec_replaces_prompt_parse_and_request_companions() {
 #[test]
 fn test_main_replay_server_namespace_bindings() {
     // The BAML-implemented replay server lives in the `replay` namespace
-    // (ns_replay/). Both invocation entry points get async + `_sync` siblings.
+    // (replay/). Both invocation entry points get async + `_sync` siblings.
     use baml_sdk::replay;
 
     let _ = replay::replay_serve_until_shutdown_sync;

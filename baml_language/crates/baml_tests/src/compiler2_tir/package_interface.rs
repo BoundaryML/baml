@@ -129,13 +129,13 @@ fn fixture_db() -> ProjectDatabase {
     let mut db = make_db();
     db.file("main.baml", FIXTURE);
     db.file(
-        "ns_util/helpers.baml",
+        "util/helpers.baml",
         "function helper() -> int throws never {\n    1\n}\n",
     );
     // A namespace whose ONLY item is an interface: before interface export its
     // namespace was invisible in the interface (interfaces were dropped and
     // nothing else exported from it).
-    db.file("ns_shapes/only_iface.baml", "interface Marker {\n}\n");
+    db.file("shapes/only_iface.baml", "interface Marker {\n}\n");
     db
 }
 
@@ -1055,7 +1055,7 @@ fn stdlib_impls_export_and_int_equals_is_complete() {
     assert_eq!(
         eq.sig.builtin_kind,
         Some(baml_compiler2_ast::BuiltinKind::Vm),
-        "`$rust_function` bodies keep their builtin kind"
+        "`rust function` bodies keep their builtin kind"
     );
 }
 
@@ -1156,6 +1156,9 @@ class Widget {
 implement baml.ops.Equals for Widget {
     function eq(self, other: Self) -> bool throws never {
         self.x == other.x
+    }
+    function hash(self, state: baml.hash.Hasher) -> void throws never {
+        self.x.hash(state)
     }
 }
 
@@ -1457,7 +1460,7 @@ implement app.Taggable for Mine {
             &[(
                 "main.baml",
                 r##"
-client Dummy = openai.ResponsesClient.new(
+const Dummy = openai.ResponsesClient.new(
     model = "gpt-4o",
     api_key = "test",
 );

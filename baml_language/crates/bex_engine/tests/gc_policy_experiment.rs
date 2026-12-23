@@ -317,7 +317,7 @@ fn compare_gc_policy() {
                 let gc_start = Instant::now();
                 let result = engine.collect_garbage().await;
                 gc_ms.push(gc_start.elapsed().as_secs_f64() * 1000.0);
-                cycles.push((call, start.elapsed().as_secs_f64(), result.clone(), nursery_bytes, policy.budget));
+                cycles.push((call, start.elapsed().as_secs_f64(), result, nursery_bytes, policy.budget));
                 collection_count += 1;
                 survivors = engine.heap_stats().runtime_words;
                 policy.after_gc(survivors * slot_size);

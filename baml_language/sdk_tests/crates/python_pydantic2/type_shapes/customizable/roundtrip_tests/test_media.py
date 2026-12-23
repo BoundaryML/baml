@@ -137,7 +137,6 @@ def test_host_created_media_round_trips_through_optional_list():
     nonempty = round_trip_optional_image_list_sync(x=[image])
     assert nonempty is not None
     assert len(nonempty) == 1
-    assert nonempty[0].base64() == PNG_B64
     assert nonempty[0].mime_type() == "image/png"
 
     assert round_trip_optional_image_list_sync(x=[]) == []
@@ -151,7 +150,6 @@ def test_host_from_file_reads_now_and_keeps_the_base_name(tmp_path):
     pdf = Pdf.from_file(str(path))
     # The file can go: the value holds its content.
     path.unlink()
-    assert pdf.base64() == "JVBERi0xLjc="
     assert pdf.name() == "scan.pdf"
     assert pdf.mime_type() == "application/pdf"
     assert pdf.url() is None

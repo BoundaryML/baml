@@ -231,7 +231,19 @@ pub async fn record_program_calls(
     calls: Vec<(&str, Vec<bex_engine::BexCallArg>)>,
     config: RecordingConfig,
 ) -> Vec<Result<BexExternalValue, String>> {
-    let mut program = baml_test_support::compile_source(source);
+    let program = baml_test_support::compile_source(source);
+    record_compiled_calls(project, program, captured, calls, config).await
+}
+
+/// `record_program_calls` for a program compiled by the test, e.g. at another
+/// optimization level.
+pub async fn record_compiled_calls(
+    project: &Path,
+    mut program: bex_vm_types::Program,
+    captured: &[&str],
+    calls: Vec<(&str, Vec<bex_engine::BexCallArg>)>,
+    config: RecordingConfig,
+) -> Vec<Result<BexExternalValue, String>> {
     for object in &mut program.objects.0 {
         if let bex_vm_types::Object::Function(f) = object
             && f.name()

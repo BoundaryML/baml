@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use bex_heap::TlabHolder;
 use bex_vm_types::{
-    Field, HeapPtr, InstanceRef, ObjectType, RootHaver, RootVisitor, ValueKind,
+    Field, HeapPtr, InstanceRef, RootHaver, RootVisitor, ValueKind,
     types::{Array, Map, Object, Value},
 };
 
@@ -15,8 +15,8 @@ use super::{
     make_to_string_callee,
 };
 use crate::{
-    BexVm, VmPanic,
-    errors::{VmBamlError, VmInternalError, VmRustFnError},
+    BexVm,
+    errors::{VmInternalError, VmRustFnError},
 };
 
 impl BamlPackageBaml for PackageBamlImpl {
@@ -28,8 +28,8 @@ impl BamlPackageBaml for PackageBamlImpl {
     /// `baml._is_primitive_array(arr)` — `Sortable.sort`'s dispatch guard:
     /// whether the first element's runtime tag is a natural-sort primitive
     /// (int/bigint/string/float). Empty arrays report `true`.
-    fn _is_primitive_array(vm: &BexVm, arr: &[Value]) -> bool {
-        is_primitive_array_values(vm, arr)
+    fn _is_primitive_array(vm: &mut BexVm, arr: &[Value]) -> Result<bool, VmRustFnError> {
+        Ok(is_primitive_array_values(vm, arr))
     }
 
     /// `baml._rust_sort(arr)` — the primitive fast path of `Sortable.sort`.
@@ -107,14 +107,17 @@ impl BamlPackageBaml for PackageBamlImpl {
     /// `baml._to_string_primitive(value)` renders an `int`, `float`, `bool` or
     /// `null` exactly as `_to_string_default` does. The compiler calls it only
     /// for those types; any other value still renders, structurally.
-    fn _to_string_primitive(vm: &BexVm, value: &Value) -> bex_str::BexStr {
+    fn _to_string_primitive(
+        vm: &mut BexVm,
+        value: &Value,
+    ) -> Result<bex_str::BexStr, VmRustFnError> {
         if let Some(text) = primitive_text(vm, *value) {
-            return text;
+            return Ok(text);
         }
         let mut state = StringRenderState::with_overrides(&[], &[]);
         let mut sink = StringRenderSink::default();
         let Ok(()) = render_to_sink(vm, *value, false, 0, &mut state, &mut sink);
-        sink.0.into()
+        Ok(sink.0.into())
     }
 
     /// `baml._to_json_default(value)` renders
@@ -143,18 +146,18 @@ impl BamlPackageBaml for PackageBamlImpl {
         super::hashing::hash_structural_default(vm, *value, *state)
     }
 
-    /// `baml._cleanup_begin(value)` — BEP-042 `cleanup` run-once guard.
+    /// `baml._cleanup_begin(value)` — BEP-042 / BEP-093 `baml.Cleanup` run-once guard.
     ///
     /// Atomically test-and-sets `value`'s per-instance "cleaned" latch and
     /// returns `true` iff this is the first `cleanup` invocation on that
     /// instance (so the compiled guard runs the body); a later invocation —
-    /// explicit, `defer`, or (Commit 2) the GC finalizer — returns `false` and
-    /// the body is skipped. The latch is set on entry: a `cleanup` that throws
-    /// is still considered cleaned and will not be retried.
+    /// explicit, `defer`, or the GC finalizer — returns `false` and the body
+    /// is skipped. The latch is set on entry: a `cleanup` that panics is still
+    /// considered cleaned and will not be retried.
     ///
-    /// The guard is only emitted for a class's `cleanup(self)`, whose `self`
-    /// is an instance.
-    fn _cleanup_begin(vm: &BexVm, value: &Value) -> bool {
+    /// The guard is only emitted for in-body `implements baml.Cleanup` methods,
+    /// whose `self` is always an instance.
+    fn _cleanup_begin(vm: &mut BexVm, value: &Value) -> Result<bool, VmRustFnError> {
         let subject = value
             .as_object_ptr()
             .and_then(|ptr| vm.cleanup_subject(ptr));
@@ -162,82 +165,7 @@ impl BamlPackageBaml for PackageBamlImpl {
             subject.is_some(),
             "the `cleanup` guard runs on an instance receiver"
         );
-        subject.is_none_or(bex_vm_types::CleanupSubject::begin)
-    }
-
-    // ── Numeric-array reductions (formerly `baml.math.*`) ──────────────────────
-    //
-    // Private native backings for the `Summable` / `FloatStats` methods declared
-    // in `containers.baml`. `expect_int` / `expect_float` are infallible reads:
-    // the type system proves each element's tag before execution reaches here.
-
-    /// `baml._sum_int(values)` — native backing for `int[].sum()`.
-    ///
-    /// Accumulates left-to-right from `0`, checking the running total against
-    /// the `int` range at each step so overflow raises `IntegerOverflow` exactly
-    /// like repeated `+` would. Both `acc` and each element are already in range,
-    /// so the intermediate i64 add never wraps; the tighter range check is the
-    /// meaningful bound. The empty array sums to `0`.
-    fn _sum_int(values: &[Value]) -> Result<i64, VmRustFnError> {
-        let mut acc: i64 = 0;
-        for (index, value) in values.iter().enumerate() {
-            let x = expect_int(*value, "_sum_int", index);
-            match acc.checked_add(x) {
-                Some(v) if (Value::INT_MIN..=Value::INT_MAX).contains(&v) => acc = v,
-                _ => {
-                    return Err(VmPanic::IntegerOverflow {
-                        message: format!("{acc} + {x} overflows int"),
-                    }
-                    .into());
-                }
-            }
-        }
-        Ok(acc)
-    }
-
-    /// `baml._sum_float(values)` — native backing for `float[].sum()`.
-    ///
-    /// Sums left-to-right from `0.0`; the empty array sums to `0.0`. Never throws.
-    fn _sum_float(vm: &BexVm, values: &[Value]) -> f64 {
-        values
-            .iter()
-            .enumerate()
-            .map(|(index, value)| expect_float(vm, *value, "_sum_float", index))
-            .sum()
-    }
-
-    /// `baml._median_float(values)` — native backing for `float[].median()`.
-    ///
-    /// Sorts a copy in BAML's total float order (matching `float[].sort()`) so
-    /// the caller's array is left untouched. Throws `InvalidArgument` when
-    /// `values` is empty.
-    fn _median_float(vm: &BexVm, values: &[Value]) -> Result<f64, VmRustFnError> {
-        if values.is_empty() {
-            return Err(VmBamlError::InvalidArgument {
-                message: "float[].median: cannot take the median of an empty array".to_string(),
-            }
-            .into());
-        }
-        let mut sorted: Vec<f64> = values
-            .iter()
-            .enumerate()
-            .map(|(index, value)| expect_float(vm, *value, "_median_float", index))
-            .collect();
-        sorted.sort_by(|a, b| bex_vm_types::float_order::cmp(*a, *b));
-        let mid = sorted.len() / 2;
-        if sorted.len() % 2 == 1 {
-            Ok(sorted[mid])
-        } else {
-            Ok(f64::midpoint(sorted[mid - 1], sorted[mid]))
-        }
-    }
-
-    /// `baml._trunc_to_int(value)` — saturating truncation toward zero (formerly
-    /// the public `baml.math.trunc`). Rust's `as` cast saturates to the `i64`
-    /// range and maps NaN to `0`; never throws.
-    #[allow(clippy::cast_possible_truncation)]
-    fn _trunc_to_int(value: f64) -> i64 {
-        value as i64
+        Ok(subject.is_none_or(bex_vm_types::CleanupSubject::begin))
     }
 }
 
@@ -263,15 +191,29 @@ fn has_to_string_override(
 /// override node is recorded and *not* descended into — its `to_string` owns its
 /// whole subtree. Immutable and allocation-free so the garbage collector cannot
 /// move objects mid-walk. Matches the traversal order of [`render_to_sink`] so
-pub(super) fn collect_to_string_overrides(
+///
+/// `S` is the sink the value is rendered into: a value the sink or the walk
+/// renders whole is not descended into here either, since nothing inside it
+/// is rendered.
+pub(super) fn collect_to_string_overrides<S: StructuralRenderSink>(
     vm: &BexVm,
     value: Value,
     out: &mut Vec<HeapPtr>,
 ) -> Result<(), crate::errors::VmInternalError> {
-    collect_to_string_overrides_within(vm, value, out, &mut HashSet::new())
+    collect_to_string_overrides_within::<S>(vm, value, out, &mut HashSet::new())
 }
 
-fn collect_to_string_overrides_within(
+/// Whether the structural walk shows the instance of `class` as its class
+/// alone. A `baml.media` value does: the fields that hold its content are the
+/// standard library's own.
+fn shows_no_fields(class: &bex_vm_types::Class) -> bool {
+    class
+        .media
+        .and_then(baml_type::MediaKind::concrete)
+        .is_some()
+}
+
+fn collect_to_string_overrides_within<S: StructuralRenderSink>(
     vm: &BexVm,
     value: Value,
     out: &mut Vec<HeapPtr>,
@@ -285,6 +227,13 @@ fn collect_to_string_overrides_within(
     }
     if has_to_string_override(vm, value)? {
         out.push(ptr);
+        return Ok(());
+    }
+    if S::is_special(vm, value)
+        || vm
+            .get_instance(ptr)
+            .is_some_and(|instance| shows_no_fields(instance.class_object()))
+    {
         return Ok(());
     }
     if !active.insert(ptr) {
@@ -311,7 +260,7 @@ fn collect_to_string_overrides_within(
         _ => Vec::new(),
     };
     for v in children {
-        collect_to_string_overrides_within(vm, v, out, active)?;
+        collect_to_string_overrides_within::<S>(vm, v, out, active)?;
     }
     active.remove(&ptr);
     Ok(())
@@ -338,7 +287,7 @@ pub(crate) fn render_to_string_honoring_overrides(
         return NativeCallResult::Done(Value::object(vm.alloc_string(text)));
     }
     let mut pending: Vec<HeapPtr> = Vec::new();
-    if let Err(e) = collect_to_string_overrides(vm, value, &mut pending) {
+    if let Err(e) = collect_to_string_overrides::<StringRenderSink>(vm, value, &mut pending) {
         return NativeCallResult::Error(e.into());
     }
 
@@ -457,7 +406,8 @@ pub(super) fn join_honoring_overrides(
         results: Vec::new(),
     });
     if let Some(&first) = join.elements.first()
-        && let Err(e) = collect_to_string_overrides(vm, first, &mut join.pending)
+        && let Err(e) =
+            collect_to_string_overrides::<StringRenderSink>(vm, first, &mut join.pending)
     {
         return NativeCallResult::Error(e.into());
     }
@@ -516,7 +466,8 @@ impl JoinContinuation {
             self.pending.clear();
             self.results.clear();
             if let Some(&next) = self.elements.get(self.index)
-                && let Err(e) = collect_to_string_overrides(vm, next, &mut self.pending)
+                && let Err(e) =
+                    collect_to_string_overrides::<StringRenderSink>(vm, next, &mut self.pending)
             {
                 return NativeCallResult::Error(e.into());
             }
@@ -646,8 +597,14 @@ pub(super) trait StructuralRenderSink {
 
     fn push_text(&mut self, text: &str);
 
-    /// Render `value` as this sink's own kind of part, if it is one; `false`
-    /// leaves it to the structural walk.
+    /// Whether `value` is this sink's own kind of part, which
+    /// [`Self::try_push_special`] renders whole.
+    fn is_special(_vm: &BexVm, _value: Value) -> bool {
+        false
+    }
+
+    /// Render `value` as this sink's own kind of part, if it is one
+    /// ([`Self::is_special`]); `false` leaves it to the structural walk.
     fn try_push_special(&mut self, _vm: &BexVm, _value: Value) -> Result<bool, Self::Error> {
         Ok(false)
     }
@@ -678,16 +635,20 @@ fn primitive_text(vm: &BexVm, value: Value) -> Option<bex_str::BexStr> {
         ValueKind::Float(f) => Some(bex_vm_types::format_float(f).into()),
         ValueKind::Object(ptr) => match vm.get_object(ptr) {
             Object::Float(f) => Some(bex_vm_types::format_float(*f).into()),
+            Object::Int(i) => Some(i.to_string().into()),
             _ => None,
         },
         ValueKind::OmittedArg => None,
     }
 }
 
-/// Whether `ptr` is a string or a float, which no package can give a
+/// Whether `ptr` is a string, a float or an int, which no package can give a
 /// `baml.ToString` override (E0139).
 fn is_primitive_object(vm: &BexVm, ptr: HeapPtr) -> bool {
-    matches!(vm.get_object(ptr), Object::String(_) | Object::Float(_))
+    matches!(
+        vm.get_object(ptr),
+        Object::String(_) | Object::Float(_) | Object::Int(_)
+    )
 }
 
 /// A field of an instance being rendered: a raw float renders as a float
@@ -707,6 +668,14 @@ fn render_field<S: StructuralRenderSink>(
         }
         Field::Float(float) => {
             sink.push_text(&bex_vm_types::format_float(float));
+            Ok(())
+        }
+        Field::Int(_) if !state.consume_node(depth) => {
+            sink.push_text(TRUNCATED_RENDER);
+            Ok(())
+        }
+        Field::Int(int) => {
+            sink.push_text(&int.to_string());
             Ok(())
         }
     }
@@ -817,7 +786,7 @@ pub(super) fn render_to_sink<S: StructuralRenderSink>(
                 map.len() > limit,
             )
         }
-        Object::Instance => {
+        Object::Instance => 'instance: {
             let inst = vm.get_instance(ptr).expect("an instance pointer");
             let class = inst.class_object();
             let limit = state.snapshot_child_limit(class.instance_fields().len());
@@ -826,6 +795,9 @@ pub(super) fn render_to_sink<S: StructuralRenderSink>(
             } else {
                 class.path.name.to_string()
             };
+            if shows_no_fields(class) {
+                break 'instance DisplaySnap::Instance(class_name, Vec::new(), false);
+            }
             let paired = class
                 .instance_fields()
                 .iter()
@@ -1024,6 +996,7 @@ fn deep_copy_value_recursive(
 
             let new_ptr = match object {
                 Object::Float(f) => vm.tlab.alloc(Object::Float(f)),
+                Object::Int(i) => vm.tlab.alloc(Object::Int(i)),
                 Object::String(s) => vm.tlab.alloc(Object::String(s)),
                 Object::Uint8Array(bytes) => vm.tlab.alloc(Object::Uint8Array(bytes)),
 
@@ -1165,73 +1138,4 @@ fn deep_copy_value_recursive(
             Value::object(new_ptr)
         }
     })
-}
-
-// ── Helpers for the numeric-array reductions ──────────────────────────────────
-
-/// Returns a human-readable runtime type name for the `unreachable!` diagnostics
-/// in `expect_float` / `expect_int`.
-fn value_type_name(vm: &BexVm, value: Value) -> String {
-    if value.is_null() {
-        return "null".to_string();
-    }
-    if value.as_int().is_some() {
-        return "int".to_string();
-    }
-    if value.as_bool().is_some() {
-        return "bool".to_string();
-    }
-    if value.is_omitted() {
-        return "omitted".to_string();
-    }
-    if value.is_inline_float() {
-        return ObjectType::Float.to_string();
-    }
-    if let Some(ptr) = value.as_object_ptr() {
-        return ObjectType::of(vm.get_object(ptr)).to_string();
-    }
-    "unknown".to_string()
-}
-
-/// Extracts a float from a validated `float[]` element. The `FloatStats` /
-/// `Summable` methods are declared on `float[]`, so by the time execution reaches
-/// the native path each element is a float; any other tag is an upstream
-/// invariant violation.
-fn expect_float(vm: &BexVm, value: Value, fn_name: &str, index: usize) -> f64 {
-    value.as_float().unwrap_or_else(|| {
-        unreachable!(
-            "{fn_name}: expected float at index {index}, got {}",
-            value_type_name(vm, value)
-        )
-    })
-}
-
-/// Extracts an `i64` from a validated `int[]` element. Ints are unboxed tagged
-/// values, so no heap read is needed; a missing int tag is an upstream invariant
-/// violation.
-fn expect_int(value: Value, fn_name: &str, index: usize) -> i64 {
-    value
-        .as_int()
-        .unwrap_or_else(|| unreachable!("{fn_name}: expected int at index {index}"))
-}
-
-#[cfg(test)]
-mod trunc_to_int_tests {
-    use super::{BamlPackageBaml, PackageBamlImpl};
-
-    /// `_trunc_to_int` must preserve the old `baml.math.trunc` semantics exactly:
-    /// truncate toward zero, saturate to the `i64` range, map NaN to `0`, and
-    /// never throw.
-    #[test]
-    fn trunc_to_int_saturating_semantics() {
-        assert_eq!(PackageBamlImpl::_trunc_to_int(3.7), 3);
-        assert_eq!(PackageBamlImpl::_trunc_to_int(-3.7), -3);
-        assert_eq!(PackageBamlImpl::_trunc_to_int(3.0), 3);
-        assert_eq!(PackageBamlImpl::_trunc_to_int(0.0), 0);
-        assert_eq!(PackageBamlImpl::_trunc_to_int(-0.0), 0);
-        // NaN maps to 0; ±∞ saturate to the i64 bounds (Rust's `as` cast).
-        assert_eq!(PackageBamlImpl::_trunc_to_int(f64::NAN), 0);
-        assert_eq!(PackageBamlImpl::_trunc_to_int(f64::INFINITY), i64::MAX);
-        assert_eq!(PackageBamlImpl::_trunc_to_int(f64::NEG_INFINITY), i64::MIN);
-    }
 }

@@ -17,7 +17,7 @@ fn context() -> bex_engine::FunctionCallContext {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trace_capture_reaches_cas_with_exact_values() {
     let program = baml_test_support::compile_source(include_str!(
-        "../../baml_tests/baml_src/ns_trace_capture/capture.baml"
+        "../../baml_tests/baml_src/trace_capture/capture.baml"
     ));
     let source = program.source_content_hash;
     let root = tempfile::tempdir().unwrap();

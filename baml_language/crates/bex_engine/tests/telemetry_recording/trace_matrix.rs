@@ -824,7 +824,7 @@ fn enum_named<'p>(
 }
 
 fn graph_snapshot(program: &Program, scenario: &str, args: bool, value: i64) -> Snapshot {
-    use baml_type::RealizedTy;
+    use baml_type::RecordedTy as RealizedTy;
 
     let pool = SnapshotPool::unbounded(Limits::default());
     let mut b = pool.try_acquire().unwrap();
@@ -974,7 +974,7 @@ async fn typed_map_keys() {
     use btel_core::cas::{DecodedObject as O, DecodedRoot, DecodedValue as V};
 
     let program = baml_test_support::compile_source(include_str!(
-        "../../../baml_tests/baml_src/ns_trace_capture/map_keys.baml"
+        "../../../baml_tests/baml_src/trace_capture/map_keys.baml"
     ));
     for scenario in [
         "int", "bool", "float", "null", "bigint", "enum", "array", "class",
@@ -1224,15 +1224,17 @@ fn recorded(program: &Program, tag: baml_type::typetag::TypeTag) -> btel_types::
                 .iter()
                 .map(|field| Field {
                     name: field.name.clone(),
-                    ty: field.field_template.map_heads(&mut |head| {
-                        if head.tag() == tag {
-                            return Head::Member(0);
-                        }
-                        let name = declared_name(program, head.tag());
-                        let (_, definition) =
-                            named.iter().find(|(seen, _)| *seen == head.tag()).unwrap();
-                        Head::Defined(name, definition)
-                    }),
+                    ty: baml_type::RecordedTemplate::from(field.field_template.clone()).map_heads(
+                        &mut |head| {
+                            if head.tag() == tag {
+                                return Head::Member(0);
+                            }
+                            let name = declared_name(program, head.tag());
+                            let (_, definition) =
+                                named.iter().find(|(seen, _)| *seen == head.tag()).unwrap();
+                            Head::Defined(name, definition)
+                        },
+                    ),
                     meta: meta(
                         &field.description,
                         &field.alias,
@@ -1293,7 +1295,7 @@ fn one_field_instance(
     finish(b, args, &roots)
 }
 
-/// The capture of an instance of the `@@rust_type` class `name`: its
+/// The capture of an instance of the `rust class` `name`: its
 /// declaration, with no fields, since its state records nothing a reader
 /// could use.
 fn rust_instance(program: &Program, name: &str, args: bool) -> Snapshot {
@@ -1596,7 +1598,7 @@ fn trace_contract_end_to_end() {
         .unwrap()
         .block_on(async {
             let program = baml_test_support::compile_source(include_str!(
-                "../../../baml_tests/baml_src/ns_trace_capture/matrix.baml"
+                "../../../baml_tests/baml_src/trace_capture/matrix.baml"
             ));
             for selected in ["default", "hidden", "timing", "span"] {
                 for reserved in [false, true] {

@@ -1,6 +1,6 @@
 //! Native implementations of the `baml.ops` comparison interfaces
 //! (`Equals` / `Compare`) for primitives and containers, declared in
-//! `baml_std/baml/ns_ops/comparison.baml`.
+//! `baml_std/baml/ops/comparison.baml`.
 //!
 //! These mirror BAML's `==` / `<` / `>` / `<=` / `>=` operators (which the
 //! compiler usually special-cases to direct comparison bytecode). They exist
@@ -28,76 +28,17 @@ use std::{
 
 use baml_type::normalize::TypeContext;
 use bex_heap::TlabHolder;
-use bex_str::BexStr;
 use bex_vm_types::{
     Field, HeapPtr, RealizedTy, RootHaver, RootVisitor, ValueKind,
     errors::VmInternalError,
     types::{LockedContainer, LockedReadGuard, Object, Type, Value},
 };
-use num_bigint::BigInt;
 
 use super::{
-    BamlClassOpsEquals_for_bigint, BamlClassOpsEquals_for_bool, BamlClassOpsEquals_for_float,
-    BamlClassOpsEquals_for_int, BamlClassOpsEquals_for_string, BamlClassOpsEquals_for_uint8array,
     BamlNamespaceOps, Continuation, NativeCallResult, PackageBamlImpl, PassThroughContinuation,
     resolve,
 };
 use crate::BexVm;
-
-// ── int ───────────────────────────────────────────────────────────────────
-
-impl BamlClassOpsEquals_for_int for PackageBamlImpl {
-    fn eq(int: i64, other: i64) -> bool {
-        int == other
-    }
-}
-
-// ── bigint ─────────────────────────────────────────────────────────────────
-
-impl BamlClassOpsEquals_for_bigint for PackageBamlImpl {
-    fn eq(bigint: Arc<BigInt>, other: Arc<BigInt>) -> bool {
-        // `Arc<T>: PartialEq` compares the pointed-to values, so two distinct
-        // allocations holding the same integer compare equal.
-        bigint == other
-    }
-}
-
-// ── float ────────────────────────────────────────────────────────────────
-
-impl BamlClassOpsEquals_for_float for PackageBamlImpl {
-    // Reflexive, unlike IEEE: every NaN equals every other NaN, and `-0.0`
-    // equals `0.0`. See `float_order` for why, and for the matching order.
-    fn eq(float: f64, other: f64) -> bool {
-        bex_vm_types::float_order::eq(float, other)
-    }
-}
-
-// ── bool ─────────────────────────────────────────────────────────────────
-
-impl BamlClassOpsEquals_for_bool for PackageBamlImpl {
-    // The receiver arrives as a raw `&Value` (the codegen has no dedicated
-    // `bool` receiver shape); `self: bool` guarantees it is a Bool, so a
-    // non-bool falls through to `false`.
-    fn eq(bool: &Value, other: bool) -> bool {
-        bool.as_bool() == Some(other)
-    }
-}
-
-// ── string ─────────────────────────────────────────────────────────────────
-
-impl BamlClassOpsEquals_for_string for PackageBamlImpl {
-    fn eq(string: &BexStr, other: &BexStr) -> bool {
-        string == other
-    }
-}
-
-// ── uint8array ─────────────────────────────────────────────────────────────
-
-impl BamlClassOpsEquals_for_uint8array for PackageBamlImpl {
-    fn eq(uint8array: &[u8], other: &[u8]) -> bool {
-        uint8array == other
-    }
-}
 
 // ── containers ─────────────────────────────────────────────────────────────
 //
@@ -111,29 +52,29 @@ impl BamlNamespaceOps for PackageBamlImpl {
         EqualsDriver::new(*a, *b).drive(vm)
     }
 
-    // Binary-operator dispatch drivers — see [`drive_binary_op`]. The compiler
-    // emits these only when a single `implement` can't be pinned at compile time
-    // (an operand erased to a union / interface-existential / type variable), so
-    // the impl is selected from the operands' runtime types.
-    fn __union_add(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_ADD, "add", *a, *b)
-    }
-    fn __union_sub(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_SUBTRACT, "sub", *a, *b)
-    }
-    fn __union_mul(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_MULTIPLY, "mul", *a, *b)
-    }
-    fn __union_div(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_DIVIDE, "div", *a, *b)
-    }
-    fn __union_rem(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
-        drive_binary_op(vm, crate::lang_items::BAML_OPS_REMAINDER, "rem", *a, *b)
-    }
-    fn __union_neg(vm: &mut BexVm, a: &Value) -> NativeCallResult {
-        // Negation is single dispatch on `a` (`Negate` has no `Rhs`), so the
-        // interface request carries no args.
-        dispatch_op(vm, crate::lang_items::BAML_OPS_NEGATE, "neg", vec![*a], &[])
+    // Open-world binary-operator dispatch fallback — see [`drive_binary_op`].
+    // Emitted only when the right-hand operand's concrete type is not
+    // statically known as a closed union (closed rhs lowers directly to
+    // `Terminator::VirtualCall` on `baml.ops.<Iface><Rhs>`).
+    fn __dispatch_binary(vm: &mut BexVm, op_tag: i64, a: &Value, b: &Value) -> NativeCallResult {
+        let (iface, method) = match op_tag {
+            0 => (crate::lang_items::BAML_OPS_ADD, "add"),
+            1 => (crate::lang_items::BAML_OPS_SUBTRACT, "sub"),
+            2 => (crate::lang_items::BAML_OPS_MULTIPLY, "mul"),
+            3 => (crate::lang_items::BAML_OPS_DIVIDE, "div"),
+            4 => (crate::lang_items::BAML_OPS_REMAINDER, "rem"),
+            5 => (crate::lang_items::BAML_OPS_BIT_AND, "bit_and"),
+            6 => (crate::lang_items::BAML_OPS_BIT_OR, "bit_or"),
+            7 => (crate::lang_items::BAML_OPS_BIT_XOR, "bit_xor"),
+            8 => (crate::lang_items::BAML_OPS_SHIFT_LEFT, "shl"),
+            9 => (crate::lang_items::BAML_OPS_SHIFT_RIGHT, "shr"),
+            _ => {
+                return NativeCallResult::from(VmInternalError::UnresolvedVirtualCall {
+                    method: format!("baml.ops.__dispatch_binary(op_tag={op_tag})"),
+                });
+            }
+        };
+        drive_binary_op(vm, iface, method, *a, *b)
     }
 }
 
@@ -485,7 +426,10 @@ impl EqualsDriver {
             match (fx, fy) {
                 (Field::Value(fx), Field::Value(fy)) => self.stack.push((fx, fy)),
                 (Field::Float(fx), Field::Float(fy)) if bex_vm_types::float_order::eq(fx, fy) => {}
-                _ => return Cmp::NotEqual,
+                // An int with an inline encoding is a `Field::Value`, so two
+                // equal ints are always the same kind of field.
+                (Field::Int(ix), Field::Int(iy)) if ix == iy => {}
+                (Field::Value(_) | Field::Float(_) | Field::Int(_), _) => return Cmp::NotEqual,
             }
         }
         Cmp::Continue
@@ -508,6 +452,8 @@ impl EqualsDriver {
             // Distinct boxes: compare the values, reflexively (`NaN == NaN`).
             (Object::Float(x), Object::Float(y)) => step(bex_vm_types::float_order::eq(*x, *y)),
             (Object::Float(_), _) => Cmp::NotEqual,
+            (Object::Int(x), Object::Int(y)) => step(x == y),
+            (Object::Int(_), _) => Cmp::NotEqual,
             (Object::String(x), Object::String(y)) => step(x == y),
             (Object::String(_), _) => Cmp::NotEqual,
             // Different `Arc`s with the same numeric value compare equal.
@@ -687,15 +633,9 @@ impl EqualsDriver {
                         bex_vm_types::RustPayload::CancelToken(x),
                         bex_vm_types::RustPayload::CancelToken(y),
                     ) => step(std::sync::Arc::ptr_eq(x, y)),
-                    // Immutable data compares by value: the same media, the
-                    // same rendered prompt, the same pattern in the same
+                    // Immutable data compares by value: the same rendered
+                    // prompt, the same pattern in the same
                     // dialect, the same record read at the same place.
-                    (bex_vm_types::RustPayload::Image(x), bex_vm_types::RustPayload::Image(y))
-                    | (bex_vm_types::RustPayload::Audio(x), bex_vm_types::RustPayload::Audio(y))
-                    | (bex_vm_types::RustPayload::Pdf(x), bex_vm_types::RustPayload::Pdf(y))
-                    | (bex_vm_types::RustPayload::Video(x), bex_vm_types::RustPayload::Video(y)) => {
-                        step(x == y)
-                    }
                     (
                         bex_vm_types::RustPayload::Prompt(x),
                         bex_vm_types::RustPayload::Prompt(y),
@@ -749,10 +689,6 @@ impl EqualsDriver {
                         | bex_vm_types::RustPayload::HttpServer(_)
                         | bex_vm_types::RustPayload::TlsKeys(_)
                         | bex_vm_types::RustPayload::HostValue(_)
-                        | bex_vm_types::RustPayload::Image(_)
-                        | bex_vm_types::RustPayload::Audio(_)
-                        | bex_vm_types::RustPayload::Pdf(_)
-                        | bex_vm_types::RustPayload::Video(_)
                         | bex_vm_types::RustPayload::Prompt(_),
                         _,
                     ) => Cmp::NotEqual,
@@ -998,6 +934,7 @@ fn equals_objects_without_driver(vm: &mut BexVm, pa: HeapPtr, pb: HeapPtr) -> Op
         (Object::Float(x), Object::Float(y)) => {
             return Some(bex_vm_types::float_order::eq(*x, *y));
         }
+        (Object::Int(x), Object::Int(y)) => return Some(x == y),
         _ => return None,
     };
     enum_equality_is_structural(vm, enm, pa).then_some(index_a == index_b)
@@ -1081,7 +1018,7 @@ impl EnumEqualsMemo {
 /// value that is not an `Ordering` variant — a `throws never` comparator
 /// returning something else is a compiler/VM invariant break, which callers
 /// surface as an internal error rather than guessing an order.
-pub(super) fn ordering_from_value(vm: &BexVm, value: Value) -> Option<std::cmp::Ordering> {
+fn ordering_from_value(vm: &BexVm, value: Value) -> Option<std::cmp::Ordering> {
     let ptr = value.as_object_ptr()?;
     let Object::Variant(variant) = vm.get_object(ptr) else {
         return None;

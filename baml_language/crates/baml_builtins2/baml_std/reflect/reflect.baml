@@ -181,15 +181,31 @@ function _as_field_rows(
 ) -> map<string, root.Type | root.WithMeta<root.Type>> throws never {
     let rows: map<string, root.Type | root.WithMeta<root.Type>> = {};
     // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-    let names = fields.keys();
-    for (let i = 0; i < names.length(); i += 1) {
-        let name = names[i];
-        rows[name] = match (fields[name]) {
+    for (let i = 0; i < fields.length(); i += 1) {
+        let pair: (string, root.TypeView | root.WithMeta<root.Type>) = fields._entry_at(i) else {
+            continue;
+        };
+        rows[pair.0] = match (pair.1) {
             let view: root.TypeView => view.as_type(),
             let row => row,
         };
     }
     rows
+}
+
+/// (internal) Shallow copy of an optional `map<string, string>`, defaulting to `{}`.
+function _copy_string_map(other: map<string, string>?) -> map<string, string> throws never {
+    let copied: map<string, string> = {};
+    if let src: map<string, string> = other {
+        // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
+        for (let i = 0; i < src.length(); i += 1) {
+            let pair: (string, string) = src._entry_at(i) else {
+                continue;
+            };
+            copied[pair.0] = pair.1;
+        }
+    }
+    copied
 }
 
 /// The closed set of reflection views for a runtime `type` value.
@@ -418,9 +434,15 @@ class InvalidArgumentError {
     got: root.Type,
 }
 
-/// One-shot compiler output consumed by Package._finish or Session._finish.
-class CompileArtifact {
-    @@rust_type
+/// One-shot compiler output consumed by Package._finish.
+rust class CompileArtifact {}
+
+/// (internal) A value through which a package's tests are reached. The
+/// testing package depends on this one, not the other way round, so
+/// `Package.tests` asks the first entry of the package's test list.
+interface _TestSource {
+    function package_tests(self, package: Package) -> map<string, () -> null throws unknown>
+        throws unknown;
 }
 
 /// An isolated runtime-compiled package.
@@ -428,9 +450,12 @@ class Package {
     _inner: unknown,
 
     /// The package lexically enclosing this call site.
-    function current() -> Package throws never {
-        $compiler_intrinsic
-    }
+    builtin function current() -> Package throws never
+
+    /// The program's root package: the one the host loaded, whichever
+    /// package the call is written in.
+    //rust:allow_object_writes
+    rust function root() -> Package throws never
 
     /// Compiles `files` into an isolated package, resolving its dependencies
     /// against `packages`.
@@ -453,19 +478,18 @@ class Package {
         Package._finish(artifact, packages)
     }
 
-    function _compile(files: map<string, string>, packages: map<string, Package>) -> CompileArtifact
-        throws root.errors.CompilationError
-    {
-        $rust_io_function
-    }
+    //baml:effects none
+    //rust:async
+    rust function _compile(
+        files: map<string, string>,
+        packages: map<string, Package>,
+    ) -> CompileArtifact throws root.errors.CompilationError
 
-    //baml:mut_vm
-    //baml:may_yield
-    function _finish(artifact: CompileArtifact, packages: map<string, Package>) -> Package
+    //baml:dispatches none
+    //rust:allow_object_writes
+    //rust:async
+    rust function _finish(artifact: CompileArtifact, packages: map<string, Package>) -> Package
         throws unknown
-    {
-        $rust_function
-    }
 
     /// The exported class called `name`. A name the package exports as some
     /// other kind of declaration is a miss. `find_class` returns `null`
@@ -475,17 +499,19 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package exports no class called
     ///   `name`.
-    //baml:mut_vm
     function get_class(self, name: string) -> root.Class throws root.errors.NotFound {
-        $rust_function
+        let found: root.Class = self.find_class(name) else {
+            throw root.errors.NotFound {
+                message: "no class named " + name + " in this package",
+            };
+        };
+        found
     }
 
     /// The exported class called `name`, or `null` if the package exports
     /// none.
-    //baml:mut_vm
-    function find_class(self, name: string) -> root.Class? throws never {
-        $rust_function
-    }
+    //rust:allow_object_writes
+    rust function find_class(self, name: string) -> root.Class? throws never
 
     /// The exported enum called `name`. A name the package exports as some
     /// other kind of declaration is a miss. `find_enum` returns `null` instead
@@ -495,16 +521,18 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package exports no enum called
     ///   `name`.
-    //baml:mut_vm
     function get_enum(self, name: string) -> root.Enum throws root.errors.NotFound {
-        $rust_function
+        let found: root.Enum = self.find_enum(name) else {
+            throw root.errors.NotFound {
+                message: "no enum named " + name + " in this package",
+            };
+        };
+        found
     }
 
     /// The exported enum called `name`, or `null` if the package exports none.
-    //baml:mut_vm
-    function find_enum(self, name: string) -> root.Enum? throws never {
-        $rust_function
-    }
+    //rust:allow_object_writes
+    rust function find_enum(self, name: string) -> root.Enum? throws never
 
     /// The exported interface called `name`. A name the package exports as
     /// some other kind of declaration is a miss. `find_interface` returns
@@ -514,17 +542,19 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package exports no interface called
     ///   `name`.
-    //baml:mut_vm
     function get_interface(self, name: string) -> root.Interface throws root.errors.NotFound {
-        $rust_function
+        let found: root.Interface = self.find_interface(name) else {
+            throw root.errors.NotFound {
+                message: "no interface named " + name + " in this package",
+            };
+        };
+        found
     }
 
     /// The exported interface called `name`, or `null` if the package exports
     /// none.
-    //baml:mut_vm
-    function find_interface(self, name: string) -> root.Interface? throws never {
-        $rust_function
-    }
+    //rust:allow_object_writes
+    rust function find_interface(self, name: string) -> root.Interface? throws never
 
     /// A package that exports everything this one does, plus `types` under
     /// the given names, for a later `Package.compile` to mount: a bare class,
@@ -538,22 +568,20 @@ class Package {
     {
         let mounted: map<string, root.Type> = {};
         // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-        let names = types.keys();
-        for (let i = 0; i < names.length(); i += 1) {
-            mounted[names[i]] = types[names[i]].as_type();
+        for (let i = 0; i < types.length(); i += 1) {
+            let pair: (string, root.TypeView) = types._entry_at(i) else {
+                continue;
+            };
+            mounted[pair.0] = pair.1.as_type();
         }
         self._with_types(mounted)
     }
 
     /// (internal) Internal native backing `with_types`; every type is a `type`
     /// value.
-    //baml:mut_vm
-    function _with_types(self, types: map<string, root.Type>) -> Package
+    //rust:allow_object_writes
+    rust function _with_types(self, types: map<string, root.Type>) -> Package
         throws root.errors.CompilationError
-    {
-        $rust_function
-    }
-    //baml:mut_vm
     /// Extract an exported function through an ordinary function-type contract.
     /// `find_function` returns `null` for a missing name instead of throwing.
     ///
@@ -569,10 +597,16 @@ class Package {
     function get_function<F>(self, name: string) -> F
         throws root.errors.NotFound | root.errors.CompilationError
     {
-        $rust_function
+        match (self.find_function<F>(name)) {
+            null => {
+                throw root.errors.NotFound {
+                    message: "no function named " + name + " in this package",
+                };
+            },
+            let fn_val => fn_val,
+        }
     }
 
-    //baml:mut_vm
     /// Extract an exported function through an ordinary function-type
     /// contract, or `null` if the package exports no function called `name`.
     ///
@@ -580,44 +614,32 @@ class Package {
     ///
     /// - `reflect.errors.CompilationError` if the function exists but is not
     ///   an `F`, or is an unspecialized generic.
-    function find_function<F>(self, name: string) -> F? throws root.errors.CompilationError {
-        $rust_function
-    }
+    //rust:allow_object_writes
+    rust function find_function<F>(self, name: string) -> F? throws root.errors.CompilationError
 
     /// Exported class types, keyed by package-local name.
-    //baml:mut_vm
-    function classes(self) -> map<string, root.Class> throws never {
-        $rust_function
-    }
+    //rust:allow_object_writes
+    rust function classes(self) -> map<string, root.Class> throws never
 
     /// Exported enum types, keyed by package-local name.
-    //baml:mut_vm
-    function enums(self) -> map<string, root.Enum> throws never {
-        $rust_function
-    }
+    //rust:allow_object_writes
+    rust function enums(self) -> map<string, root.Enum> throws never
 
     /// Exported interface types, keyed by package-local name.
-    //baml:mut_vm
-    function interfaces(self) -> map<string, root.Interface> throws never {
-        $rust_function
-    }
+    //rust:allow_object_writes
+    rust function interfaces(self) -> map<string, root.Interface> throws never
 
-    //baml:mut_vm
     /// Exported free-function signatures, keyed by package-local name.
-    function functions(self) -> map<string, root.Function> throws never {
-        $rust_function
-    }
+    //rust:allow_object_writes
+    rust function functions(self) -> map<string, root.Function> throws never
 
-    //baml:mut_vm
-    /// Global variables and `client` declarations, keyed by package-local
+    /// Global variables, keyed by package-local
     /// name, with their current values. Each value is the global itself,
     /// shared with every reader: changing its contents is visible everywhere.
-    function globals(self) -> map<string, unknown> throws never {
-        $rust_function
-    }
+    //rust:allow_object_writes
+    rust function globals(self) -> map<string, unknown> throws never
 
-    //baml:mut_vm
-    /// The value of the global variable or `client` declaration called
+    /// The value of the global variable called
     /// `name`, as `T`. `find_global` returns `null` for a missing name instead
     /// of throwing.
     ///
@@ -625,13 +647,10 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package has no global called `name`.
     /// - `reflect.errors.TypeMismatch` if the global's value is not a `T`.
-    function get_global<T>(self, name: string) -> T
+    //rust:allow_object_writes
+    rust function get_global<T>(self, name: string) -> T
         throws root.errors.NotFound | root.errors.TypeMismatch
-    {
-        $rust_function
-    }
 
-    //baml:mut_vm
     /// The value of the global called `name` as `T`, or `null` if the package
     /// has none. With a nullable `T`, a global holding `null` also reads as
     /// `null`; use `get_global` to tell the two apart.
@@ -639,110 +658,53 @@ class Package {
     /// # Throws
     ///
     /// - `reflect.errors.TypeMismatch` if the global's value is not a `T`.
-    function find_global<T>(self, name: string) -> T? throws root.errors.TypeMismatch {
-        $rust_function
-    }
+    //rust:allow_object_writes
+    rust function find_global<T>(self, name: string) -> T? throws root.errors.TypeMismatch
 
     /// Bundled tests as directly invocable zero-argument callables.
-    //baml:mut_vm
-    //baml:may_yield
     function tests(self) -> map<string, () -> null throws unknown> throws unknown {
-        $rust_function
+        // The package's test list is the one global named `$tests`, in
+        // whichever namespace its first test file is. The loop calls `next`
+        // itself: `reflect` cannot depend on `baml`, which declares the
+        // `Iterable` implementations a `for` loop goes through.
+        let globals = self.globals();
+        let names = globals.keys();
+        while (true) {
+            if let name: string = names.next() {
+                if (name.ends_with(".$tests")) {
+                    if let sources: _TestSource[] = globals[name] {
+                        if (sources.length() > 0) {
+                            return sources[0].package_tests(self);
+                        }
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        {}
     }
 
     /// Diagnostics produced while compiling this package.
-    //baml:mut_vm
-    function diagnostics(self) -> Diagnostic[] throws never {
-        $rust_function
-    }
+    //rust:allow_object_writes
+    rust function diagnostics(self) -> Diagnostic[] throws never
 }
 
-/// A live incremental evaluation environment. Its dependency aliases are
-/// fixed at construction; every eval checks in a fresh compiler context and
-/// commits successful statements to this Session's persistent runtime image.
-class Session {
-    _inner: unknown,
-
-    /// Opens a session whose dependency aliases are fixed to `packages`.
-    ///
-    /// # Throws
-    ///
-    /// - `reflect.errors.CompilationError` if the dependencies do not resolve.
-    function new(packages: map<string, Package> = {}) -> Session
-        throws root.errors.CompilationError
-    {
-        Session._new(packages)
-    }
-
-    //baml:mut_vm
-    function _new(packages: map<string, Package>) -> Session throws root.errors.CompilationError {
-        $rust_function
-    }
-
-    /// Compiles and runs `source` against this session, returning its value
-    /// as `T`.
-    ///
-    /// Each call checks in a fresh compiler context; statements that succeed
-    /// are committed to the session's persistent image and are visible to
-    /// later calls. A call that throws commits nothing.
-    ///
-    /// # Throws
-    ///
-    /// - `reflect.errors.CompilationError` if `source` does not compile.
-    /// - `reflect.errors.EvaluationError` if it compiles but throws when run.
-    /// - `reflect.errors.SessionBusy` if the session is already evaluating.
-    function eval<T>(self, source: string) -> T
-        throws root.errors.CompilationError | root.errors.EvaluationError | root.errors.SessionBusy
-    {
-        let artifact = self._compile<T>(source);
-        self._finish<T>(artifact) catch (cause) {
-            _ => {
-                throw root.errors.EvaluationError {
-                    message: _render_cause(cause),
-                    cause: cause,
-                };
-            },
-        }
-    }
-
-    function _compile<T>(self, source: string) -> CompileArtifact
-        throws root.errors.CompilationError | root.errors.SessionBusy
-    {
-        $rust_io_function
-    }
-
-    //baml:mut_vm
-    //baml:may_yield
-    function _finish<T>(self, artifact: CompileArtifact) -> T throws unknown {
-        $rust_function
-    }
-
-    /// Diagnostics from this session's most recent `eval`.
-    //baml:mut_vm
-    function diagnostics(self) -> Diagnostic[] throws never {
-        $rust_function
-    }
-}
-
-/// (internal) Structural error rendering for `Session.eval` that keeps `reflect` a root
+/// (internal) Structural error rendering that keeps `reflect` a root
 /// package. This is the dependency-free counterpart of `string.from`: its VM
 /// implementation shares the same renderer without importing `baml`.
-//baml:mut_vm
-//baml:may_yield
-function _render_cause(value: unknown) -> string throws never {
-    $rust_function
-}
+//baml:dispatches to_string
+//rust:allow_object_writes
+//rust:async
+rust function _render_cause(value: unknown) -> string throws never
 
 /// Returns the runtime signature of `f`.
 ///
 /// Usage:
 ///   let sig = reflect.signature(f)
 ///   sig.returns.to_string()
-//baml:mut_vm
-//baml:fallible
-function signature(f: AnyFunction) -> Signature throws never {
-    $rust_function
-}
+//rust:allow_object_writes
+rust function signature(f: AnyFunction) -> Signature throws never
 
 /// Calls `f` with `args`, every argument keyed by parameter name (a nameless
 /// positional is addressed by its `$argN` placeholder), checked at runtime
@@ -755,10 +717,10 @@ function signature(f: AnyFunction) -> Signature throws never {
 /// results and an exhaustive catch; a bare `AnyFunction` returns `unknown`
 /// and throws `unknown` (which covers `InvalidArgumentError` and
 /// `reflect.errors.CompilationError`).
-//baml:mut_vm
-//baml:may_yield
-function call_any<R, E>(f: AnyFunction<Returns = R, Throws = E>, args: map<string, unknown>) -> R
-    throws E | InvalidArgumentError | root.errors.CompilationError
-{
-    $rust_function
-}
+//baml:dispatches none
+//rust:allow_object_writes
+//rust:async
+rust function call_any<R, E>(
+    f: AnyFunction<Returns = R, Throws = E>,
+    args: map<string, unknown>,
+) -> R throws E | InvalidArgumentError | root.errors.CompilationError

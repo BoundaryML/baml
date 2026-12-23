@@ -1,6 +1,6 @@
 //! The state of a `baml.csv.Reader` and `baml.csv.Writer`: the options a
 //! reader or writer was made with, its position, and the errors it has kept.
-//! Plain data with no heap values, held by the `@@rust_type` state class of
+//! Plain data with no heap values, held by the `rust class` state class of
 //! each; the tokenizer and encoder that drive it are the VM's.
 
 use std::sync::Arc;

@@ -815,6 +815,12 @@ pub fn erase_typevars_matching<N: Head>(
                 .map(|arg| erase_typevars_matching(arg, should_erase))
                 .collect(),
         ),
+        Ty::GenericTypeAlias(qtn, args) => Ty::GenericTypeAlias(
+            qtn.clone(),
+            args.iter()
+                .map(|arg| erase_typevars_matching(arg, should_erase))
+                .collect(),
+        ),
         Ty::Interface(qtn, args, associated_bindings) => Ty::Interface(
             qtn.clone(),
             args.iter()

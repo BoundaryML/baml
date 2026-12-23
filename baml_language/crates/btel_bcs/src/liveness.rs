@@ -89,7 +89,7 @@ impl Heartbeat {
 
     pub fn liveness(&self) -> Result<Liveness, HeartbeatError> {
         let sequence = SEQUENCE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| {
                 self.observe_error(HeartbeatError::SequenceExhausted);
                 HeartbeatError::SequenceExhausted

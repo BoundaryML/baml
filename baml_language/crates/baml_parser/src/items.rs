@@ -8,8 +8,8 @@ use baml_syntax::{
         AnyAttrArg, AnyClassMember, AnyDoc, AnyEnumMember, AnyFunctionBody, AnyImplMember,
         AnyInterfaceMember, AnyItem, AnyLlmField, AnyStringLike, AssocBound, AssocDefault,
         AssocTypeDecl, AssocTypeDef, AttrArgs, Attribute, BacktickString, BlockAttr, BoundArm,
-        ClassDef, ClientField, ClientValueDef, DefaultValue, Directive, DirectiveKind, DocLine,
-        DottedName, EnumDef, EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds,
+        ClassDef, ClientField, DefaultValue, Directive, DirectiveKind, DocLine, DottedName,
+        EnumDef, EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds,
         GenericParamList, HeaderLine, ImplementsBlock, ImplementsFor, InterfaceDef,
         InterfaceFieldLink, JinjaArg, LetItem, LlmBody, MethodSig, Name, Param, ParamList,
         PathSegment, PromptField, RemovedItem, RequiresClause, ReturnType, SourceFile, StringLit,
@@ -17,7 +17,10 @@ use baml_syntax::{
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, lit, punct,
-        sets::{ImplementsKw, LetIntroducer, MemberSep, NameToken, StringToken, TestKw},
+        sets::{
+            FunctionModifier, ImplementsKw, LetIntroducer, MemberSep, NameToken, StringToken,
+            TestKw,
+        },
     },
     tree::{AnyNodeId, Bogus, Id, List, Missing, TokenRange},
 };
@@ -47,7 +50,6 @@ pub(crate) const TOP_LEVEL_KEYWORD: KindSet = KindSet::new(&[
     TokenKind::Function,
     TokenKind::Implements,
     TokenKind::Implement,
-    TokenKind::Client,
     TokenKind::Generator,
     TokenKind::Test,
     TokenKind::Testset,
@@ -71,11 +73,10 @@ const BLOCK_ATTR_NAME: KindSet = Ident::KINDS.insert(TokenKind::Throws);
 const _: () = assert!(BLOCK_ATTR_NAME.is_subset(NameToken::KINDS));
 
 /// Whether the cursor is at the head of an item no body can nest — `class
-/// Name {`, `function name(`, `client<` … — so a body still open here was
+/// Name {`, `function name(`, … — so a body still open here was
 /// never closed. Reserved words are also member names (`class Class` is a
 /// field), hence the whole head shape. `implements` blocks live in class
-/// bodies, `retry_policy` lines in client configs and tests nest in testsets;
-/// none of those is a head.
+/// bodies and tests nest in testsets; neither is a head.
 pub(crate) fn at_item_head(cur: Cursor<'_>) -> bool {
     const TYPE_OPENER: KindSet = KindSet::new(&[TokenKind::LBrace, TokenKind::Less]);
     const FUNCTION_OPENER: KindSet = KindSet::new(&[TokenKind::LParen, TokenKind::Less]);
@@ -86,7 +87,6 @@ pub(crate) fn at_item_head(cur: Cursor<'_>) -> bool {
         }
         Some(TokenKind::Function) => (FUNCTION_NAME, FUNCTION_OPENER),
         Some(TokenKind::Generator | TokenKind::TemplateString) => (Ident::KINDS, CONFIG_OPENER),
-        Some(TokenKind::Client) => return cur.nth_is(1, TokenKind::Less),
         _ => return false,
     };
     cur.kind(1).is_some_and(|kind| name.contains(kind))
@@ -104,7 +104,60 @@ fn at_item_start(cur: Cursor<'_>) -> bool {
         TokenKind::DocComment,
         TokenKind::DirectiveComment,
     ]));
-    cur.at_set(ITEM_START) || cur.at_in::<LetIntroducer>()
+    cur.at_set(ITEM_START)
+        || cur.at_in::<LetIntroducer>()
+        || at_function_modifier(cur)
+        || at_rust_class(cur)
+}
+
+/// At `rust function`, `rust "<crate>" function`, or `builtin function`:
+/// `rust` and `builtin` are names anywhere else.
+fn at_function_modifier(cur: Cursor<'_>) -> bool {
+    if cur.at(TokenKind::Rust) {
+        cur.nth_is(1, TokenKind::Function)
+            || (cur.nth_is(1, TokenKind::String) && cur.nth_is(2, TokenKind::Function))
+    } else {
+        cur.at(TokenKind::Builtin) && cur.nth_is(1, TokenKind::Function)
+    }
+}
+
+/// At `rust class` or `rust "<crate>" class`.
+fn at_rust_class(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Rust)
+        && (cur.nth_is(1, TokenKind::Class)
+            || (cur.nth_is(1, TokenKind::String) && cur.nth_is(2, TokenKind::Class)))
+}
+
+/// The `rust` (with optional `"<crate>"`) or `builtin` of a function with no
+/// body, if the cursor is at one.
+fn eat_function_modifier(
+    p: &mut Parser<'_, '_>,
+) -> (Option<Token![FunctionModifier]>, Option<Id<StringLit>>) {
+    if !at_function_modifier(p.cur) {
+        return (None, None);
+    }
+    let modifier = p.cur.eat_in::<FunctionModifier>();
+    let rust_crate = if modifier.is_some() && p.cur.at(TokenKind::String) {
+        string_lit(p, StringSite::Literal)
+    } else {
+        None
+    };
+    (modifier, rust_crate)
+}
+
+/// The `rust` (with optional `"<crate>"`) of a rust class, if the cursor is at
+/// one.
+fn eat_rust_class(p: &mut Parser<'_, '_>) -> (Option<Token!["rust"]>, Option<Id<StringLit>>) {
+    if !at_rust_class(p.cur) {
+        return (None, None);
+    }
+    let rust = p.cur.eat::<ctx::Rust>();
+    let rust_crate = if rust.is_some() && p.cur.at(TokenKind::String) {
+        string_lit(p, StringSite::Literal)
+    } else {
+        None
+    };
+    (rust, rust_crate)
 }
 
 /// Where a function signature could resume after a missing name.
@@ -124,7 +177,6 @@ const INVALID_ALIAS_END: KindSet = KindSet::new(&[
     TokenKind::Class,
     TokenKind::Enum,
     TokenKind::Function,
-    TokenKind::Client,
     TokenKind::Generator,
     TokenKind::Test,
 ]);
@@ -391,8 +443,10 @@ pub(crate) enum DocOwner<'a> {
     /// its attributes, with one trace hook at most, and a `//#` line above it
     /// is its title, one at most.
     Function { name: Option<&'a str> },
-    /// Any other declaration or member: directives belong to function
-    /// definitions only, so each one here is an error.
+    /// An interface definition: accepts `//baml:in_class_only`; function
+    /// directives and `//#` headers are rejected.
+    Interface,
+    /// Any other declaration or member: no directives are accepted.
     Other,
 }
 
@@ -448,8 +502,7 @@ fn directive(p: &Parser<'_, '_>, token: Token![DirectiveComment]) -> DocPart {
     if let Some(value) = DirectiveKind::trace_hook_value(text) {
         return trace_hook(token.widen(), value);
     }
-    let name = text.strip_prefix("//baml:").unwrap_or_default().trim_end();
-    match DirectiveKind::named(name) {
+    match DirectiveKind::of_comment(text) {
         Some(kind) => DocPart::Directive(token.widen(), kind),
         None => DocPart::Invalid(token.widen(), DocProblem::UnknownDirective),
     }
@@ -498,6 +551,9 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         "Function `{}` declares more than one trace hook.\nhelp: Keep one `/// baml:$trace=...` directive.",
                         name.unwrap_or_default()
                     ),
+                    DocPart::Directive(_, DirectiveKind::InClassOnly) => {
+                        format!("`{text}` can only be attached to interface definitions.")
+                    }
                     DocPart::Directive(token, kind) => {
                         hook_seen |= kind == DirectiveKind::Trace;
                         return AnyDoc::Directive(p.alloc_to(
@@ -516,12 +572,19 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         None => format!("Invalid trace hook directive. {TRACE_HOOK_MALFORMED}"),
                     },
                 },
-                DocOwner::Other => match part {
+                DocOwner::Interface => match part {
                     DocPart::Header(_) => {
                         return rejected_header(p, token, HEADER_COMMENT_MISPLACED);
                     }
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
+                    }
+                    DocPart::Directive(token, kind @ DirectiveKind::InClassOnly) => {
+                        return AnyDoc::Directive(p.alloc_to(
+                            Mark::of(token),
+                            end,
+                            Directive { token, kind },
+                        ));
                     }
                     DocPart::Directive(_, DirectiveKind::Trace)
                     | DocPart::Invalid(_, DocProblem::MalformedTraceHook) => {
@@ -532,15 +595,47 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     }
                     DocPart::Directive(
                         _,
-                        DirectiveKind::MutSelf
-                        | DirectiveKind::Vm
-                        | DirectiveKind::MutVm
-                        | DirectiveKind::MayYield
-                        | DirectiveKind::Fallible
-                        | DirectiveKind::TaggedString
-                        | DirectiveKind::LocalTwin
-                        | DirectiveKind::RuntimeOnly,
+                        DirectiveKind::TaggedString
+                        | DirectiveKind::Effects(_)
+                        | DirectiveKind::Dispatches(_)
+                        | DirectiveKind::TrustMeBro
+                        | DirectiveKind::TrustMeBroSuspend,
                     ) => format!("`{text}` can only be attached to function definitions."),
+                    DocPart::Directive(_, DirectiveKind::RustAsync | DirectiveKind::RustObjectWrites) => {
+                        format!("`{text}` can only be attached to a `rust function`.")
+                    }
+                    DocPart::Invalid(_, DocProblem::UnknownDirective) => {
+                        format!("unknown directive `{text}`")
+                    }
+                },
+                DocOwner::Other => match part {
+                    DocPart::Header(_) => {
+                        return rejected_header(p, token, HEADER_COMMENT_MISPLACED);
+                    }
+                    DocPart::Doc(token) => {
+                        return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
+                    }
+                    DocPart::Directive(_, DirectiveKind::InClassOnly) => {
+                        format!("`{text}` can only be attached to interface definitions.")
+                    }
+                    DocPart::Directive(_, DirectiveKind::Trace)
+                    | DocPart::Invalid(_, DocProblem::MalformedTraceHook) => {
+                        TRACE_HOOK_MISPLACED.to_string()
+                    }
+                    DocPart::Directive(_, DirectiveKind::TracePassthrough) => {
+                        TRACE_PASSTHROUGH_MISPLACED.to_string()
+                    }
+                    DocPart::Directive(
+                        _,
+                        DirectiveKind::TaggedString
+                        | DirectiveKind::Effects(_)
+                        | DirectiveKind::Dispatches(_)
+                        | DirectiveKind::TrustMeBro
+                        | DirectiveKind::TrustMeBroSuspend,
+                    ) => format!("`{text}` can only be attached to function definitions."),
+                    DocPart::Directive(_, DirectiveKind::RustAsync | DirectiveKind::RustObjectWrites) => {
+                        format!("`{text}` can only be attached to a `rust function`.")
+                    }
                     DocPart::Invalid(_, DocProblem::UnknownDirective) => {
                         format!("unknown directive `{text}`")
                     }
@@ -945,23 +1040,30 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
 }
 
 /// `… { body }` after `function` — a function, method or default method,
-/// whose body is required. `mark` is where its docs began.
+/// whose body is required — or the signature after `rust function` or
+/// `builtin function`, which has none. `mark` is where its docs began. A body
+/// after such a signature is read, and lowering reports it.
 fn function_def(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     docs: Vec<DocPart>,
+    modifier: Option<Token![FunctionModifier]>,
+    rust_crate: Option<Id<StringLit>>,
     kw: Token!["function"],
 ) -> Id<FunctionDef> {
     let sig = signature(p, kw);
     let docs = sig.function_docs(p, docs);
-    let body = match p.cur.eat::<punct::LBrace>() {
-        Some(l) => Ok(function_body(p, l, sig.allow_llm_body)),
-        None => Err(p.missing("function body")),
+    let body = match (p.cur.eat::<punct::LBrace>(), modifier) {
+        (Some(l), _) => Some(Ok(function_body(p, l, sig.allow_llm_body))),
+        (None, Some(_)) => None,
+        (None, None) => Some(Err(p.missing("function body"))),
     };
     p.alloc(
         mark,
         FunctionDef {
             docs,
+            modifier,
+            rust_crate,
             kw: sig.kw,
             name: sig.name,
             generics: sig.generics,
@@ -975,21 +1077,29 @@ fn function_def(
 
 /// A method in an interface: a definition when a body follows the signature,
 /// otherwise a required signature (`;` optional). Decided by the token after
-/// the signature, not by a scan ahead of it.
+/// the signature, not by a scan ahead of it. A `rust function` or `builtin
+/// function` is read as a definition, and lowering rejects it.
 fn interface_method(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     docs: Vec<DocPart>,
+    modifier: Option<Token![FunctionModifier]>,
+    rust_crate: Option<Id<StringLit>>,
     kw: Token!["function"],
 ) -> AnyInterfaceMember {
+    if modifier.is_some() {
+        return AnyInterfaceMember::Method(function_def(p, mark, docs, modifier, rust_crate, kw));
+    }
     let sig = signature(p, kw);
     if let Some(l) = p.cur.eat::<punct::LBrace>() {
         let docs = sig.function_docs(p, docs);
-        let body = Ok(function_body(p, l, sig.allow_llm_body));
+        let body = Some(Ok(function_body(p, l, sig.allow_llm_body)));
         return AnyInterfaceMember::Method(p.alloc(
             mark,
             FunctionDef {
                 docs,
+                modifier: None,
+                rust_crate: None,
                 kw: sig.kw,
                 name: sig.name,
                 generics: sig.generics,
@@ -1039,8 +1149,8 @@ impl Parse for LlmBody {
         let mut fields = Vec::new();
         let (mut has_client, mut has_prompt, mut has_tools) = (false, false, false);
         while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
-            // A top-level keyword other than `client` means a `}` is missing.
-            if p.cur.at_set(TOP_LEVEL_KEYWORD) && !p.cur.at(TokenKind::Client) {
+            // A top-level keyword means a `}` is missing.
+            if p.cur.at_set(TOP_LEVEL_KEYWORD) {
                 break;
             }
             if p.cur.at(TokenKind::Client) && has_client {
@@ -1050,7 +1160,7 @@ impl Parse for LlmBody {
             } else if p.cur.at(TokenKind::Tools) && has_tools {
                 p.unexpected("Duplicate 'tools' field");
             }
-            if let Some(kw) = p.cur.eat::<kw::Client>() {
+            if let Some(kw) = p.cur.eat::<ctx::Client>() {
                 has_client = true;
                 fields.push(AnyLlmField::Client(ClientField::parse(p, kw)));
             } else if let Some(kw) = p.cur.eat::<ctx::Prompt>() {
@@ -1290,6 +1400,8 @@ fn class_def(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     docs: Vec<AnyDoc>,
+    rust: Option<Token!["rust"]>,
+    rust_crate: Option<Id<StringLit>>,
     kw: Token!["class"],
 ) -> Id<ClassDef> {
     {
@@ -1307,6 +1419,8 @@ fn class_def(
                     mark,
                     ClassDef {
                         docs,
+                        rust,
+                        rust_crate,
                         kw,
                         name,
                         generics,
@@ -1334,11 +1448,14 @@ fn class_def(
                 members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
                 continue;
             }
+            let (modifier, method_rust_crate) = eat_function_modifier(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 members.push(AnyClassMember::Method(function_def(
                     p,
                     member_mark,
                     docs,
+                    modifier,
+                    method_rust_crate,
                     kw,
                 )));
                 continue;
@@ -1371,6 +1488,8 @@ fn class_def(
             mark,
             ClassDef {
                 docs,
+                rust,
+                rust_crate,
                 kw,
                 name,
                 generics,
@@ -1478,8 +1597,16 @@ fn interface_def(
                 members.extend(reject_docs(p, &docs).map(AnyInterfaceMember::Bogus));
                 continue;
             }
+            let (modifier, rust_crate) = eat_function_modifier(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
-                members.push(interface_method(p, member_mark, docs, kw));
+                members.push(interface_method(
+                    p,
+                    member_mark,
+                    docs,
+                    modifier,
+                    rust_crate,
+                    kw,
+                ));
                 continue;
             }
             if let Some(kw) = p.cur.eat::<ctx::Type>() {
@@ -1677,11 +1804,14 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
                     "field or method definition expected in `implements` block",
                 )));
             }
+            let (modifier, rust_crate) = eat_function_modifier(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 return Ok(AnyImplMember::Method(function_def(
                     p,
                     member_mark,
                     docs,
+                    modifier,
+                    rust_crate,
                     kw,
                 )));
             }
@@ -1834,7 +1964,7 @@ impl Parse for AssocTypeDef {
     }
 }
 
-// ----- type aliases, client values ---------------------------------------------------------------
+// ----- type aliases ---------------------------------------------------------------
 
 /// `Name = T;` after a top-level `type`.
 impl Parse for TypeAliasDef {
@@ -1844,6 +1974,10 @@ impl Parse for TypeAliasDef {
         let docs = alloc_docs(p, docs, DocOwner::Other);
         let docs = p.out.alloc_list(docs);
         let name = expect_name(p, "type alias name");
+        let generics = p
+            .cur
+            .eat::<punct::Less>()
+            .map(|l| GenericParamList::parse(p, l));
         let eq = p.expect::<punct::Equals>();
         // Runtime type atoms are accepted here too; the declaration checker
         // reports that they have no lexical scope.
@@ -1856,41 +1990,9 @@ impl Parse for TypeAliasDef {
                 docs,
                 kw,
                 name,
+                generics,
                 eq,
                 ty,
-                semi,
-            },
-        )
-    }
-}
-
-/// `<expr>;` after `client Name =`.
-impl Parse for ClientValueDef {
-    type Head = (
-        Vec<DocPart>,
-        Token!["client"],
-        Token![NameToken],
-        Token!["="],
-    );
-    fn parse(p: &mut Parser<'_, '_>, (docs, kw, name, eq): Self::Head) -> Id<Self> {
-        let mark = prefixed_mark(&docs, kw);
-        let docs = alloc_docs(p, docs, DocOwner::Other);
-        let docs = p.out.alloc_list(docs);
-        let name = p.name(name);
-        let value = if at_expression_start(p.cur) {
-            expr(p, Restrictions::STATEMENT)
-        } else {
-            Err(p.missing("expression"))
-        };
-        let semi = p.cur.eat::<punct::Semicolon>();
-        p.alloc(
-            mark,
-            ClientValueDef {
-                docs,
-                kw,
-                name,
-                eq,
-                value,
                 semi,
             },
         )
@@ -1908,53 +2010,6 @@ fn skip_removed_body(p: &mut Parser<'_, '_>, resync: fn(Cursor<'_>) -> bool) {
     if !p.cur.skip_balanced_braces(resync) {
         p.unexpected("'}'");
     }
-}
-
-/// `<llm> Name { … }` after `client`: the config-block client of the legacy
-/// world. `name` is the name when the caller already read it (looking for a
-/// `client Name =` value).
-fn removed_client(
-    p: &mut Parser<'_, '_>,
-    kw: Token![RemovedKw],
-    name: Option<Id<Name>>,
-) -> Id<RemovedItem> {
-    let mark = Mark::of(kw);
-    let head_mark = p.cur.mark();
-    if name.is_none() && p.cur.at(TokenKind::Less) {
-        p.cur.skip();
-        if p.cur.at_ident() {
-            p.cur.skip();
-        }
-        if p.cur.at(TokenKind::Greater) {
-            p.cur.skip();
-        } else {
-            p.unexpected("'>'");
-        }
-    }
-    let head = p.cur.range_from(head_mark);
-    let name = name.or_else(|| {
-        let name = p.eat_name(Ident::KINDS);
-        if name.is_none() {
-            p.unexpected("client name");
-        }
-        name
-    });
-    let body_mark = p.cur.mark();
-    if p.cur.at(TokenKind::LBrace) {
-        skip_removed_body(p, at_item_head);
-    } else {
-        p.unexpected("config block");
-    }
-    let body = p.cur.range_from(body_mark);
-    p.alloc(
-        mark,
-        RemovedItem {
-            kw,
-            head,
-            name,
-            body,
-        },
-    )
 }
 
 /// `Name { … }` after `retry_policy`.
@@ -2177,9 +2232,7 @@ fn try_recover_invalid_block(p: &mut Parser<'_, '_>) -> Option<Id<Bogus>> {
     }
     let keyword = p.cur.text_at(0).unwrap_or_default();
     let error = ParseError::InvalidSyntax {
-        message: format!(
-            "unknown keyword `{keyword}`; expected `class`, `enum`, `function`, `client`, `generator`, `test`, or `type`"
-        ),
+        message: format!("unknown keyword `{keyword}`; expected a top-level declaration"),
         range: p.cur.error_range(),
     };
     let mark = p.cur.mark();
@@ -2189,34 +2242,27 @@ fn try_recover_invalid_block(p: &mut Parser<'_, '_>) -> Option<Id<Bogus>> {
     Some(p.bogus_since(mark, error))
 }
 
-/// `typpe Name = …`: a misspelled `type`.
-fn try_recover_invalid_type_alias(p: &mut Parser<'_, '_>) -> Option<Id<Bogus>> {
+/// An unknown top-level introducer followed by a name and an assignment.
+fn try_recover_invalid_assignment_item(p: &mut Parser<'_, '_>) -> Option<Id<Bogus>> {
     if !(p.cur.at_ident() && p.cur.nth_is_ident(1) && p.cur.nth_is(2, TokenKind::Equals)) {
         return None;
     }
     let keyword = p.cur.text_at(0).unwrap_or_default();
     let error = ParseError::InvalidSyntax {
-        message: format!(
-            "unknown keyword `{keyword}`; did you mean `type`? usage: `type Name = expression`"
-        ),
+        message: format!("unknown keyword `{keyword}`; expected a top-level declaration"),
         range: p.cur.error_range(),
     };
     let mark = p.cur.mark();
     p.cur.skip();
     p.cur.skip();
     p.cur.skip();
-    while !p.cur.at_end() && !p.cur.at_set(INVALID_ALIAS_END) {
+    while !p.cur.at_end() && !p.cur.at_set(INVALID_ALIAS_END) && !at_item_start(p.cur) {
         p.cur.skip();
     }
     Some(p.bogus_since(mark, error))
 }
 
 // ----- lookahead -------------------------------------------------------------------------------------
-
-/// A `client<…>` declaration, as opposed to a class field named `client`.
-fn looks_like_client_declaration_start(cur: Cursor<'_>) -> bool {
-    cur.at(TokenKind::Client) && cur.nth_is(1, TokenKind::Less)
-}
 
 /// `interface Name … {` before any `}` or `;`, as opposed to a field named
 /// `interface`.
@@ -2323,17 +2369,37 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
             }
             return Ok(AnyItem::Bogus(misplaced_block_attr(p)));
         }
+        let (rust, class_rust_crate) = eat_rust_class(p);
+        let (modifier, fn_rust_crate) = if rust.is_none() {
+            eat_function_modifier(p)
+        } else {
+            (None, None)
+        };
         if let Some(kw) = p.cur.eat::<kw::Enum>() {
             let docs = alloc_docs(p, docs, DocOwner::Other);
             Ok(AnyItem::Enum(enum_def(p, mark, docs, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Class>() {
             let docs = alloc_docs(p, docs, DocOwner::Other);
-            Ok(AnyItem::Class(class_def(p, mark, docs, kw)))
+            Ok(AnyItem::Class(class_def(
+                p,
+                mark,
+                docs,
+                rust,
+                class_rust_crate,
+                kw,
+            )))
         } else if let Some(kw) = p.cur.eat::<kw::Interface>() {
-            let docs = alloc_docs(p, docs, DocOwner::Other);
+            let docs = alloc_docs(p, docs, DocOwner::Interface);
             Ok(AnyItem::Interface(interface_def(p, mark, docs, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Function>() {
-            Ok(AnyItem::Function(function_def(p, mark, docs, kw)))
+            Ok(AnyItem::Function(function_def(
+                p,
+                mark,
+                docs,
+                modifier,
+                fn_rust_crate,
+                kw,
+            )))
         } else {
             Ok(unattributed_item(p, docs))
         }
@@ -2370,25 +2436,6 @@ fn misplaced_block_attr(p: &mut Parser<'_, '_>) -> Id<Bogus> {
 fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
     if let Some(kw) = p.cur.eat_in::<ImplementsKw>() {
         return AnyItem::ImplementsFor(ImplementsFor::parse(p, (docs, kw)));
-    } else if (docs.is_empty() || at_client_value(p.cur))
-        && let Some(kw) = p.cur.eat::<kw::Client>()
-    {
-        // `client Name = …` is a value; anything else after `client` is the
-        // removed config block.
-        return match p.cur.eat_set::<NameToken>(Ident::KINDS) {
-            Some(name) => match p.cur.eat::<punct::Equals>() {
-                Some(eq) => AnyItem::ClientValue(ClientValueDef::parse(p, (docs, kw, name, eq))),
-                None => {
-                    debug_assert!(docs.is_empty(), "`at_client_value` saw `client Name =`");
-                    let name = p.name(name);
-                    AnyItem::Removed(removed_client(p, kw.widen(), Some(name)))
-                }
-            },
-            None => {
-                debug_assert!(docs.is_empty(), "`at_client_value` saw `client Name =`");
-                AnyItem::Removed(removed_client(p, kw.widen(), None))
-            }
-        };
     } else if !at_removed_legacy_test(p.cur)
         && let Some(kw) = p.cur.eat_in::<TestKw>()
     {
@@ -2403,16 +2450,6 @@ fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
     }
     if let Some(bogus) = reject_docs(p, &docs) {
         return AnyItem::Bogus(bogus);
-    }
-    if let Some(kw) = p.cur.eat::<kw::Client>() {
-        // A removed `client<llm> Name { … }` block; its docs were rejected above.
-        return match p.cur.eat_set::<NameToken>(Ident::KINDS) {
-            Some(name) => {
-                let name = p.name(name);
-                AnyItem::Removed(removed_client(p, kw.widen(), Some(name)))
-            }
-            None => AnyItem::Removed(removed_client(p, kw.widen(), None)),
-        };
     }
     if let Some(kw) = p.cur.eat::<kw::Generator>() {
         AnyItem::Removed(removed_generator(p, kw.widen()))
@@ -2440,7 +2477,7 @@ fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
         AnyItem::Removed(removed_dynamic_def(p, kw.widen()))
     } else if let Some(bogus) = try_recover_invalid_block(p) {
         AnyItem::Bogus(bogus)
-    } else if let Some(bogus) = try_recover_invalid_type_alias(p) {
+    } else if let Some(bogus) = try_recover_invalid_assignment_item(p) {
         AnyItem::Bogus(bogus)
     } else {
         // Nothing an item begins with: one `Bogus` over everything up to the
@@ -2457,13 +2494,11 @@ fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
 }
 
 /// Whether a class body is missing its `}`: a top-level keyword (other than
-/// the members a class may hold) starts here. `interface` and `client` are
-/// also member names, so their declaration shapes decide.
+/// the members a class may hold) starts here. `interface` is also a member
+/// name, so its declaration shape decides.
 fn class_body_ends(cur: Cursor<'_>) -> bool {
     let recover_top_level_item = if cur.at(TokenKind::Interface) {
         looks_like_interface_declaration_start(cur)
-    } else if cur.at(TokenKind::Client) {
-        looks_like_client_declaration_start(cur)
     } else {
         cur.at_set(TOP_LEVEL_KEYWORD)
     };
@@ -2484,11 +2519,6 @@ fn let_item(
     let docs = p.out.alloc_list(docs);
     let stmt = let_stmt(p, introducer, Semi::Own);
     p.alloc(mark, LetItem { docs, stmt })
-}
-
-/// `client Name =`: a client value, the one `client` form that takes docs.
-fn at_client_value(cur: Cursor<'_>) -> bool {
-    cur.at(TokenKind::Client) && cur.nth_is_ident(1) && cur.nth_is(2, TokenKind::Equals)
 }
 
 /// A `/*` with no `*/` swallowed the rest of the file as a comment: trivia to

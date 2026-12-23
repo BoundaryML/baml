@@ -115,8 +115,6 @@ $RECYCLE.BIN/
 /dist
 /node_modules
 /out/
-engine/language_client_ruby/**/*.bundle
-engine/target/
 Icon
 Network Trash Folder
 Temporary Items
@@ -164,8 +162,6 @@ yarn.lock
 artifacts
 .direnv
 .rollup.cache
-typescript/apps/vscode-ext/dist/playground
-typescript/vscode-ext/packages/vscode/server/baml-cli
 jj-workflow.mdc
 
 # mise
@@ -191,6 +187,8 @@ baml-graph/_site/
 # slash in it otherwise matches only at the repository root.
 **/.claude/*
 !/.claude/settings.json
+!/.claude/skills/
+!/.claude/skills/**
 rpi/
 
 # Riptide artifacts (cloud-synced)
@@ -200,7 +198,10 @@ rpi/
 # Local developer-docs planning artifacts
 /DEVELOPER_DOCS_*.md
 
-# Pinned telemetry clock dependency (source and license only).
+# Pinned vendored dependencies (source and license only).
 !/baml_language/vendor/
 /baml_language/vendor/*
+!/baml_language/vendor/libsui/
 !/baml_language/vendor/quanta/
+!/baml_language/vendor/cranelift-codegen/
+!/baml_language/vendor/cranelift-codegen-meta/

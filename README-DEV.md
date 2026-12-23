@@ -11,13 +11,10 @@ cd baml
 
 mise trust
 pnpm setup-dev
-pnpm clean:ws
 pnpm install
-pnpm typecheck
-pnpm build
 
 # Start developing!
-pnpm dev
+cd baml_language && cargo test --lib
 ```
 
 ## Tool Management with mise
@@ -31,9 +28,9 @@ Three tools manage the dev environment:
 - **mise** — versions of every tool except Rust, declared in `mise.toml`.
 - **direnv** — loads `.envrc`, which activates mise and sets the build
   environment.
-- **rustup** — the Rust toolchain. Rust is not in `mise.toml`; each workspace
-  pins its own version in `rust-toolchain.toml` and rustup installs it on
-  first use. See [Rust workspace toolchains](#rust-workspace-toolchains).
+- **rustup** — the Rust toolchain. Rust is not in `mise.toml`; `baml_language/`
+  pins its version in `baml_language/rust-toolchain.toml` and rustup installs it on
+  first use. See [Rust workspace toolchain](#rust-workspace-toolchain).
 
 ### What is mise?
 
@@ -63,9 +60,9 @@ mise upgrade
 mise trust
 ```
 
-### Rust workspace toolchains
+### Rust workspace toolchain
 
-The engine and BAML Language workspaces have independent Rust pins in `engine/rust-toolchain.toml` and `baml_language/rust-toolchain.toml`. Run commands that rely on rustup directory discovery from the appropriate workspace directory. Commands run from the repository root must select an explicit toolchain or use a setup action that provides one.
+The `baml_language/` workspace pins its Rust toolchain in `baml_language/rust-toolchain.toml`. Run commands that rely on rustup directory discovery from `baml_language/`. Commands run from the repository root must select an explicit toolchain or use a setup action that provides one.
 
 ## Manual Setup (Not Recommended)
 
@@ -107,66 +104,14 @@ Dependencies vary by distribution. The setup script will guide you.
 
 ## Development Workflow
 
-### Running Everything
+### TypeScript Workspace (`typescript2/`)
+
+The TypeScript apps and packages (VS Code extension, webview, playground, website, developer docs) live in the `typescript2/` pnpm workspace:
 
 ```bash
-# Start all services with hot reloading
-pnpm dev
-
-# Run only specific components
-pnpm dev:vscode       # VSCode extension
-pnpm dev:playground   # Web playground
-pnpm dev:language-server  # Language server
-```
-
-### Building Specific Components
-
-After the TypeScript refactor, use these commands:
-
-```bash
-# Build everything
+cd typescript2
+pnpm install
 pnpm build
-
-# Build specific apps
-pnpm build:fiddle-web-app  # Web playground app
-pnpm build:vscode         # VSCode extension
-pnpm build:playground     # Playground package
-pnpm build:cli           # CLI tool
-
-# Release commands
-pnpm release:fiddle-web-app  # Release web app
-pnpm release:vscode         # Release VSCode extension
-pnpm release:cli           # Release CLI
-```
-
-### TypeScript Project Structure
-
-The TypeScript codebase follows a monorepo structure:
-
-```
-typescript/
-├── apps/                    # All applications
-│   ├── fiddle-web-app/     # Web playground
-│   └── vscode-ext/         # VSCode extension
-├── packages/               # All reusable packages
-│   ├── ui/                # Shared UI components
-│   ├── common/            # Common utilities
-│   ├── playground-common/ # Playground shared code
-│   ├── language-server/   # Language server
-│   └── ...               # Other packages
-└── workspace-tools/       # Build and config tools
-```
-
-### Running Tests
-
-```bash
-# Run all tests
-./run-tests.sh
-
-# Run specific language tests
-cd integ-tests/typescript && pnpm test
-cd integ-tests/python && uv run pytest
-cd integ-tests/ruby && rake test
 ```
 
 ### Rust Workspace (`baml_language/`)
@@ -200,12 +145,11 @@ pipeline) live in `docs/design/`.
 ### Building
 
 ```bash
-# Build everything
-pnpm build
+# Build Rust components
+cd baml_language && cargo build --release
 
-# Build specific components
-cargo build --release    # Rust components
-pnpm build              # TypeScript components
+# Build TypeScript components
+cd typescript2 && pnpm build
 ```
 
 ## Troubleshooting

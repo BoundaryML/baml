@@ -1,0 +1,199 @@
+---
+source: crates/baml_tests/src/corpus.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0063
+
+  ⚠ unreachable arm
+    ╭─[exceptions.baml:35:14]
+ 35 │         _ => 2
+    ·              ─
+    ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+    ╭─[exceptions.baml:49:19]
+ 49 │         "boom" => 1,
+    ·                   ─
+    ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+    ╭─[exceptions.baml:65:14]
+ 65 │         _ => 2
+    ·              ─
+    ╰────
+
+  [type] E0146
+
+  ⚠ unreachable code: 1 statement(s) after diverging statement
+     ╭─[exceptions.baml:444:9]
+ 444 │         baml.sys.panic("expected throw")
+     ·         ────────────────────────────────
+     ╰────
+
+  [type] E0146
+
+  ⚠ unreachable code: 1 statement(s) after diverging statement
+     ╭─[exceptions.baml:453:9]
+ 453 │         baml.sys.panic("expected throw")
+     ·         ────────────────────────────────
+     ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+     ╭─[exceptions.baml:924:14]
+ 924 │         _ => 99
+     ·              ──
+     ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1408:16]
+ 1408 │         int => 2,
+      ·                ─
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1409:17]
+ 1409 │         bool => 3,
+      ·                 ─
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1410:17]
+ 1410 │         null => 4,
+      ·                 ─
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1411:14]
+ 1411 │         _ => 0
+      ·              ─
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1462:19]
+ 1462 │         string => 1,
+      ·                   ─
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1463:16]
+ 1463 │         int => 2,
+      ·                ─
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1464:17]
+ 1464 │         bool => 3,
+      ·                 ─
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1465:17]
+ 1465 │         null => 4,
+      ·                 ─
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1481:19]
+ 1481 │         string => 1,
+      ·                   ─
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1482:16]
+ 1482 │         int => 2,
+      ·                ─
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1484:14]
+ 1484 │         _ => 0
+      ·              ─
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1547:14]
+ 1547 │         _ => 0
+      ·              ─
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1580:30]
+ 1580 │         let err2: AuthErr => err2.reason,
+      ·                              ───────────
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1581:34]
+ 1581 │         let err3: NotFoundErr => err3.path,
+      ·                                  ─────────
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1582:25]
+ 1582 │         RateLimitErr => "rate limited",
+      ·                         ──────────────
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1583:14]
+ 1583 │         _ => "unknown"
+      ·              ─────────
+      ╰────
+
+  [type] E0063
+
+  ⚠ unreachable arm
+      ╭─[exceptions.baml:1696:14]
+ 1696 │         _ => 3
+      ·              ─
+      ╰────
+
+  [type] E0097
+
+  ⚠ extraneous throws declaration: baml.errors.ParseError
+      ╭─[exceptions.baml:1817:89]
+ 1817 │ ╭─▶ function s20_may_throw(n: int) -> string throws baml.errors.Io | baml.errors.ParseError {
+ 1818 │ │       if (n == 42) {
+ 1819 │ │           throw baml.errors.Io { message: "io" }
+ 1820 │ │       }
+ 1821 │ │       "ok"
+ 1822 │ ╰─▶ }
+      ╰────

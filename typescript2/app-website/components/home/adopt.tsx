@@ -2,9 +2,8 @@ import ground from '@boundaryml/brand/imagery/baml/violet-dusk.jpg';
 import Image from 'next/image';
 import { section } from './analytics';
 
-// Adoption, right after the language section: three ways into Boundary, each with the same codebase
-// drawn small and filled as far as that way takes it: all of it in BAML, some of it, or none
-// (sending OpenTelemetry instead). Only incremental adoption is recommended, so only its card shows
+// Each adoption card shows how much of the codebase uses BAML. Only incremental adoption is
+// recommended, so only its card shows
 // Learn more without a hover, and on a phone it comes first. Each card leads to that route's
 // section on /adopt.
 
@@ -23,7 +22,7 @@ const FILES: [string, number, number, number, number, number?][] = [
   ['index.ts', 3, 4, 2, 1],
 ];
 
-type Fill = 'all' | 'some' | 'none';
+type Fill = 'all' | 'some';
 
 const WAYS: {
   body: string;
@@ -51,13 +50,6 @@ const WAYS: {
     recommended: true,
     title: 'Adopt BAML incrementally',
   },
-  {
-    body: 'Keep your code. Send the traces you already have.',
-    cta: 'Learn more',
-    fill: 'none',
-    href: '/adopt#otel',
-    title: 'Send OTel to Boundary Cloud',
-  },
 ];
 
 /** The codebase, filled as far as this way into BAML takes it. */
@@ -65,8 +57,7 @@ function Mini({ fill }: { fill: Fill }) {
   return (
     <div aria-hidden className="grid h-full grid-cols-6 grid-rows-4 gap-1">
       {FILES.map(([name, col, row, w, h, at]) => {
-        const lit =
-          fill === 'all' || (fill === 'some' && at !== undefined && at <= 2);
+        const lit = fill === 'all' || (at !== undefined && at <= 2);
         return (
           <span
             className={`rounded-[4px] border ${lit ? 'border-clover/70 bg-clover' : 'border-rule bg-white/[0.02]'}`}
@@ -82,10 +73,9 @@ function Mini({ fill }: { fill: Fill }) {
   );
 }
 
-/** The three cards. */
 function AdoptCards() {
   return (
-    <div className="grid gap-3 md:grid-cols-3">
+    <div className="grid gap-3 md:grid-cols-2">
       {WAYS.map((w) => {
         const go = w.recommended === true;
         return (
@@ -100,11 +90,6 @@ function AdoptCards() {
                 <span className="absolute top-3 left-3 inline-flex items-center gap-1.5 rounded-full border border-clover/60 bg-raised px-2.5 py-1 text-[12px] font-medium text-clover">
                   <span className="size-1.5 rounded-full bg-clover" />
                   Recommended
-                </span>
-              )}
-              {w.fill === 'none' && (
-                <span className="absolute right-3 bottom-3 rounded-md border border-white/15 bg-raised px-2 py-0.5 font-mono text-[11px] text-ink-2">
-                  OTel → Boundary
                 </span>
               )}
             </div>

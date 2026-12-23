@@ -1,23 +1,23 @@
 //! Code generation for `ty_family!`.
 //!
 //! Every member enum and satellite struct is produced from the master
-//! definition by **token-level ident replacement**: the master enum's ident
-//! (the self-reference placeholder) and any satellite idents are rewritten to
-//! the target member's equivalents, descending through `Box`/`Box<[..]>`/`Vec`/
-//! `Option`/tuples and method bodies alike. Because the placeholder is the master ident
-//! itself, the master `enum` in the DSL is the ordinary `Ty` definition plus
-//! `#[axis(..)]` tags — no separate rewriting syntax is needed.
+//! definition, in which the master enum's ident stands for the member being
+//! generated. So the master `enum` in the DSL is the ordinary `Ty` definition
+//! plus `#[axis(..)]` tags, with no separate rewriting syntax.
 //!
-//! Replacement is deliberately *ident-for-ident*, never ident-for-type: the DSL
-//! spells nested positions out in full (`Box<Ty<N>>`), so a generic argument
-//! list rides along as ordinary tokens and needs no context-sensitive splicing.
-//! That is what keeps method bodies — where a bare `Ty<N>` in expression
-//! position would need a turbofish — rewriting correctly.
+//! The declarations are rewritten by type shape, since a nested position also
+//! changes the pointer it is held by (see `node`). Satellite *methods* are
+//! rewritten token by token: the master's ident and any satellite's become the
+//! target member's. That replacement is deliberately *ident-for-ident*, never
+//! ident-for-type: the DSL spells types out in full (`Ty<N>`), so a generic
+//! argument list rides along as ordinary tokens. That is what keeps method
+//! bodies, where a bare `Ty<N>` in expression position would need a turbofish,
+//! rewriting correctly.
 
 use std::collections::HashMap;
 
-use proc_macro2::{Group, Ident, Literal, TokenStream, TokenTree};
-use quote::{ToTokens, format_ident, quote};
+use proc_macro2::{Group, Ident, TokenStream, TokenTree};
+use quote::{format_ident, quote};
 use syn::{Attribute, Fields, GenericParam, Generics, Index, parse_quote};
 
 use crate::parse::{Child, Family, MVariant, Member, Satellite};
@@ -33,9 +33,9 @@ pub(crate) fn emit(family: &Family) -> TokenStream {
                 out.extend(gen_child_walkers(family, member, *child_idx));
             }
             // An interned member is the hash-cons pool's kind: children are
-            // handles, so its emission is type-shape-aware rather than
-            // ident-for-ident, and the plain walkers/mappers (which descend
-            // through child *trees*) do not apply.
+            // handles, so it has an emission of its own, and the plain
+            // walkers/mappers (which descend through child *trees*) do not
+            // apply.
             Child::Interned(handle) => {
                 out.extend(crate::interned_member::gen_interned_member(
                     family, member, handle,
@@ -58,45 +58,27 @@ pub(crate) fn emit(family: &Family) -> TokenStream {
 
 fn gen_member_enum(family: &Family, member: &Member, child_idx: usize) -> TokenStream {
     let child = &family.members[child_idx];
-    let map = replacements(family, &child.name);
-
     // Each variant carries its explicit stable discriminant from the master
     // declaration — not its position within this member. Members
     // that omit variants therefore leave gaps in their discriminant sequence
     // rather than renumbering the tail, so a given logical variant has the same
     // `#[repr(C, u8)]` tag in every member that includes it. That cross-member
     // tag identity is exactly what lets an upcast reinterpret one member's bytes
-    // as another's without a walk (see `convert::gen_widen_transmute`).
-    let variants = family
-        .variants
-        .iter()
-        .filter(|v| member.includes.contains(&v.axis))
-        .map(|v| {
-            let attrs = &v.attrs;
-            let ident = &v.ident;
-            let fields = replace_idents(v.fields.to_token_stream(), &map);
-            let disc = Literal::u8_unsuffixed(v.discriminant);
-            quote! { #(#attrs)* #ident #fields = #disc }
-        });
-
+    // as another's without a walk (see `convert::gen_widen_reinterpret`).
+    let variants: Vec<&MVariant> = member_variants(family, member).collect();
     let docs = member_docs(family, member);
-    let derives = nondoc_attrs(&family.master_attrs);
-    let name = &member.name;
-    // Declared with the master's generics *including* defaults (overridden by
-    // the member's own `head:` when it declares one), so a bare member name in
-    // type position denotes the head its layer works in.
-    let generics = member.declaration_generics(&family.generics);
-    quote! {
-        #(#docs)*
-        #(#derives)*
-        // `repr(C, u8)`: a layout-stable `{ u8 tag, C-union payload }` shared
-        // identically across the family, so members with matching size/align are
-        // mutually transmutable.
-        #[repr(C, u8)]
-        pub enum #name #generics {
-            #(#variants),*
-        }
-    }
+    // The alias is declared with the master's generics *including* defaults
+    // (overridden by the member's own `head:` when it declares one), so a bare
+    // member name in type position denotes the head its layer works in.
+    let alias_generics = member.declaration_generics(&family.generics);
+    crate::node::gen_member_node(
+        family,
+        &member.name,
+        &child.name,
+        &variants,
+        &docs,
+        &alias_generics,
+    )
 }
 
 /// The variants present in `member` (those whose axis is in its include-set).
@@ -152,20 +134,23 @@ fn gen_head_visitors(family: &Family, member: &Member) -> TokenStream {
     };
     let name = &member.name;
     let (impl_g, ty_g, where_c) = family.generics.split_for_impl();
-    let shared = member_variants(family, member)
-        .map(|v| head_arm(family, param, name, v, Mutability::Shared));
-    let unique = member_variants(family, member)
-        .map(|v| head_arm(family, param, name, v, Mutability::Unique));
+    let (read_impl_g, read_ty) = crate::node::readable(family, &family.generics, name);
+    let shared =
+        member_variants(family, member).map(|v| head_arm(family, param, v, Mutability::Shared));
+    let unique =
+        member_variants(family, member).map(|v| head_arm(family, param, v, Mutability::Unique));
     let (shared_doc, unique_doc) = visitor_docs(param);
     quote! {
-        impl #impl_g #name #ty_g #where_c {
+        impl #read_impl_g #read_ty #where_c {
             #[doc = #shared_doc]
             pub fn visit_heads<F: ::core::ops::FnMut(&#param)>(&self, f: &mut F) {
                 match self {
                     #(#shared)*
                 }
             }
+        }
 
+        impl #impl_g #name #ty_g #where_c {
             #[doc = #unique_doc]
             pub fn visit_heads_mut<F: ::core::ops::FnMut(&mut #param)>(&mut self, f: &mut F) {
                 match self {
@@ -197,13 +182,16 @@ fn gen_sat_head_visitors(family: &Family, sat_name: &Ident, sat: &Satellite) -> 
     let shared = walk(Mutability::Shared);
     let unique = walk(Mutability::Unique);
     let (shared_doc, unique_doc) = visitor_docs(param);
+    let (read_impl_g, read_ty) = crate::node::readable(family, &sat.generics, sat_name);
     quote! {
-        impl #impl_g #sat_name #ty_g #where_c {
+        impl #read_impl_g #read_ty #where_c {
             #[doc = #shared_doc]
             pub fn visit_heads<F: ::core::ops::FnMut(&#param)>(&self, f: &mut F) {
                 #(#shared)*
             }
+        }
 
+        impl #impl_g #sat_name #ty_g #where_c {
             #[doc = #unique_doc]
             pub fn visit_heads_mut<F: ::core::ops::FnMut(&mut #param)>(&mut self, f: &mut F) {
                 #(#unique)*
@@ -261,10 +249,21 @@ impl Mutability {
     // Every place is parenthesized: it flows into method chains
     // (`place.iter()`, `place.as_ref()`), and a bare `&self.generics.iter()`
     // would bind the `&` to the whole chain rather than the field.
-    fn deref_box(self, place: &TokenStream) -> TokenStream {
+    //
+    // The shared walk runs at any family of indirections that can be read,
+    // so it reads through the family; the unique one is written for boxes.
+    fn deref_box(self, family: &Family, place: &TokenStream) -> TokenStream {
         match self {
-            Mutability::Shared => quote!((&**#place)),
+            Mutability::Shared => crate::node::read_one(family, place),
             Mutability::Unique => quote!((&mut **#place)),
+        }
+    }
+
+    /// The slice behind a `Box<[..]>` field.
+    fn slice(self, family: &Family, place: &TokenStream) -> TokenStream {
+        match self {
+            Mutability::Shared => crate::node::read_many(family, place),
+            Mutability::Unique => quote!(#place),
         }
     }
 
@@ -286,20 +285,14 @@ impl Mutability {
 /// One match arm. Only head-bearing fields are bound; a variant with none gets
 /// an explicit empty arm rather than falling into a catch-all, so the expansion
 /// names every variant it considered.
-fn head_arm(
-    family: &Family,
-    param: &Ident,
-    name: &Ident,
-    v: &MVariant,
-    m: Mutability,
-) -> TokenStream {
+fn head_arm(family: &Family, param: &Ident, v: &MVariant, m: Mutability) -> TokenStream {
     let id = &v.ident;
     let skip = match &v.fields {
         Fields::Unit => quote!(),
         Fields::Unnamed(_) => quote!((..)),
         Fields::Named(_) => quote!({ .. }),
     };
-    let empty = quote! { #name::#id #skip => {} };
+    let empty = quote! { Self::#id #skip => {} };
     match &v.fields {
         Fields::Unit => empty,
         Fields::Named(named) => {
@@ -317,7 +310,7 @@ fn head_arm(
             if visits.is_empty() {
                 return empty;
             }
-            quote! { #name::#id { #(#binds,)* .. } => { #(#visits)* } }
+            quote! { Self::#id { #(#binds,)* .. } => { #(#visits)* } }
         }
         Fields::Unnamed(unnamed) => {
             let mut pats = Vec::new();
@@ -335,7 +328,7 @@ fn head_arm(
             if visits.is_empty() {
                 return empty;
             }
-            quote! { #name::#id ( #(#pats),* ) => { #(#visits)* } }
+            quote! { Self::#id ( #(#pats),* ) => { #(#visits)* } }
         }
     }
 }
@@ -369,11 +362,12 @@ fn visit_expr(
     }
     if let Some(inner) = crate::convert::boxed_slice_arg(ty) {
         let iter = m.iter();
+        let items = m.slice(family, &place);
         let body = visit_expr(family, param, inner, quote!(__head_item), m)?;
-        return Some(quote! { for __head_item in #place.#iter() { #body } });
+        return Some(quote! { for __head_item in #items.#iter() { #body } });
     }
     if let Some(inner) = crate::convert::wrapper_arg(ty, "Box") {
-        let inner_place = m.deref_box(&place);
+        let inner_place = m.deref_box(family, &place);
         return visit_expr(family, param, inner, inner_place, m);
     }
     if let Some(inner) = crate::convert::wrapper_arg(ty, "Vec") {
@@ -462,7 +456,9 @@ fn mapper_docs(param: &Ident, m: &Ident) -> (String, String) {
               `f` resolves it to, failing on the first head `f` rejects.\n\n\
               This is the only way to change a type's head representation: heads sit\n\
               in the type, so re-anchoring them produces a different type rather\n\
-              than mutating this one."
+              than mutating this one.\n\n\
+              The rebuilt type is boxed, whatever indirections this one is read\n\
+              through."
         ),
         format!(
             " Rebuild this type with every `{param}` head replaced by `f`'s result.\n\n\
@@ -527,14 +523,18 @@ fn mapper_impl(
     generics: &Generics,
     body: TokenStream,
 ) -> TokenStream {
-    let (impl_g, ty_g, where_c) = generics.split_for_impl();
+    let (_, _, where_c) = generics.split_for_impl();
+    // Read at any family of indirections that can be read; the rebuilt tree
+    // is boxed. Building at another family needs somewhere to put the
+    // children, which this takes no argument for.
+    let (impl_g, self_ty) = crate::node::readable(family, generics, name);
     let m = fresh_param(param, "M");
     let e = fresh_param(param, "E");
     let f = fresh_param(param, "F");
     let m_bound = head_bounds(&family.generics).map(|b| quote!(#m: #b,));
     let (try_doc, total_doc) = mapper_docs(param, &m);
     quote! {
-        impl #impl_g #name #ty_g #where_c {
+        impl #impl_g #self_ty #where_c {
             #[doc = #try_doc]
             pub fn try_map_heads<#m, #e, #f>(
                 &self,
@@ -572,7 +572,7 @@ fn mapper_impl(
 fn map_arm(family: &Family, param: &Ident, name: &Ident, v: &MVariant) -> TokenStream {
     let id = &v.ident;
     match &v.fields {
-        Fields::Unit => quote! { #name::#id => #name::#id, },
+        Fields::Unit => quote! { Self::#id => #name::#id, },
         Fields::Named(named) => {
             let mut binds = Vec::new();
             let mut inits = Vec::new();
@@ -584,7 +584,7 @@ fn map_arm(family: &Family, param: &Ident, name: &Ident, v: &MVariant) -> TokenS
                 binds.push(quote!(#fid));
                 inits.push(quote!(#fid: #expr));
             }
-            quote! { #name::#id { #(#binds),* } => #name::#id { #(#inits),* }, }
+            quote! { Self::#id { #(#binds),* } => #name::#id { #(#inits),* }, }
         }
         Fields::Unnamed(unnamed) => {
             let mut pats = Vec::new();
@@ -594,7 +594,7 @@ fn map_arm(family: &Family, param: &Ident, name: &Ident, v: &MVariant) -> TokenS
                 inits.push(map_expr(family, param, &field.ty, quote!(#b)));
                 pats.push(quote!(#b));
             }
-            quote! { #name::#id ( #(#pats),* ) => #name::#id ( #(#inits),* ), }
+            quote! { Self::#id ( #(#pats),* ) => #name::#id ( #(#inits),* ), }
         }
     }
 }
@@ -606,8 +606,9 @@ fn map_expr(family: &Family, param: &Ident, ty: &syn::Type, place: TokenStream) 
     // Head-free payloads (a field `Name`, a discriminant) are carried
     // across unchanged. Spelled as a call rather than `place.clone()` so a
     // non-`Clone` payload is a type error here instead of silently cloning the
-    // reference.
-    if !mentions(ty, param) {
+    // reference. One behind an indirection is not unchanged: it is read at
+    // this family and boxed in the result, so it takes the arms below.
+    if !mentions(ty, param) && !crate::node::has_box(ty) {
         return quote! { ::core::clone::Clone::clone(#place) };
     }
     if crate::convert::path_head(ty).is_some_and(|id| id == param) {
@@ -619,17 +620,19 @@ fn map_expr(family: &Family, param: &Ident, ty: &syn::Type, place: TokenStream) 
         return quote! { #place.try_map_heads(f)? };
     }
     if let Some(inner) = crate::convert::boxed_slice_arg(ty) {
+        let items = crate::node::read_many(family, &place);
         let inner_expr = map_expr(family, param, inner, quote!(__head_item));
         return quote! {{
-            let mut __head_out = ::std::vec::Vec::with_capacity(#place.len());
-            for __head_item in #place.iter() {
+            let __head_items = #items;
+            let mut __head_out = ::std::vec::Vec::with_capacity(__head_items.len());
+            for __head_item in __head_items.iter() {
                 __head_out.push(#inner_expr);
             }
             __head_out.into_boxed_slice()
         }};
     }
     if let Some(inner) = crate::convert::wrapper_arg(ty, "Box") {
-        let inner_expr = map_expr(family, param, inner, quote!((&**#place)));
+        let inner_expr = map_expr(family, param, inner, crate::node::read_one(family, &place));
         return quote! { ::std::boxed::Box::new(#inner_expr) };
     }
     if let Some(inner) = crate::convert::wrapper_arg(ty, "Vec") {
@@ -684,18 +687,22 @@ fn gen_child_walkers(family: &Family, member: &Member, child_idx: usize) -> Toke
     let name = &member.name;
     let child = &family.members[child_idx].name;
     let (impl_g, ty_g, where_c) = family.generics.split_for_impl();
-    let visits = member_variants(family, member).map(|v| child_visit_arm(family, name, v));
+    let (read_impl_g, read_ty) = crate::node::readable(family, &family.generics, name);
+    let (_, read_child) = crate::node::readable(family, &family.generics, child);
+    let visits = member_variants(family, member).map(|v| child_visit_arm(family, v));
     let maps = member_variants(family, member).map(|v| child_map_arm(family, name, v));
     let (visit_doc, map_doc) = child_docs(child);
     quote! {
-        impl #impl_g #name #ty_g #where_c {
+        impl #read_impl_g #read_ty #where_c {
             #[doc = #visit_doc]
-            pub fn visit_children<F: ::core::ops::FnMut(&#child #ty_g)>(&self, f: &mut F) {
+            pub fn visit_children<F: ::core::ops::FnMut(&#read_child)>(&self, f: &mut F) {
                 match self {
                     #(#visits)*
                 }
             }
+        }
 
+        impl #impl_g #name #ty_g #where_c {
             #[doc = #map_doc]
             pub fn map_children<F: ::core::ops::FnMut(&#child #ty_g) -> #child #ty_g>(
                 &self,
@@ -733,13 +740,18 @@ fn gen_sat_child_walkers(
         Some(quote!(#fid: #expr))
     });
     let (visit_doc, map_doc) = child_docs(child);
+    let (read_impl_g, read_ty) = crate::node::readable(family, &sat.generics, sat_name);
+    // The child is a member, declared with the family's generics.
+    let (_, read_child) = crate::node::readable(family, &family.generics, child);
     quote! {
-        impl #impl_g #sat_name #ty_g #where_c {
+        impl #read_impl_g #read_ty #where_c {
             #[doc = #visit_doc]
-            pub fn visit_children<F: ::core::ops::FnMut(&#child #ty_g)>(&self, f: &mut F) {
+            pub fn visit_children<F: ::core::ops::FnMut(&#read_child)>(&self, f: &mut F) {
                 #(#visits)*
             }
+        }
 
+        impl #impl_g #sat_name #ty_g #where_c {
             #[doc = #map_doc]
             pub fn map_children<F: ::core::ops::FnMut(&#child #ty_g) -> #child #ty_g>(
                 &self,
@@ -773,14 +785,14 @@ fn bears_children(family: &Family, ty: &syn::Type) -> bool {
 }
 
 /// One visiting arm, binding only the fields that hold a child.
-fn child_visit_arm(family: &Family, name: &Ident, v: &MVariant) -> TokenStream {
+fn child_visit_arm(family: &Family, v: &MVariant) -> TokenStream {
     let id = &v.ident;
     let skip = match &v.fields {
         Fields::Unit => quote!(),
         Fields::Unnamed(_) => quote!((..)),
         Fields::Named(_) => quote!({ .. }),
     };
-    let empty = quote! { #name::#id #skip => {} };
+    let empty = quote! { Self::#id #skip => {} };
     match &v.fields {
         Fields::Unit => empty,
         Fields::Named(named) => {
@@ -798,7 +810,7 @@ fn child_visit_arm(family: &Family, name: &Ident, v: &MVariant) -> TokenStream {
             if visits.is_empty() {
                 return empty;
             }
-            quote! { #name::#id { #(#binds,)* .. } => { #(#visits)* } }
+            quote! { Self::#id { #(#binds,)* .. } => { #(#visits)* } }
         }
         Fields::Unnamed(unnamed) => {
             let mut pats = Vec::new();
@@ -816,7 +828,7 @@ fn child_visit_arm(family: &Family, name: &Ident, v: &MVariant) -> TokenStream {
             if visits.is_empty() {
                 return empty;
             }
-            quote! { #name::#id ( #(#pats),* ) => { #(#visits)* } }
+            quote! { Self::#id ( #(#pats),* ) => { #(#visits)* } }
         }
     }
 }
@@ -868,14 +880,13 @@ fn child_visit_expr(family: &Family, ty: &syn::Type, place: TokenStream) -> Opti
             return Some(quote! { #place.visit_children(f); });
         }
     }
-    if let Some(inner) =
-        crate::convert::boxed_slice_arg(ty).or_else(|| crate::convert::wrapper_arg(ty, "Vec"))
-    {
+    if let Some(inner) = crate::convert::boxed_slice_arg(ty) {
+        let items = crate::node::read_many(family, &place);
         let body = child_visit_expr(family, inner, quote!(__child_item))?;
-        return Some(quote! { for __child_item in #place.iter() { #body } });
+        return Some(quote! { for __child_item in #items.iter() { #body } });
     }
     if let Some(inner) = crate::convert::wrapper_arg(ty, "Box") {
-        return child_visit_expr(family, inner, quote!((&**#place)));
+        return child_visit_expr(family, inner, crate::node::read_one(family, &place));
     }
     if let Some(inner) = crate::convert::wrapper_arg(ty, "Option") {
         let body = child_visit_expr(family, inner, quote!(__child_item))?;
@@ -922,12 +933,6 @@ fn child_map_expr(family: &Family, ty: &syn::Type, place: TokenStream) -> TokenS
         let inner_expr = child_map_expr(family, inner, quote!((&**#place)));
         return quote! { ::std::boxed::Box::new(#inner_expr) };
     }
-    if let Some(inner) = crate::convert::wrapper_arg(ty, "Vec") {
-        let inner_expr = child_map_expr(family, inner, quote!(__child_item));
-        return quote! {
-            #place.iter().map(|__child_item| #inner_expr).collect::<::std::vec::Vec<_>>()
-        };
-    }
     if let Some(inner) = crate::convert::wrapper_arg(ty, "Option") {
         let inner_expr = child_map_expr(family, inner, quote!(__child_item));
         return quote! { #place.as_ref().map(|__child_item| #inner_expr) };
@@ -958,10 +963,8 @@ fn gen_satellite(family: &Family, member: &Member, sat: &Satellite) -> TokenStre
     let sat_name = satellite_name_for(&member.name, &sat.name);
     let map = replacements(family, &member.name);
 
-    let fields = replace_idents(sat.fields.to_token_stream(), &map);
-    let derives = satellite_attrs(&family.master_attrs);
     // A satellite twin defaults its head like the member it accompanies.
-    let generics = member.declaration_generics(&sat.generics);
+    let alias_generics = member.declaration_generics(&sat.generics);
     let (impl_g, ty_g, where_c) = sat.generics.split_for_impl();
     let methods = sat.methods.as_ref().map(|body| {
         let body = replace_idents(body.clone(), &map);
@@ -975,17 +978,17 @@ fn gen_satellite(family: &Family, member: &Member, sat: &Satellite) -> TokenStre
         " Companion of [`{}`] for the `{}` member of the family.",
         sat.name, member.name
     );
+    let node = crate::node::gen_satellite_node(
+        family,
+        &member.name,
+        &sat_name,
+        &sat.generics,
+        &sat.fields,
+        &[quote! { #[doc = #doc] }],
+        &alias_generics,
+    );
     quote! {
-        #[doc = #doc]
-        #(#derives)*
-        // `repr(C)`: a fixed field order shared across the family so a satellite
-        // is layout-identical to its siblings (they differ only in the recursive
-        // field's member type), letting the enum-level conversion reinterpret a
-        // `Vec<FunctionParamTy>` field as `Vec<RuntimeFunctionParamTy>` soundly.
-        #[repr(C)]
-        pub struct #sat_name #generics {
-            #fields
-        }
+        #node
         #methods
         #visitors
         #mappers
@@ -996,8 +999,8 @@ fn gen_satellite(family: &Family, member: &Member, sat: &Satellite) -> TokenStre
 /// `generics` with every type parameter additionally bounded by `Clone`.
 ///
 /// The by-reference halves of the conversion matrix (`From<&Sub>`,
-/// `TryFrom<&Sup>`) clone the tree they convert, which the derived
-/// `Clone` supplies only under `N: Clone`. Emitted only on those impls, so the
+/// `TryFrom<&Sup>`) clone the tree they convert, which a node's `Clone`
+/// supplies only under `N: Clone`. Emitted only on those impls, so the
 /// owned and borrow-to-borrow conversions stay bound-free.
 pub(crate) fn with_clone_bounds(generics: &Generics) -> Generics {
     let mut bounded = generics.clone();
@@ -1095,17 +1098,6 @@ fn member_docs(family: &Family, member: &Member) -> Vec<TokenStream> {
         );
         vec![quote! { #[doc = #text] }]
     }
-}
-
-fn nondoc_attrs(attrs: &[Attribute]) -> Vec<&Attribute> {
-    attrs.iter().filter(|a| !is_doc(a)).collect()
-}
-
-fn satellite_attrs(attrs: &[Attribute]) -> Vec<&Attribute> {
-    attrs
-        .iter()
-        .filter(|attr| !is_doc(attr) && !attr.path().is_ident("borsh"))
-        .collect()
 }
 
 pub(crate) fn is_doc(attr: &Attribute) -> bool {

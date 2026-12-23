@@ -476,10 +476,6 @@ function sc_extract(pkg: reflect.Package) -> null {
     let extracted = pkg.get_function<(string) -> string>("root.Target");
     null
 }
-function sc_session(session: reflect.Session) -> null {
-    let value = session.eval("1");
-    null
-}
 function sc_sealed() -> reflect.Class throws never {
     reflect.Class {}
 }
@@ -491,7 +487,6 @@ function sc_companion() -> baml.Map<string, int> throws never {
     let file = db.file("test.baml", source);
     let mut errors = Vec::new();
     let mut extraction_throws = None;
-    let mut session_args = None;
     for owner in baml_compiler2_hir::body::file_body_owners(&db, file) {
         let source_map = baml_compiler2_hir::body::body_source_map(&db, owner);
         let result = infer_body(&db, owner);
@@ -508,14 +503,6 @@ function sc_companion() -> baml.Map<string, int> throws never {
                     }
                     _ => None,
                 });
-            }
-            if snippet.starts_with("session.eval") {
-                session_args = Some(
-                    plan.type_args
-                        .iter()
-                        .map(|ty| ty.render_with(&Viewpoint::canonical(&db)))
-                        .collect::<Vec<_>>(),
-                );
             }
         }
     }
@@ -544,14 +531,13 @@ function sc_companion() -> baml.Map<string, int> throws never {
             if Viewpoint::canonical(&db).path(class_name) == "baml.Map" && companion.builtin == "map"
     )));
     assert_eq!(extraction_throws.as_deref(), Some("unknown"));
-    assert_eq!(session_args, Some(vec!["unknown".to_string()]));
 }
 
 // The inference tables behind a scoped `type T = …` binding, which BAML
 // cannot observe: the call plan carries the binding's own rigid parameter
 // (marked by the scoped index bit) while the name is in scope, and the
 // shadowed static class again once the block closes. The observable
-// semantics live in `baml_src/ns_scoped_type_bindings` and the
+// semantics live in `baml_src/scoped_type_bindings` and the
 // `scoped_type_*` diagnostic projects.
 #[test]
 fn scoped_type_bindings_are_rigid_frame_parameters() {

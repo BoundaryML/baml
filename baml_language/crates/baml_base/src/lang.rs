@@ -24,9 +24,11 @@ use std::fmt;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
+use crate::Name;
 #[cfg(doc)]
 use crate::PathOrigin;
-use crate::{Name, files::SourceRoot};
+#[cfg(feature = "salsa")]
+use crate::files::SourceRoot;
 
 /// A stdlib package, by identity.
 ///
@@ -72,11 +74,13 @@ pub enum LangPackage {
     Vercel,
     /// See [`Self::Openai`].
     ClaudeCode,
+    /// See [`Self::Openai`].
+    Codex,
 }
 
 impl LangPackage {
     /// Every stdlib package, in declaration order: `ALL[i] as usize == i`.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Baml,
         Self::Reflect,
         Self::Ai,
@@ -91,6 +95,7 @@ impl LangPackage {
         Self::Aws,
         Self::Vercel,
         Self::ClaudeCode,
+        Self::Codex,
     ];
 
     /// The package's `[package].name` in the stdlib manifests — the ONE
@@ -112,6 +117,7 @@ impl LangPackage {
             Self::Aws => "aws",
             Self::Vercel => "vercel",
             Self::ClaudeCode => "claude_code",
+            Self::Codex => "codex",
         }
     }
 
@@ -139,6 +145,41 @@ impl LangPackage {
         }
         false
     }
+
+    /// Whether generated clients put the package at their root rather than
+    /// under [`VENDOR_SEGMENT`]. The core language packages live at the root,
+    /// every other dependency under `vendor`.
+    pub const fn is_at_sdk_root(self) -> bool {
+        match self {
+            Self::Baml | Self::Reflect | Self::Ai => true,
+            Self::Log
+            | Self::Trace
+            | Self::Testing
+            | Self::Assert
+            | Self::Openai
+            | Self::Anthropic
+            | Self::Typesafeai
+            | Self::Google
+            | Self::Aws
+            | Self::Vercel
+            | Self::ClaudeCode
+            | Self::Codex => false,
+        }
+    }
+}
+
+/// The module of a generated client that every dependency outside its root
+/// lives under.
+pub const VENDOR_SEGMENT: &str = "vendor";
+
+/// The root modules dependencies live in, in every generated client. A
+/// namespace directly in a package cannot have one of these names.
+pub fn dependency_root_segments() -> impl Iterator<Item = &'static str> {
+    LangPackage::ALL
+        .into_iter()
+        .filter(|package| package.is_at_sdk_root())
+        .map(LangPackage::manifest_name)
+        .chain([VENDOR_SEGMENT])
 }
 
 /// `a == b` for `const` evaluation.
@@ -244,7 +285,7 @@ macro_rules! lang_item {
 /// A written type spelling as it appears in a stdlib native KEY: every path
 /// headed by `root.` is spelled under `package`, the stdlib package's fixed
 /// name, so `root.TypeView` written inside `reflect` keys as
-/// `reflect.TypeView`. A native key names a `$rust_function` body for the
+/// `reflect.TypeView`. A native key names a `rust function` body for the
 /// codegen's dispatch tables, and both producers — the codegen extractor
 /// reading source text and the MIR lowering reading the HIR type ref — spell
 /// the `{iface}$for${target}` segment through this one function so the two
@@ -309,12 +350,14 @@ fn string_literal_prefix(text: &str) -> Option<&str> {
 /// Where the stdlib packages are installed. A package is absent when the
 /// stdlib (or that package) is not installed in the database, in which case
 /// every identity test against it is `false`.
+#[cfg(feature = "salsa")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct LangRoots {
     /// Indexed by the package's position in [`LangPackage::ALL`].
     roots: [Option<SourceRoot>; LangPackage::ALL.len()],
 }
 
+#[cfg(feature = "salsa")]
 impl LangRoots {
     /// The root `package` is installed at, if any.
     #[must_use]

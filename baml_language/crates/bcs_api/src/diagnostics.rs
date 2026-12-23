@@ -16,6 +16,8 @@ pub enum Operation {
     Ingest,
     Query,
     Authentication,
+    /// Managing cloud resources through the control plane.
+    Management,
 }
 impl Operation {
     fn description(self) -> &'static str {
@@ -23,6 +25,7 @@ impl Operation {
             Self::Ingest => "cloud telemetry ingestion",
             Self::Query => "the cloud query",
             Self::Authentication => "the authentication request",
+            Self::Management => "the cloud request",
         }
     }
 }
@@ -32,6 +35,7 @@ pub enum Outcome {
     ExecutionCancelled,
     QueryFailed,
     AuthenticationFailed,
+    CloudCommandFailed,
     TelemetryDisabled,
 }
 impl fmt::Display for Outcome {
@@ -40,6 +44,7 @@ impl fmt::Display for Outcome {
             Self::ExecutionCancelled => "Execution cancelled.",
             Self::QueryFailed => "Query failed.",
             Self::AuthenticationFailed => "Authentication command failed.",
+            Self::CloudCommandFailed => "Cloud command failed.",
             Self::TelemetryDisabled => "Cloud telemetry disabled. Program execution continues.",
         })
     }
@@ -231,7 +236,11 @@ impl Diagnostic {
         self
     }
 
+    /// The API key variable to suggest, if this operation accepts an API key at all.
     fn api_key_name(&self) -> Option<&str> {
+        if self.context.operation == Operation::Management {
+            return None;
+        }
         match &self.recording_override {
             RecordingOverride::Artifact { api_key, .. } => api_key.as_deref(),
             _ => Some("BOUNDARY_API_KEY"),
@@ -415,7 +424,7 @@ impl fmt::Display for Diagnostic {
                             )
                         }
                     }
-                    Operation::Authentication => {
+                    Operation::Authentication | Operation::Management => {
                         writeln!(f, "    • Check the requested project and environment.")
                     }
                 }?;
@@ -440,6 +449,11 @@ impl fmt::Display for Diagnostic {
                         f,
                         "    • Ask your Boundary administrator to check authentication access for this deployment."
                     )?;
+                } else if operation == Operation::Management {
+                    writeln!(
+                        f,
+                        "    • Ask an administrator of the organization for access, or select another organization with --org."
+                    )?;
                 } else {
                     let permission = match operation {
                         Operation::Ingest => "ingestion",
@@ -462,6 +476,11 @@ impl fmt::Display for Diagnostic {
                     f,
                     "    • Fix BOUNDARY_API_URL or boundary.api_url in baml.toml."
                 )?;
+            }
+            FailureKind::InvalidConfiguration(reason)
+                if reason.starts_with("Boundary services URL") =>
+            {
+                writeln!(f, "    • Set BOUNDARY_CLOUD_SERVICES_URL.")?;
             }
             FailureKind::InvalidConfiguration(_) => writeln!(
                 f,
@@ -519,9 +538,17 @@ impl fmt::Display for Diagnostic {
                     writeln!(f, "    • Record locally: rerun with {key}=local.")?;
                 }
                 let level = match &self.recording_override {
-                    RecordingOverride::EnvVar(name) => Some(name.as_str()),
-                    RecordingOverride::Artifact { level, .. } => level.as_deref(),
-                    RecordingOverride::Fixed => None,
+                    RecordingOverride::EnvVar(name)
+                        if !name.eq_ignore_ascii_case("BAML_TELEMETRY") =>
+                    {
+                        Some(name.as_str())
+                    }
+                    RecordingOverride::Artifact {
+                        level: Some(name), ..
+                    } if !name.eq_ignore_ascii_case("BAML_TELEMETRY") => Some(name.as_str()),
+                    RecordingOverride::EnvVar(_)
+                    | RecordingOverride::Artifact { .. }
+                    | RecordingOverride::Fixed => None,
                 };
                 if let Some(name) = level {
                     writeln!(f, "    • Disable recording: rerun with {name}=off.")?;
@@ -531,7 +558,7 @@ impl fmt::Display for Diagnostic {
                 f,
                 "    • Query local recordings: run `baml local recordings query`."
             )?,
-            Operation::Authentication => {}
+            Operation::Authentication | Operation::Management => {}
         }
         write!(f, "\n  {}", self.outcome)
     }
@@ -640,7 +667,6 @@ mod tests {
     • Replace BOUNDARY_API_KEY with a valid API key.
     • Unset BOUNDARY_API_KEY to use your saved Boundary login.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#,
             ),
@@ -652,7 +678,6 @@ mod tests {
     • Replace BOUNDARY_API_KEY with a valid API key.
     • Unset BOUNDARY_API_KEY, then run `baml cloud auth login`.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#,
             ),
@@ -664,7 +689,6 @@ mod tests {
     • Replace BOUNDARY_API_KEY with a valid API key.
     • Your saved login could not be read. Unset BOUNDARY_API_KEY, then run `baml cloud auth login` to restore user authentication.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#,
             ),
@@ -696,7 +720,6 @@ mod tests {
     • Run `baml cloud auth login` again.
     • Set BOUNDARY_API_KEY to a valid API key.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#
         );
@@ -779,7 +802,6 @@ mod tests {
   To continue, choose one:
     • Use a credential with ingestion permission for the selected project and environment.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#
         );

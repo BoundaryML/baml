@@ -63,7 +63,7 @@ fn timed_response_client(name: &str, model: &str, base_url: &str) -> String {
 fn response_client_with_options(name: &str, model: &str, base_url: &str, options: &str) -> String {
     format!(
         r#"
-        client {name} = openai.ResponsesClient.new(
+        const {name} = openai.ResponsesClient.new(
             model = "{model}",
             api_key = "test-key",
             base_url = "{base_url}",
@@ -115,7 +115,7 @@ async fn retry_reopens_after_pre_delta_disconnect() {
     let source = format!(
         r#"
         {leaf}
-        client Retried = ai.clients.Retry.new(
+        const Retried = ai.clients.Retry.new(
             inner = Leaf,
             max_attempts = 2,
             backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),
@@ -243,7 +243,7 @@ async fn fallback_advances_only_after_pre_delta_disconnect() {
         r#"
         {first_client}
         {second_client}
-        client Reliable = ai.clients.Fallback {{ members: [First, Second] }};
+        const Reliable = ai.clients.Fallback {{ members: [First, Second] }};
 
         function Echo() -> string {{
             client: Reliable
@@ -309,7 +309,7 @@ async fn round_robin_selects_once_and_rotates_between_streams() {
         r#"
         {first_client}
         {second_client}
-        client Rotating = ai.clients.RoundRobin.new([First, Second]);
+        const Rotating = ai.clients.RoundRobin.new([First, Second]);
 
         function Echo() -> string {{
             client: Rotating
@@ -367,7 +367,7 @@ async fn fallback_moves_past_member_request_timeout() {
         r#"
         {stalled_client}
         {backup_client}
-        client Reliable = ai.clients.Fallback {{ members: [Stalled, Backup] }};
+        const Reliable = ai.clients.Fallback {{ members: [Stalled, Backup] }};
 
         function Echo() -> string {{
             client: Reliable
@@ -412,7 +412,7 @@ async fn fallback_stream_moves_past_member_request_timeout() {
         r#"
         {stalled_client}
         {backup_client}
-        client Reliable = ai.clients.Fallback {{ members: [Stalled, Backup] }};
+        const Reliable = ai.clients.Fallback {{ members: [Stalled, Backup] }};
 
         function Echo() -> string {{
             client: Reliable
@@ -460,7 +460,7 @@ async fn retry_retries_member_request_timeout() {
     let source = format!(
         r#"
         {leaf}
-        client Retried = ai.clients.Retry.new(
+        const Retried = ai.clients.Retry.new(
             inner = Leaf,
             max_attempts = 2,
             backoff = ai.clients.Backoff.new(initial_ms = 0, max_ms = 0),

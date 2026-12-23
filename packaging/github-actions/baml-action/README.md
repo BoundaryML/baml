@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | check | `baml check` | the project has compiler errors |
 | fmt | `baml fmt --check` | any file is not formatted |
-| test | `baml test` | any test fails |
+| test | `baml test --all` | any test fails |
 | codequality | `baml codequality` | never; it only reports |
 
 `codequality` needs a toolchain from 2026-10-28 or later (a nightly, until the next release) and is skipped with a warning on older ones; `fmt` needs one with `baml fmt --check` and fails without it.
@@ -48,6 +48,7 @@ jobs:
 | `check` | `true` | Run `baml check`. |
 | `fmt` | `true` | Run `baml fmt --check`. |
 | `test` | `true` | Run `baml test`. A project with no tests passes with a notice. |
+| `incremental` | `false` | Set to `true` when the baseline passed with the same project, test profile, and resolved compiler version. The baseline is the pull request’s base commit or, on a push, the branch tip before the push. Run the full suite when the compiler version changes, including updates to floating toolchains such as `nightly`. Keep a full-suite check for tests that read files outside the project or Git-ignored fixtures inside it. Missing baselines, other events, and older toolchains run every test. |
 | `test-profile` | | Test profile from `baml.toml`, passed as `baml test --profile`. |
 | `codequality` | `true` | Run `baml codequality`. |
 | `comment` | `true` | On pull requests, post a code health summary. |

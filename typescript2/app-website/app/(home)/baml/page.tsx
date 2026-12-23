@@ -266,7 +266,7 @@ const label = await classify_ticket(ticket);`}
             </Listing>
             <p>
               The call is traced like any other BAML call. There is a longer
-              guide to <Link href="/adopt">the three ways to adopt BAML</Link>.
+              guide to <Link href="/adopt">adopting BAML</Link>.
             </p>
 
             <h2 id="status">Status</h2>

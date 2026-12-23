@@ -24,7 +24,7 @@ function ident<T>(v: T) -> T throws never {
 
 // An `unknown` is not a type operand. A value the checker has not typed may
 // not be erased into the frame to fail at run time: narrow it first with
-// `match` or `is` (pinned in `ns_scoped_type_bindings`).
+// `match` or `is` (pinned in `scoped_type_bindings`).
 function unknown_operand(x: unknown) -> bool {
     let type T = x;
     reflect.Type.of<T>() == reflect.Type.of<int>()

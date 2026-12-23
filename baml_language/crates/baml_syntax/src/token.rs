@@ -59,10 +59,10 @@ pub enum TokenKind {
     #[group(doc)]
     #[describe = "`///` doc comment"]
     DocComment,
-    /// `//baml:…`: a directive on the declaration it precedes — syntax, not
+    /// `//baml:…` or `//rust:…`: a directive on the declaration it precedes — syntax, not
     /// trivia.
     #[group(doc)]
-    #[describe = "`//baml:` directive"]
+    #[describe = "`//baml:` or `//rust:` directive"]
     DirectiveComment,
     /// `//#…`: a section heading — a statement in a block, or the title
     /// directly above a function. Syntax, not trivia; anywhere else it is an
@@ -106,7 +106,7 @@ pub enum TokenKind {
     #[group(keyword)]
     #[token("function")]
     Function,
-    #[group(keyword)]
+    #[group(contextual)]
     #[token("client")]
     Client,
     #[group(keyword)]
@@ -263,6 +263,12 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("dynamic")]
     Dynamic,
+    #[group(contextual)]
+    #[token("rust")]
+    Rust,
+    #[group(contextual)]
+    #[token("builtin")]
+    Builtin,
 
     // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.
@@ -373,7 +379,6 @@ pub enum TokenKind {
     #[group(punct)]
     #[token("<=")]
     LessEquals,
-    #[group(punct)]
     #[group(punct)]
     #[token("<<")]
     LessLess,
@@ -655,10 +660,12 @@ pub mod sets {
         /// `->`, or `=>` accepted in its place.
         AnyArrow = Arrow | FatArrow;
         ImplementsKw = Implements | Implement;
+        /// `rust` or `builtin` before `function`: a function with no body.
+        FunctionModifier = Rust | Builtin;
         TestKw = Test | Testset;
         CatchKw = Catch | CatchAll | CatchAllPanics;
         /// The keyword of a removed item form, kept only for its diagnostic.
-        RemovedKw = Client | RetryPolicy | TemplateString | Generator | TypeBuilder | Dynamic | Test;
+        RemovedKw = RetryPolicy | TemplateString | Generator | TypeBuilder | Dynamic | Test;
         LiteralExprToken = Integer | Float | Bigint | True | False | Null;
         /// A string literal, closed or not: the parser accepts an unclosed one
         /// as the literal it was meant to be and reports the missing closer.
@@ -687,14 +694,13 @@ pub mod sets {
     }
 
     /// Any token that may name something: a word, a contextual keyword, or a
-    /// reserved word the grammar accepts as a name in some position (`client`
-    /// as a field, `class` as a path segment, …). Which positions accept which
+    /// reserved word the grammar accepts as a name in some position (`class`
+    /// as a path segment, for example). Which positions accept which
     /// is the parser's decision; the tree records the token it accepted.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct NameToken;
     impl TokenSet for NameToken {
         const KINDS: KindSet = Ident::KINDS.union(KindSet::new(&[
-            TokenKind::Client,
             TokenKind::Class,
             TokenKind::Enum,
             TokenKind::Function,

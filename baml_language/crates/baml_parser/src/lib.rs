@@ -23,6 +23,7 @@ use baml_syntax::{
 };
 
 pub mod error;
+pub mod names;
 pub use error::ParseError;
 pub mod queries;
 pub use queries::{TypedParse, parse_typed, tree_index, typed_parse_errors, typed_tree};

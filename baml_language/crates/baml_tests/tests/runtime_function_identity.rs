@@ -282,55 +282,6 @@ function invoke(pkg: reflect.Package) -> int {
 }
 
 #[tokio::test]
-async fn session_shadowing_registers_distinct_functions_and_copies_metadata() {
-    let engine = engine(
-        r#"
-function run() -> int {
-  let s = reflect.Session.new()
-  s.eval(`function IdentityCurrent() -> int { 1 }`)
-  let first = s.eval<int>(`IdentityCurrent()`)
-  s.eval(`function IdentityCurrent() -> int { 2 }`)
-  first + s.eval<int>(`IdentityCurrent()`)
-}
-"#,
-    );
-    let before = engine.program_metadata().await;
-    assert_eq!(
-        call(&engine, "user.run", vec![]).await,
-        BexExternalValue::Int(3)
-    );
-    let after = engine.program_metadata().await;
-    let rows: Vec<_> = after
-        .function_table
-        .functions
-        .iter()
-        .filter(|row| row.fqn.ends_with("_IdentityCurrent"))
-        .collect();
-    assert_eq!(
-        rows.len(),
-        2,
-        "new functions: {:?}",
-        after.function_table.functions[before.function_table.functions.len()..]
-            .iter()
-            .map(|row| &row.fqn)
-            .collect::<Vec<_>>()
-    );
-    assert_ne!(rows[0].function_id, rows[1].function_id);
-    assert_eq!(
-        &after.function_table.functions[..before.function_table.functions.len()],
-        &before.function_table.functions
-    );
-    engine.collect_garbage().await;
-    for row in rows {
-        assert!(engine.function_metadata(row.function_id).await.is_none());
-        assert!(
-            row.fqn.ends_with("_IdentityCurrent"),
-            "snapshot survives collection"
-        );
-    }
-}
-
-#[tokio::test]
 async fn initial_ids_match_metadata_and_runtime_identity_is_not_serialized() {
     let source = "function leaf() -> int { 1 } function main() -> int { leaf() }";
     let program = baml_tests::stdlib_prefix::compile_source(source);

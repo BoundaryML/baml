@@ -725,6 +725,12 @@ impl MapData {
         self.entries.iter()
     }
 
+    /// Read one entry in insertion order without copying the map or walking
+    /// earlier entries. The caller holds the map's read guard.
+    pub fn entry_at(&self, index: usize) -> Option<&MapEntry> {
+        self.entries.get_index(index).map(|(_, entry)| entry)
+    }
+
     pub fn keys(&self) -> impl ExactSizeIterator<Item = &Value> {
         self.entries.values().map(|entry| &entry.key)
     }

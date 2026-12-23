@@ -22,7 +22,7 @@ wheels = [
 
 [[package]]
 name = "baml-bridge"
-version = "0.23.0"
+version = "0.26.0"
 source = { editable = "." }
 dependencies = [
     { name = "protobuf" },

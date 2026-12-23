@@ -45,10 +45,14 @@ use crate::{
     routing::LeafPath,
 };
 
+/// The tokens of the interfaces `tokens`, for the module whose text so far
+/// is `module`. Each is public: it joins the module's `__all__` when the
+/// module has one, in a form a type checker reads, and starts it otherwise.
 fn render_interface_tokens(
     tokens: impl Iterator<Item = Name>,
     stub: bool,
     names: &PythonNames,
+    module: &str,
 ) -> String {
     let mut out = String::new();
     let mut public_names = Vec::new();
@@ -74,10 +78,12 @@ fn render_interface_tokens(
             .map(|name| format!("{name:?}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let _ = writeln!(
-            out,
-            "\ntry:\n    __all__.extend([{names}])\nexcept NameError:\n    __all__ = [{names}]\n"
-        );
+        let assign = if module.contains("\n__all__ = ") {
+            "+="
+        } else {
+            "="
+        };
+        let _ = writeln!(out, "\n__all__ {assign} [{names}]\n");
     }
     out
 }
@@ -326,6 +332,7 @@ fn to_source_code_internal(
                 .cloned(),
             false,
             &names,
+            &content,
         ));
         if dir.is_empty() {
             content.push_str(
@@ -359,6 +366,7 @@ fn to_source_code_internal(
                 .cloned(),
             true,
             &names,
+            &pyi_content,
         ));
         if dir.is_empty() {
             pyi_content.push_str("\nfrom . import reflect as reflect\n");
@@ -4278,7 +4286,8 @@ mod tests {
         let pyi = &out[&PathBuf::from("__init__.pyi")];
         assert!(py.contains("class Named:"));
         assert!(py.contains("__baml_interface_fqn__ = \"user.Named\""));
-        assert!(py.contains("__all__.extend([\"Named\"])"));
+        assert!(py.contains("__all__ += [\"Named\"]"));
+        assert!(pyi.contains("__all__ += [\"Named\"]"));
         assert!(py.contains("BAML interface tokens cannot be instantiated"));
         assert!(pyi.contains("class Named:"));
         assert!(pyi.contains("def __class_getitem__"));

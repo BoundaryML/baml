@@ -10,11 +10,13 @@ class ClaudeCodeClient {
     harness_tools: string[], // Claude Code's OWN tools; BAML tools use the envelope
     // MCP servers attached to the harness, name -> config (the value shape of
     // an .mcp.json "mcpServers" entry). The map is read fresh on every
-    // invoke, so an entry added between turns attaches on the next turn.
+    // invoke, so an entry added between turns attaches on the next turn. The
+    // run sees only these servers, never the user's or project's own.
     mcp_servers: map<string, json>,
-    // Accepted for surface consistency with the HTTP-backed clients, but INERT
-    // here: the transport is a local process, there is no HTTP request or
-    // response to record, and this client never fabricates wire records.
+    // The transport is a local process, so there is no HTTP exchange to
+    // record. What this controls instead is content in the event log: true
+    // logs previews of the model's text and thinking as they stream, false
+    // logs only each event's kind.
     capture_wire: bool,
 
     /// Creates a client. Construction reads no environment variable, so

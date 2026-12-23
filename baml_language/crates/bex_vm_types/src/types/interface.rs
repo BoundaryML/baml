@@ -32,6 +32,9 @@ pub struct InterfaceDef {
     /// dropped, reordered, or deduplicated.
     pub fields: Vec<InterfaceFieldDef>,
     pub methods: Vec<InterfaceMethodDef>,
+    /// True when the interface carries `//baml:in_class_only`, forbidding
+    /// out-of-body and runtime-reflection implementations.
+    pub in_class_only: bool,
 
     /// The package that owns this declaration (a static package's is
     /// assigned at load; nothing mints an interface anonymously). A member
@@ -56,9 +59,18 @@ impl InterfaceDef {
 #[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub struct StructuralDefault {
     pub kind: baml_type::StructuralInterface,
-    pub function: ObjectIndex,
+    pub methods: Vec<(baml_type::Name, ObjectIndex)>,
     #[borsh(skip)]
-    pub function_ptr: HeapPtr,
+    pub method_ptrs: Vec<(baml_type::Name, HeapPtr)>,
+}
+
+impl StructuralDefault {
+    #[must_use]
+    pub fn method_ptr(&self, method: &str) -> Option<HeapPtr> {
+        self.method_ptrs
+            .iter()
+            .find_map(|(name, ptr)| (name.as_str() == method).then_some(*ptr))
+    }
 }
 
 /// One field an interface declares, at its dispatch index (its position in

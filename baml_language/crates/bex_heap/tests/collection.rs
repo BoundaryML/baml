@@ -35,6 +35,7 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
             kind: PackageKind::Ordinary,
             edges: IndexMap::new(),
             metadata: None,
+            build_id: None,
             classes: IndexMap::new(),
             enums: IndexMap::new(),
             interfaces: IndexMap::new(),
@@ -46,11 +47,9 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
                 initialized: true,
             },
             objects: Objects::Own(Box::new([])),
-            surface: ExportSurface::Projected,
+            surface: ExportSurface::projected(),
             init: None,
-            test_init: None,
             diagnostics: Vec::new(),
-            session: None,
         };
         let package_ptr = tlab.alloc(Object::Package(Box::new(package)));
         let class_name = bex_vm_types::types::LocalName::new(Vec::new(), Name::new("RuntimeClass"));
@@ -64,7 +63,9 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
             other: IndexMap::new(),
             stream_done: false,
             redact: false,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag,
             cleanup: None,
             methods: IndexMap::new(),
@@ -366,6 +367,7 @@ fn empty_package() -> Package {
         kind: PackageKind::Ordinary,
         edges: IndexMap::new(),
         metadata: None,
+        build_id: None,
         classes: IndexMap::new(),
         enums: IndexMap::new(),
         interfaces: IndexMap::new(),
@@ -377,11 +379,9 @@ fn empty_package() -> Package {
             initialized: true,
         },
         objects: Objects::Own(Box::new([])),
-        surface: ExportSurface::Projected,
+        surface: ExportSurface::projected(),
         init: None,
-        test_init: None,
         diagnostics: Vec::new(),
-        session: None,
     }
 }
 
@@ -411,14 +411,14 @@ fn collect_three_times<const N: usize>(
     (stats, root, tracked)
 }
 
-/// A session graft inserts runtime `Object::TypeAlias` pointers into
+/// A runtime graft inserts runtime `Object::TypeAlias` pointers into
 /// `Package.type_aliases`; the collector must keep them alive and repoint the
 /// map entry when the alias moves.
 #[test]
 fn package_type_aliases_are_traced_and_forwarded() {
     let heap = BexHeap::new(vec![]);
     let mut tlab = Tlab::new(Arc::clone(&heap));
-    let alias_name = bex_vm_types::types::LocalName::new(Vec::new(), Name::new("SessionAlias"));
+    let alias_name = bex_vm_types::types::LocalName::new(Vec::new(), Name::new("GraftAlias"));
     let alias_ptr = tlab.alloc(Object::TypeAlias(Box::new(TypeAliasDef {
         path: alias_name.clone(),
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
@@ -429,7 +429,7 @@ fn package_type_aliases_are_traced_and_forwarded() {
     package.type_aliases.insert(
         LocalName {
             namespace: Vec::new(),
-            name: Name::new("SessionAlias"),
+            name: Name::new("GraftAlias"),
         },
         alias_ptr,
     );
@@ -600,7 +600,9 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
         other: IndexMap::new(),
         stream_done: false,
         redact: false,
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
+        media: None,
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
         cleanup: None,
         methods: IndexMap::new(),
@@ -648,7 +650,7 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
     );
 }
 
-/// A class with no fields, as a `@@rust_type` class is, allocated at run time.
+/// A class with no fields, as a `rust class` is, allocated at run time.
 fn alloc_tagged_class(
     tlab: &mut Tlab,
     name: &str,
@@ -656,6 +658,7 @@ fn alloc_tagged_class(
     generic_param_count: usize,
 ) -> HeapPtr {
     tlab.alloc(Object::Class(Box::new(Class {
+        media: None,
         path: LocalName::new(Vec::new(), Name::new(name)),
         body: bex_vm_types::ClassBody::RustType(kind),
         description: None,
@@ -664,6 +667,7 @@ fn alloc_tagged_class(
         other: IndexMap::new(),
         stream_done: false,
         redact: false,
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Opaque,
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
         cleanup: None,
@@ -674,7 +678,7 @@ fn alloc_tagged_class(
     })))
 }
 
-/// A `@@rust_type` instance holds its class by pointer: a collection keeps the
+/// A `rust class` instance holds its class by pointer: a collection keeps the
 /// class alive through the instance alone and repoints the instance when the
 /// class moves.
 #[test]
@@ -738,6 +742,7 @@ fn an_interface_witness_keeps_and_follows_its_interface() {
         assoc: Vec::new(),
         fields: Vec::new(),
         methods: Vec::new(),
+        in_class_only: false,
         owner: HeapPtr::null(),
     })));
     let class = alloc_tagged_class(
@@ -784,6 +789,7 @@ fn an_interface_witness_keeps_and_follows_its_interface() {
 }
 
 /// A runtime-allocated impl rule (a session's `implements` block or an
+/// A runtime-allocated impl rule (a compiled package's `implements` block or an
 /// anonymous class's witness) points at a moving interface and moving method
 /// bodies. The collector must keep both alive through the rule and repoint
 /// them when they move — dispatch reads `methods[].fqn` straight off the rule.
@@ -801,6 +807,7 @@ fn impl_rule_edges_are_traced_and_forwarded() {
         assoc: Vec::new(),
         fields: Vec::new(),
         methods: Vec::new(),
+        in_class_only: false,
         owner: bex_vm_types::HeapPtr::null(),
     })));
     // Any heap object serves as the method body's stand-in target.
@@ -862,17 +869,21 @@ fn interface_owner_and_default_bodies_are_traced_and_forwarded() {
     let body_ptr = tlab.alloc_string("default body".to_string());
     let structural_ptr = tlab.alloc_string("structural body".to_string());
     let iface_ptr = tlab.alloc(Object::Interface(Box::new(InterfaceDef {
-        path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("SessionIface")),
+        path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("GraftIface")),
         structural_default: Some(bex_vm_types::types::StructuralDefault {
             kind: baml_type::StructuralInterface::ToString,
-            function: bex_vm_types::ObjectIndex::from_raw(0),
-            function_ptr: structural_ptr,
+            methods: vec![(
+                Name::new("to_string"),
+                bex_vm_types::ObjectIndex::from_raw(0),
+            )],
+            method_ptrs: vec![(Name::new("to_string"), structural_ptr)],
         }),
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
         args: Vec::new(),
         requires: Vec::new(),
         assoc: Vec::new(),
         fields: Vec::new(),
+        in_class_only: false,
         methods: vec![bex_vm_types::types::InterfaceMethodDef {
             name: Name::new("greet"),
             args: Vec::new(),
@@ -913,8 +924,12 @@ fn interface_owner_and_default_bodies_are_traced_and_forwarded() {
     assert!(matches!(unsafe { iface.owner.get() }, Object::Package(_)));
     assert_eq!(iface.methods[0].default_fn, expected_body);
     assert_eq!(
-        iface.structural_default.as_ref().unwrap().function_ptr,
-        expected_structural
+        iface
+            .structural_default
+            .as_ref()
+            .unwrap()
+            .method_ptr("to_string"),
+        Some(expected_structural)
     );
     let Object::String(structural) = (unsafe { expected_structural.get() }) else {
         panic!("structural body was not forwarded")
@@ -935,7 +950,7 @@ fn class_method_bodies_are_traced_and_forwarded() {
     let mut tlab = Tlab::new(Arc::clone(&heap));
     let package_ptr = tlab.alloc(Object::Package(Box::new(empty_package())));
     let body_ptr = tlab.alloc_string("method body".to_string());
-    let class_name = bex_vm_types::types::LocalName::new(Vec::new(), Name::new("SessionClass"));
+    let class_name = bex_vm_types::types::LocalName::new(Vec::new(), Name::new("GraftClass"));
     let mut methods = IndexMap::new();
     methods.insert(
         Name::new("greet"),
@@ -953,7 +968,9 @@ fn class_method_bodies_are_traced_and_forwarded() {
         other: IndexMap::new(),
         stream_done: false,
         redact: false,
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
+        media: None,
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
         cleanup: None,
         methods,
@@ -1042,7 +1059,9 @@ fn future_output_type_heads_are_traced_and_forwarded() {
         other: IndexMap::new(),
         stream_done: false,
         redact: false,
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
+        media: None,
         type_tag,
         cleanup: None,
         methods: IndexMap::new(),
@@ -1232,16 +1251,8 @@ fn test_heap_teardown_drops_live_payloads() {
     assert_eq!(Arc::strong_count(&payload), 1);
 }
 
-/// A class whose `cleanup` method is the function at `cleanup`.
+/// A class whose `baml.Cleanup` finalizer is the function at `cleanup`.
 fn class_with_cleanup(name: &str, cleanup: bex_vm_types::HeapPtr) -> Class {
-    let mut methods = IndexMap::new();
-    methods.insert(
-        Name::new(baml_base::CLEANUP_METHOD),
-        bex_vm_types::types::ClassMethodDef {
-            function: bex_vm_types::ObjectIndex::from_raw(0),
-            function_ptr: cleanup,
-        },
-    );
     Class {
         path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new(name)),
         body: bex_vm_types::ClassBody::Fields(Vec::new()),
@@ -1251,10 +1262,15 @@ fn class_with_cleanup(name: &str, cleanup: bex_vm_types::HeapPtr) -> Class {
         other: IndexMap::new(),
         stream_done: false,
         redact: false,
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
+        media: None,
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
-        cleanup: Some(0),
-        methods,
+        cleanup: Some(bex_vm_types::types::ClassMethodDef {
+            function: bex_vm_types::ObjectIndex::from_raw(0),
+            function_ptr: cleanup,
+        }),
+        methods: IndexMap::new(),
         generic_param_count: 0,
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),

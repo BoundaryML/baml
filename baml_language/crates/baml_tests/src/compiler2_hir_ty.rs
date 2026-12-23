@@ -154,7 +154,7 @@ function pair<T>(x: T, y: T[]) -> T throws never {
     #[test]
     fn resolves_across_namespaces_and_packages() {
         let mut db = crate::compiler2_tir::support::make_db();
-        db.file("ns_util/util.baml", "class Helper {}");
+        db.file("util/util.baml", "class Helper {}");
         let file = db.file(
             "main.baml",
             r#"
@@ -174,7 +174,7 @@ function f(
 
         // Inside the namespace, the bare name resolves namespace-relative.
         let util_file = db.file(
-            "ns_util/use.baml",
+            "util/use.baml",
             "function g(h: Helper) -> int throws never { 1 }",
         );
         let inside = signature_of(&db, util_file, "g");

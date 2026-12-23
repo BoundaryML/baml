@@ -1399,8 +1399,8 @@ type HostCallCompletion_Returned struct {
 }
 
 type HostCallCompletion_Thrown struct {
-	// The callable threw this BAML value (a `baml.panics.*` instance is a
-	// panic whatever the callable declares).
+	// The callable threw this BAML value (any panic class instance implementing
+	// `baml.panics.Panic` is a panic whatever the callable declares).
 	Thrown *InboundValue `protobuf:"bytes,2,opt,name=thrown,proto3,oneof"`
 }
 

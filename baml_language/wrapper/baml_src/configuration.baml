@@ -16,13 +16,14 @@ class ProjectConfiguration {
         };
         // JSON renders TOML datetimes as strings. Check string-valued fields in
         // the original tree too, so a date cannot masquerade as a valid setting.
-        for (let section in ["pack", "bridge", "boundary"]) {
-            if let table: baml.toml.Table = table_at(doc, section, self.path) {
-                if (section == "boundary") {
-                    validate_strings(table, ["project", "api_url"], self.path);
-                } else if let build: baml.toml.Table = table_at(table, "build", self.path) {
+        if let boundary: baml.toml.Table = table_at(doc, "boundary", self.path) {
+            validate_strings(boundary, ["project", "api_url"], self.path);
+        }
+        if let telemetry: baml.toml.Table = table_at(doc, "telemetry", self.path) {
+            for (let section in ["build", "bridge"]) {
+                if let producer: baml.toml.Table = table_at(telemetry, section, self.path) {
                     validate_strings(
-                        build,
+                        producer,
                         ["embed_telemetry_api_key_from_env_var", "embed_telemetry_env"],
                         self.path,
                     );
@@ -36,15 +37,16 @@ class ProjectConfiguration {
                 }
             }
         }
-        if let generators: baml.toml.Table = table_at(doc, "generator", self.path) {
-            for (let key in generators.items.keys()) {
-                if let generator_options: baml.toml.Table = table_at(generators, key, self.path) {
+        if let bridges: baml.toml.Table = table_at(doc, "bridge", self.path) {
+            for (let key in bridges.items.keys()) {
+                if let bridge_options: baml.toml.Table = table_at(bridges, key, self.path) {
                     validate_strings(
-                        generator_options,
+                        bridge_options,
                         [
-                            "output_type",
+                            "language",
+                            "recipe",
                             "naming_convention",
-                            "output_dir",
+                            "destination",
                             "sdk_import_path",
                             "package_name",
                         ],

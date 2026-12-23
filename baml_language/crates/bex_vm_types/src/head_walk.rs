@@ -182,10 +182,6 @@ macro_rules! walk_object_heads {
                         | crate::RustPayload::HttpServer(_)
                         | crate::RustPayload::TlsKeys(_)
                         | crate::RustPayload::HostValue(_)
-                        | crate::RustPayload::Image(_)
-                        | crate::RustPayload::Audio(_)
-                        | crate::RustPayload::Pdf(_)
-                        | crate::RustPayload::Video(_)
                         | crate::RustPayload::Prompt(_) => {}
                     }
                 }
@@ -233,7 +229,8 @@ macro_rules! walk_object_heads {
                 | Object::Uint8Array(_)
                 | Object::Tombstone
                 | Object::Instance
-                | Object::Float(_) => {}
+                | Object::Float(_)
+                | Object::Int(_) => {}
                 #[cfg(feature = "heap_debug")]
                 Object::Sentinel(_) => {}
             }

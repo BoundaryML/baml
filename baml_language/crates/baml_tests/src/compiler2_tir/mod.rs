@@ -1383,9 +1383,6 @@ pub(crate) mod support {
                 baml_compiler2_ast::TypeExprKind::Null => "null".into(),
                 baml_compiler2_ast::TypeExprKind::Never => "never".into(),
                 baml_compiler2_ast::TypeExprKind::Uint8Array => "uint8array".into(),
-                baml_compiler2_ast::TypeExprKind::Media { kind: k, .. } => {
-                    format!("{:?}", k).to_lowercase()
-                }
                 baml_compiler2_ast::TypeExprKind::Optional { inner, .. } => {
                     format!(
                         "{}?",
@@ -1536,7 +1533,6 @@ pub(crate) mod support {
                 K::Null => "null".into(),
                 K::Never => "never".into(),
                 K::Uint8Array => "uint8array".into(),
-                K::Media { kind: k } => format!("{:?}", k).to_lowercase(),
                 K::Optional { inner } => {
                     format!(
                         "{}?",

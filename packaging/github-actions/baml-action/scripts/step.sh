@@ -8,7 +8,7 @@ work="${RUNNER_TEMP:?}/baml-action"
 mkdir -p "$work"
 
 # CI is not an agent, and its logs have no terminal to color or animate.
-flags=(--agent-skill-check off --color never)
+flags=(--color never)
 
 # The flag that names a project directory was renamed from `--project` to
 # `--project-dir`, and the action runs whichever toolchain the caller selects.
@@ -40,11 +40,40 @@ run_fmt() {
   baml_in "$project" fmt --check
 }
 
+# Fetches commit $1 if this (often shallow) checkout lacks it; fails if it
+# can't.
+ensure_commit() {
+  local root
+  root="$(git -C "$project" rev-parse --show-toplevel 2>/dev/null)" || return 1
+  git -C "$root" cat-file -e "$1^{commit}" 2>/dev/null ||
+    git -C "$root" fetch --quiet --no-tags --depth=1 origin "$1" >&2
+}
+
+# Adds to `args` the `baml test` arguments that pick what to compare with.
+# Toolchains with `--all` run only the tests a change can affect, compared with
+# `HEAD` by default. Run the full suite unless the workflow opts in and
+# supplies a usable pull request base or previous push tip.
+add_since_args() {
+  local help
+  help="$(cd "$project" && baml test --help 2>/dev/null || true)"
+  [[ "$help" == *--all* ]] || return 0
+  if [[ "${INPUT_INCREMENTAL:-false}" != true ]]; then
+    args+=(--all)
+  elif [[ -n "${PR_BASE_SHA:-}" ]] && ensure_commit "$PR_BASE_SHA"; then
+    args+=(--since "$PR_BASE_SHA")
+  elif [[ -n "${PUSH_BEFORE:-}" && ! "$PUSH_BEFORE" =~ ^0+$ ]] && ensure_commit "$PUSH_BEFORE"; then
+    args+=(--since "$PUSH_BEFORE")
+  else
+    args+=(--all)
+  fi
+}
+
 run_test() {
   local args=(test)
   if [[ -n "${INPUT_TEST_PROFILE:-}" ]]; then
     args+=(--profile "$INPUT_TEST_PROFILE")
   fi
+  add_since_args
   local status=0
   baml_in "$project" "${args[@]}" || status=$?
   # Toolchains that predate the three-code scheme exit 5 for "no tests were
@@ -69,9 +98,7 @@ measure_base() {
   prefix="$(git -C "$project" rev-parse --show-prefix)"
   base_dir="$work/base"
 
-  if ! git -C "$root" cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
-    git -C "$root" fetch --quiet --no-tags --depth=1 origin "$PR_BASE_SHA" >&2 || return 0
-  fi
+  ensure_commit "$PR_BASE_SHA" || return 0
   rm -rf "$base_dir"
   git -C "$root" worktree add --quiet --detach "$base_dir" "$PR_BASE_SHA" >&2 || return 0
 
@@ -150,7 +177,6 @@ run_codequality() {
   project_prefix="$(git -C "$project" rev-parse --show-prefix)"
   status="$(
     unset BAML_TOOLCHAIN
-    export BAML_TELEMETRY=off
     cd "$GITHUB_ACTION_PATH/codequality"
     baml "${flags[@]}" run main -- \
       ${base_args[@]+"${base_args[@]}"} \

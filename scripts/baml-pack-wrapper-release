@@ -4,6 +4,7 @@
 import argparse
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -14,6 +15,111 @@ from baml_release_platforms import load_wrapper_targets, verify_wrapper_artifact
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PT_LOAD = 1
+MIN_ELF_PAGE_SIZE = 0x1000
+ELF64_PHDR_SIZE = 56
+
+
+def _is_power_of_two(value: int) -> bool:
+    return value > 0 and (value & (value - 1)) == 0
+
+
+def verify_elf_pt_load_layout(data: bytes, label: str) -> None:
+    """Reject 64-bit ELFs whose PT_LOAD segments overlap at max p_align pages."""
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] not in (1, 2):
+        raise SystemExit(f"{label}: expected a 64-bit ELF binary")
+
+    endian = "<" if data[5] == 1 else ">"
+    (e_phoff,) = struct.unpack_from(f"{endian}Q", data, 0x20)
+    e_phentsize, e_phnum = struct.unpack_from(f"{endian}HH", data, 0x36)
+    if e_phentsize < ELF64_PHDR_SIZE or e_phnum == 0:
+        raise SystemExit(
+            f"{label}: invalid ELF program header table (e_phentsize={e_phentsize}, e_phnum={e_phnum})"
+        )
+    if e_phoff == 0 or e_phoff + e_phnum * e_phentsize > len(data):
+        raise SystemExit(f"{label}: ELF program header table exceeds file length")
+
+    loads: list[tuple[int, int, int, int, int, int]] = []
+    for index in range(e_phnum):
+        offset = e_phoff + index * e_phentsize
+        p_type, _p_flags, p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, p_align = (
+            struct.unpack_from(f"{endian}IIQQQQQQ", data, offset)
+        )
+        if p_type == PT_LOAD:
+            loads.append((index, p_offset, p_vaddr, p_filesz, p_memsz, p_align))
+
+    if not loads:
+        raise SystemExit(f"{label}: ELF has no PT_LOAD segments")
+
+    max_align = MIN_ELF_PAGE_SIZE
+    for index, p_offset, p_vaddr, p_filesz, p_memsz, p_align in loads:
+        if p_filesz > p_memsz:
+            raise SystemExit(
+                f"{label}: PT_LOAD[{index}] p_filesz ({p_filesz:#x}) exceeds p_memsz ({p_memsz:#x})"
+            )
+        if p_offset + p_filesz > len(data):
+            raise SystemExit(f"{label}: PT_LOAD[{index}] exceeds file length")
+        if p_align > 1:
+            if not _is_power_of_two(p_align):
+                raise SystemExit(
+                    f"{label}: PT_LOAD[{index}] p_align ({p_align:#x}) is not a power of two"
+                )
+            if (p_vaddr % p_align) != (p_offset % p_align):
+                raise SystemExit(
+                    f"{label}: PT_LOAD[{index}] violates p_vaddr % p_align == p_offset % p_align "
+                    f"(vaddr={p_vaddr:#x}, offset={p_offset:#x}, align={p_align:#x})"
+                )
+            if p_align > max_align:
+                max_align = p_align
+
+    mask = max_align - 1
+    ranges = sorted(
+        (
+            p_vaddr & ~mask,
+            (p_vaddr + p_memsz + mask) & ~mask,
+            index,
+            p_vaddr,
+            p_memsz,
+            p_align,
+        )
+        for index, _p_offset, p_vaddr, _p_filesz, p_memsz, p_align in loads
+        if p_memsz > 0
+    )
+    for prev, curr in zip(ranges, ranges[1:]):
+        prev_start, prev_end, prev_idx, prev_vaddr, prev_memsz, prev_align = prev
+        curr_start, curr_end, curr_idx, curr_vaddr, curr_memsz, curr_align = curr
+        if prev_end > curr_start:
+            raise SystemExit(
+                f"{label}: PT_LOAD[{prev_idx}] ({prev_vaddr:#x}..{prev_vaddr + prev_memsz:#x} -> "
+                f"page range {prev_start:#x}..{prev_end:#x}, align={prev_align:#x}) overlaps "
+                f"PT_LOAD[{curr_idx}] ({curr_vaddr:#x}..{curr_vaddr + curr_memsz:#x} -> "
+                f"page range {curr_start:#x}..{curr_end:#x}, align={curr_align:#x}) "
+                f"at page granularity {max_align:#x}"
+            )
+
+
+def verify_linux_wrapper_archives(wrapper_dir: Path, version: str, targets) -> None:
+    """Verify every produced Linux wrapper archive passes the ELF PT_LOAD check."""
+    for target in targets:
+        if target.os != "linux":
+            continue
+        for variant in target.variants:
+            archive = wrapper_dir / target.asset_name(version, variant)
+            with tarfile.open(archive, "r:gz") as source:
+                member = next(
+                    (
+                        entry
+                        for entry in source.getmembers()
+                        if entry.isfile() and entry.name.lstrip("./") == "bin/baml"
+                    ),
+                    None,
+                )
+                if member is None:
+                    raise SystemExit(f"{archive.name}: missing bin/baml")
+                extracted = source.extractfile(member)
+                if extracted is None:
+                    raise SystemExit(f"{archive.name}: unable to read bin/baml")
+                verify_elf_pt_load_layout(extracted.read(), f"{archive.name}:bin/baml")
 
 
 def main():
@@ -82,6 +188,7 @@ def main():
                     with tarfile.open(archive, "w:gz") as output:
                         output.add(staging, arcname=".")
     verify_wrapper_artifacts(args.out, args.version)
+    verify_linux_wrapper_archives(args.out, args.version, targets)
 
 
 if __name__ == "__main__":

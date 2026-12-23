@@ -1,0 +1,34 @@
+[package]
+name = "std_net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = [ "rlib", "staticlib" ]
+
+[lints]
+workspace = true
+
+[dependencies]
+baml_native_rt = { workspace = true }
+std_common_bindings = { workspace = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+bex2_async_io = { workspace = true }
+
+[dev-dependencies]
+bex2_abi = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_heap_types = { workspace = true }
+bex2_netpoll = { workspace = true }
+bex2_runtime = { workspace = true }
+bex2_scheduler = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = true

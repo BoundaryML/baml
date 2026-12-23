@@ -1,0 +1,27 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0126
+
+  × interface `baml.Cleanup` is marked `//baml:in_class_only` and can only be implemented in a class body, not out-of-body
+   ╭─[cleanup_interface_in_class_only.baml:5:11]
+ 5 │ implement baml.Cleanup for Res {
+   ·           ────────────
+   ╰────
+
+  [type] E0126
+
+  × interface `baml.Cleanup` is marked `//baml:in_class_only` and can only be implemented in a class body, not out-of-body
+   ╭─[cleanup_interface_in_class_only.baml:9:11]
+ 9 │ implement baml.Cleanup for string {
+   ·           ────────────
+   ╰────
+
+  [type] E0139
+
+  × orphan rule: a foreign interface `baml.Cleanup` can only be implemented for a local type
+   ╭─[cleanup_interface_in_class_only.baml:9:11]
+ 9 │ implement baml.Cleanup for string {
+   ·           ────────────
+   ╰────

@@ -250,7 +250,7 @@ export const siteConfig = {
       },
       {
         answer:
-          'Use baml_src/ for project files. For larger projects, opt into namespaces with an ns_ directory prefix.',
+          'Use baml_src/ for project files. For larger projects, group them into folders: every folder in baml_src/ is a namespace.',
         id: 9,
         question: 'How do I share BAML configuration with my team?',
       },
@@ -427,14 +427,14 @@ export const siteConfig = {
     //     {
     //       id: 14,
     //       title: 'BAML CLI',
-    //       url: '/docs/cli',
+    //       url: 'https://developer.boundaryml.com/cli',
     //     },
     //   ],
     //   title: 'Products',
     // },
     {
       links: [
-        { id: 18, title: 'Docs', url: '/quickstart' },
+        { id: 18, title: 'Docs', url: '/docs' },
         { id: 19, title: 'Jobs', url: '/jobs' },
         { id: 24, title: 'Blog', url: '/blog' },
         { id: 25, title: 'Pricing', url: '/pricing' },
@@ -503,7 +503,7 @@ export const siteConfig = {
     badge: 'Free During Beta',
     badgeIcon: <span>🔥</span>,
     badgeUrl:
-      'https://boundaryml.com/docs/getting-started?utm_source=marketing-site&utm_medium=hero-cta',
+      'https://developer.boundaryml.com/baml/get-started?utm_source=marketing-site&utm_medium=hero-cta',
     cta: {
       primary: {
         href: '/playground',
@@ -559,7 +559,7 @@ export const siteConfig = {
           'Open source',
           'Community support',
         ],
-        href: '/docs/getting-started?utm_source=marketing-site&utm_medium=pricing-cta-free',
+        href: 'https://developer.boundaryml.com/baml/get-started?utm_source=marketing-site&utm_medium=pricing-cta-free',
         isPopular: false,
         name: 'Free',
         period: 'month',
@@ -584,7 +584,7 @@ export const siteConfig = {
           'Custom integrations',
           'Enterprise features',
         ],
-        href: '/docs/getting-started?utm_source=marketing-site&utm_medium=pricing-cta-team',
+        href: 'https://developer.boundaryml.com/baml/get-started?utm_source=marketing-site&utm_medium=pricing-cta-team',
         isPopular: true,
         name: 'Team',
         period: 'month',

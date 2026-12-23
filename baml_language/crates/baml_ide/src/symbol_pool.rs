@@ -162,7 +162,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
         let alias_map: &HashMap<DeclName, TirTy> = alias_map;
         let recursive_aliases: &std::collections::HashSet<DeclName> = recursive_aliases;
 
-        let source_file_path: String = source_file.path(db).to_string_lossy().into_owned();
+        let source_file_path: String = db.file_location(source_file).to_string_lossy().into_owned();
 
         // Collect function locs that are not package-level functions so the
         // free-function walk below can skip them. Class methods, interface
@@ -663,6 +663,7 @@ fn convert_tir_to_codegen_ty(
     let unit = UnitCtx(baml_type::unify::AliasEquivCtx {
         aliases: alias_map,
         lang: baml_compiler2_hir::package::lang_roots(db),
+        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
     });
     convert_tir_leaf(db, viewer, ty, &unit).canonicalize()
 }
@@ -697,8 +698,16 @@ fn convert_tir_leaf(
         TirTy::Bool => cg::Ty::Bool,
         TirTy::Null => cg::Ty::Null,
         TirTy::Uint8Array => cg::Ty::Uint8Array,
-        TirTy::Media(kind) => cg::Ty::Media(*kind),
         TirTy::Literal(literal, _) => cg::Ty::Literal(literal.clone(), Freshness::Regular),
+        // A host knows a `baml.media` class's values as media.
+        TirTy::Class(qtn, _)
+            if let Some(kind) = baml_type::compiler_aliases::media_class(
+                baml_compiler2_hir::package::lang_roots(db),
+                qtn,
+            ) =>
+        {
+            cg::Ty::Media(kind)
+        }
         TirTy::Class(qtn, type_args) => cg::Ty::Class(
             name_from_qtn(db, viewer, qtn),
             type_args.iter().map(convert).collect(),
@@ -716,6 +725,15 @@ fn convert_tir_leaf(
             cg::Ty::EnumVariant(name_from_qtn(db, viewer, qtn), variant.clone())
         }
         TirTy::TypeAlias(qtn) => cg::Ty::TypeAlias(name_from_qtn(db, viewer, qtn)),
+        TirTy::GenericTypeAlias(qtn, args) => {
+            if let Some(expanded) =
+                baml_compiler2_hir_ty::facts::uncached_generic_alias_def(db, qtn, args)
+            {
+                convert(&expanded)
+            } else {
+                cg::Ty::Unknown
+            }
+        }
         TirTy::List(inner) => cg::Ty::List(Box::new(convert(inner))),
         TirTy::Map {
             key: k, value: v, ..
@@ -1135,13 +1153,7 @@ function Watch(on_event: ((string) -> void throws never)? = null) -> string {
         db.file(
             root.join("main.baml").as_path(),
             r##"
-client<llm> GPT4 {
-  provider "openai"
-  options {
-    model "gpt-4o"
-    api_key "test"
-  }
-}
+const GPT4 = openai.ResponsesClient.new(model = "gpt-4o", api_key = "test");
 
 function extract(client: string, text: string) -> string {
   client: GPT4
@@ -1578,7 +1590,7 @@ class GenericMirror<T> {
         assert_eq!(id("lib"), cg::Ty::String);
     }
 
-    /// A file in the `ns_foo` subdirectory should produce a class with
+    /// A file in the `foo` subdirectory should produce a class with
     /// `namespace_path == ["foo"]` and `pkg == "user"`.
     #[test]
     fn test_namespaced_class_has_path() {
@@ -1586,7 +1598,7 @@ class GenericMirror<T> {
         let mut db = ProjectDatabase::new();
         db.workspace(root);
         db.file(
-            root.join("ns_foo").join("sentiment.baml").as_path(),
+            root.join("foo").join("sentiment.baml").as_path(),
             "class Sentiment { label string }\n",
         );
 
@@ -1865,11 +1877,11 @@ function normalize(value: null | string | null) -> null | string | null { value 
         let mut db = ProjectDatabase::new();
         db.workspace(root);
         db.file(
-            root.join("ns_left/types.baml").as_path(),
+            root.join("left/types.baml").as_path(),
             "type Shared = string\nclass Left { value Shared }\n",
         );
         db.file(
-            root.join("ns_right/types.baml").as_path(),
+            root.join("right/types.baml").as_path(),
             "type Shared = int\nclass Right { value Shared }\n",
         );
 

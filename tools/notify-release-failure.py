@@ -166,6 +166,25 @@ def current_oncall_mentions(slack_client: WebClient) -> list[str]:
     return mentions
 
 
+def wrapper_release_notice(repository: str) -> str | None:
+    """Report wrapper availability independently of the later language-release gates."""
+    if os.environ.get("WRAPPER_CHANGED") != "true":
+        return None
+    version = os.environ.get("WRAPPER_VERSION") or "unknown version"
+    assets = os.environ.get("WRAPPER_RELEASE_RESULT")
+    manifest = os.environ.get("WRAPPER_MANIFEST_RESULT")
+    if assets == "success" and manifest == "success":
+        url = f"https://github.com/{repository}/releases/tag/baml-wrapper-{version}"
+        return (
+            f"BAML wrapper <{url}|{version}> is available. "
+            "Update with `baml self-update` or your package manager."
+        )
+    return (
+        f"BAML wrapper {version} publication did not complete "
+        f"(release assets: {assets or 'unknown'}, manifest: {manifest or 'unknown'})."
+    )
+
+
 def main() -> int:
     """Notify Slack of the current release result."""
     try:
@@ -221,6 +240,10 @@ def main() -> int:
                 f"✅ {subject} succeeded: {version}, "
                 f"started at {format_pacific_time(started_at)}"
             ]
+
+        wrapper_notice = wrapper_release_notice(repository)
+        if wrapper_notice:
+            paragraphs.append(wrapper_notice)
 
         message = "\n\n".join(paragraphs)
         blocks = [

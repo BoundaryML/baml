@@ -13,8 +13,8 @@ Commands:
   fmt          Format BAML source files
   test         Run BAML tests
   run          Run a BAML function or script
-  pack         Package a BAML target as a standalone executable
-  generate     Generate client code from BAML definitions
+  build        Build a BAML target as an executable, WebAssembly module, or recipe bundle
+  bridge       Build or manage client SDK bridges
   describe     Describe a BAML symbol
   codequality  Show code quality metrics
   playground   Open the BAML playground in a browser
@@ -24,7 +24,7 @@ Commands:
   login        Shortcut for `baml cloud auth login`
   logout       Shortcut for `baml cloud auth logout`
   ide          Install or manage IDE integration assets
-  agent        Install the toolchain's BAML agent skill for this project
+  skill        Add or refresh the toolchain's BAML agent skill for this project
   telemetry    Show or change BAML CLI telemetry preferences
   help         Display documentation for a command
   lsp          Start a language server

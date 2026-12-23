@@ -63,11 +63,7 @@ impl TextDecoder<'_, '_> {
         match ty {
             RealizedTy::Null => reader.null().map(|()| Value::NULL),
             RealizedTy::Bool => reader.bool().map(Value::bool),
-            RealizedTy::Int => reader
-                .number()?
-                .as_i64()
-                .and_then(Value::try_int)
-                .ok_or(Stop),
+            RealizedTy::Int => Ok(vm.int_value(reader.number()?.as_i64().ok_or(Stop)?)),
             RealizedTy::Bigint => {
                 let bigint = self.bigint()?;
                 vm.try_alloc_bigint(Arc::new(bigint)).map_err(|_| Stop)
@@ -89,7 +85,7 @@ impl TextDecoder<'_, '_> {
                 self.parser.value(vm)
             }
             RealizedTy::TypeAlias(_) => self.alias(vm, ty),
-            RealizedTy::Class(head, type_args) => match vm.stdlib_heads().media_kind(*head) {
+            RealizedTy::Class(head, type_args) => match super::json_media(vm, *head) {
                 Some(kind) => self.media(vm, kind, *head),
                 None => self.class(vm, *head, type_args),
             },
@@ -106,11 +102,6 @@ impl TextDecoder<'_, '_> {
                 let index = super::variant_written_as(vm, *head, name, variant, self.plans.naming)
                     .ok_or(Stop)?;
                 Ok(Value::object(vm.alloc_variant(head.ptr(), index)))
-            }
-            RealizedTy::Media(kind) => {
-                let kind = kind.concrete().ok_or(Stop)?;
-                let head = vm.lang_head(kind.wrapper_class()).ok_or(Stop)?;
-                self.media(vm, kind, head)
             }
             RealizedTy::Union(members) => self.union(vm, members),
             RealizedTy::Literal(literal, _) => self.literal(vm, literal),
@@ -233,7 +224,7 @@ impl TextDecoder<'_, '_> {
                 Ok(Value::object(vm.alloc_string(expected.as_str())))
             }
             baml_type::Literal::Int(expected) => match reader.number()?.as_i64() {
-                Some(actual) if actual == *expected => Ok(Value::int(actual)),
+                Some(actual) if actual == *expected => Ok(vm.int_value(actual)),
                 _ => Err(Stop),
             },
             baml_type::Literal::Float(expected) => {

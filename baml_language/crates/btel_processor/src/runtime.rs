@@ -242,7 +242,7 @@ impl TelemetryRuntime {
         let result = Arc::new(RuntimeStatus::default());
         let completion = Arc::clone(&result);
         let id = NEXT_RUNTIME
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .expect("telemetry runtime identity space exhausted");
         // Bounds the captures with the producers only: the processor lifts a
         // capture's charge as it takes its chunk, so what the publisher and

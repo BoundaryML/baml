@@ -64,7 +64,7 @@ confident in the learner's intuition for the type system as a whole (or in
 every rule separately, with the strict knob), or until the budget is spent, or
 until nothing has moved for a while, so nobody is left grinding. **Practice**
 asks a fixed number of cases and adapts all the way through. Both use the same
-model, described in `baml_language/tools/type_quiz/ns_engine/learner.baml`.
+model, described in `baml_language/tools/type_quiz/baml_src/engine/learner.baml`.
 
 Most cases show one program and take one of three answers: it compiles, it is
 rejected, or not sure. Some show **two programs side by side**, exactly one of

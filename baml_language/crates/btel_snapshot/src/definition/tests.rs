@@ -10,7 +10,7 @@ use crate::{
     describe::{Placed, Placement, Value, definition_ref},
 };
 
-type Template<'a> = TyTemplate<Head<'a>>;
+type Template<'a> = RecordedTemplate<Head<'a>>;
 
 fn declared(path: &str) -> DeclarationName {
     DeclarationName::Declared(TypeName::from_dotted_path(path))
@@ -42,11 +42,11 @@ fn class(name: DeclarationName, fields: Vec<Field<Template<'_>>>) -> Declaration
 }
 
 fn optional(ty: Template<'_>) -> Template<'_> {
-    TyTemplate::Union(Box::new([ty, TyTemplate::Null]))
+    RecordedTemplate::Union(Box::new([ty, RecordedTemplate::Null]))
 }
 
 fn member(position: u32) -> Template<'static> {
-    TyTemplate::Class(Head::Member(position), Box::new([]))
+    RecordedTemplate::Class(Head::Member(position), Box::new([]))
 }
 
 fn id(definitions: &[Definition]) -> [u8; 16] {
@@ -102,15 +102,26 @@ fn a_group_hashes_the_same_in_any_order_it_is_found() {
 
 #[test]
 fn different_definitions_hash_differently() {
-    let base = || class(anonymous("Person"), vec![field("name", TyTemplate::String)]);
+    let base = || {
+        class(
+            anonymous("Person"),
+            vec![field("name", RecordedTemplate::String)],
+        )
+    };
     let same = group(&[base()]);
     assert_eq!(id(&same), id(&group(&[base()])));
     let renamed_field = class(
         anonymous("Person"),
-        vec![field("email", TyTemplate::String)],
+        vec![field("email", RecordedTemplate::String)],
     );
-    let retyped = class(anonymous("Person"), vec![field("name", TyTemplate::Int)]);
-    let renamed = class(anonymous("Human"), vec![field("name", TyTemplate::String)]);
+    let retyped = class(
+        anonymous("Person"),
+        vec![field("name", RecordedTemplate::Int)],
+    );
+    let renamed = class(
+        anonymous("Human"),
+        vec![field("name", RecordedTemplate::String)],
+    );
     let mut described = base();
     let Declaration::Class(inner) = &mut described else {
         unreachable!()
@@ -170,7 +181,7 @@ fn indistinguishable_members_hash_the_same_whichever_starts() {
 fn a_group_names_the_groups_it_uses_as_children() {
     let resume = group(&[class(
         declared("user.Resume"),
-        vec![field("name", TyTemplate::String)],
+        vec![field("name", RecordedTemplate::String)],
     )]);
     let resume_name = declared("user.Resume");
     let holder = group(&[class(
@@ -178,16 +189,19 @@ fn a_group_names_the_groups_it_uses_as_children() {
         vec![
             field(
                 "resume",
-                TyTemplate::Class(Head::Defined(resume_name.clone(), &resume[0]), Box::new([])),
+                RecordedTemplate::Class(
+                    Head::Defined(resume_name.clone(), &resume[0]),
+                    Box::new([]),
+                ),
             ),
             field(
                 "again",
-                TyTemplate::List(Box::new(TyTemplate::Class(
+                RecordedTemplate::List(Box::new(RecordedTemplate::Class(
                     Head::Defined(resume_name, &resume[0]),
                     Box::new([]),
                 ))),
             ),
-            field("param", TyTemplate::TypeArgRef(0)),
+            field("param", RecordedTemplate::TypeArgRef(0)),
         ],
     )]);
     let children: Vec<_> = holder[0].group.children().iter().map(|c| c.id()).collect();
@@ -230,7 +244,7 @@ fn a_definition_round_trips_with_its_metadata() {
         stream_done: true,
         fields: vec![Field {
             name: "age".into(),
-            ty: optional(TyTemplate::Int),
+            ty: optional(RecordedTemplate::Int),
             meta: meta("field"),
             skip: true,
             stream_done: true,
@@ -311,8 +325,8 @@ fn definition_ids_are_pinned() {
     let person = group(&[class(
         anonymous("Person"),
         vec![
-            field("name", TyTemplate::String),
-            field("age", TyTemplate::Int),
+            field("name", RecordedTemplate::String),
+            field("age", RecordedTemplate::Int),
         ],
     )]);
     assert_eq!(hex(&id(&person)), PINNED_PERSON);
@@ -454,7 +468,7 @@ fn a_stream_carries_a_group_once_and_names_it_after() {
     let pool = SnapshotPool::unbounded(Limits::default());
     let person = group(&[class(
         anonymous("Person"),
-        vec![field("name", TyTemplate::String)],
+        vec![field("name", RecordedTemplate::String)],
     )]);
     let group_id = crate::CasId::from_bytes(id(&person));
     let mut stream = Carried::default();
@@ -511,7 +525,7 @@ fn a_possible_loss_makes_streams_carry_again() {
     let pool = SnapshotPool::unbounded(Limits::default());
     let person = group(&[class(
         anonymous("Person"),
-        vec![field("name", TyTemplate::String)],
+        vec![field("name", RecordedTemplate::String)],
     )]);
     let mut stream = Carried::default();
     let mut blobs = || {
@@ -534,7 +548,7 @@ fn a_possible_loss_waits_for_the_next_capture() {
     let pool = SnapshotPool::unbounded(Limits::default());
     let person = group(&[class(
         anonymous("Person"),
-        vec![field("name", TyTemplate::String)],
+        vec![field("name", RecordedTemplate::String)],
     )]);
     let mut stream = Carried::default();
     stream.begin();
@@ -565,7 +579,7 @@ fn a_capture_holds_each_group_once() {
     let person = || {
         group(&[class(
             anonymous("Person"),
-            vec![field("name", TyTemplate::String)],
+            vec![field("name", RecordedTemplate::String)],
         )])
     };
     let (person, twin) = (person(), person());
@@ -591,7 +605,7 @@ fn definition_groups_count_no_logical_bytes() {
     let pool = SnapshotPool::unbounded(Limits::default());
     let person = group(&[class(
         anonymous("Person"),
-        vec![field("name", TyTemplate::String)],
+        vec![field("name", RecordedTemplate::String)],
     )]);
     let defined = person_capture(&pool, 1, Some(&person[0]), &mut Carried::default());
     let blobs: Vec<_> = defined.blobs().collect();
@@ -612,14 +626,14 @@ fn carrying_a_group_carries_what_it_names_first() {
     let pool = SnapshotPool::unbounded(Limits::default());
     let resume = group(&[class(
         declared("user.Resume"),
-        vec![field("name", TyTemplate::String)],
+        vec![field("name", RecordedTemplate::String)],
     )]);
     let resume_name = declared("user.Resume");
     let holder = group(&[class(
         declared("user.Holder"),
         vec![field(
             "resume",
-            TyTemplate::Class(Head::Defined(resume_name, &resume[0]), Box::new([])),
+            RecordedTemplate::Class(Head::Defined(resume_name, &resume[0]), Box::new([])),
         )],
     )]);
     let capture = |carried: &mut Carried| {
@@ -658,7 +672,7 @@ fn identical_runtime_classes_capture_identically() {
     let pool = SnapshotPool::unbounded(Limits::default());
     let person = group(&[class(
         anonymous("Person"),
-        vec![field("name", TyTemplate::String)],
+        vec![field("name", RecordedTemplate::String)],
     )]);
     let mut carried = Carried::default();
     assert_eq!(
@@ -703,7 +717,7 @@ fn indistinguishable_members_get_one_position_in_any_order() {
             anonymous("Holder"),
             vec![field(
                 "node",
-                TyTemplate::Class(Head::Defined(name, &node), Box::new([])),
+                RecordedTemplate::Class(Head::Defined(name, &node), Box::new([])),
             )],
         )]))
     };

@@ -6,12 +6,13 @@
 // failure.
 
 mod common;
-
 use std::{
     io::{BufRead as _, BufReader, Read as _},
     path::Path,
     process::{Command, Output, Stdio},
 };
+
+use common::git;
 
 // ============================================================================
 // Helpers
@@ -34,9 +35,6 @@ fn run_baml_cli_with_env(built: &Path, dir: &Path, args: &[&str], env: &[(&str, 
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
-    // Share the build cache across the suite so only the first invocation pays
-    // the stdlib compile; see `common::shared_baml_home`.
-    common::share_build_cache(&home);
     let mut cmd = Command::new(built);
     for arg in args {
         cmd.arg(arg);
@@ -63,7 +61,7 @@ fn gofmt_is_available() -> bool {
 fn create_project(dir: &Path, source: &str) {
     std::fs::write(
         dir.join("baml.toml"),
-        "[package]\nname = \"test-project\"\n",
+        "[package]\nname = \"test_project\"\n",
     )
     .unwrap();
     let src = dir.join("baml_src");
@@ -77,10 +75,10 @@ fn create_project_with_generator(dir: &Path, source: &str) {
     create_project(dir, source);
     std::fs::write(
         dir.join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n\
-         [generator.py]\n\
-         output_type = \"python/pydantic\"\n\
-         output_dir = \"..\"\n\
+        "[package]\nname = \"test_project\"\n\n\
+         [bridge.py]\n\
+         language = \"python/pydantic\"\n\
+         destination = \"..\"\n\
          naming_convention = \"preserve-case\"\n",
     )
     .unwrap();
@@ -90,10 +88,10 @@ fn create_project_with_go_generator(dir: &Path, source: &str) {
     create_project(dir, source);
     std::fs::write(
         dir.join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n\
-         [generator.go_client]\n\
-         output_type = \"go\"\n\
-         output_dir = \".\"\n\
+        "[package]\nname = \"test_project\"\n\n\
+         [bridge.go_client]\n\
+         language = \"go\"\n\
+         destination = \".\"\n\
          naming_convention = \"language\"\n\
          sdk_import_path = \"example.com/test-project/baml_sdk\"\n",
     )
@@ -162,6 +160,62 @@ fn check_compilation_error_returns_nonzero_exit_code() {
 
 /// Compilation errors must result in a non-zero exit code for `baml generate`.
 /// This is critical for CI/CD pipelines that use exit codes to gate deployments.
+/// Wrong MIR stops the compile. `BAML_UNSAFE_COMPILATION` runs it anyway.
+#[test]
+fn wrong_mir_stops_the_compile_unless_told_otherwise() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(
+        tmp.path(),
+        r"
+//baml:trust_me_bro
+function untested(x: int | string) -> int throws never {
+    `
+        bb0: {
+            _0 = narrow copy _1;
+            return;
+        }
+    `
+}
+
+function main() -> int {
+    untested(7)
+}
+",
+    );
+    // A file is named the same on every platform.
+    let function = "`user.untested` (baml_src/main.baml:3)";
+    let built = common::baml_cli();
+    let run = |args: &[&str], unsafe_compilation| {
+        let env = [("BAML_UNSAFE_COMPILATION", unsafe_compilation)];
+        let output = run_baml_cli_with_env(&built, tmp.path(), args, &env);
+        let [stdout, stderr] =
+            [output.stdout, output.stderr].map(|out| String::from_utf8(out).unwrap());
+        assert!(stderr.contains(function), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        (output.status.success(), stdout, stderr)
+    };
+    // The report holds the source and the MIR, and names the way around.
+    let (passed, printed, report) = run(&["run", "main"], "0");
+    assert_eq!((passed, printed.as_str()), (false, ""));
+    for part in [
+        "error: internal compiler error",
+        "BAML_UNSAFE_COMPILATION=1",
+        "function untested(x: int | string)",
+        "_0 = narrow copy _1; // int | string -> int",
+    ] {
+        assert!(report.contains(part), "no {part:?} in {report}");
+    }
+    let (passed, printed, warning) = run(&["run", "main"], "1");
+    assert_eq!((passed, printed.as_str()), (true, "7\n"));
+    assert!(
+        warning.contains("warning: internal compiler error"),
+        "{warning}"
+    );
+    // `baml mir` prints wrong MIR too.
+    let (_, printed, _) = run(&["mir", "--function", "user.untested"], "0");
+    assert!(printed.contains("_0 = narrow copy _1;"), "{printed}");
+}
+
 #[test]
 fn generate_compilation_error_returns_nonzero_exit_code() {
     let built = &common::baml_cli();
@@ -173,7 +227,11 @@ fn generate_compilation_error_returns_nonzero_exit_code() {
         "function test_func() -> UndefinedType {\n  \"never called\"\n}\n",
     );
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
 
     assert!(
         !output.status.success(),
@@ -208,15 +266,19 @@ fn generate_reports_identifier_renames_on_stderr() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n\
-         [generator.py]\n\
-         output_type = \"python/pydantic\"\n\
-         output_dir = \"generated\"\n\
+        "[package]\nname = \"test_project\"\n\n\
+         [bridge.py]\n\
+         language = \"python/pydantic\"\n\
+         destination = \"generated\"\n\
          naming_convention = \"preserve-case\"\n",
     )
     .unwrap();
 
-    let verbose = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let verbose = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
     assert!(
         verbose.status.success(),
         "stderr: {}",
@@ -234,7 +296,7 @@ fn generate_reports_identifier_renames_on_stderr() {
     );
     assert!(
         verbose_stderr.contains(&format!(
-            "Generating clients with CLI version: {}",
+            "Building bridges with CLI version: {}",
             baml_version::CANONICAL_VERSION
         )),
         "Expected generate output to include CLI version, got: {verbose_stderr}",
@@ -255,15 +317,19 @@ fn generate_typescript_language_naming_convention_returns_diagnostic() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n\
-         [generator.ts_client]\n\
-         output_type = \"typescript/node\"\n\
-         output_dir = \".\"\n\
+        "[package]\nname = \"test_project\"\n\n\
+         [bridge.ts_client]\n\
+         language = \"typescript/node\"\n\
+         destination = \".\"\n\
          naming_convention = \"language\"\n",
     )
     .unwrap();
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
 
     assert_eq!(
         output.status.code(),
@@ -280,7 +346,7 @@ fn generate_typescript_language_naming_convention_returns_diagnostic() {
     );
     assert!(
         stderr.contains(
-            "generator `ts_client` with `output_type = \"typescript/node\"` requires `naming_convention = \"preserve-case\"`"
+            "bridge `ts_client` with `language = \"typescript/node\"` requires `naming_convention = \"preserve-case\"`"
         ),
         "stderr: {stderr}"
     );
@@ -294,7 +360,7 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path(), "");
-    let namespace = tmp.path().join("baml_src/ns_deploymentGroups");
+    let namespace = tmp.path().join("baml_src/deploymentGroups");
     std::fs::create_dir_all(&namespace).unwrap();
     std::fs::write(
         namespace.join("tokens.baml"),
@@ -304,19 +370,23 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     .unwrap();
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n\
-         [generator.rust]\n\
-         output_type = \"rust\"\n\
-         output_dir = \"rust\"\n\
+        "[package]\nname = \"test_project\"\n\n\
+         [bridge.rust]\n\
+         language = \"rust\"\n\
+         destination = \"rust\"\n\
          naming_convention = \"language\"\n\n\
-         [generator.py]\n\
-         output_type = \"python/pydantic\"\n\
-         output_dir = \"python\"\n\
+         [bridge.py]\n\
+         language = \"python/pydantic\"\n\
+         destination = \"python\"\n\
          naming_convention = \"language\"\n",
     )
     .unwrap();
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -371,7 +441,11 @@ fn generate_go_writes_sdk_through_cli() {
     std::fs::create_dir(&sdk).unwrap();
     std::fs::write(sdk.join("user-notes.txt"), "keep me").unwrap();
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
     assert!(
         output.status.success(),
         "Go generation failed: {:?}\nstdout: {}\nstderr: {}",
@@ -404,7 +478,11 @@ fn generate_go_writes_sdk_through_cli() {
         "function echo(value: string) -> string { value }\n",
     )
     .unwrap();
-    let second = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let second = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
     assert!(
         second.status.success(),
         "second Go generation failed:\n{}",
@@ -443,7 +521,11 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
          function optional_callback<T>(x: T, f: (a: T, b?: T) -> T) -> T { f(x) }\n",
     );
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "stderr: {stderr}");
     assert!(
@@ -460,7 +542,7 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
     );
     assert!(
         stderr.contains(
-            "standard-library and dependency symbol(s) the Go generator cannot represent yet (run with --show-all-skips to list them)"
+            "standard-library and dependency symbol(s) the Go bridge cannot represent yet (run with --show-all-skips to list them)"
         ),
         "stderr: {stderr}"
     );
@@ -472,7 +554,7 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
     let all = run_baml_cli(
         built,
         tmp.path(),
-        &["generate", "--project-dir", ".", "--show-all-skips"],
+        &["bridge", "build", "--project-dir", ".", "--show-all-skips"],
     );
     let all_stderr = String::from_utf8_lossy(&all.stderr);
     assert!(all.status.success(), "stderr: {all_stderr}");
@@ -501,15 +583,19 @@ fn generate_rust_summarizes_standard_library_skips() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n\
-         [generator.rust_client]\n\
-         output_type = \"rust\"\n\
-         output_dir = \".\"\n\
+        "[package]\nname = \"test_project\"\n\n\
+         [bridge.rust_client]\n\
+         language = \"rust\"\n\
+         destination = \".\"\n\
          naming_convention = \"preserve-case\"\n",
     )
     .unwrap();
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "stderr: {stderr}");
     assert_eq!(
@@ -519,7 +605,7 @@ fn generate_rust_summarizes_standard_library_skips() {
     );
     assert!(
         stderr.contains(
-            "standard-library and dependency symbol(s) the Rust generator cannot represent yet (run with --show-all-skips to list them)"
+            "standard-library and dependency symbol(s) the Rust bridge cannot represent yet (run with --show-all-skips to list them)"
         ),
         "stderr: {stderr}"
     );
@@ -609,7 +695,7 @@ fn run_without_target_runs_main_script_without_function() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n[scripts]\nmain = [\"--\", \"--name\", \"Ada\"]\n",
+        "[package]\nname = \"test_project\"\n\n[scripts]\nmain = [\"--\", \"--name\", \"Ada\"]\n",
     )
     .unwrap();
 
@@ -638,7 +724,13 @@ fn generate_add_with_embed_telemetry_is_a_usage_error() {
     let output = run_baml_cli(
         built,
         tmp.path(),
-        &["generate", "--embed-telemetry", "add", "python/pydantic2"],
+        &[
+            "bridge",
+            "add",
+            "--embed-telemetry",
+            "--language",
+            "python/pydantic2",
+        ],
     );
 
     assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -1053,50 +1145,6 @@ fn test_no_tests_succeeds() {
     assert_eq!(report["summary"]["outcome"], "pass", "{report}");
 }
 
-/// A malformed build-cache variable is an error, never a silently different
-/// cache mode; a well-formed one is accepted.
-#[test]
-fn build_cache_env_is_validated() {
-    let built = &common::baml_cli();
-    let tmp = tempfile::tempdir().unwrap();
-    create_project(
-        tmp.path(),
-        "function greet(name: string) -> string {\n  \"Hello, \" + name\n}\n",
-    );
-
-    for (name, value) in [
-        ("BAML_BUILD_CACHE", "maybe"),
-        ("DEV_BAML_BUILD_CACHE_VERIFY", "sometimes"),
-    ] {
-        let output = run_baml_cli_with_env(
-            built,
-            tmp.path(),
-            &["check", "--project-dir", "."],
-            &[(name, value)],
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "{name}={value}: {stderr}");
-        assert!(stderr.contains(name), "{name}={value}: {stderr}");
-    }
-
-    for (name, value) in [
-        ("BAML_BUILD_CACHE", "off"),
-        ("DEV_BAML_BUILD_CACHE_VERIFY", "always"),
-    ] {
-        let output = run_baml_cli_with_env(
-            built,
-            tmp.path(),
-            &["check", "--project-dir", "."],
-            &[(name, value)],
-        );
-        assert!(
-            output.status.success(),
-            "{name}={value}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-}
-
 /// `--test-timeout` fails a test that outlives it; `none` removes the deadline.
 #[test]
 fn test_timeout_flag_bounds_each_test() {
@@ -1142,13 +1190,13 @@ test "slow" {
 }
 
 /// The `--project-dir <DIR>` invocation recommended by project discovery accepts
-/// an explicit source directory outside a marked project.
+/// an explicit directory with a `baml_src/` and no `baml.toml`.
 #[test]
-fn test_accepts_explicit_source_directory_as_project() {
+fn test_accepts_explicit_directory_as_project() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
-    let source_dir = tmp.path().join("sources");
-    std::fs::create_dir(&source_dir).unwrap();
+    let source_dir = tmp.path().join("project/baml_src");
+    std::fs::create_dir_all(&source_dir).unwrap();
     std::fs::write(
         source_dir.join("standalone.baml"),
         r#"
@@ -1161,11 +1209,11 @@ test "adds" {
     )
     .unwrap();
 
-    let output = run_baml_cli(built, tmp.path(), &["test", "--project-dir", "sources"]);
+    let output = run_baml_cli(built, tmp.path(), &["test", "--project-dir", "project"]);
 
     assert!(
         output.status.success(),
-        "Expected explicit source directory to succeed, got: {:?}\nstdout: {}\nstderr: {}",
+        "Expected explicit directory to succeed, got: {:?}\nstdout: {}\nstderr: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
@@ -1209,6 +1257,99 @@ test "passes" {
         String::from_utf8_lossy(&output.stderr).contains("FAIL testing::unhandled_spawn_error"),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// A detached task that panics with nobody awaiting it fails the run. A panic
+/// is not an error, but an unobserved one reaches the same report a thrown
+/// error does. The test body returns before the task has necessarily run;
+/// the runner waits for background futures at exit (`--shutdown-timeout`),
+/// so the report does not depend on timing.
+#[test]
+fn test_detached_spawn_panic_is_reported_as_unhandled_spawn_error() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+
+    create_project(
+        tmp.path(),
+        r#"
+function explode() -> int {
+  baml.sys.panic("boom")
+}
+
+test "passes" {
+  spawn with baml.spawn.Root.new() { explode() };
+  assert.is_true(true)
+}
+"#,
+    );
+
+    let output = run_baml_cli(built, tmp.path(), &["test", "--project-dir", "."]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "Expected exit code 1 for an unhandled panic, got: {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status.code(),
+    );
+    assert!(
+        stderr.contains("FAIL testing::unhandled_spawn_error"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(r#"baml.panics.UserPanic {message: "boom"}"#),
+        "the report names the panic and its payload, stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("1 passed, 1 failed, 2 total"),
+        "the test itself passes; the unhandled panic is the failure, stderr: {stderr}"
+    );
+}
+
+/// Outside the test runner the same panic is visible too: `baml run` prints
+/// the entry point's result, then reports the detached task's panic on stderr
+/// and exits 1.
+#[test]
+fn run_detached_spawn_panic_is_reported_and_fails() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+
+    create_project(
+        tmp.path(),
+        r#"function explode() -> int {
+    baml.sys.panic("boom")
+}
+
+function entry() -> string {
+    spawn with baml.spawn.Root.new() { explode() };
+    "entry returned"
+}
+"#,
+    );
+
+    let output = run_baml_cli(built, tmp.path(), &["run", "entry", "--project-dir", "."]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "Expected exit code 1 for an unhandled panic, got: {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status.code(),
+    );
+    assert!(
+        stdout.contains("entry returned"),
+        "the entry point's own result is still printed, stdout: {stdout}"
+    );
+    assert!(
+        stderr.contains("unhandled spawned task failed"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(r#"baml.panics.UserPanic {message: "boom"}"#),
+        "the report names the panic and its payload, stderr: {stderr}"
     );
 }
 
@@ -1443,7 +1584,7 @@ test "streams" {
 "#,
     );
 
-    // Warm the compile/discovery cache without executing the sleeping test.
+    // Warm the compile cache without executing the sleeping test.
     let listed = run_baml_cli(built, tmp.path(), &["test", "--project-dir", ".", "--list"]);
     assert!(
         listed.status.success(),
@@ -1452,7 +1593,7 @@ test "streams" {
     );
 
     let home = tmp.path().join(".baml-home");
-    common::share_build_cache(&home);
+    std::fs::create_dir_all(&home).unwrap();
     let mut child = Command::new(built)
         .args(["test", "--project-dir", ".", "--log", "INFO"])
         .current_dir(tmp.path())
@@ -2068,6 +2209,206 @@ fn fmt_keeps_crlf_line_endings() {
 }
 
 // ============================================================================
+// Folders and namespaces
+// ============================================================================
+
+fn write_files(dir: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+/// The same name reaches a function from `run`, `test` and `describe`, and
+/// `_` folders, folders without BAML and nested packages add nothing to it.
+#[test]
+fn folders_are_namespaces_in_every_command() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(
+        tmp.path(),
+        "function main() -> int { root.billing.stripe.fee() }\n",
+    );
+    write_files(
+        tmp.path(),
+        &[
+            (
+                "baml_src/billing/stripe/_internal/fee.baml",
+                "function fee() -> int { 3 }\n\ntest \"fee\" { assert.equal(fee(), 3) }\n",
+            ),
+            // No BAML in it, so its name doesn't matter.
+            ("baml_src/test/words.txt", "hello\n"),
+            (
+                "baml_src/vendored/baml.toml",
+                "[package]\nname = \"vendored\"\n",
+            ),
+            (
+                "baml_src/vendored/main.baml",
+                "function main() -> int { missing() }\n",
+            ),
+        ],
+    );
+    let stdout = |args: &[&str]| {
+        let output = run_baml_cli(built, tmp.path(), args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    assert_eq!(stdout(&["run", "main"]).trim(), "3");
+    assert_eq!(stdout(&["run", "billing.stripe.fee"]).trim(), "3");
+    assert!(stdout(&["describe", "root.billing.stripe.fee"]).contains("function fee"));
+    let tests = stdout(&["test", "--list"]);
+    assert!(tests.contains("root.billing.stripe"), "{tests}");
+}
+
+/// One error per folder, and none for the names that don't resolve only
+/// because of it. A file that is run by itself has no folders.
+#[test]
+fn misnamed_folders_are_the_only_errors() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(
+        tmp.path(),
+        "function main() -> int { root.my_billing.fee() + root.tools.two() }\n",
+    );
+    write_files(
+        tmp.path(),
+        &[
+            (
+                "baml_src/my-billing/fee.baml",
+                "function fee() -> int { 3 }\nfunction twice() -> int { fee() + fee() }\n",
+            ),
+            (
+                "baml_src/ns_tools/two.baml",
+                "function two() -> int { 2 }\n",
+            ),
+        ],
+    );
+
+    let output = run_baml_cli(built, tmp.path(), &["check"]);
+    assert!(!output.status.success());
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(errors.matches("E0197").count(), 2, "{errors}");
+    for message in [
+        "`baml_src/my-billing/` can't be a namespace",
+        "rename `baml_src/ns_tools/` to `tools/`",
+    ] {
+        assert!(errors.contains(message), "{errors}");
+    }
+    assert!(!errors.contains("E0003"), "{errors}");
+    assert!(!errors.contains("unresolved"), "{errors}");
+
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &[
+            "run",
+            "--file",
+            "baml_src/my-billing/fee.baml",
+            "-e",
+            "twice()",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "6");
+}
+
+/// A name that can't be used stops every command that builds the project, with
+/// the line to write.
+#[test]
+fn an_unusable_package_name_says_what_to_write() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+    write_files(
+        tmp.path(),
+        &[
+            ("baml.toml", "[package]\nname = \"my-app\"\n"),
+            ("baml_src/main.baml", "function main() -> int { 1 }\n"),
+        ],
+    );
+    for command in [
+        &["check"][..],
+        &["run"],
+        &["test"],
+        &["bridge", "build"],
+        &["fmt"],
+    ] {
+        let output = run_baml_cli(built, tmp.path(), command);
+        assert!(!output.status.success(), "{command:?}");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            errors.contains("`my-app` can't be a package name")
+                && errors.contains("\n\n    name = \"my_app\"\n"),
+            "{command:?}: {errors}"
+        );
+    }
+}
+
+/// Only `baml_src/` is read. Without one, every command that reads the project
+/// gives the same error, however the project is named.
+#[test]
+fn a_project_without_baml_src_says_to_create_it() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+    let main = ("main.baml", "function main() -> int { 1 }\n");
+    write_files(
+        tmp.path(),
+        &[("baml.toml", "[package]\nname = \"app\"\n"), main],
+    );
+    let elsewhere = tempfile::tempdir().unwrap();
+    write_files(elsewhere.path(), &[main]);
+    let elsewhere = elsewhere.path().to_str().unwrap();
+
+    for command in [
+        &["check"][..],
+        &["run"],
+        &["test"],
+        &["bridge", "build"],
+        &["describe"],
+        &["fmt"],
+    ] {
+        let mut with_dir = command.to_vec();
+        with_dir.extend(["--project-dir", elsewhere]);
+        for args in [command.to_vec(), with_dir] {
+            let output = run_baml_cli(built, tmp.path(), &args);
+            assert!(!output.status.success(), "{args:?}");
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                errors.matches("has no `baml_src/` folder").count(),
+                1,
+                "{args:?}: {errors}"
+            );
+            assert!(
+                errors.contains("move the `.baml` files into it"),
+                "{args:?}: {errors}"
+            );
+        }
+    }
+
+    std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
+    std::fs::rename(
+        tmp.path().join("main.baml"),
+        tmp.path().join("baml_src/main.baml"),
+    )
+    .unwrap();
+    write_files(
+        tmp.path(),
+        &[("stray.baml", "function main() -> int { 2 }\n")],
+    );
+    let output = run_baml_cli(built, tmp.path(), &["run", "main"]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
+}
+
+// ============================================================================
 // Tests for manifest-less execution: `baml.toml` is opt-in, a `baml_src/`
 // directory alone is a valid project for run/test/generate/pack.
 // ============================================================================
@@ -2600,11 +2941,12 @@ fn run_expr_preserves_project_file_named_expr() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n",
+        "[package]\nname = \"test_project\"\n",
     )
     .unwrap();
+    std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
     std::fs::write(
-        tmp.path().join("__expr__.baml"),
+        tmp.path().join("baml_src/__expr__.baml"),
         "function foo() -> int {\n  42\n}\n",
     )
     .unwrap();
@@ -2632,11 +2974,12 @@ fn run_expr_checks_project_file_named_expr() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n",
+        "[package]\nname = \"test_project\"\n",
     )
     .unwrap();
+    std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
     std::fs::write(
-        tmp.path().join("__expr__.baml"),
+        tmp.path().join("baml_src/__expr__.baml"),
         "function broken() -> MissingType {\n  1\n}\n",
     )
     .unwrap();
@@ -2931,7 +3274,11 @@ fn generate_without_baml_toml_reports_no_generators() {
     )
     .unwrap();
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
 
     assert_eq!(
         output.status.code(),
@@ -2942,7 +3289,104 @@ fn generate_without_baml_toml_reports_no_generators() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("[generator"),
+        stderr.contains("[bridge"),
         "Expected a missing-generator hint, got: {stderr}",
+    );
+}
+
+// ============================================================================
+// `baml test --since` / `--fail-fast`
+// ============================================================================
+
+const CHANGE_AWARE: &str = "\
+function leaf(n: int) -> int {
+    n + 1
+}
+
+function other(n: int) -> int {
+    n
+}
+
+test \"leaf one\" {
+    assert.equal(leaf(1), 2);
+}
+
+test \"leaf two\" {
+    assert.equal(leaf(2), 3);
+}
+
+test \"other\" {
+    assert.equal(other(1), 1);
+}
+";
+
+/// Break `leaf` after committing: its tests fail, `other` still passes.
+fn changed_project() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path(), CHANGE_AWARE);
+    git(tmp.path(), &["init", "-q"]);
+    git(tmp.path(), &["add", "."]);
+    git(tmp.path(), &["commit", "-qm", "base"]);
+    create_project(tmp.path(), &CHANGE_AWARE.replace("n + 1", "n + 10"));
+    tmp
+}
+
+#[test]
+fn test_since_with_fail_fast_skips_tests_unrelated_to_the_failure() {
+    let built = &common::baml_cli();
+    let tmp = changed_project();
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &[
+            "test",
+            "--all",
+            "--since",
+            "HEAD",
+            "--fail-fast",
+            "--max-concurrency",
+            "1",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    // Both tests of the edited function run; the unrelated one never starts.
+    assert!(stdout.contains("FAIL root::leaf one"), "{stdout}");
+    assert!(stdout.contains("FAIL root::leaf two"), "{stdout}");
+    assert!(stdout.contains("SKIP root::other"), "{stdout}");
+    assert!(stderr.contains("2 failed, 2 total, 1 skipped"), "{stderr}");
+}
+
+#[test]
+fn test_all_with_since_runs_everything() {
+    let built = &common::baml_cli();
+    let tmp = changed_project();
+    let output = run_baml_cli(built, tmp.path(), &["test", "--all", "--since", "HEAD"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("PASS root::other"), "{stdout}");
+    assert!(!stdout.contains("SKIP"), "{stdout}");
+}
+
+#[test]
+fn test_since_names_an_unknown_revision() {
+    let built = &common::baml_cli();
+    let tmp = changed_project();
+    let output = run_baml_cli(built, tmp.path(), &["test", "--since", "no-such-rev"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("unknown revision `no-such-rev`"),
+        "{stderr}"
     );
 }

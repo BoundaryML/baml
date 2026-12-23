@@ -28,7 +28,7 @@ BAML_TEST(forward_refs_round_trip_node_symbol_exists) {
 
 BAML_TEST(forward_refs_round_trip_rec_list) {
   // variant-bodied recursive alias in the forward_refs namespace (distinct
-  // from ns_aliases' RecList; exercises forward-ref quoting): [1, [2, 3]].
+  // from aliases' RecList; exercises forward-ref quoting): [1, [2, 3]].
   const RecList r{RecItems{
       RecList{int64_t{1}},
       RecList{RecItems{RecList{int64_t{2}}, RecList{int64_t{3}}}},

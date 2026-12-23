@@ -18,7 +18,7 @@
 //     }
 //
 // The server itself is the BAML-implemented replay server in the `replay`
-// namespace (ns_replay/replay_server.baml): `replay_serve_until_shutdown` binds
+// namespace (replay/replay_server.baml): `replay_serve_until_shutdown` binds
 // an ephemeral port, writes the bound address to `addr_file` (we poll for it),
 // serves the recording until a `/__replay__/shutdown` POST, then returns.
 

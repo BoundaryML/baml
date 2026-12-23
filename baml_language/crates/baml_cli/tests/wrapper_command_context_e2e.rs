@@ -29,7 +29,6 @@ fn local_command(binary: &Path, home: &Path) -> Command {
         .env_remove("BOUNDARY_PROJECT")
         .env_remove("BOUNDARY_API_URL")
         .env_remove("BAML_CONTEXT")
-        .env("BAML_TELEMETRY", "off")
         .env("DO_NOT_TRACK", "1")
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1");
@@ -41,6 +40,8 @@ fn canonical_commands_join_local_process_outcomes_with_posthog_disabled() {
     let built = common::ensure_built();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
+    common::install_matching_skill(temp.path());
+    common::install_matching_skill(&temp.path().join("home"));
     let project = temp.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
     common::write_project(&project, "function main() -> int { 7 }\n");

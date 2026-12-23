@@ -110,6 +110,8 @@ async fn a_build_registers_its_rows_then_uploads_the_source_bcs_verifies() {
         panic!("one registration and one upload: {requests:?}");
     };
     assert_eq!(post.headers["authorization"], "Bearer register-only-secret");
+    // The body names its build, which is what BCS deduplicates by.
+    assert!(!post.headers.contains_key("idempotency-key"));
     let body: serde_json::Value = serde_json::from_slice(&post.body).unwrap();
     assert_eq!(
         body,
@@ -150,6 +152,34 @@ async fn a_build_registers_its_rows_then_uploads_the_source_bcs_verifies() {
     assert!(!put.headers.contains_key("authorization"));
     assert_eq!(put.headers["content-type"], "application/json");
     assert_eq!(put.body, SOURCE.as_bytes());
+}
+
+/// A build compiled at run time sends only the keys BCS takes: BCS refuses
+/// a key it does not know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_build_compiled_at_run_time_registers_as_dynamic() {
+    let server = MockServer::start().await;
+    serve(&server, json!({"status": "not_requested"})).await;
+    let mut dynamic = registration();
+    dynamic.build.origin = BuildOrigin::Dynamic;
+    dynamic.build.git = None;
+    dynamic.program = None;
+    dynamic.source = None;
+    register(&server, dynamic).await.unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(
+        body["build"],
+        json!({
+            "build_id": "11".repeat(16),
+            "timestamp_ns": "1763424000123456789",
+            "origin": "dynamic",
+            "git": null,
+            "source_hash": SOURCE_HASH,
+            "compilation_unit_hash": "22".repeat(32),
+        })
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

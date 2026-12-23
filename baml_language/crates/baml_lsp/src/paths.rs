@@ -4,11 +4,12 @@
 //! [`canonical_document_path`] exactly once, and every database path that
 //! leaves it passes through [`uri_for_db_path`]. Two rules compose:
 //!
-//! - **Physical identity.** [`canonical_physical_path`] resolves URI aliases
-//!   (`/tmp/x` vs `/private/tmp/x`, `a/../b`) to one spelling with the same
-//!   rule `baml_db` applies to its own keys: canonicalize the longest
-//!   *existing* ancestor and re-append the rest verbatim, so a not-yet-saved
-//!   buffer under a symlinked directory shares its root's prefix.
+//! - **Location.** A document in a package is named as the database names it
+//!   ([`baml_db::locate_under`]): the package's canonical directory, however
+//!   the URI spells it (`/tmp/x` vs `/private/tmp/x`, `a/../b`), and below it
+//!   the path as it is written, links left alone. Any other path, a root's
+//!   included, is [`canonical_physical_path`]'s: canonicalize the longest
+//!   *existing* ancestor and re-append the rest verbatim.
 //! - **Stdlib mapping.** The database stores stdlib files under the virtual
 //!   `<builtin>/<pkg>/…` prefix (a wire contract shared with emitted
 //!   bytecode). Read-only documents use `baml-stdlib:/<pkg>/...` URIs.
@@ -71,6 +72,13 @@ fn lexically_normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// The physical identity of a folder an editor names. Unlike a document's
+/// path, it does not depend on the packages known so far, so the folder is
+/// the same one whenever it is named.
+pub fn canonical_folder_path(uri: &Url) -> Option<PathBuf> {
+    url_to_file_path(uri).map(|path| canonical_physical_path(&path))
+}
+
 /// The database path for a document URI: physical identity, then the stdlib
 /// mapping. Stdlib document URIs retain their virtual database identity.
 pub fn canonical_document_path(roots: &RootsView, uri: &Url) -> Result<PathBuf, LspError> {
@@ -98,7 +106,8 @@ pub fn canonical_document_path(roots: &RootsView, uri: &Url) -> Result<PathBuf, 
         path: PathBuf::from(uri.as_str()),
         message: "not a file URI".to_owned(),
     })?;
-    Ok(roots.to_db_path(&canonical_physical_path(&path)))
+    let location = baml_db::locate_under(&path, |path| roots.is_root_directory(path));
+    Ok(roots.to_db_path(&location))
 }
 
 /// The URI a client can open for a database path.
@@ -232,9 +241,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         for directory in [None, Some(temp.path().canonicalize().unwrap())] {
             let roots = roots(directory);
-            let path = Path::new("<builtin>/baml/ns_env/env.baml");
+            let path = Path::new("<builtin>/baml/env/env.baml");
             let uri = uri_for_db_path(&roots, path).unwrap();
-            assert_eq!(uri.as_str(), "baml-stdlib:/baml/ns_env/env.baml");
+            assert_eq!(uri.as_str(), "baml-stdlib:/baml/env/env.baml");
             assert_eq!(canonical_document_path(&roots, &uri).unwrap(), path);
         }
     }

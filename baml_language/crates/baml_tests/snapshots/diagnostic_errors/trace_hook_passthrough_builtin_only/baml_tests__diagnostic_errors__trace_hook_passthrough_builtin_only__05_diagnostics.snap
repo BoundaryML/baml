@@ -1,0 +1,30 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [hir] E0016
+
+  × builtin-only syntax `//baml:trace_passthrough` is only allowed in builtin stdlib files
+   ╭─[trace_hook_passthrough_builtin_only.baml:6:1]
+ 6 │ function target() -> int { 1 }
+   · ───────────────┬──────────────
+   ·                ╰── builtin-only syntax
+   ╰────
+
+  [hir] E0016
+
+  × builtin-only syntax `//baml:trace_passthrough` is only allowed in builtin stdlib files
+    ╭─[trace_hook_passthrough_builtin_only.baml:13:9]
+ 13 │         function area(self) -> int { self.side }
+    ·         ────────────────────┬───────────────────
+    ·                             ╰── builtin-only syntax
+    ╰────
+
+  [hir] E0016
+
+  × builtin-only syntax `//baml:trace_passthrough` is only allowed in builtin stdlib files
+    ╭─[trace_hook_passthrough_builtin_only.baml:21:5]
+ 21 │     function area(self) -> int { self.side }
+    ·     ────────────────────┬───────────────────
+    ·                         ╰── builtin-only syntax
+    ╰────

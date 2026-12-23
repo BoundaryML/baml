@@ -36,30 +36,34 @@ pub mod call_layout;
 mod codegen_ty;
 pub mod compiler_aliases;
 mod crossing;
+#[cfg(feature = "salsa")]
 pub mod decl_cycles;
 mod declaration_name;
 mod defs;
 mod family;
 mod head;
-mod int;
+pub mod int;
 pub mod interned;
 pub mod json_inhabit;
 pub mod json_tags;
 mod names;
 pub mod normalize;
 mod param;
+#[cfg(feature = "salsa")]
 pub mod pattern_overlap;
 mod primitive;
 mod realized_ty;
+pub mod refs;
 mod runtime_ty;
 pub mod simplify_sap;
 mod structural_interface;
 pub mod template;
-#[cfg(test)]
+#[cfg(all(test, feature = "salsa"))]
 pub(crate) mod test_roots;
 pub mod throw_facts;
 pub mod type_kind;
 pub mod typetag;
+#[cfg(feature = "salsa")]
 pub mod unify;
 pub mod user_facing;
 pub mod wire;
@@ -70,10 +74,11 @@ pub use declaration_name::DeclarationName;
 pub use defs::*;
 pub use family::*;
 pub use head::{Head, TaggedTypeName};
-pub use int::{Int63, IntShiftError};
+pub use int::IntShiftError;
 pub use names::*;
 pub use param::*;
 pub use primitive::*;
+pub use refs::{Boxed, CloneRef, ReadRef, RefLike, SameRepr};
 pub use runtime_ty::*;
 pub use structural_interface::StructuralInterface;
 pub use template::SubstituteError;
@@ -103,7 +108,7 @@ pub const MAX_BIGINT_BITS: u64 = 1 << 28;
 pub const MAX_BIGINT_DECIMAL_DIGITS: usize = (MAX_BIGINT_BITS / 3 + 2) as usize;
 
 /// The wire's qualified name: a declaration by the spelling an artifact gives
-/// its package ([`Package`]). The compiler's counterpart is [`DeclName`].
+/// its package ([`Package`]). The compiler's counterpart is `DeclName`.
 pub type TypeName = QualifiedTypeName<Package>;
 
 /// Freshness flag for literal types.
@@ -131,6 +136,34 @@ pub enum Freshness {
 pub enum FunctionParamMode {
     Required,
     Optional,
+}
+
+/// What kind of builtin a function is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum BuiltinKind {
+    /// VM instruction — fast, synchronous, no I/O.
+    Vm,
+    /// I/O operation — may be async, may fail with I/O errors.
+    Io,
+    /// Compiler intrinsic — lowered to `StatementKind::Intrinsic` in MIR,
+    /// not compiled as a callable function.
+    Intrinsic,
+    /// `baml.spawn.__spawn` — lowered to a `Terminator::Spawn` suspend point,
+    /// not a normal call. The single argument is the `baml.spawn.Plan<T, E>`
+    /// to run; the result is the new task's `Future<T, E>`.
+    Spawn,
+}
+
+impl BuiltinKind {
+    /// Whether the builtin is lowered where it is called instead of compiled
+    /// into a callable: direct calls lower inline, and first-class value
+    /// references synthesize a MIR thunk.
+    pub const fn lowers_at_call_site(self) -> bool {
+        match self {
+            BuiltinKind::Vm | BuiltinKind::Io => false,
+            BuiltinKind::Intrinsic | BuiltinKind::Spawn => true,
+        }
+    }
 }
 
 /// Flatten, deduplicate, and collapse a vec of widened types into a single `Ty`.
@@ -254,7 +287,6 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Bool
             | Ty::Null
             | Ty::Uint8Array
-            | Ty::Media(..)
             | Ty::Class(..)
             | Ty::Enum(..)
             | Ty::List(..)
@@ -273,6 +305,7 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Future(..)
             | Ty::Function { .. }
             | Ty::TypeAlias(..)
+            | Ty::GenericTypeAlias(..)
             | Ty::Unknown
             | Ty::Error => false,
         }
@@ -315,7 +348,6 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Bool
             | Ty::Null
             | Ty::Uint8Array
-            | Ty::Media(..)
             | Ty::Class(..)
             | Ty::Enum(..)
             | Ty::List(..)
@@ -335,6 +367,7 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::TypeVar(..)
             | Ty::AssociatedTypeProjection { .. }
             | Ty::TypeAlias(..)
+            | Ty::GenericTypeAlias(..)
             | Ty::Error => false,
         }
     }
@@ -351,10 +384,6 @@ impl<N: Clone + PartialEq> Ty<N> {
             PrimitiveType::Bool => Ty::Bool,
             PrimitiveType::Null => Ty::Null,
             PrimitiveType::Uint8Array => Ty::Uint8Array,
-            PrimitiveType::Image => Ty::Media(MediaKind::Image),
-            PrimitiveType::Audio => Ty::Media(MediaKind::Audio),
-            PrimitiveType::Video => Ty::Media(MediaKind::Video),
-            PrimitiveType::Pdf => Ty::Media(MediaKind::Pdf),
         }
     }
 
@@ -622,7 +651,9 @@ impl<N: Clone> LoweringTy<N> {
             LoweringTy::Union(members) | LoweringTy::Tuple(members) => {
                 members.iter().any(|member| member.any_node(pred))
             }
-            LoweringTy::Class(_, args) => args.iter().any(|arg| arg.any_node(pred)),
+            LoweringTy::Class(_, args) | LoweringTy::GenericTypeAlias(_, args) => {
+                args.iter().any(|arg| arg.any_node(pred))
+            }
             LoweringTy::Interface(_, args, pins) => {
                 args.iter().any(|arg| arg.any_node(pred))
                     || pins.iter().any(|(_, ty)| ty.any_node(pred))
@@ -655,7 +686,6 @@ impl<N: Clone> LoweringTy<N> {
             | LoweringTy::Bool
             | LoweringTy::Null
             | LoweringTy::Uint8Array
-            | LoweringTy::Media(..)
             | LoweringTy::Literal(..)
             | LoweringTy::Enum(..)
             | LoweringTy::EnumVariant(..)
@@ -768,7 +798,7 @@ impl HeadDisplay for crate::DeclarationName {
 /// is the *only* head-specific decision in the walk, and it already lives behind
 /// [`qtn`](TyRenderStrategy::qtn) — so the structure below stays a single
 /// implementation rather than gaining a runtime twin.
-pub trait TyRenderStrategy<N = DeclName> {
+pub trait TyRenderStrategy<N = DefaultCompilerHead> {
     /// Render a head's dotted path (package/namespace/name) *without*
     /// any `<...>` suffix; the renderer appends any type args separately.
     fn qtn(&self, qtn: &N) -> String;
@@ -789,7 +819,7 @@ impl Ty<TypeName> {
     /// User-facing rendering of a wire type: identical to the canonical render
     /// ([`CanonicalTyRender`] with `user_facing = false`) except the artifact's own package is elided
     /// and synthetic effect params show as `callback`. A compiler type
-    /// ([`DeclName`]-headed) has no viewpoint-free rendering; it renders
+    /// (`DeclName`-headed) has no viewpoint-free rendering; it renders
     /// through a viewpoint-taking [`TyRenderStrategy`].
     pub fn render_user_facing(&self) -> String {
         self.render_with(&CanonicalTyRender { user_facing: true })
@@ -823,7 +853,7 @@ impl<N: Clone> LoweringTy<N> {
     /// funnels through here so the structure is described in exactly one place.
     pub fn render_with(&self, s: &dyn TyRenderStrategy<N>) -> String {
         match self {
-            LoweringTy::Class(qn, type_args) => {
+            LoweringTy::Class(qn, type_args) | LoweringTy::GenericTypeAlias(qn, type_args) => {
                 let mut out = s.qtn(qn);
                 if !type_args.is_empty() {
                     let args: Vec<_> = type_args.iter().map(|a| a.render_with(s)).collect();
@@ -857,7 +887,6 @@ impl<N: Clone> LoweringTy<N> {
             LoweringTy::Bool => PrimitiveType::Bool.to_string(),
             LoweringTy::Null => PrimitiveType::Null.to_string(),
             LoweringTy::Uint8Array => PrimitiveType::Uint8Array.to_string(),
-            LoweringTy::Media(kind) => kind.to_string(),
             LoweringTy::List(inner) => format!("{}[]", inner.render_as_postfix_base(s)),
             LoweringTy::Map {
                 key: k, value: v, ..
@@ -1040,7 +1069,6 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
             LoweringTy::Bool => write!(f, "bool"),
             LoweringTy::Null => write!(f, "null"),
             LoweringTy::Uint8Array => write!(f, "uint8array"),
-            LoweringTy::Media(kind) => write!(f, "{kind}"),
             LoweringTy::Literal(lit, _) => match lit {
                 Literal::Int(i) => write!(f, "{i}"),
                 Literal::Bigint(n) => write!(f, "{n}n"),
@@ -1049,7 +1077,7 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
                 Literal::Bool(b) => write!(f, "{b}"),
             },
             LoweringTy::Bigint => write!(f, "bigint"),
-            LoweringTy::Class(tn, args) => {
+            LoweringTy::Class(tn, args) | LoweringTy::GenericTypeAlias(tn, args) => {
                 write!(f, "{}", tn.head_display_name())?;
                 if !args.is_empty() {
                     write!(f, "<")?;
@@ -1184,10 +1212,6 @@ mod tests {
             PrimitiveType::Bool,
             PrimitiveType::Null,
             PrimitiveType::Uint8Array,
-            PrimitiveType::Image,
-            PrimitiveType::Audio,
-            PrimitiveType::Video,
-            PrimitiveType::Pdf,
         ] {
             assert_eq!(
                 Ty::<TypeName>::from_primitive(primitive).to_string(),

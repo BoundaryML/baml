@@ -28,6 +28,7 @@ pub use tokio_util::sync::CancellationToken;
 
 pub mod http_readers;
 pub mod network;
+pub mod process_signals;
 pub mod sse;
 
 /// Outcome of [`resolve_name`].
@@ -62,7 +63,7 @@ impl<'a, T> ResolveOutcome<'a, T> {
 /// All user code is namespaced under the `user` package, so user-defined
 /// identifiers can be referred to either by their qualified name
 /// (`user.main`) or their bare display name (`main`). LLM functions
-/// declared inside a namespace (e.g. `ns_lorem/`) also need to resolve
+/// declared inside a namespace (e.g. `lorem/`) also need to resolve
 /// from bare-name companion calls that pre-date the namespace prefix.
 ///
 /// The rule, applied in order, is:
@@ -117,7 +118,7 @@ pub mod generated {
     include!(concat!(env!("OUT_DIR"), "/io_generated.rs"));
 }
 
-/// Typed async IO trait generated from `.baml` `$rust_io_function` definitions.
+/// Typed async IO trait generated from `.baml` IO `rust function` definitions.
 ///
 /// Provides a clean async interface to all sys-ops without VM plumbing
 /// (`BexHeap`, `SysOpContext`, `CallId`). The adapter implementation lives in
@@ -153,7 +154,7 @@ impl CallId {
     pub fn next() -> Self {
         CallId(
             NEXT_CALL_ID
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .unwrap_or(0),
         )
     }
@@ -399,7 +400,7 @@ pub enum OpValue {
     /// A value the engine builds from its external form and checks against
     /// the operation's declared return type.
     External(BexExternalValue),
-    /// A new instance of a `@@rust_type` class: the class, and the state the
+    /// A new instance of a `rust class`: the class, and the state the
     /// instance is built around. An instance has no external form, so this is
     /// the one way an operation hands one back, and no host can build one.
     RustInstance {
@@ -433,7 +434,7 @@ impl OpValue {
 /// A runtime type read back from the runtime's own form of a value: what a
 /// sys-op gets from a BAML callback it ran (`VmSpawner`), whose result may
 /// hold the runtime's tagged instances. Generated for every class the
-/// runtime builds (a `@@rust_type` class's state, and a class holding one).
+/// runtime builds (a `rust class`'s state, and a class holding one).
 pub trait FromOpValue: Sized {
     /// # Errors
     ///
@@ -811,6 +812,9 @@ pub struct ClassDefinition {
     pub body: ClassDefinitionBody,
     /// `@@stream.done`: no partial parse until the whole object is complete.
     pub stream_done: bool,
+    /// Set when the class implements `baml.media.Media`: its kind, `Generic`
+    /// for a class outside `baml.media`. Such a class is media, not fields.
+    pub media: Option<baml_type::MediaKind>,
 }
 
 /// What a [`ClassDefinition`]'s values are made of.
@@ -818,7 +822,7 @@ pub struct ClassDefinition {
 pub enum ClassDefinitionBody {
     /// Its fields, `@skip` ones included, in declaration order.
     Fields(Vec<ClassFieldDefinition>),
-    /// State that is the runtime's own (a `@@rust_type` class, a capability
+    /// State that is the runtime's own (a `rust class`, a capability
     /// such as `reflect.Package`): no value has a JSON form.
     RuntimeOwned,
 }

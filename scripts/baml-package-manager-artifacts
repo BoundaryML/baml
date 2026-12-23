@@ -98,7 +98,6 @@ def render_formula(version: str, shas: dict[str, str]) -> str:
 
   test do
     ENV["DO_NOT_TRACK"] = "1"
-    ENV["BAML_TELEMETRY"] = "off"
     ENV["BAML_WRAPPER_BCS_TELEMETRY"] = "off"
     ENV["BOUNDARY_API_KEY"] = "local"
     ENV["BAML_HOME"] = (testpath/"baml-home").to_s

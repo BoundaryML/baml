@@ -7,10 +7,10 @@ This crate contains all tests for the BAML compiler.
 There are two corpora, split by whether the BAML code is expected to compile:
 
 - `baml_src/` — one BAML project holding **everything that compiles cleanly**:
-  - `ns_<name>/` namespaces: runtime tests executed by `baml test`
+  - `<name>/` namespaces: runtime tests executed by `baml test`
     (driven by `../baml_cli/tests/baml_corpus.rs`, offline profile from
-    `baml_src/baml.toml`).
-  - `ns_fixtures/ns_<name>/` namespaces: compile-only compiler-phase fixtures.
+    `baml.toml`).
+  - `fixtures/<name>/` namespaces: compile-only compiler-phase fixtures.
     They are excluded from runtime execution, but all are checked and emitted
     by the single-compile pass in `src/corpus.rs`. Only the representative
     examples in `src/corpus_snapshot_policy.rs` get textual phase snapshots.
@@ -26,9 +26,9 @@ There are two corpora, split by whether the BAML code is expected to compile:
 ## Adding tests
 
 Code that compiles and should be *executed*: add a `test`/`testset` block in an
-existing (or new) `baml_src/ns_<name>/` namespace.
+existing (or new) `baml_src/<name>/` namespace.
 
-Compiler-only fixtures go under `baml_src/ns_fixtures/ns_<name>/`. New fixtures
+Compiler-only fixtures go under `baml_src/fixtures/<name>/`. New fixtures
 produce **no IR or formatter snapshots by default**. Prefer an assertion for
 the specific property being tested. When a textual golden is the appropriate
 regression test, add a small example to `src/corpus_snapshot_policy.rs`, with
@@ -55,7 +55,7 @@ for this test; keep its `threads-required` setting aligned with
 
 ## Running tests
 
-The live provider matrix checks a bare `hello world` through normal and streamed calls, and `${cache()}` on the Anthropic, Bedrock, OpenAI and Azure clients, in the `llm_providers::live` group. See [Live LLM provider tests](baml_src/ns_llm_providers/README.md) for the command using Infisical's `dev-llm-provider-tests` environment. The default offline profile excludes this group.
+The live provider matrix checks a bare `hello world` through normal and streamed calls, and `${cache()}` on the Anthropic, Bedrock, OpenAI and Azure clients, in the `llm_providers::live` group. See [Live LLM provider tests](baml_src/llm_providers/README.md) for the command using Infisical's `dev-llm-provider-tests` environment. The default offline profile excludes this group.
 
 ```bash
 # Run compiler tests (the runtime corpus is owned by baml_cli)

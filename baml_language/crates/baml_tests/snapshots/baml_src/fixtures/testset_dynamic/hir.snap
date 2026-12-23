@@ -1,0 +1,10 @@
+---
+source: crates/baml_tests/src/corpus.rs
+---
+=== HIR ===
+function user.fixtures.testset_dynamic.$init_test_fixtures_testset_dynamic_main_f2531da8( __registry: testing.TestCollector) -> null  [expr] {
+  {  __registry.register_test_set_at("root.fixtures.tes...", "dynamic tests", (testset: testing.TestCollector) -> null { { let cases = ["hello", "world", "foo"]; for case in cases { testset._register_test("check case", () -> { {  } assert.not_null(case) }, null, 184) } } }, null, "fixtures_testset_...");  __registry.register_test_set_at("root.fixtures.tes...", "conditional tests", (testset: testing.TestCollector) -> null { { let run_slow = false; testset._register_test("always runs", () -> { {  } assert.is_true(true) }, null, 301) } if (run_slow) { testset._register_test("only when slow", () -> { {  } assert.is_true(true) }, null, 374) } }, null, "fixtures_testset_...") } null
+}
+
+--- captures ---
+lambda () in ?: captures [case]

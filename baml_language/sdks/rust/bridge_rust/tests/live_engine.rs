@@ -65,7 +65,6 @@ fn round_trips_int() {
 }
 
 #[test]
-#[expect(clippy::float_cmp, reason = "the round trip must be bit-exact")]
 fn round_trips_float() {
     assert_eq!(round_trip("user.rt_float", &2.5f64), 2.5);
 }

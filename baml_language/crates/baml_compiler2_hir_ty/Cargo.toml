@@ -8,14 +8,14 @@ workspace = true
 
 [dependencies]
 baml_artifact = { workspace = true }
-baml_base = { workspace = true }
+baml_base = { workspace = true, features = [ "salsa" ] }
+baml_bcu = { workspace = true }
 baml_builtins2 = { workspace = true }
 baml_compiler2_ast = { workspace = true }
 baml_compiler2_hir = { workspace = true }
 baml_compiler_diagnostics = { workspace = true }
-baml_type = { workspace = true }
+baml_type = { workspace = true, features = [ "salsa" ] }
 baml_type_runtime = { workspace = true }
-baml_version = { workspace = true }
 sys_regex = { workspace = true }
 borsh = { workspace = true }
 ena = { workspace = true }

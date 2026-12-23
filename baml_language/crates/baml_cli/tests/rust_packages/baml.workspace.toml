@@ -1,0 +1,1 @@
+# BAML tests of Rust functions. Run `baml test --native` here, or rust_packages_e2e.rs.

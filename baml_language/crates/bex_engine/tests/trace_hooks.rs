@@ -20,7 +20,11 @@ function release(box: Box<string>) -> void { box.release = true; }
 function select<T>(box: Box<T>, settings: trace.Settings) -> trace.Options? throws never {
     box.calls += 1;
     assert.equal(settings.context.metadata["entry"], "caller");
-    assert.equal(trace.current_context().metadata.length(), 1);
+    assert.is_true(!trace.current_context().metadata.has("entry"));
+    assert.is_true(trace.current_context().metadata.has("baml.ctx.baml_version"));
+    for (let key in trace.current_context().metadata.keys()) {
+        assert.is_true(key.starts_with("baml.ctx."));
+    }
     while (!box.release) {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(1)) catch (error) { baml.errors.Io => {} };
     }
@@ -395,7 +399,7 @@ async fn internal_vm_failure_in_a_hook_is_not_treated_as_a_null_decision() {
 async fn telemetry_off_selects_ordinary_bytecode_and_never_executes_hooks() {
     use btel_settings::artifact::{ArtifactTelemetry, RecordingLevel};
     let program = common::compile_for_engine(include_str!(
-        "../../baml_cli/tests/fixtures/trace_disabled/hooks.baml"
+        "../../baml_cli/tests/fixtures/trace_disabled/baml_src/hooks.baml"
     ));
     let main_index = program.rendered_callables()["user.off_main"].object.raw();
     let target_index = program.rendered_callables()["user.off_target"].object.raw();

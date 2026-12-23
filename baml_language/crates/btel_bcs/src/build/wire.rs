@@ -1,6 +1,6 @@
 //! The `POST /v1/builds` request and answer as BCS's `shared/api` names
-//! them. `bcs-sdk` publishes no client for the endpoint, so the types
-//! live here until it does.
+//! them. `bcs-sdk` sends the request (`telemetry::register_build`) but
+//! publishes no types for it, so they live here until it does.
 
 use serde::{Deserialize, Serialize};
 

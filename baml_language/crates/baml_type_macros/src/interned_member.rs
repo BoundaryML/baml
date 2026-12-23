@@ -6,8 +6,7 @@
 //! interned member's hold the handle type named in the DSL — pool lookups
 //! hash and compare shallowly, and substructure is shared automatically.
 //!
-//! Because the handle replaces the child type rather than renaming it, this
-//! emission is **type-shape-aware** where the plain one is ident-for-ident:
+//! The handle replaces the child type and, with it, some of the boxes:
 //!
 //! - `Box<Ty<N>>` and bare `Ty<N>` both become the handle — the handle *is*
 //!   the indirection, so the `Box` collapses.
@@ -292,9 +291,6 @@ fn interned_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
         .iter()
         .filter(|a| !is_doc(a) && !a.path().is_ident("borsh"))
         .filter_map(|a| {
-            if !a.path().is_ident("derive") {
-                return Some((*a).clone());
-            }
             // Rebuild the derive list without the borsh derives. A derive list
             // that fails to parse as paths is left in place for rustc to
             // report at its own site.

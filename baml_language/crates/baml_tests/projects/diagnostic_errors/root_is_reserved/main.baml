@@ -2,8 +2,8 @@
 // Packages, and Names) and names nothing else: no item, binding, or type
 // parameter may be called `root`, so `root.X` always means this package's `X`.
 // Every form that declares a name is refused, at the name. The other item
-// kinds named `root` live one per namespace (`ns_enum/`, `ns_interface/`,
-// `ns_alias/`), so each reports once.
+// kinds named `root` live one per namespace (`enum/`, `interface/`,
+// `alias/`), so each reports once.
 
 class root {
     x int

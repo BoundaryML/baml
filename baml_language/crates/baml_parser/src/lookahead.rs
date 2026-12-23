@@ -412,7 +412,7 @@ pub(crate) fn brace_looks_like_fields(cur: Cursor<'_>, open: usize) -> bool {
         }
         Some(TokenKind::BacktickStart) => matching_close(cur, open + 1)
             .is_some_and(|close| cur.kind_at_sig(close + 1) == Some(TokenKind::Colon)),
-        Some(kind) if Ident::KINDS.contains(kind) || kind == TokenKind::Client => {
+        Some(kind) if Ident::KINDS.contains(kind) => {
             let mut i = open + 2;
             while cur.kind_at_sig(i) == Some(TokenKind::Dot) && cur.nth_is_ident_at(i + 1) {
                 i += 2;

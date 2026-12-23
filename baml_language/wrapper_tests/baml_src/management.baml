@@ -808,6 +808,52 @@ testset "toolchain management" {
         fixture.check(candidate, NEXT_VERSION);
     }
 
+    test "use inside a package selects for the whole workspace" {
+        let fixture = root.harness.Fixture.start();
+        defer { fixture.close(); }
+        fixture.workspace(BASE_VERSION);
+        let manifest = "[package]\nname = \"auth\"\n\n[dependencies]\nio = { workspace = true }\n";
+        fixture.write("project/desk/packages/auth/baml.toml", manifest);
+        fixture.cwd = `${fixture.root}/project/desk/packages/auth`;
+
+        fixture.manage(candidate, ["toolchain", "use", NEXT_VERSION]);
+        root.harness.require(
+            fixture.read("project/desk/baml.workspace.toml").includes(NEXT_VERSION),
+            "workspace not selected",
+        );
+        root.harness.require(
+            fixture.read("project/desk/packages/auth/baml.toml") == manifest,
+            "package manifest changed",
+        );
+        fixture.check(candidate, NEXT_VERSION);
+    }
+
+    test "use updates a package that has its own version" {
+        let fixture = root.harness.Fixture.start();
+        defer { fixture.close(); }
+        fixture.workspace(BASE_VERSION);
+        let before = fixture.read("project/desk/baml.workspace.toml");
+        fixture.write(
+            "project/desk/packages/auth/baml.toml",
+            `
+                [package]
+                name = "auth"
+                [dependencies]
+                io = { workspace = true }
+                [toolchain]
+                version = "${BASE_VERSION}"\n
+            `,
+        );
+        fixture.cwd = `${fixture.root}/project/desk/packages/auth`;
+
+        fixture.manage(candidate, ["toolchain", "use", NEXT_VERSION]);
+        root.harness.require(
+            fixture.read("project/desk/baml.workspace.toml") == before,
+            "workspace selection changed",
+        );
+        fixture.check(candidate, NEXT_VERSION);
+    }
+
     test "use updates unpinned closest project only" {
         let fixture = root.harness.Fixture.start();
         defer { fixture.close(); }

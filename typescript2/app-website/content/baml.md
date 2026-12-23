@@ -295,7 +295,7 @@ import { classify_ticket } from './baml_sdk';
 const label = await classify_ticket(ticket);
 ```
 
-The call is traced like any other BAML call. There is a longer guide to the three ways to adopt BAML at https://boundaryml.com/adopt.
+The call is traced like any other BAML call. There is a longer guide to adopting BAML at https://boundaryml.com/adopt.
 
 ## Status
 

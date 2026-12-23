@@ -1,4 +1,4 @@
-// Generic *function-call* coverage (ns_generic_tests) — the EXPLICIT-binding
+// Generic *function-call* coverage (generic_tests) — the EXPLICIT-binding
 // variant.
 //
 // Port of python_pydantic2/function_calls/customizable/test_generic_calls.py.
