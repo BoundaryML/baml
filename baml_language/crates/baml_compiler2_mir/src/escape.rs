@@ -1623,6 +1623,15 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
     /// Apply a builtin's effect to arguments [`Walker::matches_builtin`]
     /// accepted, returning the node its result belongs to.
     fn apply_builtin(&mut self, effect: &Effect, args: &[Operand]) -> Option<usize> {
+        if let HeapEscapeReturn::FreshHolding(elements) = effect.effect.returns {
+            let holder = self.fresh();
+            let contents = Some(self.contents_of(Some(holder)));
+            for &element in elements {
+                let element = self.operand(&args[element]);
+                self.flow(contents, element);
+            }
+            return Some(holder);
+        }
         // An immutable receiver (a string) holds no objects: no contents.
         let receiver = self.operand(&args[0]);
         let contents = receiver.map(|receiver| self.contents_of(Some(receiver)));
@@ -1643,6 +1652,7 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         match effect.effect.returns {
             HeapEscapeReturn::Nothing => None,
             HeapEscapeReturn::Element => contents,
+            HeapEscapeReturn::FreshHolding(_) => unreachable!("returned above"),
             HeapEscapeReturn::Fresh(sources) => {
                 let copy = self.fresh();
                 let copy_contents = Some(self.contents_of(Some(copy)));
