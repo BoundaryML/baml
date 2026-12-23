@@ -3211,6 +3211,7 @@ mod tests {
         ]);
         let lld = Path::new("/opt/bin/baml-lld");
         let extras = ExtraLinkInputs {
+            cloud_telemetry: false,
             archives: vec![PathBuf::from("/tmp/libbaml_native_umbrella.a")],
             lib_dirs: vec![PathBuf::from("/tmp/custom_libs")],
             framework_dirs: Vec::new(),
@@ -3278,6 +3279,7 @@ mod tests {
         let (_tmp, sysroot) = make_sysroot(&["libc.so", "libm.so", "libgcc_s.so.1"]);
         let lld = Path::new("/opt/bin/rust-lld");
         let extras = ExtraLinkInputs {
+            cloud_telemetry: false,
             archives: vec![PathBuf::from("/tmp/libbaml_native_umbrella.a")],
             lib_dirs: Vec::new(),
             framework_dirs: Vec::new(),
@@ -3411,6 +3413,7 @@ mod tests {
         ]);
         let lld = Path::new("/opt/bin/rust-lld");
         let extras = ExtraLinkInputs {
+            cloud_telemetry: false,
             archives: Vec::new(),
             lib_dirs: Vec::new(),
             framework_dirs: Vec::new(),
