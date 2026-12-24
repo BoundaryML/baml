@@ -11,7 +11,7 @@ use std::{
     pin::Pin,
     ptr::{self, NonNull},
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
     },
     task::{Context, Poll},
@@ -787,6 +787,65 @@ impl Drop for PollerClaimGuard<'_> {
 // BexScheduler (Canonical Coordinator — Re-Exported as `Scheduler`)
 // ============================================================================
 
+/// The right to run a [`BexTask`], held by one worker at a time and handed over
+/// in the order workers asked for it: a task that yields goes behind those
+/// already waiting, instead of taking the permit straight back.
+#[derive(Default)]
+struct TaskPermit {
+    tickets: Mutex<Tickets>,
+    released: Condvar,
+}
+
+#[derive(Default)]
+struct Tickets {
+    /// The ticket the next worker to ask gets.
+    next: u64,
+    /// The ticket that holds the permit, or will once it is taken.
+    serving: u64,
+}
+
+/// Holds a [`TaskPermit`] until dropped.
+struct TaskPermitGuard<'a>(&'a TaskPermit);
+
+impl TaskPermit {
+    fn tickets(&self) -> MutexGuard<'_, Tickets> {
+        self.tickets.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for the permit, as native code so a collection need not wait for
+    /// `worker`.
+    fn acquire(&self, worker: &mut OSWorker) -> TaskPermitGuard<'_> {
+        let mut tickets = self.tickets();
+        let ticket = tickets.next;
+        tickets.next += 1;
+        let free = tickets.serving == ticket;
+        drop(tickets);
+        if !free {
+            worker.in_native(|| {
+                drop(
+                    self.released
+                        .wait_while(self.tickets(), |tickets| tickets.serving != ticket)
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
+            });
+        }
+        TaskPermitGuard(self)
+    }
+
+    /// Whether a worker waits for another to release the permit.
+    fn has_waiters(&self) -> bool {
+        let tickets = self.tickets();
+        tickets.next - tickets.serving > 1
+    }
+}
+
+impl Drop for TaskPermitGuard<'_> {
+    fn drop(&mut self) {
+        self.0.tickets().serving += 1;
+        self.0.released.notify_all();
+    }
+}
+
 /// Unified M:N work-stealing scheduler coordinator owning `OSWorker`s,
 /// [`BexTaskSlab`], [`BexStackArenaPool`], [`WaiterPool`], the execution backend,
 /// per-worker 4-ary timer heaps, and optional [`IoPollerOps`].
@@ -804,6 +863,9 @@ pub struct BexScheduler {
     max_workers: usize,
     migrate_stress: bool,
     workers: Vec<WorkerSlot>,
+    /// Held while a worker runs a [`BexTask`], when at most one may run at a
+    /// time ([`Self::one_task_at_a_time`]).
+    task_permit: Option<TaskPermit>,
 
     /// Fallback indexed 4-ary timer heap for native timers armed from external threads.
     external_timers: Mutex<TimerHeap>,
@@ -939,6 +1001,39 @@ impl BexScheduler {
 
     /// Creates a [`BexScheduler`] with an explicit maximum `OSWorker` count (`1..=64`).
     pub fn with_worker_count(runtime: Arc<Runtime>, max_workers: usize) -> Arc<Self> {
+        Self::build(runtime, max_workers, None)
+    }
+
+    /// Like [`Self::new`], but never runs two [`BexTask`]s at once, for code
+    /// compiled without heap synchronization. Native futures, which cannot
+    /// touch the heap, still run on every worker.
+    pub fn one_task_at_a_time(runtime: Arc<Runtime>) -> Arc<Self> {
+        Self::one_task_at_a_time_with_worker_count(runtime, backend::default_worker_count())
+    }
+
+    /// [`Self::one_task_at_a_time`] with an explicit maximum `OSWorker` count
+    /// (`1..=64`).
+    pub fn one_task_at_a_time_with_worker_count(
+        runtime: Arc<Runtime>,
+        max_workers: usize,
+    ) -> Arc<Self> {
+        Self::build(runtime, max_workers, Some(TaskPermit::default()))
+    }
+
+    /// Whether a worker holds a task it may not run until another worker's task
+    /// gives up its turn ([`Self::one_task_at_a_time`]). Such a task is in no
+    /// run queue.
+    pub fn has_task_waiting_for_turn(&self) -> bool {
+        self.task_permit
+            .as_ref()
+            .is_some_and(TaskPermit::has_waiters)
+    }
+
+    fn build(
+        runtime: Arc<Runtime>,
+        max_workers: usize,
+        task_permit: Option<TaskPermit>,
+    ) -> Arc<Self> {
         let max_workers = backend::normalize_worker_count(max_workers);
         let migrate_stress = backend::detect_migrate_stress();
         let workers = (0..max_workers).map(WorkerSlot::new).collect();
@@ -956,6 +1051,7 @@ impl BexScheduler {
             max_workers,
             migrate_stress,
             workers,
+            task_permit,
             external_timers: Mutex::new(TimerHeap::new()),
             external_next_deadline_ns: AtomicU64::new(u64::MAX),
             next_timer_seq: AtomicU64::new(1),
@@ -2349,6 +2445,10 @@ impl BexScheduler {
         worker: &mut OSWorker,
         task: *mut BexTask,
     ) {
+        let _turn = self
+            .task_permit
+            .as_ref()
+            .map(|permit| permit.acquire(worker));
         let ws = slot.map(|s| &self.workers[s]);
         let turn = backend::TaskTurn::begin(worker, ws);
         loop {

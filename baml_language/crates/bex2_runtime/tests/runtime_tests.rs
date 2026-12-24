@@ -58,13 +58,14 @@ use bex2_runtime::{
     },
     ops::{
         MAX_RECURSION_DEPTH, alloc_num_bigint, array_concat, array_filled, array_get, array_join,
-        array_len, array_pop, array_push, array_reverse, array_set, array_slice,
-        baml_rt_bigint_binop, baml_rt_bigint_cmp, baml_rt_bigint_neg,
-        baml_rt_bytes_to_string_lossy, baml_rt_bytes_zeroes, baml_rt_string_from_utf8,
-        bigint_to_num, deep_copy, format_float, format_value_to_string, hash_value, is_type,
-        map_entry_at, map_get, map_get_or_null, map_has, map_keys, map_len, map_remove, map_set,
-        map_values, read_str, resolve_virtual_trampoline, string_concat, string_eq, string_len,
-        string_slice, value_eq, virtual_field_get, virtual_field_set,
+        array_len, array_pop, array_push, array_push_local, array_release_fields,
+        array_release_local, array_reverse, array_set, array_slice, baml_rt_bigint_binop,
+        baml_rt_bigint_cmp, baml_rt_bigint_neg, baml_rt_bytes_to_string_lossy,
+        baml_rt_bytes_zeroes, baml_rt_string_from_utf8, bigint_to_num, deep_copy, format_float,
+        format_value_to_string, hash_value, is_type, map_entry_at, map_get, map_get_or_null,
+        map_has, map_keys, map_len, map_remove, map_set, map_values, read_str,
+        resolve_virtual_trampoline, string_concat, string_eq, string_len, string_slice, value_eq,
+        virtual_field_get, virtual_field_set,
     },
     resumable::{
         baml_rt_driver_resume, baml_rt_error_context_to_string_start, baml_rt_json_from_start,
@@ -1777,7 +1778,7 @@ static SINGLE_TARGETS: [PackTarget; 1] = [PackTarget {
 
 static SINGLE_DISPATCH: PackDispatch = PackDispatch {
     mode: PACK_MODE_SINGLE,
-    _pad: 0,
+    flags: 0,
     program_name_ptr: AbiPtr::new(b"greeter".as_ptr()),
     program_name_len: 7,
     targets_ptr: AbiPtr::new(SINGLE_TARGETS.as_ptr()),
@@ -1799,7 +1800,7 @@ static SUBCMD_TARGETS: [PackTarget; 2] = [
 
 static SUBCMD_DISPATCH: PackDispatch = PackDispatch {
     mode: PACK_MODE_SUBCOMMANDS,
-    _pad: 0,
+    flags: 0,
     program_name_ptr: AbiPtr::new(b"mycli".as_ptr()),
     program_name_len: 5,
     targets_ptr: AbiPtr::new(SUBCMD_TARGETS.as_ptr()),
@@ -4455,7 +4456,7 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
     let prog = "nb52-app";
     let dispatch = PackDispatch {
         mode: PACK_MODE_SINGLE,
-        _pad: 0,
+        flags: 0,
         program_name_ptr: AbiPtr::new(prog.as_ptr()),
         program_name_len: prog.len() as u64,
         targets_ptr: AbiPtr::new(targets.as_ptr()),
@@ -5224,4 +5225,67 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
     let text = unsafe { read_str(rendered) }.expect("rendered");
     assert_eq!(HOOK_CALLS.load(Ordering::SeqCst), 1);
     assert!(text.ends_with(", TAIL_HOOK]"));
+}
+
+/// A thread-local array holds one large storage at a time, releases it once,
+/// and stays usable, with the same elements a shared array would hold.
+#[test]
+fn local_arrays_release_the_storage_they_outgrow() {
+    const LEN: i64 = 20_000;
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 << 20);
+    // The heap is large enough that no collection runs, so only the early
+    // releases free anything.
+    w.runtime().heap.set_stress_gc(false);
+    let unk_ty = w.sentinels().unknown_type;
+    let collections = w.runtime().heap.collections();
+    let arr = w.alloc_array_val(0, unk_ty);
+    let r_arr = w.push_root(arr);
+    for i in 0..LEN {
+        let cur = w.get_root(r_arr);
+        assert_eq!(
+            unsafe { array_push_local(&mut w, cur, Value::int(i)) },
+            i + 1
+        );
+    }
+    let cur = w.get_root(r_arr);
+    for i in 0..LEN {
+        assert_eq!(unsafe { array_get(&mut w, cur, i) }.as_int(), Some(i));
+    }
+    let capacity = 32_768;
+    let live = w.runtime().heap.large_object_live_bytes();
+    assert!(
+        (capacity * 16..capacity * 16 + 4096).contains(&live),
+        "only the storage in use is live, got {live} bytes"
+    );
+
+    // Through an object holding it, as an iterator does. A string field and a
+    // small array are left alone.
+    let m = meta();
+    let holder = unsafe { w.alloc_instance_val(m.node_class) };
+    let r_holder = w.push_root(holder);
+    let small = w.alloc_array_val(2, unk_ty);
+    let fields = unsafe { instance_slots_ptr(value_as_raw_ptr(w.get_root(r_holder))) };
+    unsafe {
+        let no_gc = w.no_gc();
+        w.heap().store_slot(no_gc, &*fields, w.get_root(r_arr));
+        w.heap().store_slot(no_gc, &*fields.add(1), small);
+    }
+    let holder = w.get_root(r_holder);
+    let cur = w.get_root(r_arr);
+    unsafe { array_release_fields(&mut w, holder) };
+    assert_eq!(w.runtime().heap.large_object_live_bytes(), 0);
+    assert_eq!(
+        w.runtime().heap.collections(),
+        collections,
+        "a collection ran, so the early releases were not what freed the storage"
+    );
+    assert_eq!(unsafe { array_len(cur) }, 0);
+    unsafe { array_release_fields(&mut w, Value::int(3)) };
+    unsafe { array_release_local(&mut w, cur) };
+    assert_eq!(unsafe { array_len(cur) }, 0);
+    assert_eq!(
+        unsafe { array_push_local(&mut w, cur, Value::int(7)) },
+        1,
+        "a released array is empty, not broken"
+    );
 }

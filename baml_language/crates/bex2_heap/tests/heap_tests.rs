@@ -2435,3 +2435,33 @@ fn a_packed_array_rejects_a_value_of_another_type() {
     let int_ty = mutator.sentinels().int_type;
     mutator.alloc_array(int_ty, &[Value::int(1), Value::float(2.0)]);
 }
+
+/// A large object released early is gone at once, its memory is reused zeroed,
+/// and releasing it again or releasing an address inside another object does
+/// nothing.
+#[test]
+fn free_large_object_releases_exactly_one_object() {
+    const SIZE: usize = 64 * 1024;
+    let heap = Heap::new();
+    let first = heap.alloc_large_object(SIZE, true);
+    let second = heap.alloc_large_object(SIZE, true);
+    unsafe {
+        ptr::write_bytes(first, 0xAB, SIZE);
+        ptr::write_bytes(second, 0xCD, SIZE);
+    }
+    assert_eq!(heap.large_object_live_bytes(), 2 * SIZE);
+
+    unsafe { heap.free_large_object(second as usize + 16) };
+    assert_eq!(heap.large_object_live_bytes(), 2 * SIZE);
+
+    unsafe { heap.free_large_object(first as usize) };
+    assert_eq!(heap.large_object_live_bytes(), SIZE);
+    unsafe { heap.free_large_object(first as usize) };
+    assert_eq!(heap.large_object_live_bytes(), SIZE);
+
+    let third = heap.alloc_large_object(SIZE, true);
+    assert_eq!(third, first, "the freed extent is reused");
+    let bytes = |start: *mut u8| unsafe { std::slice::from_raw_parts(start, SIZE) };
+    assert!(bytes(third).iter().all(|&b| b == 0));
+    assert!(bytes(second).iter().all(|&b| b == 0xCD));
+}

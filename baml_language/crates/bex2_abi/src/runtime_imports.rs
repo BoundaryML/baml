@@ -233,6 +233,9 @@ macro_rules! with_runtime_imports {
             ArrayGet / array_get : Anchored "baml_rt_array_get" (Ptr, Value, I64, Ptr) -> () [Out], GC_THROW, Always;
             ArraySet / array_set : Anchored "baml_rt_array_set" (Ptr, Value, I64, Value) -> () [Void], GC_THROW, Always;
             ArrayPush / array_push : Anchored "baml_rt_array_push" (Ptr, Value, Value) -> (I64) [Int], GC, Always;
+            ArrayPushLocal / array_push_local : Anchored "baml_rt_array_push_local" (Ptr, Value, Value) -> (I64) [Int], GC, Always;
+            ArrayReleaseLocal / array_release_local : Anchored "baml_rt_array_release_local" (Ptr, Value) -> () [Void], NONE, Always;
+            ArrayReleaseFields / array_release_fields : Anchored "baml_rt_array_release_fields" (Ptr, Value) -> () [Void], NONE, Always;
             TaskReport / task_report : Anchored "baml_rt_task_report" (Ptr, I64, Ptr) -> () [Out], GC_THROW, Always;
             TaskStack / task_stack : Anchored "baml_rt_task_stack" (Ptr, I64, Ptr) -> () [Out], GC_THROW, Always;
             ArrayPop / array_pop : Anchored "baml_rt_array_pop" (Ptr, Value, Ptr) -> () [Out], GC, Always;

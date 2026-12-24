@@ -20,10 +20,10 @@ use std::{
 use baml_type::{Literal, RealizedTy};
 use bex2_abi::{
     EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam, HOOK_STEP_DONE,
-    HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_LIBRARY, PACK_MODE_SINGLE,
-    PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, ProgramInitFn, TrampolineFn, UnwindTable,
-    WellKnownClass, array_storage_data_ptr, instance_slots_ptr, value_as_raw_ptr, value_layout,
-    value_to_parts,
+    HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_FLAG_SINGLE_THREADED, PACK_MODE_LIBRARY,
+    PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, ProgramInitFn, TrampolineFn,
+    UnwindTable, WellKnownClass, array_storage_data_ptr, instance_slots_ptr, value_as_raw_ptr,
+    value_layout, value_to_parts,
 };
 use bex2_heap::StackMaps;
 use bex2_heap_types::{
@@ -270,7 +270,14 @@ pub unsafe fn run_packed_cli(
     let maps = unsafe { StackMaps::decode(stack_maps) };
     let worker = OSWorker::new_standalone(global_count, maps, unwind_table);
     worker.runtime().set_argv(args.to_vec());
-    let scheduler = Scheduler::new(Arc::clone(worker.runtime()));
+    // A program compiled without heap synchronization must never run two of
+    // its tasks at once, whatever its Rust functions do.
+    let single_threaded = unsafe { (*pack_dispatch).flags } & PACK_FLAG_SINGLE_THREADED != 0;
+    let scheduler = if single_threaded {
+        Scheduler::one_task_at_a_time(Arc::clone(worker.runtime()))
+    } else {
+        Scheduler::new(Arc::clone(worker.runtime()))
+    };
     let mut session = CliSession {
         scheduler: Some(scheduler),
         worker,

@@ -1047,6 +1047,16 @@ pub(crate) unsafe fn encode_value_json_lean(
     unsafe { encode_value_json_depth(w, val, &mut active, &mut nodes, 0, out) }
 }
 
+/// Element `i` of the rooted array `arr`, or `None` if the array is now
+/// shorter. Reads the storage through the array each time, so the caller holds
+/// no reference to storage the array may have outgrown.
+unsafe fn rooted_array_element(w: &OSWorker, arr: usize, i: usize) -> Option<Value> {
+    let raw = value_as_raw_ptr(w.get_root(arr));
+    let (len, storage) = unsafe { snapshot_array_len_and_storage(raw.cast::<ArrayObject>()) };
+    (i < len)
+        .then(|| unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()).get(i) })
+}
+
 unsafe fn encode_value_json_depth(
     w: &mut OSWorker,
     val: Value,
@@ -1132,16 +1142,14 @@ unsafe fn encode_value_json_depth(
             let r_arr = w.push_root(val);
             active.push(r_arr);
             out.push('[');
-            let (len, st) = unsafe { snapshot_array_len_and_storage(raw.cast::<ArrayObject>()) };
-            let r_st = w.push_root(unsafe {
-                Value::object(bex2_abi::TAG_OBJ_GENERIC, st.cast::<Object>())
-            });
+            let (len, _) = unsafe { snapshot_array_len_and_storage(raw.cast::<ArrayObject>()) };
             for i in 0..len {
+                let Some(elem) = (unsafe { rooted_array_element(w, r_arr, i) }) else {
+                    break;
+                };
                 if i > 0 {
                     out.push(',');
                 }
-                let st_raw = value_as_raw_ptr(w.get_root(r_st));
-                let elem = unsafe { array_storage_data_ptr(st_raw).get(i) };
                 if let Err(e) =
                     unsafe { encode_value_json_depth(w, elem, active, nodes, depth + 1, out) }
                 {
@@ -1455,20 +1463,18 @@ unsafe fn format_display_depth(
             let mark = w.root_mark();
             let r_arr = w.push_root(val);
             active.push(r_arr);
-            let (len, st) = unsafe { snapshot_array_len_and_storage(raw.cast::<ArrayObject>()) };
-            let r_st = w.push_root(unsafe {
-                Value::object(bex2_abi::TAG_OBJ_GENERIC, st.cast::<Object>())
-            });
+            let (len, _) = unsafe { snapshot_array_len_and_storage(raw.cast::<ArrayObject>()) };
             out.push('[');
             for i in 0..len {
                 if budget.truncated {
                     break;
                 }
+                let Some(elem) = (unsafe { rooted_array_element(w, r_arr, i) }) else {
+                    break;
+                };
                 if i > 0 {
                     out.push_str(", ");
                 }
-                let st_raw = value_as_raw_ptr(w.get_root(r_st));
-                let elem = unsafe { array_storage_data_ptr(st_raw).get(i) };
                 unsafe { format_display_depth(w, elem, true, active, depth + 1, budget, out) };
             }
             out.push(']');
