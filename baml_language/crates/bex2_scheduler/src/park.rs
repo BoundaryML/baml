@@ -416,32 +416,45 @@ impl SchedulerParkState {
         }
     }
 
-    /// Drains ALL currently idle `OSWorker`s from `idle_head` and unparks every
-    /// one with `unpark_plain()` (no `num_searching` token), plus invokes `wake_poller()`.
+    /// Unparks every `OSWorker` that is idle at this moment, once, with
+    /// `unpark_plain()` (no `num_searching` token), and invokes `wake_poller()`.
     /// Used on `root_done` / `shutdown` teardown.
+    ///
+    /// The whole idle stack is detached in one CAS. Popping workers until the stack
+    /// is empty may never end: a background worker that finds nothing to do (before
+    /// `shutdown` is set) pushes itself again, and on an idle machine it does so as
+    /// fast as it is popped. A worker that pushes itself after the CAS needs no wakeup,
+    /// because its recheck after `push_idle` sees what the caller stored before.
     pub fn wake_all_idle(&self, parkers: &[OSWorkerParker], wake_poller: impl FnOnce()) {
         // Explicit SeqCst fence pairs with `push_idle` / `set_poller_parked` so
         // `done = true; wake_all_idle()` never races past a concurrently parking worker
         // (full Dekker barrier under hardware and `loom`).
         fence(Ordering::SeqCst);
-        loop {
-            let cur = self.raw.load(Ordering::SeqCst);
+        let mut cur = self.raw.load(Ordering::SeqCst);
+        let mut idle = loop {
             let s = ParkStateSnapshot::unpack(cur);
             if s.idle_head == IDLE_EMPTY {
-                break;
+                break IDLE_EMPTY;
             }
-            let w = s.idle_head as usize;
-            let next = parkers[w].next_idle.load(Ordering::Acquire);
             let mut new_s = s;
-            new_s.idle_head = next;
+            new_s.idle_head = IDLE_EMPTY;
             new_s.idle_aba = s.idle_aba.wrapping_add(1);
-            if self
-                .raw
-                .compare_exchange_weak(cur, new_s.pack(), Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-            {
-                parkers[w].unpark_plain();
+            match self.raw.compare_exchange_weak(
+                cur,
+                new_s.pack(),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break s.idle_head,
+                Err(actual) => cur = actual,
             }
+        };
+        while idle != IDLE_EMPTY {
+            let parker = &parkers[idle as usize];
+            // Read the link first: once unparked, the worker may push itself again and
+            // overwrite it. Until then nobody else can, because it is on no stack.
+            idle = parker.next_idle.load(Ordering::Acquire);
+            parker.unpark_plain();
         }
         wake_poller();
     }
