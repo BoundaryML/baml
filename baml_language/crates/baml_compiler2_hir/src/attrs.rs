@@ -11,7 +11,7 @@
 
 use baml_base::{AttributePosition, Name, SchemaAttributeArguments, SchemaAttributeSpec};
 use baml_compiler_diagnostics::{diagnostic::DiagnosticId, runtime_type::SerializedKeyContainer};
-use baml_compiler2_ast::{ast, parse_string_attr_value};
+use baml_compiler2_ast::ast;
 use rustc_hash::FxHashMap;
 use text_size::TextRange;
 
@@ -44,24 +44,31 @@ pub(crate) trait AttributeCarrier: Default {
 /// unknown names, names without meaning at the position, malformed
 /// arguments, and repeats of a single-valued attribute.
 pub(crate) fn lower_attributes<C: AttributeCarrier>(
-    raw: &[ast::RawAttribute],
+    raw: &[ast::TagAttr],
+    exprs: &ast::TagExprs,
     diagnostics: &mut Vec<Hir2Diagnostic>,
 ) -> C {
     let mut carrier = C::default();
-    lower_into(raw, C::POSITION, diagnostics, &mut |spec, value| {
-        carrier.record(spec, value);
-    });
+    lower_into(
+        raw,
+        Some(exprs),
+        C::POSITION,
+        diagnostics,
+        &mut |spec, value| {
+            carrier.record(spec, value);
+        },
+    );
     carrier
 }
 
 /// Lower the attributes of a declaration whose position admits none: every
 /// attribute written there is diagnosed and nothing is stored.
 pub(crate) fn reject_attributes(
-    raw: &[ast::RawAttribute],
+    raw: &[ast::TagAttr],
     position: AttributePosition,
     diagnostics: &mut Vec<Hir2Diagnostic>,
 ) {
-    lower_into(raw, position, diagnostics, &mut |spec, _| {
+    lower_into(raw, None, position, diagnostics, &mut |spec, _| {
         unreachable!(
             "the attribute table allows `{}` on {} but the position has no carrier",
             spec.name,
@@ -71,7 +78,8 @@ pub(crate) fn reject_attributes(
 }
 
 fn lower_into(
-    raw: &[ast::RawAttribute],
+    raw: &[ast::TagAttr],
+    exprs: Option<&ast::TagExprs>,
     position: AttributePosition,
     diagnostics: &mut Vec<Hir2Diagnostic>,
     record: &mut dyn FnMut(&SchemaAttributeSpec, AttributeValue),
@@ -80,9 +88,10 @@ fn lower_into(
     // E0014 diagnostics are deterministic.
     let mut sites: Vec<(&'static str, Vec<TextRange>)> = Vec::new();
     for attr in raw {
-        let Some(spec) = baml_base::schema_attribute_spec(attr.name.as_str()) else {
+        let dotted = attr.dotted_name();
+        let Some(spec) = baml_base::schema_attribute_spec(&dotted) else {
             diagnostics.push(Hir2Diagnostic::UnknownAttribute {
-                attr_name: attr.name.clone(),
+                attr_name: Name::new(&dotted),
                 position,
                 span: attr.span,
             });
@@ -90,7 +99,7 @@ fn lower_into(
         };
         if !spec.allows(position) {
             diagnostics.push(Hir2Diagnostic::AttributeNotAllowedHere {
-                attr_name: attr.name.clone(),
+                attr_name: Name::new(&dotted),
                 position,
                 allowed: spec.positions,
                 span: attr.span,
@@ -104,7 +113,9 @@ fn lower_into(
             }
         }
         // A repeat still records: the last write wins, as E0014 says.
-        if let Some(value) = parse_argument(spec, attr, position, diagnostics) {
+        if let Some(exprs) = exprs
+            && let Some(value) = parse_argument(spec, attr, exprs, position, diagnostics)
+        {
             record(spec, value);
         }
     }
@@ -122,7 +133,8 @@ fn lower_into(
 /// malformed one — a malformed attribute stores nothing rather than a guess.
 fn parse_argument(
     spec: &SchemaAttributeSpec,
-    attr: &ast::RawAttribute,
+    attr: &ast::TagAttr,
+    exprs: &ast::TagExprs,
     position: AttributePosition,
     diagnostics: &mut Vec<Hir2Diagnostic>,
 ) -> Option<AttributeValue> {
@@ -148,20 +160,18 @@ fn parse_argument(
                 });
                 return None;
             };
-            match parse_string_attr_value(&arg.value) {
-                Some(text) => Some(AttributeValue::Text(text)),
-                None => {
-                    diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
-                        diagnostic_id: DiagnosticId::InvalidAttributeArg,
-                        message: format!(
-                            "`{spelled}` argument must be a string literal, got `{}`",
-                            arg.value
-                        ),
-                        span: arg.span,
-                    });
-                    None
-                }
+            let arg_span = exprs.source_map.expr_span(arg.expr);
+            if arg.label.is_none()
+                && let ast::Expr::Literal(ast::Literal::String(text)) = &exprs.exprs.exprs[arg.expr]
+            {
+                return Some(AttributeValue::Text(text.clone()));
             }
+            diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
+                diagnostic_id: DiagnosticId::InvalidAttributeArg,
+                message: format!("`{spelled}` argument must be a string literal"),
+                span: arg_span,
+            });
+            None
         }
     }
 }

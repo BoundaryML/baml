@@ -138,10 +138,11 @@ SourceFile@100..833
         path: DottedName@345..350
           head: Name@345..350
             token: Word "alias" @345..350
-        args: AttrArgs@350..357
+        args: ArgList@350..357
           l: LParen "(" @350..351
-          args: StringLit@351..356
-            token: String "\"key\"" @351..356
+          args: Arg@351..356
+            value: StringLit@351..356
+              token: String "\"key\"" @351..356
           r: RParen ")" @356..357
       sep: Comma "," @357..358
     members: Field@359..364
@@ -243,10 +244,11 @@ SourceFile@100..833
         path: DottedName@718..723
           head: Name@718..723
             token: Word "alias" @718..723
-        args: AttrArgs@723..732
+        args: ArgList@723..732
           l: LParen "(" @723..724
-          args: StringLit@724..731
-            token: String "\"outer\"" @724..731
+          args: Arg@724..731
+            value: StringLit@724..731
+              token: String "\"outer\"" @724..731
           r: RParen ")" @731..732
     r: RBrace "}" @733..734
   items: ClassDef@736..833
@@ -281,10 +283,11 @@ SourceFile@100..833
         path: DottedName@811..816
           head: Name@811..816
             token: Word "alias" @811..816
-        args: AttrArgs@816..823
+        args: ArgList@816..823
           l: LParen "(" @816..817
-          args: StringLit@817..822
-            token: String "\"key\"" @817..822
+          args: Arg@817..822
+            value: StringLit@817..822
+              token: String "\"key\"" @817..822
           r: RParen ")" @822..823
       sep: Comma "," @823..824
     members: Field@825..831
@@ -649,10 +652,11 @@ SourceFile@157..616
         path: DottedName@327..332
           head: Name@327..332
             token: Word "alias" @327..332
-        args: AttrArgs@332..341
+        args: ArgList@332..341
           l: LParen "(" @332..333
-          args: StringLit@333..340
-            token: String "\"first\"" @333..340
+          args: Arg@333..340
+            value: StringLit@333..340
+              token: String "\"first\"" @333..340
           r: RParen ")" @340..341
     members: Bogus@342..343
       tokens: Pipe "|" @342..343
@@ -702,10 +706,11 @@ SourceFile@157..616
         path: DottedName@429..434
           head: Name@429..434
             token: Word "alias" @429..434
-        args: AttrArgs@434..446
+        args: ArgList@434..446
           l: LParen "(" @434..435
-          args: StringLit@435..445
-            token: String "\"trailing\"" @435..445
+          args: Arg@435..445
+            value: StringLit@435..445
+              token: String "\"trailing\"" @435..445
           r: RParen ")" @445..446
     r: RBrace "}" @447..448
   items: ClassDef@450..531

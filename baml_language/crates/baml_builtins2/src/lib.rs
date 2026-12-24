@@ -213,6 +213,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "crypto/rsa.baml"),
     // --- reflect package ---
     builtin!("reflect", "reflect.baml"),
+    builtin!("reflect", "tags.baml"),
     builtin!("reflect", "type.baml"),
     builtin!("reflect", "kinds.baml"),
     builtin!("reflect", "class/class.baml"),

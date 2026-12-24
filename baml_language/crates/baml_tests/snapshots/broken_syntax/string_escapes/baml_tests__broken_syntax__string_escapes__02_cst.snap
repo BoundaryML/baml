@@ -22,20 +22,22 @@ SourceFile@366..976
         path: DottedName@406..411
           head: Name@406..411
             token: Word "alias" @406..411
-        args: AttrArgs@411..420
+        args: ArgList@411..420
           l: LParen "(" @411..412
-          args: StringLit@412..419
-            token: String "\"mo\\de\"" @412..419
+          args: Arg@412..419
+            value: StringLit@412..419
+              token: String "\"mo\\de\"" @412..419
           r: RParen ")" @419..420
     members: BlockAttr@423..441
       at: AtAt "@@" @423..425
       path: DottedName@425..430
         head: Name@425..430
           token: Word "alias" @425..430
-      args: AttrArgs@430..441
+      args: ArgList@430..441
         l: LParen "(" @430..431
-        args: StringLit@431..440
-          token: String "\"con\\gig\"" @431..440
+        args: Arg@431..440
+          value: StringLit@431..440
+            token: String "\"con\\gig\"" @431..440
         r: RParen ")" @440..441
     r: RBrace "}" @442..443
   items: EnumDef@445..480
@@ -51,10 +53,11 @@ SourceFile@366..976
         path: DottedName@465..470
           head: Name@465..470
             token: Word "alias" @465..470
-        args: AttrArgs@470..478
+        args: ArgList@470..478
           l: LParen "(" @470..471
-          args: StringLit@471..477
-            token: String "\"lo\\w\"" @471..477
+          args: Arg@471..477
+            value: StringLit@471..477
+              token: String "\"lo\\w\"" @471..477
           r: RParen ")" @477..478
     r: RBrace "}" @479..480
   items: TypeAliasDef@482..502
@@ -310,9 +313,9 @@ SourceFile@366..976
         semi: Semicolon ";" @973..974
       r: RBrace "}" @975..976
 error @391..393: unknown escape sequence "\s" - did you mean "\\s" (escaped backslash)?
-error @415..417: unknown escape sequence "\d" - did you mean "\\d" (escaped backslash)?
-error @435..437: unknown escape sequence "\g" - did you mean "\\g" (escaped backslash)?
-error @474..476: unknown escape sequence "\w" - did you mean "\\w" (escaped backslash)?
+error @415..417: unknown escape sequence "\d" - did you mean "\\d" (escaped backslash) or r"\d" (raw string)?
+error @435..437: unknown escape sequence "\g" - did you mean "\\g" (escaped backslash) or r"\g" (raw string)?
+error @474..476: unknown escape sequence "\w" - did you mean "\\w" (escaped backslash) or r"\w" (raw string)?
 error @497..499: unknown escape sequence "\s" - did you mean "\\s" (escaped backslash)?
 error @531..533: unknown escape sequence "\d" - did you mean "\\d" (escaped backslash)?
 error @609..611: unknown escape sequence "\s" - did you mean "\\s" (escaped backslash)?

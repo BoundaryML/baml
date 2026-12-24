@@ -66,7 +66,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [hir] E0037
 
-  × `@alias` argument must be a string literal, got `field5`
+  × `@alias` argument must be a string literal
    ╭─[partial_input.baml:7:3]
  7 │   field5 string  // This should break as `field5` is treated as part of the attribute
    ·   ───┬──
