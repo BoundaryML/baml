@@ -11,9 +11,11 @@ mod native;
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
-    fs,
+    fs::{self, File},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use native::{baml_cli_cmd, ensure_native_built};
@@ -86,7 +88,126 @@ fn copy_sources(from: &Path, to: &Path) {
 }
 
 fn run(project: &Path, args: &[&str]) -> Output {
-    command(project, args).output().expect("run baml")
+    output_in_time(&mut command(project, args), TIME_FOR_A_TEST)
+}
+
+/// How long the baml commands of one test may take together. CI stops the whole
+/// job after 30 minutes, and then nobody sees which command was running.
+const TIME_FOR_A_TEST: Duration = Duration::from_mins(10);
+
+thread_local! {
+    /// When this test, which has its own thread, ran its first command.
+    static FIRST_COMMAND: Instant = Instant::now();
+}
+
+/// Like `Command::output`, but when the test has taken longer than `limit`, stops
+/// the command and fails with what it printed and which processes it was running.
+#[expect(clippy::print_stderr, reason = "shown when the test fails")]
+fn output_in_time(command: &mut Command, limit: Duration) -> Output {
+    // Files, so that no process ever waits for the test to read what it printed.
+    let printed = tempfile::tempdir().unwrap();
+    let [stdout, stderr] = ["stdout", "stderr"].map(|name| printed.path().join(name));
+    let first_command = FIRST_COMMAND.with(Instant::clone);
+    let start = Instant::now();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(File::create(&stdout).unwrap())
+        .stderr(File::create(&stderr).unwrap())
+        .spawn()
+        .expect("run baml");
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if first_command.elapsed() > limit {
+            break None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let processes = match status {
+        Some(_) => String::new(),
+        None => stop_with_descendants(&mut child),
+    };
+    let output = Output {
+        status: status.unwrap_or_default(),
+        stdout: fs::read(stdout).unwrap(),
+        stderr: fs::read(stderr).unwrap(),
+    };
+    let took = start.elapsed();
+    assert!(
+        status.is_some(),
+        "the commands of this test took longer than {limit:?}\n\
+         running for {took:?}: {command:?}\n\
+         its processes:\n{processes}\n\
+         its output so far:\n{}",
+        text(&output)
+    );
+    // The slow command may have been an earlier one than that which is stopped.
+    eprintln!("{took:?}: {command:?}");
+    output
+}
+
+/// Stops `child` and the processes that it started. Returns the lines of `ps`
+/// about them, which say what each was doing.
+fn stop_with_descendants(child: &mut Child) -> String {
+    #[cfg_attr(not(unix), expect(unused_mut))]
+    let mut lines = String::new();
+    #[cfg(unix)]
+    {
+        let ps = Command::new("ps")
+            .args(["-A", "-o", "pid,ppid,stat,etime,time,args"])
+            .output()
+            .expect("run ps");
+        let ps = String::from_utf8_lossy(&ps.stdout);
+        let number = |line: &str, column| -> Option<u32> {
+            line.split_whitespace().nth(column)?.parse().ok()
+        };
+        let mut found = vec![child.id()];
+        let mut next = 0;
+        while let Some(&parent) = found.get(next) {
+            let children = ps.lines().filter(|line| number(line, 1) == Some(parent));
+            found.extend(children.filter_map(|line| number(line, 0)));
+            next += 1;
+        }
+        for line in ps.lines() {
+            if number(line, 0).is_none_or(|pid| found.contains(&pid)) {
+                lines += line;
+                lines += "\n";
+            }
+        }
+        if found.len() > 1 {
+            // Some may have ended by themselves, so it does not matter if this fails.
+            let started = found[1..].iter().map(u32::to_string);
+            let _ = Command::new("kill").arg("-KILL").args(started).output();
+        }
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    lines
+}
+
+/// A command that never ends fails its test, and the message says where it was.
+#[cfg(unix)]
+#[test]
+fn a_stuck_command_fails_the_test() {
+    let failure = std::panic::catch_unwind(|| {
+        let mut stuck = Command::new("sh");
+        stuck.args([
+            "-c",
+            "echo started; echo waiting >&2; sleep 654; echo ended",
+        ]);
+        output_in_time(&mut stuck, Duration::from_secs(1))
+    });
+    let message = *failure.unwrap_err().downcast::<String>().unwrap();
+    for part in ["echo ended", "started\n", "waiting\n", "sleep 654\n"] {
+        assert!(message.contains(part), "{part:?} is not in\n{message}");
+    }
+    let ps = Command::new("ps")
+        .args(["-A", "-o", "args"])
+        .output()
+        .unwrap();
+    let left = String::from_utf8_lossy(&ps.stdout).into_owned();
+    assert!(!left.lines().any(|line| line == "sleep 654"), "{left}");
 }
 
 fn command(project: &Path, args: &[&str]) -> Command {
