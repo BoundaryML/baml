@@ -27,9 +27,9 @@ inputs:
     required: false
     default: "true"
   incremental:
-    description: Run only tests affected by the change. Enable when the pull request base (or branch tip before the push) passed with the same project, test profile, and compiler version. By default, run every test.
+    description: "Run only tests affected by the change. `auto` (default) runs incrementally (`--since <PR base>`) on pull requests and the full suite on pushes/other events; `true` also runs incrementally on pushes; `false` always runs every test."
     required: false
-    default: "false"
+    default: "auto"
   test-profile:
     description: Test profile from baml.toml, passed as `baml test --profile`.
     required: false
@@ -67,6 +67,7 @@ runs:
       uses: ./packaging/github-actions/setup-baml
       with:
         toolchain: ${{ inputs.toolchain }}
+        project: ${{ inputs.project }}
 
     - name: baml check
       id: check
