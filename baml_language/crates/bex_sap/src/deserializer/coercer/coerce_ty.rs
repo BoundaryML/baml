@@ -206,14 +206,21 @@ where
                     )?;
                     ret.map_value(|v| BamlValue::String(BamlString { value: v.into() }))
                 }
-                _ => match array_helper::coerce_array_to_singular(
-                    ctx,
-                    target,
-                    candidates.iter(),
-                    &|val| Self::coerce(ctx, target, val),
-                )? {
-                    Some(v) => v,
-                    None => return Ok(None),
+                // One candidate is no choice: coerce it directly, without `FirstMatch`.
+                _ => match candidates.as_slice() {
+                    [only] => match Self::coerce(ctx, target, only)? {
+                        Some(v) => v,
+                        None => return Ok(None),
+                    },
+                    _ => match array_helper::coerce_array_to_singular(
+                        ctx,
+                        target,
+                        candidates.iter(),
+                        &|val| Self::coerce(ctx, target, val),
+                    )? {
+                        Some(v) => v,
+                        None => return Ok(None),
+                    },
                 },
             },
             crate::jsonish::Value::Markdown(_t, v, _completion) => {
