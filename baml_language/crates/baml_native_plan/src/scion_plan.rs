@@ -1914,6 +1914,7 @@ mod tests {
                 Name::new("Item"),
                 ExportedType::Class {
                     qtn: WireName::own(vec![Name::new("sub")], Name::new("Item")),
+                    docstring: None,
                     generic_params: Vec::new(),
                     generic_param_bounds: Vec::new(),
                     body: ExportedClassBody::Fields(vec![(
@@ -1923,6 +1924,8 @@ mod tests {
                     )]),
                     methods: Vec::new(),
                     is_panic: false,
+                    crossing: baml_type::ClassCrossing::Fields,
+                    json_omit_nulls: false,
                 },
             );
         dep_meta
@@ -1934,6 +1937,7 @@ mod tests {
                 Name::new("make"),
                 ExportedFunction {
                     name: Name::new("make"),
+                    docstring: None,
                     generic_params: Vec::new(),
                     generic_param_bounds: Vec::new(),
                     params: Vec::new(),
@@ -1945,6 +1949,9 @@ mod tests {
                     },
                     linkability: baml_bcu::ExternalLinkability::Linkable,
                     effects: baml_bcu::ExportedEffects::default(),
+                    is_llm: false,
+                    is_language_internal: false,
+                    origin: baml_bcu::mir::FunctionOrigin::UserDefined,
                 },
             );
 

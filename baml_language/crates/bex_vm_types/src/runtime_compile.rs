@@ -58,6 +58,7 @@ pub struct RuntimeMountedFieldAttrs {
 #[derive(Clone, Debug, Default)]
 pub struct RuntimeMountedVariantAttrs {
     pub docstring: Option<String>,
+    pub json_rename: Option<String>,
 }
 
 /// A type alias a package that had no compile declares: a `with_types` name
