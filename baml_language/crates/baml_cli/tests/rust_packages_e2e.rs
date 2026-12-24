@@ -9,6 +9,7 @@ mod common;
 mod native;
 
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     ffi::OsStr,
     fs::{self, File},
@@ -96,8 +97,9 @@ fn run(project: &Path, args: &[&str]) -> Output {
 const TIME_FOR_A_TEST: Duration = Duration::from_mins(10);
 
 thread_local! {
-    /// When this test, which has its own thread, ran its first command.
-    static FIRST_COMMAND: Instant = Instant::now();
+    /// When this test, which has its own thread, ran its first command. A test
+    /// that runs more commands in other threads sets it there.
+    static FIRST_COMMAND: Cell<Instant> = Cell::new(Instant::now());
 }
 
 /// Like `Command::output`, but when the test has taken longer than `limit`, stops
@@ -107,7 +109,7 @@ fn output_in_time(command: &mut Command, limit: Duration) -> Output {
     // Files, so that no process ever waits for the test to read what it printed.
     let printed = tempfile::tempdir().unwrap();
     let [stdout, stderr] = ["stdout", "stderr"].map(|name| printed.path().join(name));
-    let first_command = FIRST_COMMAND.with(Instant::clone);
+    let first_command = FIRST_COMMAND.get();
     let start = Instant::now();
     let mut child = command
         .stdin(Stdio::null())
@@ -154,11 +156,17 @@ fn stop_with_descendants(child: &mut Child) -> String {
     let mut lines = String::new();
     #[cfg(unix)]
     {
+        // Whatever fails here, `child` is still stopped and the test still reports.
         let ps = Command::new("ps")
             .args(["-A", "-o", "pid,ppid,stat,etime,time,args"])
-            .output()
-            .expect("run ps");
-        let ps = String::from_utf8_lossy(&ps.stdout);
+            .output();
+        let ps = match ps {
+            Ok(ps) => String::from_utf8_lossy(&ps.stdout).into_owned(),
+            Err(error) => {
+                lines = format!("cannot run ps: {error}\n");
+                String::new()
+            }
+        };
         let number = |line: &str, column| -> Option<u32> {
             line.split_whitespace().nth(column)?.parse().ok()
         };
@@ -176,9 +184,11 @@ fn stop_with_descendants(child: &mut Child) -> String {
             }
         }
         if found.len() > 1 {
-            // Some may have ended by themselves, so it does not matter if this fails.
             let started = found[1..].iter().map(u32::to_string);
-            let _ = Command::new("kill").arg("-KILL").args(started).output();
+            // Its status does not matter: some may have ended by themselves.
+            if let Err(error) = Command::new("kill").arg("-KILL").args(started).output() {
+                lines = format!("{lines}cannot run kill, so only the first was stopped: {error}\n");
+            }
         }
     }
     child.kill().unwrap();
@@ -202,12 +212,22 @@ fn a_stuck_command_fails_the_test() {
     for part in ["echo ended", "started\n", "waiting\n", "sleep 654\n"] {
         assert!(message.contains(part), "{part:?} is not in\n{message}");
     }
-    let ps = Command::new("ps")
-        .args(["-A", "-o", "args"])
-        .output()
-        .unwrap();
-    let left = String::from_utf8_lossy(&ps.stdout).into_owned();
-    assert!(!left.lines().any(|line| line == "sleep 654"), "{left}");
+    let sleep = message.lines().find(|line| line.ends_with(" sleep 654"));
+    let pid = sleep.unwrap().split_whitespace().next().unwrap();
+    // Nothing, or a zombie until its new parent notices that it has ended.
+    let has_ended = || {
+        let ps = Command::new("ps").args(["-o", "stat=", "-p", pid]).output();
+        let state = String::from_utf8(ps.unwrap().stdout).unwrap();
+        state.trim().is_empty() || state.trim().starts_with('Z')
+    };
+    let killed = Instant::now();
+    while !has_ended() {
+        assert!(
+            killed.elapsed() < Duration::from_secs(10),
+            "{pid} still runs"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn command(project: &Path, args: &[&str]) -> Command {
@@ -482,10 +502,12 @@ fn only_one_package_after_a_fresh_clone() {
 fn two_builds_at_the_same_time() {
     let project = Project::workspace();
     project.works("", &["check"]);
+    let first_command = FIRST_COMMAND.get();
     std::thread::scope(|scope| {
         for name in ["auth", "search"] {
             let project = &project;
             scope.spawn(move || {
+                FIRST_COMMAND.set(first_command);
                 for _ in 0..3 {
                     let folder = format!("packages/{name}");
                     let printed = project.works(&folder, &["run", "main", "--native"]);
