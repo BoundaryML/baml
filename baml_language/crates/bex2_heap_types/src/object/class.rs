@@ -4,8 +4,18 @@ use bitflags::bitflags;
 use crate::{
     ObjectHeader, ObjectTail, PackageObject, RawFunctionObject, SharedStr, ThinAccess, ThinPtr,
     TypeHead, TypeTag,
-    arena::{ArenaMap, ArenaOption},
+    arena::{ArenaList, ArenaMap, ArenaOption},
 };
+
+/// One baked typed tag attached to a class, field, enum, or variant.
+#[derive(crate::Bake)]
+#[repr(C)]
+pub struct TagEntry {
+    /// Concrete `ClassObject` of the tag class.
+    pub tag_class: ThinPtr<ClassObject>,
+    /// Zero-arg pure thunk returning a fresh GC-allocated instance of `tag_class`.
+    pub build: ThinPtr<RawFunctionObject>,
+}
 
 #[derive(ThinAccess, crate::Bake)]
 #[bake(object_layout = Class)]
@@ -34,6 +44,8 @@ pub struct ClassObject {
     /// Which method is its cleanup
     pub cleanup: ArenaOption<u32>,
     pub attrs: ClassAttributes,
+    /// Baked typed `@@` tags attached to this class, in declaration order.
+    pub tags: ArenaList<TagEntry>,
     pub rust_payload: RustPayloadKind,
     /// Empty for rust type classes
     /// Of length [`ClassObject::field_count`]
@@ -47,6 +59,8 @@ pub struct ClassField {
     pub ty: TyTemplate<TypeHead>,
     pub docstring: Option<SharedStr>,
     pub attrs: ClassFieldAttributes,
+    /// Baked typed `@` tags attached to this field, in declaration order.
+    pub tags: ArenaList<TagEntry>,
 }
 
 #[derive(crate::Bake)]

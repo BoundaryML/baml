@@ -1082,6 +1082,7 @@ mod tests {
                     redact: false,
                     other: (),
                 },
+                tags: ArenaList::empty(),
             })
         );
         assert_eq!(room.size_in_bytes(), room.layout.size());

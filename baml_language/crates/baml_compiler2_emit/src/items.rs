@@ -127,6 +127,7 @@ pub(crate) fn build_class_object<'db>(
                     && baml_compiler2_hir_ty::json_attrs::is_optional(db, tir_ty),
                 redact: field.attrs.redact,
                 runtime_type: None,
+                tags: Vec::new(),
             }
         })
         .collect::<Vec<_>>();
@@ -156,6 +157,7 @@ pub(crate) fn build_class_object<'db>(
         methods: indexmap::IndexMap::new(),
         generic_param_count: class.generic_params.len(),
         owner: bex_vm_types::types::Owner::anonymous(),
+        tags: Vec::new(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
     }
 }
@@ -179,6 +181,7 @@ pub(crate) fn build_enum_object<'db>(
             other: indexmap::IndexMap::new(),
             skip: variant.attrs.skip,
             json_rename: variant.attrs.json_rename.clone(),
+            tags: Vec::new(),
         })
         .collect();
     Enum {
@@ -189,6 +192,7 @@ pub(crate) fn build_enum_object<'db>(
         alias: enm.attrs.schema.alias.clone(),
         docstring: enm.docstring.clone(),
         other: indexmap::IndexMap::new(),
+        tags: Vec::new(),
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
         shared_variants: Box::default(),

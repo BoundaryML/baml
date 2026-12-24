@@ -780,6 +780,7 @@ mod tests {
                     json_rename: None,
                     other: (),
                 },
+                tags: Vec::new(),
             },
             &mut arena,
         );
@@ -882,6 +883,7 @@ mod tests {
                     redact: true,
                     other: (),
                 },
+                tags: Vec::new(),
                 rust_payload: RustPayloadKind::None,
                 fields: Vec::new(),
             },

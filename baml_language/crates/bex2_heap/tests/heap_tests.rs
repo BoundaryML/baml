@@ -80,6 +80,7 @@ fn build_test_class_in_arena(
             redact: false,
             other: (),
         });
+        (&raw mut (*prefix).tags).write(bex2_heap_types::ArenaList::empty());
         (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
         for i in 0..usize::from(field_count) {
@@ -100,6 +101,7 @@ fn build_test_class_in_arena(
                     redact: false,
                     other: (),
                 },
+                tags: bex2_heap_types::ArenaList::empty(),
             });
         }
         let ptr = ThinPtr::<ClassObject>::from_addr(NonNull::new_unchecked(raw.cast()));

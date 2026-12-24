@@ -8910,6 +8910,7 @@ mod type_identity_tests {
                 owner: bex_vm_types::types::Owner::anonymous(),
                 telemetry_definition: bex_vm_types::DefinitionCell::default(),
                 redact: false,
+                tags: Vec::new(),
             })));
         let head = bex_vm_types::TypeHead::new(class, tag);
         let original = thread.vm.alloc_type(bex_vm_types::types::TypeValue::new(
@@ -9098,6 +9099,7 @@ mod type_identity_tests {
                     owner: bex_vm_types::types::Owner::anonymous(),
                     telemetry_definition: bex_vm_types::DefinitionCell::default(),
                     redact: false,
+                    tags: Vec::new(),
                 })));
         let original = source_thread
             .vm

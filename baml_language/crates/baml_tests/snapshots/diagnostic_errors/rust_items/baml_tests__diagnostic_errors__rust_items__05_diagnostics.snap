@@ -1,6 +1,5 @@
 ---
 source: crates/baml_tests/src/generated_tests.rs
-assertion_line: 26507
 ---
 === COMPILER2 DIAGNOSTICS ===
   [hir] E0189
@@ -83,11 +82,10 @@ assertion_line: 26507
     ·           ╰── give the method a body that calls a rust function declared outside the block
     ╰────
 
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@@rust_type`; valid on a class: `@@description`, `@@alias`, `@@stream.done`, `@@json.omit_nulls`, `@@trace.redact`
-    ╭─[rust_items.baml:47:5]
+  × unknown tag `rust_type`
+    ╭─[rust_items.baml:47:7]
  47 │     @@rust_type
-    ·     ─────┬─────
-    ·          ╰── unknown attribute
+    ·       ─────────
     ╰────

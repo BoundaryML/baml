@@ -972,6 +972,7 @@ fn build_group(
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
             is_panic: false,
         })));
@@ -1046,6 +1047,7 @@ fn build_group(
                 json_fallback: field.json.fallback,
                 json_omit_null: field.json.omit_null,
                 runtime_type: Some(type_value),
+                tags: Vec::new(),
                 redact: field.redact,
             });
         }

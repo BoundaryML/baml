@@ -289,17 +289,18 @@ fn build_package_local_inner(
     let local_type_count = interner.local_type_specs.len();
     let mut local_type_defs = Vec::with_capacity(local_type_count);
     for idx in 0..local_type_count {
+        let owner = TypeDefId::new(u32::try_from(idx).expect("type_defs fit u32"));
         let (head, decl) = match &interner.local_type_specs[idx] {
             LocalTypeSpec::Class(class_loc, head) => {
                 let class_loc = *class_loc;
                 let head = head.clone();
-                let class_decl = interner.build_local_class_decl(class_loc, &lowering);
+                let class_decl = interner.build_local_class_decl(owner, class_loc, &lowering);
                 (head, LocalTypeDecl::Class(class_decl))
             }
             LocalTypeSpec::Enum(enum_loc, head) => {
                 let enum_loc = *enum_loc;
                 let head = head.clone();
-                let enum_decl = interner.build_local_enum_decl(enum_loc);
+                let enum_decl = interner.build_local_enum_decl(owner, enum_loc);
                 (head, LocalTypeDecl::Enum(enum_decl))
             }
             LocalTypeSpec::Interface(iface_loc, head) => {
@@ -455,11 +456,28 @@ fn lower_one_local_func<'db>(
         Declared(FunctionLoc<'db>),
         GlobalInit(LetLoc<'db>, GlobalId),
         PackageInit,
+        TagThunk {
+            owner: TypeDefId,
+            owner_decl: super::intern::TagOwnerDecl<'db>,
+            member: Option<u32>,
+            index: u32,
+        },
     }
     let step = match interner.local_func_specs[idx] {
         LocalFuncSpec::Declared(loc) => Step::Declared(loc),
         LocalFuncSpec::GlobalInit { binding, global_id } => Step::GlobalInit(binding, global_id),
         LocalFuncSpec::PackageInit => Step::PackageInit,
+        LocalFuncSpec::TagThunk {
+            owner,
+            owner_decl,
+            member,
+            index,
+        } => Step::TagThunk {
+            owner,
+            owner_decl,
+            member,
+            index,
+        },
     };
     let func_id = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
 
@@ -535,6 +553,44 @@ fn lower_one_local_func<'db>(
             Ok(LocalFunc {
                 key: FuncKey::PackageInit,
                 file: None,
+                body: mir,
+            })
+        }
+        Step::TagThunk {
+            owner,
+            owner_decl,
+            member,
+            index,
+        } => {
+            let resolved = match owner_decl {
+                super::intern::TagOwnerDecl::Class(class_loc) => {
+                    let checked = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
+                    match member {
+                        None => &checked.class_tags[index as usize],
+                        Some(m) => &checked.field_tags[m as usize][index as usize],
+                    }
+                }
+                super::intern::TagOwnerDecl::Enum(enum_loc) => {
+                    let checked = baml_compiler2_hir_ty::tags::checked_enum_tags(db, enum_loc);
+                    match member {
+                        None => &checked.enum_tags[index as usize],
+                        Some(m) => &checked.variant_tags[m as usize][index as usize],
+                    }
+                }
+            };
+            let mir = crate::lower::lower_tag_thunk_direct(db, interner, func_id, root, resolved);
+            let src_file = match owner_decl {
+                super::intern::TagOwnerDecl::Class(c) => c.file(db),
+                super::intern::TagOwnerDecl::Enum(e) => e.file(db),
+            };
+            let bcu_file = interner.intern_file(src_file);
+            Ok(LocalFunc {
+                key: FuncKey::TagThunk {
+                    owner,
+                    member,
+                    index,
+                },
+                file: Some(bcu_file),
                 body: mir,
             })
         }

@@ -182,6 +182,7 @@ fn stub_bcu_from_meta_in(
                                     json_fallback: false,
                                     json_omit_null: false,
                                     redact: false,
+                                    tags: Vec::new(),
                                 })
                                 .collect();
                             (fields, None, None)
@@ -211,6 +212,7 @@ fn stub_bcu_from_meta_in(
                                 .expect("generic param count fits u32"),
                             methods: Vec::new(),
                             cleanup: None,
+                            tags: Vec::new(),
                         }),
                     });
                     local_type_index.insert((ns.clone(), name.clone()), tid);
@@ -227,11 +229,13 @@ fn stub_bcu_from_meta_in(
                             docstring: None,
                             skip: false,
                             json_rename: None,
+                            tags: Vec::new(),
                         })
                         .collect(),
                     description: None,
                     alias: None,
                     docstring: None,
+                    tags: Vec::new(),
                 }),
                 ExportedType::Interface {
                     generic_params,

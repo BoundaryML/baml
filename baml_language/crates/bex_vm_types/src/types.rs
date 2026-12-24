@@ -271,14 +271,50 @@ impl Program {
             };
 
         for (index, pooled) in self.objects.iter().enumerate() {
-            if let Object::Class(class) = pooled
-                && let Some(cleanup) = &class.cleanup
-            {
-                function(
-                    cleanup.function,
-                    &format!("class object {index} finalizer"),
-                    true,
-                )?;
+            if let Object::Class(class) = pooled {
+                if let Some(cleanup) = &class.cleanup {
+                    function(
+                        cleanup.function,
+                        &format!("class object {index} finalizer"),
+                        true,
+                    )?;
+                }
+                for tag in &class.tags {
+                    function(
+                        tag.builder.function,
+                        &format!("class object {index} tag builder"),
+                        false,
+                    )?;
+                }
+                if let ClassBody::Fields(fields) = &class.body {
+                    for field in fields {
+                        for tag in &field.tags {
+                            function(
+                                tag.builder.function,
+                                &format!("class object {index} field `{}` tag builder", field.name),
+                                false,
+                            )?;
+                        }
+                    }
+                }
+            }
+            if let Object::Enum(enm) = pooled {
+                for tag in &enm.tags {
+                    function(
+                        tag.builder.function,
+                        &format!("enum object {index} tag builder"),
+                        false,
+                    )?;
+                }
+                for variant in &enm.variants {
+                    for tag in &variant.tags {
+                        function(
+                            tag.builder.function,
+                            &format!("enum object {index} variant `{}` tag builder", variant.name),
+                            false,
+                        )?;
+                    }
+                }
             }
             if let Object::Function(function) = pooled
                 && matches!(function.identity, FunctionIdentity::Entry(_))
@@ -1076,6 +1112,7 @@ mod tests {
             other: indexmap::IndexMap::new(),
             owner: Owner::anonymous(),
             telemetry_definition: crate::DefinitionCell::default(),
+            tags: Vec::new(),
             shared_variants: Box::default(),
         }));
         assert!(

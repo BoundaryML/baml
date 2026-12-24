@@ -54,6 +54,9 @@ pub struct ClassField {
     /// reflection reads back the definitions it carried, not just its shape.
     #[borsh(skip)]
     pub runtime_type: Option<TypeValue>,
+
+    /// Compile-time typed tags attached to this field, in declaration order.
+    pub tags: Vec<TagEntry>,
 }
 
 /// What a class's instances are made of.
@@ -164,10 +167,22 @@ pub struct Class {
     /// binds one without a rendered spelling.
     pub methods: IndexMap<baml_type::Name, ClassMethodDef>,
 
+    /// Compile-time typed tags attached to this class, in declaration order.
+    pub tags: Vec<TagEntry>,
+
     /// The definition telemetry recorded for this class, made by the first
     /// recorded capture that names it and dropped with the class.
     #[borsh(skip)]
     pub telemetry_definition: btel_types::DefinitionCell,
+}
+
+/// One compile-time typed tag attached to a class, field, enum, or variant.
+#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
+pub struct TagEntry {
+    /// The tag class declaration head (bound to its `Object::Class` pointer at load).
+    pub tag_class: crate::TypeHead,
+    /// Zero-arg pure tag builder thunk function object and bound heap pointer.
+    pub builder: ClassMethodDef,
 }
 
 /// One inherent method of a [`Class`]: the pooled function on the wire, bound

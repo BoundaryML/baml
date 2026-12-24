@@ -1,4 +1,5 @@
 use baml_base::Name;
+use baml_compiler2_ast::ast;
 use text_size::TextRange;
 
 use crate::{
@@ -7,6 +8,30 @@ use crate::{
     loc::{ClassLoc, FunctionLoc},
     type_ref::{TypeRefBuilder, TypeRefSourceMap, TypeRefStore},
 };
+
+/// Raw `@` / `@@` tags written on a class and its fields, plus their lowered
+/// argument expressions. Kept separate from [`ClassData`] so tag spans and
+/// argument expressions stay out of the span-free class signature firewall.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassTags {
+    pub class_tags: Vec<ast::TagAttr>,
+    /// One tag list per field, parallel to [`ClassData::fields`].
+    pub field_tags: Vec<Vec<ast::TagAttr>>,
+    pub exprs: ast::TagExprs,
+}
+
+/// Raw `@` / `@@` tags and argument expressions for one class.
+#[salsa::tracked(returns(ref))]
+pub fn class_tags<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> ClassTags {
+    let file = class.file(db);
+    let item_tree = crate::file_item_tree(db, file);
+    let data = &item_tree[class.id(db)];
+    ClassTags {
+        class_tags: data.tags.clone(),
+        field_tags: data.fields.iter().map(|f| f.tags.clone()).collect(),
+        exprs: data.tag_exprs.clone(),
+    }
+}
 
 /// Span-free semantic data for a `class` declaration.
 ///

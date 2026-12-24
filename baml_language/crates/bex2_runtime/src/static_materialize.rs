@@ -27,8 +27,8 @@ use bex2_heap_types::{
     InterfaceObject, LangPackage, LocalName, MapEntry, MethodImpl, Object, ObjectLayout,
     PackageArena, PackageKind, PackageObject, PackageSurface, RawFunctionObject,
     RawFunctionTypeParam, RawFunctionValueParam, RustPayloadKind, SharedStr, SlotIndex, StringHash,
-    StringObject, ThinPtr, TombstoneObject, TypeAliasObject, TypeHead, TypeObject, TypeTag,
-    usize_from_u64, write_header,
+    StringObject, TagEntry, ThinPtr, TombstoneObject, TypeAliasObject, TypeHead, TypeObject,
+    TypeTag, usize_from_u64, write_header,
 };
 
 /// Parses an ASCII base-10 integer into a `num_bigint::BigInt` via a tiny
@@ -843,21 +843,29 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata, binding: &Binding) -> Ar
         sizer.alloc_data(size_of::<StringObject>(), align_of::<StringObject>());
     }
 
-    // Pass 2a: Class methods maps + drop nodes.
+    // Pass 2a: Class methods maps + tag slices + drop nodes.
     for (ci, cls) in meta.classes.iter().enumerate() {
         if binding.classes[ci].is_some() {
             continue;
         }
         sizer.alloc_slice::<MapEntry<SharedStr, ThinPtr<RawFunctionObject>>>(cls.methods.len());
+        sizer.alloc_slice::<TagEntry>(cls.tags.len());
+        for f in &cls.fields {
+            sizer.alloc_slice::<TagEntry>(f.tags.len());
+        }
         if const { needs_drop::<ClassObject>() } {
             sizer.alloc_drop_node();
         }
     }
 
-    // Pass 2b: EnumVariant + Enum drop nodes.
+    // Pass 2b: EnumVariant + Enum tag slices + drop nodes.
     for (ei, en) in meta.enums.iter().enumerate() {
         if binding.enums[ei].is_some() {
             continue;
+        }
+        sizer.alloc_slice::<TagEntry>(en.tags.len());
+        for v in &en.variants {
+            sizer.alloc_slice::<TagEntry>(v.tags.len());
         }
         if const { needs_drop::<EnumVariantObject>() } {
             for _ in &en.variants {
@@ -1304,6 +1312,20 @@ pub(crate) unsafe fn materialize_bound(
                 .position(|entry| &*entry.key == bex2_abi::CLASS_HOOK_CLEANUP)
                 .map(|idx| u32::try_from(idx).expect("class method index fits in u32"))
         });
+        let class_tags = builder.write_slice(cls.tags.iter().map(|t| TagEntry {
+            tag_class: class_ptrs[t.tag_class_idx as usize],
+            build: func_ptrs[t.build_func_idx as usize],
+        }));
+        let field_tag_lists: Vec<_> = cls
+            .fields
+            .iter()
+            .map(|f| {
+                builder.write_slice(f.tags.iter().map(|t| TagEntry {
+                    tag_class: class_ptrs[t.tag_class_idx as usize],
+                    build: func_ptrs[t.build_func_idx as usize],
+                }))
+            })
+            .collect();
         #[allow(clippy::ptr_as_ptr)]
         let prefix = ptr::slice_from_raw_parts_mut(slot.as_ptr().cast::<TombstoneObject>(), 0)
             as *mut ClassObject;
@@ -1327,9 +1349,10 @@ pub(crate) unsafe fn materialize_bound(
                 redact: cls.redact,
                 other: (),
             });
+            (&raw mut (*prefix).tags).write(class_tags);
             (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
             let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
-            for (fi, f) in cls.fields.iter().enumerate() {
+            for (fi, (f, f_tags)) in cls.fields.iter().zip(field_tag_lists).enumerate() {
                 fields_ptr.add(fi).write(ClassField {
                     name: SharedStr::from(f.name.as_str()),
                     ty: ctx.build_ty_template_head(f.ty_idx),
@@ -1347,6 +1370,7 @@ pub(crate) unsafe fn materialize_bound(
                         redact: f.redact,
                         other: (),
                     },
+                    tags: f_tags,
                 });
             }
             if const { needs_drop::<ClassObject>() } {
@@ -1368,6 +1392,10 @@ pub(crate) unsafe fn materialize_bound(
         for (local_vi, v) in en.variants.iter().enumerate() {
             let global_vi = v_range.start + local_vi;
             let vslot = variant_slots[global_vi].expect("created enum has created variants");
+            let v_tags = builder.write_slice(v.tags.iter().map(|t| TagEntry {
+                tag_class: class_ptrs[t.tag_class_idx as usize],
+                build: func_ptrs[t.build_func_idx as usize],
+            }));
             unsafe {
                 vslot.write(EnumVariantObject::new(
                     v.index,
@@ -1382,6 +1410,7 @@ pub(crate) unsafe fn materialize_bound(
                         json_rename: v.json_rename.as_deref().map(SharedStr::from),
                         other: (),
                     },
+                    v_tags,
                 ));
                 if const { needs_drop::<EnumVariantObject>() } {
                     builder.register_object_drop(variant_ptrs[global_vi].cast());
@@ -1389,6 +1418,10 @@ pub(crate) unsafe fn materialize_bound(
             }
         }
 
+        let en_tags = builder.write_slice(en.tags.iter().map(|t| TagEntry {
+            tag_class: class_ptrs[t.tag_class_idx as usize],
+            build: func_ptrs[t.build_func_idx as usize],
+        }));
         let count = u32::try_from(en.variants.len()).expect("enum variant count fits in u32");
         #[allow(clippy::ptr_as_ptr)]
         let prefix = ptr::slice_from_raw_parts_mut(slot.as_ptr().cast::<TombstoneObject>(), 0)
@@ -1407,6 +1440,7 @@ pub(crate) unsafe fn materialize_bound(
                 alias: en.alias.as_deref().map(SharedStr::from),
                 other: (),
             });
+            (&raw mut (*prefix).tags).write(en_tags);
             let out_variants = (&raw mut (*prefix).variants).cast::<ThinPtr<EnumVariantObject>>();
             for (local_vi, &vptr) in variant_ptrs[v_range].iter().enumerate() {
                 out_variants.add(local_vi).write(vptr);

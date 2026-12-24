@@ -1,0 +1,489 @@
+// End-to-end runtime tests for BEP-typed-tags across Cranelift and Wasm:
+// - Custom ClassTag / FieldTag / EnumTag / VariantTag classes (single & multi-position)
+// - Positional args, named kwargs, defaulted kwargs, zero-arg bare `@Flag` and `@Flag()`
+// - Constant arg expressions: null, bool, int, negative int, float, negative float,
+//   string, interpolation-free backtick string, Enum.Variant, array, map
+// - `docstring()` on Class, class.Field, Enum, enum.Value
+// - `has_tag<T>()` (zero-allocation presence check)
+// - `tag<T>()` returning a fresh locally-mutable instance per call
+// - `tags()` preserving declaration order and upcasting to `reflect.Tag`
+// - `reflect.Package.compile` Scion round-trip with local & imported tag classes
+
+enum WireKind {
+    Varint,
+    LengthDelimited,
+}
+
+class TableTag {
+    name: string,
+    schema: string,
+
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag(name: string = "", schema: string = "public") -> Self throws never {
+            TableTag { name: name, schema: schema }
+        }
+    }
+}
+
+class ProtoField {
+    number: int,
+    wire: WireKind,
+    packed: bool,
+    scale: float,
+    note: string?,
+    labels: string[],
+    opts: map<string, int>,
+
+    implements reflect.Tag {}
+    implements reflect.FieldTag {
+        function build_tag(
+            number: int = 0,
+            wire: WireKind = WireKind.Varint,
+            packed: bool = false,
+            scale: float = 1.0,
+            note: string? = null,
+            labels: string[] = [],
+            opts: map<string, int> = {},
+        ) -> Self throws never {
+            ProtoField {
+                number: number,
+                wire: wire,
+                packed: packed,
+                scale: scale,
+                note: note,
+                labels: labels,
+                opts: opts,
+            }
+        }
+    }
+}
+
+class Marker {
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag() -> Self throws never {
+            Marker {}
+        }
+    }
+    implements reflect.FieldTag {
+        function build_tag() -> Self throws never {
+            Marker {}
+        }
+    }
+    implements reflect.EnumTag {
+        function build_tag() -> Self throws never {
+            Marker {}
+        }
+    }
+    implements reflect.VariantTag {
+        function build_tag() -> Self throws never {
+            Marker {}
+        }
+    }
+}
+
+class EnumMeta {
+    prefix: string,
+
+    implements reflect.Tag {}
+    implements reflect.EnumTag {
+        function build_tag(prefix: string = "") -> Self throws never {
+            EnumMeta { prefix: prefix }
+        }
+    }
+}
+
+class VariantCode {
+    code: int,
+    label: string,
+
+    implements reflect.Tag {}
+    implements reflect.VariantTag {
+        function build_tag(code: int = 0, label: string = "") -> Self throws never {
+            VariantCode { code: code, label: label }
+        }
+    }
+}
+
+class UnusedFieldTag {
+    implements reflect.Tag {}
+    implements reflect.FieldTag {
+        function build_tag() -> Self throws never {
+            UnusedFieldTag {}
+        }
+    }
+}
+
+/// A tagged user record.
+class TaggedUser {
+    /// Primary key.
+    id: int @ProtoField(1) @Marker,
+    /// Full name.
+    name: string @Marker() @ProtoField(
+        wire = WireKind.LengthDelimited,
+        number = 2,
+        packed = true,
+        scale = -2.5,
+        note = `hello backtick`,
+        labels = ["a", "b"],
+        opts = { "min": -1, "max": 100 },
+    ),
+    plain: string,
+
+    @@TableTag("users", schema = "core")
+    @@Marker
+}
+
+class PlainRecord {
+    x: int,
+}
+
+/// Traffic light state.
+enum Light {
+    /// Stop now.
+    Red @VariantCode(-1, label = "stop") @Marker,
+    /// Proceed.
+    Green @Marker @VariantCode(code = 2),
+    Yellow,
+
+    @@EnumMeta(prefix = "LIGHT_")
+    @@Marker()
+}
+
+enum PlainEnum {
+    A,
+}
+
+test "class docstring, has_tag, tag, and tags preserve order" {
+    let cls = reflect.Type.of<TaggedUser>().as_class();
+    if (cls == null) {
+        baml.sys.panic("expected class");
+    }
+
+    assert.equal(cls.docstring(), "A tagged user record.");
+    assert.equal(cls.has_tag<TableTag>(), true);
+    assert.equal(cls.has_tag<Marker>(), true);
+
+    let tbl = cls.tag<TableTag>();
+    if (tbl == null) {
+        baml.sys.panic("expected TableTag");
+    }
+    assert.equal(tbl.name, "users");
+    assert.equal(tbl.schema, "core");
+
+    // Mutating the returned tag instance must not affect subsequent reads.
+    tbl.name = "mutated";
+    let tbl2 = cls.tag<TableTag>();
+    if (tbl2 == null) {
+        baml.sys.panic("expected second TableTag");
+    }
+    assert.equal(tbl2.name, "users");
+
+    let all = cls.tags();
+    assert.equal(all.length(), 2);
+    let first_is_table = match (all[0]) {
+        let x: TableTag => true,
+        _ => false,
+    };
+    let second_is_marker = match (all[1]) {
+        let x: Marker => true,
+        _ => false,
+    };
+    assert.equal(first_is_table, true);
+    assert.equal(second_is_marker, true);
+
+    // Upcast ClassTag[] element to reflect.Tag.
+    let base: reflect.Tag = all[0];
+    let upcast_ok = match (base) {
+        let t: TableTag => t.schema == "core",
+        _ => false,
+    };
+    assert.equal(upcast_ok, true);
+
+    // Plain class has null docstring and no tags.
+    let plain = reflect.Type.of<PlainRecord>().as_class();
+    if (plain == null) {
+        baml.sys.panic("expected plain class");
+    }
+    assert.equal(plain.docstring(), null);
+    assert.equal(plain.has_tag<TableTag>(), false);
+    assert.equal(plain.tag<TableTag>(), null);
+    assert.equal(plain.tags().length(), 0);
+}
+
+test "field docstring, has_tag, tag, defaults, complex const args, and fresh mutation" {
+    let cls = reflect.Type.of<TaggedUser>().as_class();
+    if (cls == null) {
+        baml.sys.panic("expected class");
+    }
+    let fields = cls.fields();
+    assert.equal(fields.length(), 3);
+
+    // Field 0: id
+    let f_id = fields[0];
+    assert.equal(f_id.docstring(), "Primary key.");
+    assert.equal(f_id.has_tag<ProtoField>(), true);
+    assert.equal(f_id.has_tag<Marker>(), true);
+    assert.equal(f_id.has_tag<UnusedFieldTag>(), false);
+    assert.equal(f_id.tag<UnusedFieldTag>(), null);
+
+    let pf0 = f_id.tag<ProtoField>();
+    if (pf0 == null) {
+        baml.sys.panic("expected ProtoField on id");
+    }
+    assert.equal(pf0.number, 1);
+    assert.equal(pf0.wire == WireKind.Varint, true);
+    assert.equal(pf0.packed, false);
+    assert.equal(pf0.scale, 1.0);
+    assert.equal(pf0.note, null);
+    assert.equal(pf0.labels.length(), 0);
+    assert.equal(pf0.opts.length(), 0);
+
+    // Field 1: name
+    let f_name = fields[1];
+    assert.equal(f_name.docstring(), "Full name.");
+    let pf1 = f_name.tag<ProtoField>();
+    if (pf1 == null) {
+        baml.sys.panic("expected ProtoField on name");
+    }
+    assert.equal(pf1.number, 2);
+    assert.equal(pf1.wire == WireKind.LengthDelimited, true);
+    assert.equal(pf1.packed, true);
+    assert.equal(pf1.scale, -2.5);
+    assert.equal(pf1.note, "hello backtick");
+    assert.equal(pf1.labels.length(), 2);
+    assert.equal(pf1.labels[0], "a");
+    assert.equal(pf1.labels[1], "b");
+    assert.equal(pf1.opts["min"], -1);
+    assert.equal(pf1.opts["max"], 100);
+
+    // Mutate nested array & map & scalar; next call returns fresh unmutated copy.
+    pf1.number = 999;
+    pf1.labels.push("c");
+    pf1.opts["min"] = 42;
+    let pf1_fresh = f_name.tag<ProtoField>();
+    if (pf1_fresh == null) {
+        baml.sys.panic("expected fresh ProtoField on name");
+    }
+    assert.equal(pf1_fresh.number, 2);
+    assert.equal(pf1_fresh.labels.length(), 2);
+    assert.equal(pf1_fresh.opts["min"], -1);
+
+    // Declaration order on name: @Marker() then @ProtoField(...)
+    let name_tags = f_name.tags();
+    assert.equal(name_tags.length(), 2);
+    let t0_marker = match (name_tags[0]) {
+        let x: Marker => true,
+        _ => false,
+    };
+    let t1_proto = match (name_tags[1]) {
+        let x: ProtoField => true,
+        _ => false,
+    };
+    assert.equal(t0_marker, true);
+    assert.equal(t1_proto, true);
+
+    // Field 2: plain
+    let f_plain = fields[2];
+    assert.equal(f_plain.docstring(), null);
+    assert.equal(f_plain.has_tag<ProtoField>(), false);
+    assert.equal(f_plain.tags().length(), 0);
+}
+
+test "enum and variant docstring, has_tag, tag, and tags" {
+    let enm = reflect.Type.of<Light>().as_enum();
+    if (enm == null) {
+        baml.sys.panic("expected enum");
+    }
+    assert.equal(enm.docstring(), "Traffic light state.");
+    assert.equal(enm.has_tag<EnumMeta>(), true);
+    assert.equal(enm.has_tag<Marker>(), true);
+
+    let em = enm.tag<EnumMeta>();
+    if (em == null) {
+        baml.sys.panic("expected EnumMeta");
+    }
+    assert.equal(em.prefix, "LIGHT_");
+    assert.equal(enm.tags().length(), 2);
+
+    let vals = enm.values();
+    assert.equal(vals.length(), 3);
+
+    // Red
+    assert.equal(vals[0].docstring(), "Stop now.");
+    assert.equal(vals[0].has_tag<VariantCode>(), true);
+    assert.equal(vals[0].has_tag<Marker>(), true);
+    let vc0 = vals[0].tag<VariantCode>();
+    if (vc0 == null) {
+        baml.sys.panic("expected VariantCode on Red");
+    }
+    assert.equal(vc0.code, -1);
+    assert.equal(vc0.label, "stop");
+
+    // Green: @Marker then @VariantCode(code = 2)
+    assert.equal(vals[1].docstring(), "Proceed.");
+    let gtags = vals[1].tags();
+    assert.equal(gtags.length(), 2);
+    let g0_marker = match (gtags[0]) {
+        let x: Marker => true,
+        _ => false,
+    };
+    assert.equal(g0_marker, true);
+    let vc1 = vals[1].tag<VariantCode>();
+    if (vc1 == null) {
+        baml.sys.panic("expected VariantCode on Green");
+    }
+    assert.equal(vc1.code, 2);
+    assert.equal(vc1.label, "");
+
+    // Yellow: untagged
+    assert.equal(vals[2].docstring(), null);
+    assert.equal(vals[2].has_tag<VariantCode>(), false);
+    assert.equal(vals[2].tag<VariantCode>(), null);
+    assert.equal(vals[2].tags().length(), 0);
+
+    // PlainEnum
+    let plain = reflect.Type.of<PlainEnum>().as_enum();
+    if (plain == null) {
+        baml.sys.panic("expected PlainEnum");
+    }
+    assert.equal(plain.docstring(), null);
+    assert.equal(plain.has_tag<EnumMeta>(), false);
+    assert.equal(plain.tags().length(), 0);
+}
+
+test "scion reflect.Package.compile preserves typed tags" {
+    let dyn_pkg = reflect.Package.compile(
+        {
+            "dyn.baml": `
+/// Dynamically compiled tagged model.
+class DynRow {
+    /// Dynamic key.
+    k: string @host.typed_tags.ProtoField(7, packed = true),
+
+    @@host.typed_tags.TableTag("dyn_rows")
+}
+`,
+        },
+        packages = { "host": reflect.Package.current() },
+    );
+
+    let cls = dyn_pkg.find_class("root.DynRow");
+    if (cls == null) {
+        baml.sys.panic("expected DynRow");
+    }
+    assert.equal(cls.docstring(), "Dynamically compiled tagged model.");
+    assert.equal(cls.has_tag<TableTag>(), true);
+    let tbl = cls.tag<TableTag>();
+    if (tbl == null) {
+        baml.sys.panic("expected TableTag on DynRow");
+    }
+    assert.equal(tbl.name, "dyn_rows");
+    assert.equal(tbl.schema, "public");
+
+    let fields = cls.fields();
+    assert.equal(fields.length(), 1);
+    assert.equal(fields[0].docstring(), "Dynamic key.");
+    let pf = fields[0].tag<ProtoField>();
+    if (pf == null) {
+        baml.sys.panic("expected ProtoField on DynRow.k");
+    }
+    assert.equal(pf.number, 7);
+    assert.equal(pf.packed, true);
+}
+
+class CachedTag {
+    label: string,
+    items: string[],
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag() -> Self throws never {
+            SHARED_CACHED_TAG
+        }
+    }
+}
+
+const SHARED_CACHED_TAG = CachedTag {
+    label: "original",
+    items: ["a"],
+};
+
+class NullableCollectionsTag {
+    items: string[]?,
+    meta: map<string, int>?,
+    implements reflect.Tag {}
+    implements reflect.FieldTag {
+        function build_tag(
+            items: string[]? = null,
+            meta: map<string, int>? = null,
+        ) -> Self throws never {
+            NullableCollectionsTag {
+                items: items,
+                meta: meta,
+            }
+        }
+    }
+}
+
+class FreshnessAndNullableHost {
+    a: int @NullableCollectionsTag(items = ["x", "y"], meta = { "k": 7 }),
+    b: int @NullableCollectionsTag(items = [], meta = {}),
+
+    @@CachedTag
+}
+
+test "cached global tag returned from build_tag is deep-copied per read" {
+    let cls = reflect.Type.of<FreshnessAndNullableHost>().as_class();
+    if (cls == null) {
+        baml.sys.panic("expected class");
+    }
+    let first = cls.tag<CachedTag>();
+    if (first == null) {
+        baml.sys.panic("expected CachedTag");
+    }
+    assert.equal(first.label, "original");
+    assert.equal(first.items.length(), 1);
+    first.label = "mutated";
+    first.items.push("b");
+
+    let second = cls.tag<CachedTag>();
+    if (second == null) {
+        baml.sys.panic("expected second CachedTag");
+    }
+    assert.equal(second.label, "original");
+    assert.equal(second.items.length(), 1);
+    assert.equal(second.items[0], "a");
+}
+
+test "nullable list and map tag args work with populated and empty literals" {
+    let cls = reflect.Type.of<FreshnessAndNullableHost>().as_class();
+    if (cls == null) {
+        baml.sys.panic("expected class");
+    }
+    let fields = cls.fields();
+    let t0 = fields[0].tag<NullableCollectionsTag>();
+    if (t0 == null) {
+        baml.sys.panic("expected NullableCollectionsTag on a");
+    }
+    let items0 = t0.items;
+    let meta0 = t0.meta;
+    if (items0 == null || meta0 == null) {
+        baml.sys.panic("expected non-null collections on a");
+    }
+    assert.equal(items0.length(), 2);
+    assert.equal(items0[0], "x");
+    assert.equal(meta0["k"], 7);
+
+    let t1 = fields[1].tag<NullableCollectionsTag>();
+    if (t1 == null) {
+        baml.sys.panic("expected NullableCollectionsTag on b");
+    }
+    let items1 = t1.items;
+    let meta1 = t1.meta;
+    if (items1 == null || meta1 == null) {
+        baml.sys.panic("expected non-null empty collections on b");
+    }
+    assert.equal(items1.length(), 0);
+    assert.equal(meta1.length(), 0);
+}

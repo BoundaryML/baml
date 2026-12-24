@@ -16,6 +16,8 @@ pub struct ClassField {
     pub type_expr: ast::TypeExpr,
     /// The field's lowered `@` attributes.
     pub attrs: ClassFieldAttrs,
+    /// Raw `@` tags written on this field (expressions live in [`Class::tag_exprs`]).
+    pub tags: Vec<ast::TagAttr>,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<String>,
 }
@@ -40,6 +42,10 @@ pub struct Class {
     pub methods: Vec<LocalItemId<FunctionMarker>>,
     /// The class's lowered `@@` attributes.
     pub attrs: ClassAttrs,
+    /// Raw `@@` tags written on this class (expressions live in [`Self::tag_exprs`]).
+    pub tags: Vec<ast::TagAttr>,
+    /// Lowered argument expressions for all tags on this class and its fields.
+    pub tag_exprs: ast::TagExprs,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<String>,
     /// Full source span of the class declaration.

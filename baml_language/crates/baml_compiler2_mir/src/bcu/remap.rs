@@ -623,6 +623,9 @@ fn remap_func_key_in_place(key: &mut FuncKey, remap: &DeltaRemap) {
         FuncKey::GlobalInit(global) => {
             *global = remap.global(*global);
         }
+        FuncKey::TagThunk { owner, .. } => {
+            *owner = remap.type_def(*owner);
+        }
         FuncKey::PackageInit | FuncKey::TestInit => {}
     }
 }

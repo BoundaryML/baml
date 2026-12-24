@@ -25,7 +25,8 @@ use baml_type::{PathName, Ty, TyRenderStrategy, typetag::TypeTag, wire::EdgePath
 use bex_vm_types::{
     BodyKey, Class, ClassField, ClassMethodDef, ConstValue, DeclPath, Enum, EnumVariant, FnPath,
     Function, FunctionMeta, FunctionOrigin, GlobalIndex, HeapPtr, ImplBodyCoherence, ImplBodyKey,
-    InterfaceBound, InterfaceKey, Object, ObjectIndex, ObjectPool, Program, SpelledBound, TypeHead,
+    InterfaceBound, InterfaceKey, Object, ObjectIndex, ObjectPool, Program, SpelledBound, TagEntry,
+    TypeHead,
     bytecode::{SwitchDispatch, SwitchKey},
     head_walk::visit_object_heads_mut,
     identity::{CompilationUnitHasher, PackageInterfaceHash, PackageMetadata},
@@ -253,8 +254,26 @@ pub fn emit_linked_program(
         visit_object_heads_mut(object, &mut remap_head);
     });
 
-    // Phase 5: Backfill `Class::methods` + `cleanup` and `Interface::methods[].default`
-    // + `structural_default` using final `ObjectIndex`es.
+    // Phase 5: Backfill `Class::methods` + `cleanup` + `tags`, `Enum::tags`, and
+    // `Interface::methods[].default` + `structural_default` using final `ObjectIndex`es.
+    let build_tags = |bindings: &[baml_bcu::LocalTagEntry]| -> Vec<TagEntry> {
+        bindings
+            .iter()
+            .filter_map(|binding| {
+                let fn_obj = func_obj_map[binding.thunk.as_usize()]?;
+                let tag_class = TypeHead::unresolved(TypeTag::of_static_index(
+                    type_obj_map[binding.tag_class.as_usize()].raw(),
+                ));
+                Some(TagEntry {
+                    tag_class,
+                    builder: ClassMethodDef {
+                        function: fn_obj,
+                        function_ptr: HeapPtr::null(),
+                    },
+                })
+            })
+            .collect()
+    };
     for (td_idx, (_, local_td)) in linked.type_defs.iter().enumerate() {
         match &local_td.decl {
             LocalTypeDecl::Class(cls) => {
@@ -280,6 +299,23 @@ pub fn emit_linked_program(
                         function: fn_obj,
                         function_ptr: HeapPtr::null(),
                     });
+                }
+                class_obj.tags = build_tags(&cls.tags);
+                if let bex_vm_types::ClassBody::Fields(fields) = &mut class_obj.body {
+                    for (decl_field, vm_field) in cls.fields.iter().zip(fields.iter_mut()) {
+                        vm_field.tags = build_tags(&decl_field.tags);
+                    }
+                }
+            }
+            LocalTypeDecl::Enum(enm) => {
+                let Object::Enum(enum_obj) = &mut program.objects[type_obj_map[td_idx]] else {
+                    unreachable!("enum ObjectIndex must point to Object::Enum");
+                };
+                enum_obj.tags = build_tags(&enm.tags);
+                for (decl_variant, vm_variant) in
+                    enm.variants.iter().zip(enum_obj.variants.iter_mut())
+                {
+                    vm_variant.tags = build_tags(&decl_variant.tags);
                 }
             }
             LocalTypeDecl::Interface(iface) => {
@@ -314,7 +350,7 @@ pub fn emit_linked_program(
                     });
                 }
             }
-            LocalTypeDecl::Enum(_) | LocalTypeDecl::RecursiveTypeAlias { .. } => {}
+            LocalTypeDecl::RecursiveTypeAlias { .. } => {}
         }
     }
 
@@ -1188,6 +1224,7 @@ fn build_linked_class(path: LocalName, cls: &LocalClassDecl, type_tag: TypeTag) 
             json_omit_null: f.json_omit_null,
             redact: f.redact,
             runtime_type: None,
+            tags: Vec::new(),
         })
         .collect::<Vec<_>>();
     let body = match cls.rust_type__vm_only {
@@ -1214,6 +1251,7 @@ fn build_linked_class(path: LocalName, cls: &LocalClassDecl, type_tag: TypeTag) 
         methods: IndexMap::new(),
         generic_param_count: cls.generic_param_count as usize,
         owner: bex_vm_types::types::Owner::anonymous(),
+        tags: Vec::new(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
     }
 }
@@ -1230,6 +1268,7 @@ fn build_linked_enum(path: LocalName, enm: &LocalEnumDecl, type_tag: TypeTag) ->
             other: IndexMap::new(),
             skip: v.skip,
             json_rename: v.json_rename.clone(),
+            tags: Vec::new(),
         })
         .collect();
     Enum {
@@ -1240,6 +1279,7 @@ fn build_linked_enum(path: LocalName, enm: &LocalEnumDecl, type_tag: TypeTag) ->
         alias: enm.alias.clone(),
         docstring: enm.docstring.clone(),
         other: IndexMap::new(),
+        tags: Vec::new(),
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
         shared_variants: Box::default(),
@@ -1553,6 +1593,21 @@ fn linked_func_identity(
             FunctionIdentity::InitLet(LocalName::new(g.namespace.clone(), g.name.clone()))
         }
         FuncKey::PackageInit | FuncKey::TestInit => FunctionIdentity::Init,
+        FuncKey::TagThunk {
+            owner,
+            member,
+            index,
+        } => {
+            let (_, td) = linked.type_def(*owner);
+            let name = match member {
+                Some(m) => format!("{}.$member_{m}.$tag_{index}", td.name),
+                None => format!("{}.$tag_{index}", td.name),
+            };
+            FunctionIdentity::Declared(bex_vm_types::FnPath::Free(LocalName::new(
+                td.namespace.clone(),
+                Name::new(name),
+            )))
+        }
     }
 }
 

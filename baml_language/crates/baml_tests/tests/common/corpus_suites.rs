@@ -832,6 +832,15 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_suite_typed_tags:
+                root = "native_baml_src",
+                suite = "typed_tags",
+                files = ["typed_tags/typed_tags.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             // ================================================================
             // `ai.Prompt` Assembly, Accessors, and Tagged Templates
             // ================================================================

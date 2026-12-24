@@ -2,40 +2,36 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@custom`; valid on a class field: `@description`, `@alias`, `@skip`, `@stream.done`, `@stream.must_exist`, `@json.rename`, `@json.flatten`, `@json.fallback`, `@trace.redact`
-   ╭─[unknown_attributes.baml:5:15]
+  × unknown tag `custom`
+   ╭─[unknown_attributes.baml:5:16]
  5 │   name string @custom("field-extra")
-   ·               ───────────┬──────────
-   ·                          ╰── unknown attribute
+   ·                ──────
    ╰────
 
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@@vendor.tag`; valid on a class: `@@description`, `@@alias`, `@@stream.done`, `@@json.omit_nulls`, `@@trace.redact`
-   ╭─[unknown_attributes.baml:6:3]
+  × unknown tag `vendor.tag`
+   ╭─[unknown_attributes.baml:6:5]
  6 │   @@vendor.tag
-   ·   ──────┬─────
-   ·         ╰── unknown attribute
+   ·     ──────────
    ╰────
 
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@custom`; valid on an enum variant: `@description`, `@alias`, `@skip`, `@json.rename`
-    ╭─[unknown_attributes.baml:10:7]
+  × unknown tag `custom`
+    ╭─[unknown_attributes.baml:10:8]
  10 │   Red @custom("variant-extra")
-    ·       ────────────┬───────────
-    ·                   ╰── unknown attribute
+    ·        ──────
     ╰────
 
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@@custom`; valid on an enum: `@@description`, `@@alias`
-    ╭─[unknown_attributes.baml:11:3]
+  × unknown tag `custom`
+    ╭─[unknown_attributes.baml:11:5]
  11 │   @@custom("enum-extra")
-    ·   ───────────┬──────────
-    ·              ╰── unknown attribute
+    ·     ──────
     ╰────
 
   [hir] E0015

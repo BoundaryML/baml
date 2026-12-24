@@ -178,7 +178,7 @@ pub use types::{
     LockedContainer, LockedReadGuard, LockedWriteGuard, MapContainer, MapData, MapEntry,
     MapEpochChanged, MapKeyUndecided, MapReadGuard, MapWriteGuard, OBJECT_BODY, OBJECT_CELL_WORDS,
     Object, ObjectType, PanicClass, Program, RenderedCallable, RustInstance, RustPayload, SlotKind,
-    SlotKindMismatch, SpelledBound, SysOp, SysOpErrorCategory, SysOpPanicCategory, Tuple,
+    SlotKindMismatch, SpelledBound, SysOp, SysOpErrorCategory, SysOpPanicCategory, TagEntry, Tuple,
     TupleShapeMismatch, Uint8ArrayContainer, Uint8ArrayReadGuard, Uint8ArrayWriteGuard,
     Unbuildable, Value, ValueKind, Variant, WORD_BYTES, format_float, map_int_hash, map_key_hasher,
     map_string_hash, payload, sys_op_for_path, type_tags,

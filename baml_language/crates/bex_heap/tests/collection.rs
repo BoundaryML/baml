@@ -72,6 +72,7 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::Package(package_ptr),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
         })));
         let ty = RealizedTy::Class(
             bex_vm_types::TypeHead::new(class_ptr, type_tag),
@@ -571,6 +572,7 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
         type_tag: enum_tag,
         owner: bex_vm_types::types::Owner::Package(package_ptr),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
+        tags: Vec::new(),
         shared_variants: Box::default(),
     })));
     let field_ty = RealizedTy::Enum(bex_vm_types::TypeHead::new(enum_ptr, enum_tag));
@@ -589,6 +591,7 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
             must_exist: false,
             redact: false,
             runtime_type: Some(TypeValue::new(field_ty)),
+            tags: Vec::new(),
             json_fallback: false,
             json_flatten: false,
             json_rename: None,
@@ -609,6 +612,7 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
         generic_param_count: 0,
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
+        tags: Vec::new(),
     })));
 
     // Root only the outer class: the enum survives through the field type's
@@ -675,6 +679,7 @@ fn alloc_tagged_class(
         generic_param_count,
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
+        tags: Vec::new(),
     })))
 }
 
@@ -977,6 +982,7 @@ fn class_method_bodies_are_traced_and_forwarded() {
         generic_param_count: 0,
         owner: bex_vm_types::types::Owner::Package(package_ptr),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
+        tags: Vec::new(),
     })));
 
     let mut roots = vec![class_ptr];
@@ -1068,6 +1074,7 @@ fn future_output_type_heads_are_traced_and_forwarded() {
         generic_param_count: 0,
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
+        tags: Vec::new(),
     })));
     let returns = RealizedTy::Class(
         bex_vm_types::TypeHead::new(class_ptr, type_tag),
@@ -1274,6 +1281,7 @@ fn class_with_cleanup(name: &str, cleanup: bex_vm_types::HeapPtr) -> Class {
         generic_param_count: 0,
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
+        tags: Vec::new(),
     }
 }
 

@@ -3,16 +3,16 @@ source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
 class            reflect.Class                    <builtin>/reflect/kinds.baml:2
-class            reflect.Enum                     <builtin>/reflect/kinds.baml:165
-class            reflect.Union                    <builtin>/reflect/kinds.baml:254
-class            reflect.Literal                  <builtin>/reflect/kinds.baml:289
-class            reflect.Array                    <builtin>/reflect/kinds.baml:317
-class            reflect.Map                      <builtin>/reflect/kinds.baml:338
-class            reflect.Interface                <builtin>/reflect/kinds.baml:371
-class            reflect.Primitive                <builtin>/reflect/kinds.baml:394
-class            reflect.Function                 <builtin>/reflect/kinds.baml:412
-class            reflect.Tuple                    <builtin>/reflect/kinds.baml:438
-class            reflect.TypeAlias                <builtin>/reflect/kinds.baml:469
+class            reflect.Enum                     <builtin>/reflect/kinds.baml:195
+class            reflect.Union                    <builtin>/reflect/kinds.baml:315
+class            reflect.Literal                  <builtin>/reflect/kinds.baml:350
+class            reflect.Array                    <builtin>/reflect/kinds.baml:378
+class            reflect.Map                      <builtin>/reflect/kinds.baml:399
+class            reflect.Interface                <builtin>/reflect/kinds.baml:432
+class            reflect.Primitive                <builtin>/reflect/kinds.baml:455
+class            reflect.Function                 <builtin>/reflect/kinds.baml:473
+class            reflect.Tuple                    <builtin>/reflect/kinds.baml:499
+class            reflect.TypeAlias                <builtin>/reflect/kinds.baml:530
 class            reflect.Arg                      <builtin>/reflect/reflect.baml:2
 class            reflect.Meta                     <builtin>/reflect/reflect.baml:14
 class            reflect.WithMeta                 <builtin>/reflect/reflect.baml:27
@@ -25,12 +25,12 @@ interface        reflect.TypeView                 <builtin>/reflect/reflect.baml
 type             reflect.TypeKind                 <builtin>/reflect/reflect.baml:219
 interface        reflect.AnyFunction              <builtin>/reflect/reflect.baml:238
 interface        reflect.AnyClass                 <builtin>/reflect/reflect.baml:251
-class            reflect.Signature                <builtin>/reflect/reflect.baml:416
-class            reflect.InvalidArgumentError     <builtin>/reflect/reflect.baml:439
-class            reflect.CompileArtifact          <builtin>/reflect/reflect.baml:446
-class            reflect.Package                  <builtin>/reflect/reflect.baml:457
-function         reflect.signature                <builtin>/reflect/reflect.baml:715
-function         reflect.call_any                 <builtin>/reflect/reflect.baml:731
+class            reflect.Signature                <builtin>/reflect/reflect.baml:420
+class            reflect.InvalidArgumentError     <builtin>/reflect/reflect.baml:443
+class            reflect.CompileArtifact          <builtin>/reflect/reflect.baml:450
+class            reflect.Package                  <builtin>/reflect/reflect.baml:461
+function         reflect.signature                <builtin>/reflect/reflect.baml:719
+function         reflect.call_any                 <builtin>/reflect/reflect.baml:735
 interface        reflect.Tag                      <builtin>/reflect/tags.baml:7
 interface        reflect.ClassTag                 <builtin>/reflect/tags.baml:11
 interface        reflect.FieldTag                 <builtin>/reflect/tags.baml:17
@@ -39,8 +39,8 @@ interface        reflect.VariantTag               <builtin>/reflect/tags.baml:29
 class            reflect.Type                     <builtin>/reflect/type.baml:8
 enum             reflect.class.Kind               <builtin>/reflect/class/class.baml:2
 class            reflect.class.Field              <builtin>/reflect/class/class.baml:14
-class            reflect.class.Builder            <builtin>/reflect/class/class.baml:55
-class            reflect.class.PendingType        <builtin>/reflect/class/class.baml:115
+class            reflect.class.Builder            <builtin>/reflect/class/class.baml:95
+class            reflect.class.PendingType        <builtin>/reflect/class/class.baml:155
 class            reflect.enum.Value               <builtin>/reflect/enum/enum.baml:2
 class            reflect.errors.CompilationError  <builtin>/reflect/errors/errors.baml:2
 class            reflect.errors.NotFound          <builtin>/reflect/errors/errors.baml:13

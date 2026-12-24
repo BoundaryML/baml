@@ -124,6 +124,7 @@ impl ItemTreeBuilder {
                 name: f.name.clone(),
                 type_expr: f.type_expr.clone(),
                 attrs,
+                tags: f.attributes.clone(),
                 docstring: f.docstring.clone(),
             })
             .collect();
@@ -137,6 +138,8 @@ impl ItemTreeBuilder {
                 fields,
                 methods: Vec::new(),
                 attrs,
+                tags: c.attributes.clone(),
+                tag_exprs: c.tag_exprs.clone(),
                 docstring: c.docstring.clone(),
                 span: c.span,
             },
@@ -237,6 +240,7 @@ impl ItemTreeBuilder {
             .map(|(v, attrs)| EnumVariant {
                 name: v.name.clone(),
                 attrs,
+                tags: v.attributes.clone(),
                 docstring: v.docstring.clone(),
             })
             .collect();
@@ -246,6 +250,8 @@ impl ItemTreeBuilder {
                 name: e.name.clone(),
                 variants,
                 attrs,
+                tags: e.attributes.clone(),
+                tag_exprs: e.tag_exprs.clone(),
                 docstring: e.docstring.clone(),
                 span: e.span,
             },
