@@ -1798,3 +1798,21 @@ class U {
         "compile-time constant",
     );
 }
+
+#[test]
+fn deep_diamond_const_chain_validates_without_exponential_blowup() {
+    use std::fmt::Write;
+
+    let mut src = String::from(
+        "class Config { a: string, b: string }\nconst C0: Config = Config { a: \"wire\", b: \"other\" };\n",
+    );
+    for i in 1..=30 {
+        let prev = i - 1;
+        let _ = writeln!(
+            src,
+            "const C{i}: Config = Config {{ a: C{prev}.a, b: C{prev}.b }};"
+        );
+    }
+    src.push_str("class U {\n    x: string @baml.json.Rename(key = C30.a),\n}\n");
+    assert_clean(&src);
+}
