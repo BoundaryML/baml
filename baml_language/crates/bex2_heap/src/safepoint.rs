@@ -532,6 +532,74 @@ impl SafepointCoordinator {
         self.enter_safepoint_slow(mutator);
     }
 
+    /// Runs `f` while temporarily transitioning `mutator` from `RUNNING` to
+    /// `IN_NATIVE` (if `mutator` belongs to `self` and is currently `RUNNING`).
+    ///
+    /// This prevents Stop-The-World GC deadlocks when a `RUNNING` worker thread
+    /// must wait on `state_lock` / `stw_done_cv` (for example, when registering
+    /// or dropping an extra GC root visitor) while `&mut Mutator` is held
+    /// higher on the same thread's call stack.
+    ///
+    /// # Safety
+    /// Must be called on the OS thread that exclusively owns `mutator`.
+    pub unsafe fn with_running_mutator_in_native<Ext: MutatorExt, R>(
+        &self,
+        mutator: &Mutator<Ext>,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        struct ExitNativeGuard<'a, Ext: MutatorExt> {
+            sp: &'a SafepointCoordinator,
+            mutator: &'a Mutator<Ext>,
+        }
+        impl<Ext: MutatorExt> Drop for ExitNativeGuard<'_, Ext> {
+            fn drop(&mut self) {
+                if self
+                    .mutator
+                    .safepoint_state
+                    .compare_exchange(
+                        SAFEPOINT_IN_NATIVE,
+                        SAFEPOINT_RUNNING,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_err()
+                {
+                    let mut guard = self.sp.state_lock.lock().unwrap();
+                    while guard.active {
+                        self.mutator
+                            .safepoint_state
+                            .store(SAFEPOINT_AT_SAFEPOINT, Ordering::Release);
+                        self.sp.all_stopped_cv.notify_all();
+                        guard = self.sp.stw_done_cv.wait(guard).unwrap();
+                    }
+                    self.mutator.restore_stack_limit();
+                    self.mutator
+                        .safepoint_state
+                        .store(SAFEPOINT_RUNNING, Ordering::Release);
+                }
+            }
+        }
+        if !ptr::eq(Arc::as_ptr(&mutator.safepoint), self)
+            || mutator
+                .safepoint_state
+                .compare_exchange(
+                    SAFEPOINT_RUNNING,
+                    SAFEPOINT_IN_NATIVE,
+                    Ordering::SeqCst,
+                    Ordering::Acquire,
+                )
+                .is_err()
+        {
+            return f();
+        }
+        if self.stw_requested.load(Ordering::SeqCst) {
+            let _guard = self.state_lock.lock().unwrap();
+            self.all_stopped_cv.notify_all();
+        }
+        let _exit = ExitNativeGuard { sp: self, mutator };
+        f()
+    }
+
     /// Transitions `mutator` from `RUNNING` to `IDLE` (e.g., before sleeping).
     pub fn enter_idle<Ext: MutatorExt>(&self, mutator: &mut Mutator<Ext>) {
         mutator
@@ -1533,6 +1601,25 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
             // 3. Nursery exhausted: trigger fast Minor GC (escalates to Major only on Old pressure).
             self.collect_minor(aligned);
+        }
+    }
+
+    /// Watches a settled [`FutureObject`] until GC (see [`Heap::watch_future`]).
+    /// Does not allocate or reach a safepoint.
+    ///
+    /// # Safety
+    /// See [`Heap::watch_future`].
+    pub unsafe fn watch_future(
+        &self,
+        future: ThinPtr<FutureObject>,
+        on_unobserved: unsafe extern "C" fn(*mut c_void),
+        on_observed: unsafe extern "C" fn(*mut c_void),
+        data: *mut c_void,
+    ) {
+        // SAFETY: Caller upholds `Heap::watch_future`'s callback/data lifetime contract.
+        unsafe {
+            self.heap
+                .watch_future(future, on_unobserved, on_observed, data);
         }
     }
 

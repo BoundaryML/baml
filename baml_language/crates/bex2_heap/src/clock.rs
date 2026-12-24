@@ -21,6 +21,12 @@ pub fn set_monotonic_clock(clock: MonotonicClockFn) {
     CLOCK.store(clock as *mut (), Ordering::Release);
 }
 
+/// Restores the target's default monotonic clock, clearing any custom clock
+/// registered via [`set_monotonic_clock`].
+pub fn reset_monotonic_clock() {
+    CLOCK.store(std::ptr::null_mut(), Ordering::Release);
+}
+
 /// A snapshot of the active [`MonotonicClockFn`] whose readings are isolated
 /// from panics so STW collection telemetry can never abort or corrupt a pause
 /// and never mixes timestamps across a mid-pause clock replacement.

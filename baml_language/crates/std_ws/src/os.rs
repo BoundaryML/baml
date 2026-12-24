@@ -643,13 +643,26 @@ async fn run_ws_driver(
 pub mod ws {
     use super::WebSocketHandle;
 
+    pub(crate) enum WebSocketInner {
+        Os(WebSocketHandle),
+        Host(crate::web::Socket),
+    }
+
     pub struct WebSocket {
-        pub(crate) inner: WebSocketHandle,
+        pub(crate) inner: WebSocketInner,
     }
 
     impl WebSocket {
         pub(crate) fn new(inner: WebSocketHandle) -> Self {
-            Self { inner }
+            Self {
+                inner: WebSocketInner::Os(inner),
+            }
+        }
+
+        pub(crate) fn from_host(inner: crate::web::Socket) -> Self {
+            Self {
+                inner: WebSocketInner::Host(inner),
+            }
         }
     }
 }
@@ -707,6 +720,7 @@ async fn connect_ws_inner_with_options(
     headers: Vec<(String, String)>,
     options: WsTransportOptions,
 ) -> Result<crate::ws::WebSocket, String> {
+    baml_native_rt::sysop::require(baml_native_rt::sysop::WEBSOCKET, "websocket")?;
     let (parsed, use_tls, host) = validate_ws_url(&url_str)?;
     let port = parsed
         .port_or_known_default()
@@ -980,16 +994,48 @@ impl crate::bindings::ws::Rust for Natives {
     ) -> Result<crate::ws::WebSocket, ConnectError> {
         let limit = optional_timeout_from_le_bytes(&timeout_nanos.0);
 
-        match connect_ws_async(url, headers, limit).await {
-            Ok(ws) => Ok(ws),
-            Err(WsConnectError::Io(message)) => Err(ConnectError::Io(Io::Owned { message })),
-            Err(WsConnectError::Timeout { message, duration }) => {
-                Err(ConnectError::Timeout(Timeout::Owned {
-                    message,
-                    duration: Some(duration_to_owned(duration)),
-                    timeout_type: "timeout".to_string(),
-                }))
+        match baml_native_rt::sysop::policy(baml_native_rt::sysop::WEBSOCKET) {
+            baml_native_rt::sysop::Policy::Native => match connect_ws_async(url, headers, limit)
+                .await
+            {
+                Ok(ws) => Ok(ws),
+                Err(WsConnectError::Io(message)) => Err(ConnectError::Io(Io::Owned { message })),
+                Err(WsConnectError::Timeout { message, duration }) => {
+                    Err(ConnectError::Timeout(Timeout::Owned {
+                        message,
+                        duration: Some(duration_to_owned(duration)),
+                        timeout_type: "timeout".to_string(),
+                    }))
+                }
+            },
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                match crate::web::connect(url, headers, limit).await {
+                    Ok(ws) => Ok(crate::ws::WebSocket::from_host(ws.inner)),
+                    Err(crate::web::WsConnectError::Io(message)) => {
+                        Err(ConnectError::Io(Io::Owned { message }))
+                    }
+                    Err(crate::web::WsConnectError::Timeout { message, duration }) => {
+                        Err(ConnectError::Timeout(Timeout::Owned {
+                            message,
+                            duration: Some(duration_to_owned(duration)),
+                            timeout_type: "timeout".to_string(),
+                        }))
+                    }
+                    Err(crate::web::WsConnectError::Unavailable) => Err(ConnectError::Panic(
+                        crate::bindings::OwnedPanic::HostUnavailable(
+                            crate::bindings::panics::HostUnavailable::Owned {
+                                resource: "websocket".to_string(),
+                                message: "baml.ws.connect needs a WebSocket implementation, and \
+                                          this host has none"
+                                    .to_string(),
+                            },
+                        ),
+                    )),
+                }
             }
+            baml_native_rt::sysop::Policy::Denied => Err(ConnectError::Io(Io::Owned {
+                message: "sysop 'websocket' is disabled by host policy".to_string(),
+            })),
         }
     }
 }
@@ -1000,26 +1046,44 @@ impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
         cx: &mut AsyncCx<'s>,
         data: AsyncRoot<'s, Any>,
     ) -> Result<(), AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>> {
-        let frame = cx.with_gc(|gc| match gc.borrow(&data).kind() {
-            ValueKind::Str(s) => Ok(WsMessage::text(s.to_owned())),
-            ValueKind::Bytes(bytes) => Ok(WsMessage::binary(bytes.to_vec())),
-            _ => Err("WebSocket send failed: data must be string or uint8array".to_string()),
-        });
+        match &self.inner {
+            ws::WebSocketInner::Os(handle) => {
+                let frame = cx.with_gc(|gc| match gc.borrow(&data).kind() {
+                    ValueKind::Str(s) => Ok(WsMessage::text(s.to_owned())),
+                    ValueKind::Bytes(bytes) => Ok(WsMessage::binary(bytes.to_vec())),
+                    _ => {
+                        Err("WebSocket send failed: data must be string or uint8array".to_string())
+                    }
+                });
 
-        let frame = match frame {
-            Ok(frame) => frame,
-            Err(message) => {
-                return Err(AsyncGcThrow::Error(
-                    cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
-                ));
+                let frame = match frame {
+                    Ok(frame) => frame,
+                    Err(message) => {
+                        return Err(AsyncGcThrow::Error(
+                            cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
+                        ));
+                    }
+                };
+
+                match send_ws_frame(Arc::clone(&handle.shared), frame).await {
+                    Ok(()) => Ok(()),
+                    Err(message) => Err(AsyncGcThrow::Error(
+                        cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
+                    )),
+                }
             }
-        };
-
-        match send_ws_frame(Arc::clone(&self.inner.shared), frame).await {
-            Ok(()) => Ok(()),
-            Err(message) => Err(AsyncGcThrow::Error(
-                cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
-            )),
+            ws::WebSocketInner::Host(socket) => {
+                let res = cx.with_gc(|gc| match gc.borrow(&data).kind() {
+                    ValueKind::Str(s) => socket.send(false, s.as_bytes()),
+                    ValueKind::Bytes(bytes) => socket.send(true, &bytes),
+                    _ => {
+                        Err("WebSocket send failed: data must be string or uint8array".to_string())
+                    }
+                });
+                res.map_err(|message| {
+                    AsyncGcThrow::Error(cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })))
+                })
+            }
         }
     }
 
@@ -1027,13 +1091,35 @@ impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
         &self,
         cx: &mut AsyncCx<'s>,
     ) -> Result<AsyncRoot<'s, Any>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>> {
-        match next_ws_frame(Arc::clone(&self.inner.shared)).await {
-            Ok(WsNextItem::Text(text)) => Ok(cx.with_gc(|gc| gc.alloc_async(text).into_any())),
-            Ok(WsNextItem::Binary(bytes)) => Ok(cx.with_gc(|gc| gc.alloc_async(bytes).into_any())),
-            Ok(WsNextItem::Close(close)) => Ok(cx.with_gc(|gc| gc.alloc_async(close).into_any())),
-            Err(message) => Err(AsyncGcThrow::Error(
-                cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
-            )),
+        match &self.inner {
+            ws::WebSocketInner::Os(handle) => match next_ws_frame(Arc::clone(&handle.shared)).await
+            {
+                Ok(WsNextItem::Text(text)) => Ok(cx.with_gc(|gc| gc.alloc_async(text).into_any())),
+                Ok(WsNextItem::Binary(bytes)) => {
+                    Ok(cx.with_gc(|gc| gc.alloc_async(bytes).into_any()))
+                }
+                Ok(WsNextItem::Close(close)) => {
+                    Ok(cx.with_gc(|gc| gc.alloc_async(close).into_any()))
+                }
+                Err(message) => Err(AsyncGcThrow::Error(
+                    cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
+                )),
+            },
+            ws::WebSocketInner::Host(socket) => match socket.next().await {
+                Ok(crate::web::WsEvent::Text(text)) => {
+                    Ok(cx.with_gc(|gc| gc.alloc_async(text).into_any()))
+                }
+                Ok(crate::web::WsEvent::Binary(bytes)) => {
+                    Ok(cx.with_gc(|gc| gc.alloc_async(bytes).into_any()))
+                }
+                Ok(crate::web::WsEvent::Close { code, reason }) => {
+                    let close = close_event(code, reason);
+                    Ok(cx.with_gc(|gc| gc.alloc_async(close).into_any()))
+                }
+                Err(message) => Err(AsyncGcThrow::Error(
+                    cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
+                )),
+            },
         }
     }
 
@@ -1042,21 +1128,28 @@ impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
         code: i64,
         reason: String,
     ) -> Result<(), OwnedThrow<InvalidArgument::Owned>> {
-        let close_code = CloseCode::from(
-            check_close_args(code, &reason)
-                .map_err(|message| OwnedThrow::Error(InvalidArgument::Owned { message }))?,
-        );
+        match &self.inner {
+            ws::WebSocketInner::Os(handle) => {
+                let close_code =
+                    CloseCode::from(check_close_args(code, &reason).map_err(|message| {
+                        OwnedThrow::Error(InvalidArgument::Owned { message })
+                    })?);
 
-        let _ = send_ws_frame(
-            Arc::clone(&self.inner.shared),
-            WsMessage::Close(Some(CloseFrame {
-                code: close_code,
-                reason: reason.into(),
-            })),
-        )
-        .await;
+                let _ = send_ws_frame(
+                    Arc::clone(&handle.shared),
+                    WsMessage::Close(Some(CloseFrame {
+                        code: close_code,
+                        reason: reason.into(),
+                    })),
+                )
+                .await;
 
-        Ok(())
+                Ok(())
+            }
+            ws::WebSocketInner::Host(socket) => socket
+                .close(code, &reason)
+                .map_err(|message| OwnedThrow::Error(InvalidArgument::Owned { message })),
+        }
     }
 }
 
@@ -1459,39 +1552,32 @@ mod tests {
             assert!(client.close(1006, String::new()).await.is_err());
             assert!(client.close(1000, "x".repeat(124)).await.is_err());
 
-            send_ws_frame(
-                Arc::clone(&client.inner.shared),
-                WsMessage::text("hello ws"),
-            )
-            .await
-            .unwrap();
-            match next_ws_frame(Arc::clone(&client.inner.shared))
+            let client_shared = match &client.inner {
+                ws::WebSocketInner::Os(h) => Arc::clone(&h.shared),
+                ws::WebSocketInner::Host(_) => panic!("expected OS WebSocket"),
+            };
+
+            send_ws_frame(Arc::clone(&client_shared), WsMessage::text("hello ws"))
                 .await
-                .unwrap()
-            {
+                .unwrap();
+            match next_ws_frame(Arc::clone(&client_shared)).await.unwrap() {
                 WsNextItem::Text(t) => assert_eq!(t, "hello ws"),
                 _ => panic!("expected text frame"),
             }
 
             send_ws_frame(
-                Arc::clone(&client.inner.shared),
+                Arc::clone(&client_shared),
                 WsMessage::binary(vec![1_u8, 2, 3]),
             )
             .await
             .unwrap();
-            match next_ws_frame(Arc::clone(&client.inner.shared))
-                .await
-                .unwrap()
-            {
+            match next_ws_frame(Arc::clone(&client_shared)).await.unwrap() {
                 WsNextItem::Binary(b) => assert_eq!(b, vec![1_u8, 2, 3]),
                 _ => panic!("expected binary frame"),
             }
 
             client.close(1000, "bye".to_string()).await.unwrap();
-            match next_ws_frame(Arc::clone(&client.inner.shared))
-                .await
-                .unwrap()
-            {
+            match next_ws_frame(Arc::clone(&client_shared)).await.unwrap() {
                 WsNextItem::Close(ev) => {
                     assert_eq!(ev.code, 1000);
                     assert_eq!(ev.reason, "bye");
@@ -1499,10 +1585,7 @@ mod tests {
                 _ => panic!("expected close event"),
             }
             // Repeated next after close returns the same CloseEvent.
-            match next_ws_frame(Arc::clone(&client.inner.shared))
-                .await
-                .unwrap()
-            {
+            match next_ws_frame(Arc::clone(&client_shared)).await.unwrap() {
                 WsNextItem::Close(ev) => assert_eq!(ev.code, 1000),
                 _ => panic!("expected repeated close event"),
             }

@@ -22,8 +22,8 @@ use bex2_heap::RootVisitor;
 use bex2_heap_types::Value;
 
 use super::{
-    BexScheduler, PollDispatchCtx, PollerClaimGuard, WorkerSlot, WorkerSlotGuard, force_major_gc,
-    io_poller_wake_callback,
+    ActiveOsWorkerGuard, BexScheduler, PollDispatchCtx, PollerClaimGuard, WorkerSlot,
+    WorkerSlotGuard, force_major_gc, io_poller_wake_callback,
 };
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 use crate::pkg_init::baml_rt_program_init_once;
@@ -939,6 +939,44 @@ impl BexScheduler {
         }
     }
 
+    /// Runs worker slot `0` serving concurrent calls (e.g. [`Self::spawn_root_call`])
+    /// until [`Self::request_shutdown`] is called, then cleanly stops and joins all
+    /// background workers and the preemption monitor.
+    pub fn serve(self: &Arc<Self>, worker: &mut OSWorker) {
+        if self.serve_shutdown.load(Ordering::Acquire) {
+            self.shutdown_background_workers(worker);
+            return;
+        }
+        self.backend.root_done.store(false, Ordering::SeqCst);
+        self.shutdown.store(false, Ordering::SeqCst);
+        // Re-check after clearing `shutdown` (Dekker pair with `request_shutdown`)
+        // so an early or concurrent shutdown signal is never lost, while still
+        // allowing `serve()` to run after `run_root` static init tore down its
+        // init-phase workers.
+        if self.serve_shutdown.load(Ordering::SeqCst) {
+            self.shutdown.store(true, Ordering::SeqCst);
+            self.shutdown_background_workers(worker);
+            return;
+        }
+        self.ensure_workers_started();
+        self.worker_loop(0, worker, false);
+        self.shutdown_background_workers(worker);
+    }
+
+    /// Signals a scheduler running [`Self::serve`] (and its background workers)
+    /// to stop cleanly. Safe to call from any thread; idempotent.
+    pub fn request_shutdown(&self) {
+        self.serve_shutdown.store(true, Ordering::SeqCst);
+        self.shutdown.store(true, Ordering::SeqCst);
+        for slot in 0..self.max_workers {
+            if self.workers[slot].run_start_ns.load(Ordering::Acquire) != 0 {
+                self.request_preempt_slot(slot);
+            }
+        }
+        self.poison_active_pinned_stack_limits();
+        self.wake_all_workers();
+    }
+
     /// Cleanly stops and joins all lazily spawned background `OSWorker` threads,
     /// keeping `preempt_mon` running until AFTER every worker thread has joined so
     /// CPU-bound background workers are guaranteed to yield promptly on shutdown!
@@ -1111,6 +1149,7 @@ impl BexScheduler {
 
     fn worker_loop(self: &Arc<Self>, slot: usize, worker: &mut OSWorker, is_main: bool) {
         let _slot_guard = WorkerSlotGuard::enter(ptr::from_ref(self), slot);
+        let _active_os_worker = ActiveOsWorkerGuard::enter(ptr::from_ref(worker));
 
         // Publish `worker.header.stack_limit` for cooperative preemption poisoning.
         let ws = &self.workers[slot];

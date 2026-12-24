@@ -663,7 +663,7 @@ fn build_response(
                 .receiver
                 .take()
                 .map(|chunks| ReplyBody::Ready(streaming_body(chunks))),
-            ResponseBodyState::Live(_) => Some(ReplyBody::Fetched {
+            ResponseBodyState::Live(_) | ResponseBodyState::Host(_) => Some(ReplyBody::Fetched {
                 state: Arc::clone(&body.state),
                 deadline: body.deadline,
             }),

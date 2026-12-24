@@ -561,6 +561,16 @@ impl Drop for Runtime {
 /// Pointer-sized fields use 8-byte ABI newtypes (`AbiPtr`, `AbiMutPtr`, `AbiArc`,
 /// `AbiUsize`) and counts are `u64`, so all compiled-code offsets `+0..+272` are
 /// identical on wasm32 and 64-bit targets.
+/// Per-worker `WorkerRuntimeHeader::park_flags` bit: when set and
+/// `current_task == null` (`rust_depth == 0`), an unexpected suspension in an
+/// inline non-waiting host call sets [`PARK_FLAG_INLINE_PARKED`] and unwinds
+/// with an exception instead of aborting the host process.
+pub const PARK_FLAG_INLINE_ERROR: u32 = 1 << 0;
+
+/// Set by `return_to_scheduler` alongside a pending exception when
+/// [`PARK_FLAG_INLINE_ERROR`] prevented an abort during an inline host call.
+pub const PARK_FLAG_INLINE_PARKED: u32 = 1 << 1;
+
 #[repr(C, align(16))]
 #[expect(clippy::pub_underscore_fields)]
 pub struct WorkerRuntimeHeader {

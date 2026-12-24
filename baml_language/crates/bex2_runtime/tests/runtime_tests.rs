@@ -1730,6 +1730,7 @@ fn make_greet_tables() -> GreetTables {
             params_ptr: AbiPtr::new(params.as_ptr()),
             param_count: 5,
             return_ty: AbiPtr::new(m.ty_string),
+            throws_ty: AbiPtr::new(ptr::null()),
         },
         ExportedFunc {
             name_ptr: AbiPtr::new(b"fail".as_ptr()),
@@ -1740,6 +1741,7 @@ fn make_greet_tables() -> GreetTables {
             params_ptr: AbiPtr::new(ptr::null()),
             param_count: 0,
             return_ty: AbiPtr::new(m.ty_null),
+            throws_ty: AbiPtr::new(ptr::null()),
         },
     ]);
     let table = ExportTable {
@@ -4436,6 +4438,7 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
         params_ptr: AbiPtr::new(ptr::null()),
         param_count: 0,
         return_ty: AbiPtr::new(ty_slot),
+        throws_ty: AbiPtr::new(ptr::null()),
         trampoline: AbiFn::new(return_hooked_obj),
     }];
     let export_table = ExportTable {
@@ -4494,6 +4497,7 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
         params_ptr: AbiPtr::new(ptr::null()),
         param_count: 0,
         return_ty: AbiPtr::new(ty_slot),
+        throws_ty: AbiPtr::new(ptr::null()),
         trampoline: AbiFn::new(throw_hooked_obj),
     }];
     let export_table_err = ExportTable {
