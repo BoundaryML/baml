@@ -198,9 +198,7 @@ function source_5() -> string {
 
         function main() -> string {
             let minted_class = reflect.Class.new("MintedRecord", {
-                "minted_field": string.type().meta(
-                    docstring = "Minted runner field docs",
-                ),
+                "minted_field": string.type(),
             }).as_type()
             let type MintedRecord = minted_class;
             let class_client = ProbeClient { reply: \`{"minted_field":"ok"}\`, requests: [] }
@@ -677,7 +675,6 @@ test "agent_runner_renders_reflected_output_schemas_on_the_wire" {
     let prompts = root.mixed_phase1_support.string_result(result).split("~~");
     assert.equal(prompts.length(), 4);
     assert.contains(prompts[0], "minted_field");
-    assert.contains(prompts[0], "Minted runner field docs");
     assert.contains(prompts[1], "PENDING");
     assert.contains(prompts[1], "RUNNING");
     assert.contains(prompts[2], "alpha_only");

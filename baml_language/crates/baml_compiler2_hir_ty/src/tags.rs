@@ -5,37 +5,37 @@
 //! implements the position's `//baml:in_class_only` interface (`reflect.ClassTag`,
 //! `reflect.FieldTag`, `reflect.EnumTag`, or `reflect.VariantTag`), rejects
 //! duplicate tag classes on the same item, verifies `build_tag` purity
-//! (`Effect::None`), and validates + evaluates compile-time constant arguments
-//! against `build_tag`'s signature.
+//! (`Effect::None`), and matches call arguments against `build_tag`'s
+//! signature. Expression type-checking and compile-time constant validation run
+//! through the standard `infer_body` pipeline on `BodyOwnerId::ClassTags` /
+//! `BodyOwnerId::EnumTags`, and MIR lowering uses `LoweringContext::lower_expr`.
 
-use std::collections::HashSet;
-
-use baml_base::{LangPackage, Literal, Name, SourceFile};
+use baml_base::{LangPackage, Name, SourceFile};
 use baml_compiler2_ast::ast::{
     self, ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, TagAttr, TagExprs,
     TemplateSegment, TemplateTag, UnaryOp,
 };
 use baml_compiler2_hir::{
+    body::{BodyOwnerId, LetBody},
     contributions::Definition,
     file_package::file_package,
     item_data::{class_data, class_tags, enum_data, enum_tags},
-    loc::{ClassLoc, EnumLoc},
+    loc::{ClassLoc, DeclRef, EnumLoc, LetLoc},
     package::{lang_roots, path_head},
 };
 use baml_type::{
-    DeclName, Freshness, LoweringTy, Ty,
+    DeclName, LoweringTy, Ty,
     interned::{InferInterface, Ty as InternedTy},
 };
-use num_bigint::BigInt;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use text_size::TextRange;
 
 use crate::{
     call_args::{CallArgIssue, CallParamSpec, match_call_args},
     diagnostics::TirTypeError,
     extern_loc::FunctionRef,
-    facts::Facts,
     impls::resolve_impl,
+    infer::{InferenceResult, MemberResolution},
     lower::{LowerCtx, lower_ctx_for_file},
     package_interface::{ExportedType, mounted_type_row},
 };
@@ -73,64 +73,95 @@ impl TagPosition {
     }
 }
 
-/// A compile-time constant argument value passed to `build_tag(...)`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum TagConstVal {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Bigint(BigInt),
-    Float(f64),
-    String(String),
-    EnumVariant {
-        enum_name: DeclName,
-        variant_idx: u32,
-        variant_name: Name,
-    },
-    Array {
-        elem_ty: Ty,
-        elements: Vec<TagConstVal>,
-    },
-    Map {
-        key_ty: Ty,
-        val_ty: Ty,
-        entries: Vec<(TagConstVal, TagConstVal)>,
-    },
-}
-
-/// One validated typed tag attachment ready for MIR thunk synthesis and
-/// compile-time consumers (`baml_sdkgen`, `json_attrs`, etc.).
-#[derive(Debug, Clone, PartialEq)]
+/// One validated typed tag attachment ready for inference, MIR thunk synthesis,
+/// and compile-time consumers (`baml_sdkgen`, `json_attrs`, etc.).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedTag<'db> {
+    /// Owning tag arena (`BodyOwnerId::ClassTags` or `BodyOwnerId::EnumTags`).
+    pub owner: BodyOwnerId<'db>,
     /// Concrete tag class (`DeclName`, e.g. `baml.json.Rename` or `proto.Field`).
     pub tag_class: DeclName,
     /// The `build_tag` method from `tag_class`'s `implements reflect.<Pos>Tag` block.
     pub build_tag: FunctionRef<'db>,
     /// One entry per parameter of `build_tag`, in parameter declaration order:
-    /// `Some(val)` when explicitly passed at the tag site, `None` when omitted
-    /// (callee evaluates its default via `Constant::OmittedArg`).
-    pub param_args: Vec<Option<TagConstVal>>,
+    /// `Some(expr_id)` when explicitly passed at the tag site (pointing into
+    /// `owner`'s `TagExprs` arena), `None` when omitted (callee evaluates its
+    /// default via `Constant::OmittedArg`).
+    pub param_args: Vec<Option<ExprId>>,
     /// Source span of the `@Path(...)` or `@@Path(...)` attachment.
     pub span: TextRange,
 }
 
 impl<'db> ResolvedTag<'db> {
-    /// Extracts a string argument by parameter name (if explicitly passed as a
-    /// `String`).
+    /// Extracts a static string argument by parameter name when explicitly
+    /// passed as a string literal, pure backtick template, or module-level
+    /// `const` binding resolving to one.
     pub fn string_arg_by_name(
         &self,
         db: &'db dyn baml_compiler2_hir::Db,
         param_name: &str,
-    ) -> Option<&str> {
+    ) -> Option<String> {
         let sig = crate::callable::callable_signature(db, self.build_tag);
         let idx = sig
             .params
             .iter()
             .position(|p| p.name.as_ref().is_some_and(|n| n.as_str() == param_name))?;
-        match self.param_args.get(idx)?.as_ref()? {
-            TagConstVal::String(s) => Some(s.as_str()),
-            _ => None,
+        let expr_id = (*self.param_args.get(idx)?)?;
+        let mut visited = FxHashSet::default();
+        extract_static_string_const(db, self.owner, expr_id, &mut visited)
+    }
+}
+
+/// Resolve a compile-time string expression (`"..."`, pure `` `...` ``, or a
+/// module-level `const` binding resolving to one) for static tag consumers
+/// (`baml_sdkgen`, `baml.json` hints, etc.).
+fn extract_static_string_const<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: BodyOwnerId<'db>,
+    expr_id: ExprId,
+    visited_lets: &mut FxHashSet<LetLoc<'db>>,
+) -> Option<String> {
+    let owner_body = baml_compiler2_hir::body::body(db, owner);
+    let expr_body = owner_body.expr_body()?;
+    match &expr_body.exprs[expr_id] {
+        Expr::Literal(ast::Literal::String(s)) => Some(s.clone()),
+        Expr::Template {
+            tag: TemplateTag::Default { .. },
+            segments,
+        } => {
+            let mut out = String::new();
+            for seg in segments {
+                match seg {
+                    TemplateSegment::Text(text) => out.push_str(text),
+                    _ => return None,
+                }
+            }
+            Some(out)
         }
+        Expr::Block {
+            stmts,
+            tail_expr: Some(inner),
+        } if stmts.is_empty() => extract_static_string_const(db, owner, *inner, visited_lets),
+        Expr::Path(path) => {
+            let inference = crate::infer::infer_body(db, owner);
+            let root = inference.global_roots.get(&expr_id)?;
+            if root.segments != path.len() {
+                return None;
+            }
+            let DeclRef::Source(let_loc) = root.binding else {
+                return None;
+            };
+            if !visited_lets.insert(let_loc) {
+                return None;
+            }
+            let init_body = baml_compiler2_hir::body::let_body(db, let_loc);
+            let LetBody::Expr(init_expr_body) = init_body.as_ref() else {
+                return None;
+            };
+            let root_expr = init_expr_body.root_expr?;
+            extract_static_string_const(db, BodyOwnerId::Let(let_loc), root_expr, visited_lets)
+        }
+        _ => None,
     }
 }
 
@@ -204,9 +235,9 @@ pub fn stdlib_class_tags<'db>(
     for tag in tags {
         let h = &tag.tag_class;
         if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Alias") {
-            out.alias = Some(tag.string_arg_by_name(db, "name").unwrap_or("").to_owned());
+            out.alias = Some(tag.string_arg_by_name(db, "name").unwrap_or_default());
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Description") {
-            out.description = Some(tag.string_arg_by_name(db, "text").unwrap_or("").to_owned());
+            out.description = Some(tag.string_arg_by_name(db, "text").unwrap_or_default());
         } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "OmitNulls") {
             out.json_omit_nulls = true;
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &["stream"], "Done") {
@@ -227,9 +258,9 @@ pub fn stdlib_field_tags<'db>(
     for tag in tags {
         let h = &tag.tag_class;
         if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Alias") {
-            out.alias = Some(tag.string_arg_by_name(db, "name").unwrap_or("").to_owned());
+            out.alias = Some(tag.string_arg_by_name(db, "name").unwrap_or_default());
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Description") {
-            out.description = Some(tag.string_arg_by_name(db, "text").unwrap_or("").to_owned());
+            out.description = Some(tag.string_arg_by_name(db, "text").unwrap_or_default());
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Skip") {
             out.skip = true;
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &["stream"], "Done") {
@@ -237,7 +268,7 @@ pub fn stdlib_field_tags<'db>(
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &["stream"], "MustExist") {
             out.must_exist = true;
         } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "Rename") {
-            out.json_rename = Some(tag.string_arg_by_name(db, "key").unwrap_or("").to_owned());
+            out.json_rename = Some(tag.string_arg_by_name(db, "key").unwrap_or_default());
         } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "Flatten") {
             out.json_flatten = true;
         } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "Fallback") {
@@ -258,9 +289,9 @@ pub fn stdlib_enum_tags<'db>(
     for tag in tags {
         let h = &tag.tag_class;
         if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Alias") {
-            out.alias = Some(tag.string_arg_by_name(db, "name").unwrap_or("").to_owned());
+            out.alias = Some(tag.string_arg_by_name(db, "name").unwrap_or_default());
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Description") {
-            out.description = Some(tag.string_arg_by_name(db, "text").unwrap_or("").to_owned());
+            out.description = Some(tag.string_arg_by_name(db, "text").unwrap_or_default());
         }
     }
     out
@@ -275,13 +306,13 @@ pub fn stdlib_variant_tags<'db>(
     for tag in tags {
         let h = &tag.tag_class;
         if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Alias") {
-            out.alias = Some(tag.string_arg_by_name(db, "name").unwrap_or("").to_owned());
+            out.alias = Some(tag.string_arg_by_name(db, "name").unwrap_or_default());
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Description") {
-            out.description = Some(tag.string_arg_by_name(db, "text").unwrap_or("").to_owned());
+            out.description = Some(tag.string_arg_by_name(db, "text").unwrap_or_default());
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Skip") {
             out.skip = true;
         } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "Rename") {
-            out.json_rename = Some(tag.string_arg_by_name(db, "key").unwrap_or("").to_owned());
+            out.json_rename = Some(tag.string_arg_by_name(db, "key").unwrap_or_default());
         }
     }
     out
@@ -293,6 +324,9 @@ pub struct CheckedClassTags<'db> {
     pub class_tags: Vec<ResolvedTag<'db>>,
     /// Parallel to `ClassData::fields`.
     pub field_tags: Vec<Vec<ResolvedTag<'db>>>,
+    /// Tag argument expressions paired with their expected `build_tag`
+    /// parameter type, consumed by `infer_body(BodyOwnerId::ClassTags)`.
+    pub(crate) arg_checks: Vec<(ExprId, Option<Ty>)>,
     pub diagnostics: Vec<(TextRange, TirTypeError)>,
 }
 
@@ -306,6 +340,9 @@ pub struct CheckedEnumTags<'db> {
     pub enum_tags: Vec<ResolvedTag<'db>>,
     /// Parallel to `EnumData::variants`.
     pub variant_tags: Vec<Vec<ResolvedTag<'db>>>,
+    /// Tag argument expressions paired with their expected `build_tag`
+    /// parameter type, consumed by `infer_body(BodyOwnerId::EnumTags)`.
+    pub(crate) arg_checks: Vec<(ExprId, Option<Ty>)>,
     pub diagnostics: Vec<(TextRange, TirTypeError)>,
 }
 
@@ -322,20 +359,24 @@ pub fn checked_class_tags<'db>(
     let raw = class_tags(db, class);
     let data = class_data(db, class);
     let file = class.file(db);
+    let owner = BodyOwnerId::ClassTags(class);
 
     let mut out = CheckedClassTags {
         class_tags: Vec::new(),
         field_tags: Vec::with_capacity(raw.field_tags.len()),
+        arg_checks: Vec::new(),
         diagnostics: Vec::new(),
     };
 
     out.class_tags = check_tag_list(
         db,
         file,
+        owner,
         &raw.class_tags,
         &raw.exprs,
         TagPosition::Class,
         None,
+        &mut out.arg_checks,
         &mut out.diagnostics,
     );
 
@@ -344,10 +385,12 @@ pub fn checked_class_tags<'db>(
         let resolved = check_tag_list(
             db,
             file,
+            owner,
             field_raw_tags,
             &raw.exprs,
             TagPosition::Field,
             member_name.as_ref(),
+            &mut out.arg_checks,
             &mut out.diagnostics,
         );
         out.field_tags.push(resolved);
@@ -365,20 +408,24 @@ pub fn checked_enum_tags<'db>(
     let raw = enum_tags(db, enm);
     let data = enum_data(db, enm);
     let file = enm.file(db);
+    let owner = BodyOwnerId::EnumTags(enm);
 
     let mut out = CheckedEnumTags {
         enum_tags: Vec::new(),
         variant_tags: Vec::with_capacity(raw.variant_tags.len()),
+        arg_checks: Vec::new(),
         diagnostics: Vec::new(),
     };
 
     out.enum_tags = check_tag_list(
         db,
         file,
+        owner,
         &raw.enum_tags,
         &raw.exprs,
         TagPosition::Enum,
         None,
+        &mut out.arg_checks,
         &mut out.diagnostics,
     );
 
@@ -387,10 +434,12 @@ pub fn checked_enum_tags<'db>(
         let resolved = check_tag_list(
             db,
             file,
+            owner,
             var_raw_tags,
             &raw.exprs,
             TagPosition::Variant,
             member_name.as_ref(),
+            &mut out.arg_checks,
             &mut out.diagnostics,
         );
         out.variant_tags.push(resolved);
@@ -420,6 +469,23 @@ fn class_generic_param_count(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -
             _ => 0,
         },
     }
+}
+
+/// Returns `true` if concrete (non-generic) class `head` implements the
+/// `reflect.<Pos>Tag` interface for `position`.
+pub fn class_implements_tag(
+    db: &dyn baml_compiler2_hir::Db,
+    head: &DeclName,
+    position: TagPosition,
+) -> bool {
+    if class_generic_param_count(db, head) > 0 {
+        return false;
+    }
+    let Some(required_iface) = reflect_tag_interface(db, position) else {
+        return false;
+    };
+    let tag_ty = InternedTy::from_plain(&Ty::Class(head.clone(), Box::new([])));
+    resolve_impl(db, &tag_ty, &required_iface).is_some()
 }
 
 fn resolve_tag_class(
@@ -455,13 +521,16 @@ fn resolve_tag_class(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_tag_list<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     file: SourceFile,
+    owner: BodyOwnerId<'db>,
     raw_tags: &[TagAttr],
     exprs: &TagExprs,
     position: TagPosition,
     member: Option<&Name>,
+    arg_checks: &mut Vec<(ExprId, Option<Ty>)>,
     diagnostics: &mut Vec<(TextRange, TirTypeError)>,
 ) -> Vec<ResolvedTag<'db>> {
     if raw_tags.is_empty() {
@@ -534,17 +603,17 @@ fn check_tag_list<'db>(
             ));
         }
 
-        // Typecheck call arguments against `build_tag`'s signature using the
-        // same call-argument matcher as `infer.rs`, and evaluate every
-        // supplied argument as a compile-time constant.
+        // Match call arguments against `build_tag`'s signature using the same
+        // call-argument matcher as `infer.rs`. Expression type-checking and
+        // compile-time constant enforcement run in `infer_body` for `owner`.
         let sig = crate::callable::callable_signature(db, build_tag);
-        let Some(param_args) =
-            check_and_eval_tag_args(db, file, &ctx, tag, exprs, &sig.params, diagnostics)
+        let Some(param_args) = match_tag_args(tag, exprs, &sig.params, arg_checks, diagnostics)
         else {
             continue;
         };
 
         resolved.push(ResolvedTag {
+            owner,
             tag_class,
             build_tag,
             param_args,
@@ -555,15 +624,13 @@ fn check_tag_list<'db>(
     resolved
 }
 
-fn check_and_eval_tag_args(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    ctx: &LowerCtx<'_>,
+fn match_tag_args(
     tag: &TagAttr,
     exprs: &TagExprs,
     params: &[baml_type::FunctionParamTy],
+    arg_checks: &mut Vec<(ExprId, Option<Ty>)>,
     diagnostics: &mut Vec<(TextRange, TirTypeError)>,
-) -> Option<Vec<Option<TagConstVal>>> {
+) -> Option<Vec<Option<ExprId>>> {
     let param_specs: Vec<CallParamSpec<'_>> = params
         .iter()
         .map(|p| CallParamSpec {
@@ -637,386 +704,102 @@ fn check_and_eval_tag_args(
         }
     }
 
-    let facts = Facts::judging(db, FxHashMap::default());
-    let mut param_args = Vec::with_capacity(params.len());
-
     for (idx, param) in params.iter().enumerate() {
-        let Some(expr_id) = match_result.slots[idx] else {
-            param_args.push(None);
-            continue;
-        };
-        let arg_span = exprs.source_map.expr_span(expr_id);
-        let mut const_stack = HashSet::new();
-        match eval_tag_const_expr(
-            db,
-            file,
-            ctx,
-            exprs,
-            expr_id,
-            Some(&param.ty),
-            &mut const_stack,
-        ) {
-            Ok((val, val_ty)) => {
-                if !baml_type::normalize::is_subtype(&val_ty, &param.ty, &facts) {
-                    diagnostics.push((
-                        arg_span,
-                        TirTypeError::TypeMismatch {
-                            expected: param.ty.clone(),
-                            got: val_ty,
-                        },
-                    ));
-                    has_arg_error = true;
-                    param_args.push(None);
-                } else {
-                    param_args.push(Some(val));
-                }
-            }
-            Err(err) => {
-                let (err_span, err) = *err;
-                diagnostics.push((err_span, err));
-                has_arg_error = true;
-                param_args.push(None);
-            }
+        if let Some(expr_id) = match_result.slots[idx] {
+            arg_checks.push((expr_id, Some(param.ty.clone())));
         }
     }
 
-    (!has_arg_error).then_some(param_args)
+    (!has_arg_error).then_some(match_result.slots)
 }
 
-type TagEvalErr = Box<(TextRange, TirTypeError)>;
-
-fn eval_tag_const_expr(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    ctx: &LowerCtx<'_>,
-    exprs: &TagExprs,
+/// Compile-time constant gate for typed-tag argument expressions.
+///
+/// Accepts literals, unary negation/not, pure backtick templates, module-level
+/// `const` bindings (including field accesses on a `const`), enum variants,
+/// arrays, maps, parenthesized / empty-block expressions, tuples, and class
+/// literals composed of constants.
+///
+/// Expressions that already recorded an inference error sentinel (or
+/// `Expr::Missing`) return `true` so we do not stack a secondary
+/// `TagArgNotConstant` on top of an unresolved-name or syntax error.
+pub(crate) fn is_const_tag_expr<T>(
+    body: &ExprBody,
     expr_id: ExprId,
-    expected: Option<&Ty>,
-    const_stack: &mut HashSet<DeclName>,
-) -> Result<(TagConstVal, Ty), TagEvalErr> {
-    let span = exprs.source_map.expr_span(expr_id);
-    match &exprs.exprs.exprs[expr_id] {
-        Expr::Null => Ok((TagConstVal::Null, Ty::Null)),
-        Expr::Literal(lit) => match lit {
-            ast::Literal::Bool(b) => Ok((
-                TagConstVal::Bool(*b),
-                Ty::Literal(Literal::Bool(*b), Freshness::Fresh),
-            )),
-            ast::Literal::Int(i) => Ok((
-                TagConstVal::Int(*i),
-                Ty::Literal(Literal::Int(*i), Freshness::Fresh),
-            )),
-            ast::Literal::Bigint(bi) => Ok((
-                TagConstVal::Bigint(bi.clone()),
-                Ty::Literal(Literal::Bigint(bi.clone()), Freshness::Fresh),
-            )),
-            ast::Literal::Float(s) => {
-                let parsed = s
-                    .parse::<f64>()
-                    .map_err(|_| Box::new((span, TirTypeError::TagArgNotConstant)))?;
-                Ok((TagConstVal::Float(parsed), Ty::Float))
-            }
-            ast::Literal::String(s) => Ok((
-                TagConstVal::String(s.clone()),
-                Ty::Literal(Literal::String(s.clone()), Freshness::Fresh),
-            )),
-        },
+    inference: &InferenceResult<'_, T>,
+    is_error_ty: impl Copy + Fn(&T) -> bool,
+) -> bool {
+    if inference
+        .type_of_expr
+        .get(&expr_id)
+        .is_some_and(is_error_ty)
+    {
+        return true;
+    }
+
+    match &body.exprs[expr_id] {
+        Expr::Null | Expr::Literal(_) | Expr::ByteStringLiteral(_) | Expr::Missing => true,
         Expr::Unary {
-            op: UnaryOp::Neg,
+            op: UnaryOp::Neg | UnaryOp::Not,
             expr,
-        } => match &exprs.exprs.exprs[*expr] {
-            Expr::Literal(ast::Literal::Int(i)) => {
-                let neg = i
-                    .checked_neg()
-                    .ok_or_else(|| Box::new((span, TirTypeError::TagArgNotConstant)))?;
-                Ok((
-                    TagConstVal::Int(neg),
-                    Ty::Literal(Literal::Int(neg), Freshness::Fresh),
-                ))
-            }
-            Expr::Literal(ast::Literal::Bigint(bi)) => {
-                let neg = -bi;
-                Ok((
-                    TagConstVal::Bigint(neg.clone()),
-                    Ty::Literal(Literal::Bigint(neg), Freshness::Fresh),
-                ))
-            }
-            Expr::Literal(ast::Literal::Float(s)) => {
-                let parsed = s
-                    .parse::<f64>()
-                    .map_err(|_| Box::new((span, TirTypeError::TagArgNotConstant)))?;
-                Ok((TagConstVal::Float(-parsed), Ty::Float))
-            }
-            _ => Err(Box::new((span, TirTypeError::TagArgNotConstant))),
-        },
+        } => is_const_tag_expr(body, *expr, inference, is_error_ty),
         Expr::Template {
             tag: TemplateTag::Default { .. },
             segments,
-        } => {
-            // Pure backtick string with zero interpolations is a compile-time string constant.
-            let mut out = String::new();
-            for seg in segments {
-                match seg {
-                    TemplateSegment::Text(text) => out.push_str(text),
-                    _ => return Err(Box::new((span, TirTypeError::TagArgNotConstant))),
-                }
-            }
-            Ok((
-                TagConstVal::String(out.clone()),
-                Ty::Literal(Literal::String(out), Freshness::Fresh),
-            ))
-        }
-        Expr::Path(path) => resolve_const_path(db, file, ctx, path, span, const_stack),
-        Expr::MemberAccess { base, member } => {
-            let mut segments = Vec::new();
-            if collect_member_path(&exprs.exprs, *base, &mut segments) {
-                segments.push(member.clone());
-                resolve_const_path(db, file, ctx, &segments, span, const_stack)
-            } else {
-                Err(Box::new((span, TirTypeError::TagArgNotConstant)))
-            }
-        }
-        Expr::Array { elements } => {
-            let facts = Facts::judging(db, FxHashMap::default());
-            let expected_elem = expected.and_then(|ty| expected_list_elem(&facts, ty));
-            let mut vals = Vec::with_capacity(elements.len());
-            let mut elem_tys = Vec::with_capacity(elements.len());
-            for elem in elements {
-                let ArrayExprElement::Item(item_id) = elem else {
-                    return Err(Box::new((span, TirTypeError::TagArgNotConstant)));
-                };
-                let (val, ty) = eval_tag_const_expr(
-                    db,
-                    file,
-                    ctx,
-                    exprs,
-                    *item_id,
-                    expected_elem.as_ref(),
-                    const_stack,
-                )?;
-                vals.push(val);
-                elem_tys.push(ty);
-            }
-            let elem_ty = if let Some(exp) = expected_elem.as_ref() {
-                if elem_tys
-                    .iter()
-                    .all(|t| baml_type::normalize::is_subtype(t, exp, &facts))
-                {
-                    exp.clone()
-                } else {
-                    join_const_tys(&elem_tys)
-                }
-            } else if elem_tys.is_empty() {
-                Ty::Never
-            } else {
-                join_const_tys(&elem_tys)
-            };
-            let arr_ty = Ty::List(Box::new(elem_ty.clone()));
-            Ok((
-                TagConstVal::Array {
-                    elem_ty,
-                    elements: vals,
-                },
-                arr_ty,
-            ))
-        }
-        Expr::Map { members } => {
-            let facts = Facts::judging(db, FxHashMap::default());
-            let expected_kv = expected.and_then(|ty| expected_map_kv(&facts, ty));
-            let mut entries = Vec::with_capacity(members.len());
-            let mut key_tys = Vec::with_capacity(members.len());
-            let mut val_tys = Vec::with_capacity(members.len());
-            for member in members {
-                let MapExprMember::Entry(entry) = member else {
-                    return Err(Box::new((span, TirTypeError::TagArgNotConstant)));
-                };
-                let (k_val, k_ty) = eval_tag_const_expr(
-                    db,
-                    file,
-                    ctx,
-                    exprs,
-                    entry.key,
-                    expected_kv.as_ref().map(|(k, _)| k),
-                    const_stack,
-                )?;
-                let (v_val, v_ty) = eval_tag_const_expr(
-                    db,
-                    file,
-                    ctx,
-                    exprs,
-                    entry.value,
-                    expected_kv.as_ref().map(|(_, v)| v),
-                    const_stack,
-                )?;
-                entries.push((k_val, v_val));
-                key_tys.push(k_ty);
-                val_tys.push(v_ty);
-            }
-            let key_ty = if let Some((exp_k, _)) = expected_kv.as_ref()
-                && key_tys
-                    .iter()
-                    .all(|t| baml_type::normalize::is_subtype(t, exp_k, &facts))
-            {
-                exp_k.clone()
-            } else if key_tys.is_empty() {
-                Ty::String
-            } else {
-                join_const_tys(&key_tys)
-            };
-            let val_ty = if let Some((_, exp_v)) = expected_kv.as_ref()
-                && val_tys
-                    .iter()
-                    .all(|t| baml_type::normalize::is_subtype(t, exp_v, &facts))
-            {
-                exp_v.clone()
-            } else if val_tys.is_empty() {
-                Ty::Never
-            } else {
-                join_const_tys(&val_tys)
-            };
-            let map_ty = Ty::Map {
-                key: Box::new(key_ty.clone()),
-                value: Box::new(val_ty.clone()),
-            };
-            Ok((
-                TagConstVal::Map {
-                    key_ty,
-                    val_ty,
-                    entries,
-                },
-                map_ty,
-            ))
-        }
-        _ => Err(Box::new((span, TirTypeError::TagArgNotConstant))),
-    }
-}
-
-/// Select the unique `Ty::List` element type from `ty` (expanding alias heads
-/// and searching union arms such as `Labels | bool`, matching ordinary argument
-/// inference in `infer.rs`). Unions with multiple distinct list arms remain
-/// unresolved (`None`).
-fn expected_list_elem(facts: &Facts<'_>, ty: &Ty) -> Option<Ty> {
-    fn collect(facts: &Facts<'_>, ty: &Ty, found: &mut Option<Ty>, depth: usize) -> bool {
-        if depth == 0 {
-            return true;
-        }
-        match facts.unfold_alias(ty.clone(), 64) {
-            Ty::List(elem) => match found {
-                Some(prev) if prev != elem.as_ref() => false,
-                _ => {
-                    *found = Some(*elem);
-                    true
-                }
-            },
-            Ty::Union(members) => members.iter().all(|m| collect(facts, m, found, depth - 1)),
-            _ => true,
-        }
-    }
-    let mut found = None;
-    collect(facts, ty, &mut found, 16)
-        .then_some(found)
-        .flatten()
-}
-
-/// Select the unique `Ty::Map` key/value types from `ty` (expanding alias heads
-/// and searching union arms such as `Meta | bool`, matching ordinary argument
-/// inference in `infer.rs`). Unions with multiple distinct map arms remain
-/// unresolved (`None`).
-fn expected_map_kv(facts: &Facts<'_>, ty: &Ty) -> Option<(Ty, Ty)> {
-    fn collect(facts: &Facts<'_>, ty: &Ty, found: &mut Option<(Ty, Ty)>, depth: usize) -> bool {
-        if depth == 0 {
-            return true;
-        }
-        match facts.unfold_alias(ty.clone(), 64) {
-            Ty::Map { key, value } => {
-                let pair = (*key, *value);
-                match found {
-                    Some(prev) if *prev != pair => false,
-                    _ => {
-                        *found = Some(pair);
-                        true
-                    }
-                }
-            }
-            Ty::Union(members) => members.iter().all(|m| collect(facts, m, found, depth - 1)),
-            _ => true,
-        }
-    }
-    let mut found = None;
-    collect(facts, ty, &mut found, 16)
-        .then_some(found)
-        .flatten()
-}
-
-fn collect_member_path(body: &ExprBody, expr_id: ExprId, out: &mut Vec<Name>) -> bool {
-    match &body.exprs[expr_id] {
-        Expr::Path(path) => {
-            out.extend(path.iter().cloned());
-            true
-        }
-        Expr::MemberAccess { base, member } if collect_member_path(body, *base, out) => {
-            out.push(member.clone());
-            true
-        }
-        _ => false,
-    }
-}
-
-fn resolve_const_path(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    ctx: &LowerCtx<'_>,
-    segments: &[Name],
-    span: TextRange,
-    _const_stack: &mut HashSet<DeclName>,
-) -> Result<(TagConstVal, Ty), TagEvalErr> {
-    // Check enum variant: `<EnumPath>.<Variant>`
-    if segments.len() >= 2 {
-        let (variant_name, enum_segments) = segments.split_last().expect("len >= 2");
-        let pkg = file_package(db, file);
-        let head = path_head(db, pkg.root, &pkg.namespace_path, enum_segments);
-        if let LoweringTy::Enum(enum_name) = ctx.lower_type_path(head, enum_segments) {
-            if let Some(variant_idx) = lookup_enum_variant_index(db, &enum_name, variant_name) {
-                let ty = Ty::EnumVariant(enum_name.clone(), variant_name.clone());
-                return Ok((
-                    TagConstVal::EnumVariant {
-                        enum_name,
-                        variant_idx,
-                        variant_name: variant_name.clone(),
-                    },
-                    ty,
-                ));
-            }
-        }
-    }
-    Err(Box::new((span, TirTypeError::TagArgNotConstant)))
-}
-
-fn lookup_enum_variant_index(
-    db: &dyn baml_compiler2_hir::Db,
-    enum_name: &DeclName,
-    variant_name: &Name,
-) -> Option<u32> {
-    match crate::facts::definition_of(db, enum_name) {
-        Some(Definition::Enum(loc)) => enum_data(db, loc)
-            .variants
+        } => segments
             .iter()
-            .position(|v| v.name == *variant_name)
-            .and_then(|i| u32::try_from(i).ok()),
-        _ => match mounted_type_row(db, enum_name) {
-            Some(ExportedType::Enum { variants, .. }) => variants
-                .iter()
-                .position(|v| v == variant_name)
-                .and_then(|i| u32::try_from(i).ok()),
-            _ => None,
+            .all(|seg| matches!(seg, TemplateSegment::Text(_))),
+        Expr::Path(_) => {
+            if inference.global_roots.contains_key(&expr_id) {
+                match inference.path_resolutions.get(&expr_id) {
+                    Some(resolved) => resolved.segments.iter().skip(1).all(|seg| {
+                        matches!(seg.resolution, Some(MemberResolution::Field { .. }) | None)
+                    }),
+                    None => true,
+                }
+            } else {
+                matches!(
+                    inference.member_resolutions.get(&expr_id),
+                    Some(MemberResolution::Variant { .. })
+                )
+            }
+        }
+        Expr::MemberAccess { base, .. } => match inference.member_resolutions.get(&expr_id) {
+            Some(MemberResolution::Variant { .. }) => true,
+            Some(MemberResolution::Field { .. }) => {
+                is_const_tag_expr(body, *base, inference, is_error_ty)
+            }
+            _ => false,
         },
-    }
-}
-
-fn join_const_tys(tys: &[Ty]) -> Ty {
-    match tys {
-        [] => Ty::Never,
-        [one] => one.clone(),
-        many => Ty::Union(many.to_vec().into()),
+        Expr::Array { elements } => elements.iter().all(|elem| match elem {
+            ArrayExprElement::Item(id) | ArrayExprElement::Spread(id) => {
+                is_const_tag_expr(body, *id, inference, is_error_ty)
+            }
+        }),
+        Expr::Tuple { elements } => elements
+            .iter()
+            .all(|&id| is_const_tag_expr(body, id, inference, is_error_ty)),
+        Expr::Map { members } => members.iter().all(|member| match member {
+            MapExprMember::Entry(entry) => {
+                is_const_tag_expr(body, entry.key, inference, is_error_ty)
+                    && is_const_tag_expr(body, entry.value, inference, is_error_ty)
+            }
+            MapExprMember::Spread(id) => is_const_tag_expr(body, *id, inference, is_error_ty),
+        }),
+        Expr::Object {
+            fields, spreads, ..
+        } => {
+            fields
+                .iter()
+                .all(|field| is_const_tag_expr(body, field.value, inference, is_error_ty))
+                && spreads
+                    .iter()
+                    .all(|spread| is_const_tag_expr(body, spread.expr, inference, is_error_ty))
+        }
+        Expr::Block {
+            stmts,
+            tail_expr: Some(inner),
+        } if stmts.is_empty() => is_const_tag_expr(body, *inner, inference, is_error_ty),
+        _ => false,
     }
 }

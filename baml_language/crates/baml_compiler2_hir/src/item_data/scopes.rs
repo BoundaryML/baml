@@ -70,6 +70,12 @@ item_scope!(
     Class
 );
 item_scope!(
+    /// The scope opened for `enum`'s variants.
+    enum_scope,
+    EnumLoc,
+    Enum
+);
+item_scope!(
     /// The scope opened for `interface`'s members.
     interface_scope,
     InterfaceLoc,

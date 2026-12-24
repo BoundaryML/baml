@@ -372,6 +372,26 @@ impl<'db> SemanticIndexBuilder<'db> {
         debug_assert_eq!(popped, Some(metadata_scope));
     }
 
+    /// Walk all tag argument expressions attached to a class/enum and its
+    /// fields/variants, recording expression ownership and path resolutions
+    /// under `ExprMetadataScope::TagArg` at the item's scope.
+    fn walk_tag_exprs<'a>(
+        &mut self,
+        item_tags: &'a [ast::TagAttr],
+        member_tags: impl IntoIterator<Item = &'a [ast::TagAttr]>,
+        tag_exprs: &ast::TagExprs,
+    ) {
+        let metadata_scope = ExprMetadataScope::TagArg(self.current_scope_id());
+        self.expr_metadata_scope_stack.push(metadata_scope);
+        for tag in item_tags.iter().chain(member_tags.into_iter().flatten()) {
+            for arg in &tag.args {
+                self.walk_expr(arg.expr, &tag_exprs.exprs, &tag_exprs.source_map, true);
+            }
+        }
+        let popped = self.expr_metadata_scope_stack.pop();
+        debug_assert_eq!(popped, Some(metadata_scope));
+    }
+
     /// Walk an expression, recording its `FileScopeId` and (for `Block`s)
     /// optionally pushing a `ScopeKind::Block` scope around the contents.
     ///
@@ -1346,6 +1366,11 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.push_scope(ScopeKind::Class, Some(c.name.clone()), c.span);
         let class_scope = self.current_scope_id();
         self.record_scope_owner(class_scope, ItemScopeOwner::Class(local_id));
+        self.walk_tag_exprs(
+            &c.attributes,
+            c.fields.iter().map(|f| f.attributes.as_slice()),
+            &c.tag_exprs,
+        );
 
         for method in &c.methods {
             // `to_string` / `to_json` are not magic methods: each must be provided
@@ -1552,6 +1577,11 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.push_scope(ScopeKind::Enum, Some(e.name.clone()), e.span);
         let scope = self.current_scope_id();
         self.record_scope_owner(scope, ItemScopeOwner::Enum(local_id));
+        self.walk_tag_exprs(
+            &e.attributes,
+            e.variants.iter().map(|v| v.attributes.as_slice()),
+            &e.tag_exprs,
+        );
 
         self.emit_duplicate_diagnostics(
             e.variants

@@ -2,11 +2,6 @@
 class Alias {
     name: string,
 
-    /// (internal) Construct an `Alias` tag instance for runtime-minted metadata.
-    function _build(name: string) -> Alias throws never {
-        Alias { name: name }
-    }
-
     implements reflect.Tag {}
 
     implements reflect.ClassTag {
@@ -38,11 +33,6 @@ class Alias {
 class Description {
     text: string,
 
-    /// (internal) Construct a `Description` tag instance for runtime-minted metadata.
-    function _build(text: string) -> Description throws never {
-        Description { text: text }
-    }
-
     implements reflect.Tag {}
 
     implements reflect.ClassTag {
@@ -72,11 +62,6 @@ class Description {
 
 /// Exclude a class field or enum variant from LLM prompts, schemas, and SAP parsing (`@sap.Skip`).
 class Skip {
-    /// (internal) Construct a `Skip` tag instance for runtime-minted metadata.
-    function _build() -> Skip throws never {
-        Skip {}
-    }
-
     implements reflect.Tag {}
 
     implements reflect.FieldTag {

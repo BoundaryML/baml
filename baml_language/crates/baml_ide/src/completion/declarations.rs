@@ -1,10 +1,21 @@
 //! Item declarations and typed tags: what opens a declaration where the
-//! cursor stands, and which built-in stdlib tag classes apply at an `@` / `@@`
+//! cursor stands, and which visible tag classes apply at an `@` / `@@`
 //! position.
 
-use baml_base::AttributePosition;
+use std::collections::HashSet;
+
+use baml_base::{AttributePosition, Name, SourceFile};
+use baml_compiler2_hir::{
+    contributions::Definition, file_package::file_package, package::package_items,
+};
+use baml_compiler2_hir_ty::{
+    package_interface::{ExportedType, mounted_interface},
+    tags::{TagPosition, class_implements_tag},
+};
+use baml_type::DeclName;
 
 use super::{completions::Completions, context::ItemContainer};
+use crate::symbols;
 
 /// Declarations the grammar accepts at the top of a file, each with the
 /// snippet that writes its skeleton (tab stops per the LSP snippet grammar;
@@ -64,38 +75,120 @@ pub(crate) fn complete_items(container: ItemContainer, out: &mut Completions<'_>
     }
 }
 
-pub(crate) fn complete_attributes(position: AttributePosition, out: &mut Completions<'_>) {
-    let stdlib_tags: &[&str] = match position {
-        AttributePosition::Class => &[
-            "sap.Alias",
-            "sap.Description",
-            "sap.stream.Done",
-            "baml.json.OmitNulls",
-            "trace.Redact",
-        ],
-        AttributePosition::ClassField => &[
-            "sap.Alias",
-            "sap.Description",
-            "sap.Skip",
-            "sap.stream.Done",
-            "sap.stream.MustExist",
-            "baml.json.Rename",
-            "baml.json.Flatten",
-            "baml.json.Fallback",
-            "trace.Redact",
-        ],
-        AttributePosition::Enum => &["sap.Alias", "sap.Description"],
-        AttributePosition::EnumVariant => &[
-            "sap.Alias",
-            "sap.Description",
-            "sap.Skip",
-            "baml.json.Rename",
-        ],
+fn tag_position_for(position: AttributePosition) -> Option<TagPosition> {
+    match position {
+        AttributePosition::Class => Some(TagPosition::Class),
+        AttributePosition::ClassField => Some(TagPosition::Field),
+        AttributePosition::Enum => Some(TagPosition::Enum),
+        AttributePosition::EnumVariant => Some(TagPosition::Variant),
         AttributePosition::Interface
         | AttributePosition::InterfaceField
-        | AttributePosition::Function => &[],
+        | AttributePosition::Function => None,
+    }
+}
+
+fn is_hidden_namespace(ns: &[Name]) -> bool {
+    ns.iter()
+        .any(|seg| seg.as_str() == "internal" || seg.as_str().starts_with('_'))
+}
+
+fn format_qualified(prefix: &str, ns: &[Name], name: &Name) -> String {
+    let mut parts = Vec::with_capacity(ns.len() + 2);
+    parts.push(prefix);
+    for seg in ns {
+        parts.push(seg.as_str());
+    }
+    parts.push(name.as_str());
+    parts.join(".")
+}
+
+/// Complete every visible tag class (both user-defined and stdlib/dependency)
+/// that implements the position's `reflect.<Pos>Tag` interface.
+pub(crate) fn complete_attributes(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    position: AttributePosition,
+    out: &mut Completions<'_>,
+) {
+    let Some(tag_pos) = tag_position_for(position) else {
+        return;
     };
-    for name in stdlib_tags {
-        out.add_attribute(name);
+
+    let pkg_info = file_package(db, file);
+    let mut seen: HashSet<String> = HashSet::new();
+
+    // 1. Current package: offer bare names for the file's own namespace and
+    //    `root.<ns>.<Name>` for other namespaces in the same package.
+    let own_items = package_items(db, pkg_info.root);
+    for (ns_path, ns_items) in &own_items.namespaces {
+        for (name, def) in &ns_items.types {
+            if !matches!(def, Definition::Class(_))
+                || !symbols::offered_in_completion(db, name, *def)
+            {
+                continue;
+            }
+            let head = DeclName::in_root(pkg_info.root, ns_path.clone(), name.clone());
+            if !class_implements_tag(db, &head, tag_pos) {
+                continue;
+            }
+            let label = if ns_path == &pkg_info.namespace_path {
+                name.to_string()
+            } else {
+                format_qualified(baml_compiler2_hir::package::ROOT_SEGMENT, ns_path, name)
+            };
+            if seen.insert(label.clone()) {
+                out.add_attribute(&label);
+            }
+        }
+    }
+
+    // 2. Visible dependency packages (including stdlib packages like `sap`,
+    //    `baml`, `trace` and user/mounted dependency packages).
+    for dep in pkg_info.root.dependencies(db) {
+        let dep_items = package_items(db, dep.root);
+        for (ns_path, ns_items) in &dep_items.namespaces {
+            if is_hidden_namespace(ns_path) {
+                continue;
+            }
+            for (name, def) in &ns_items.types {
+                if !matches!(def, Definition::Class(_))
+                    || !symbols::offered_in_completion(db, name, *def)
+                {
+                    continue;
+                }
+                let head = DeclName::in_root(dep.root, ns_path.clone(), name.clone());
+                if !class_implements_tag(db, &head, tag_pos) {
+                    continue;
+                }
+                let label = format_qualified(dep.name.as_str(), ns_path, name);
+                if seen.insert(label.clone()) {
+                    out.add_attribute(&label);
+                }
+            }
+        }
+
+        if let Some(iface) = mounted_interface(db, dep.root) {
+            for (ns_path, ns_types) in &iface.types {
+                if is_hidden_namespace(ns_path) {
+                    continue;
+                }
+                for (name, exported) in ns_types {
+                    let ExportedType::Class { generic_params, .. } = exported else {
+                        continue;
+                    };
+                    if !generic_params.is_empty() || name.as_str().starts_with('_') {
+                        continue;
+                    }
+                    let head = DeclName::in_root(dep.root, ns_path.clone(), name.clone());
+                    if !class_implements_tag(db, &head, tag_pos) {
+                        continue;
+                    }
+                    let label = format_qualified(dep.name.as_str(), ns_path, name);
+                    if seen.insert(label.clone()) {
+                        out.add_attribute(&label);
+                    }
+                }
+            }
+        }
     }
 }

@@ -1145,13 +1145,8 @@ fn external_target<'db>(
     }
 }
 
-fn exported_field_attrs(
-    tags: &crate::tags::StdlibFieldTags,
-    docstring: Option<&str>,
-) -> ExportedFieldAttrs {
+fn exported_field_attrs(docstring: Option<&str>) -> ExportedFieldAttrs {
     ExportedFieldAttrs {
-        alias: tags.alias.clone(),
-        description: tags.description.clone(),
         docstring: docstring.map(str::to_owned),
         json_rename: tags.json_rename.clone(),
         json_flatten: tags.json_flatten,
@@ -1339,22 +1334,15 @@ fn lower_class_export<'db>(
     // The checker's own resolution of the fields (in the class's frame and
     // bounds), so an exported row carries exactly the types the package
     // checked against.
-    let checked_tags = crate::tags::checked_class_tags(db, class_loc);
     let fields = class_data
         .fields
         .iter()
-        .enumerate()
         .zip(crate::lower::resolve_class_fields(db, class_loc))
-        .map(|((idx, field), (name, field_ty))| {
-            let st = checked_tags
-                .field_tags
-                .get(idx)
-                .map(|tags| crate::tags::stdlib_field_tags(db, tags))
-                .unwrap_or_default();
+        .map(|(field, (name, field_ty))| {
             (
                 name.clone(),
                 field_ty.clone(),
-                exported_field_attrs(&st, field.docstring.as_deref()),
+                exported_field_attrs(field.docstring.as_deref()),
             )
         })
         .collect();
@@ -1536,7 +1524,6 @@ fn lower_interface_export<'db>(
             // travels.
             let exported = ExportedFieldAttrs {
                 docstring: field_data.docstring.clone(),
-                ..Default::default()
             };
             (field.clone(), ty.clone(), exported)
         })

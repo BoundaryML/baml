@@ -182,7 +182,7 @@ test "checkout charges and adds the fee" {
 - **LLM function = typed return.** The RETURN TYPE *is* the schema the model must produce (`class`, `enum`, literal union, `string[]`, `T?`). Structured output is just a typed value; hand it to ordinary code.
 - **Prompts are backtick strings with `${...}` interpolation.** Write `prompt:` ``… ${arg} …``, and **always inject `${ctx.output_format()}`** for a structured return.
 - **Bind a client value with `const`.** `const Fast = openai.ResponsesClient.new(model = "…", api_key = env.OPENAI_API_KEY);`. Anything implementing `ai.Client` works (`openai.ResponsesClient`, `openai.ChatClient`, `anthropic.Client`, …; constructor parameters differ by provider). `api_key` and `base_url` accept `ai.Credential`: a literal string, `null` for the provider default, or a late-bound `env.NAME` reference resolved at request time. Compose reliability by **wrapping**: `ai.clients.Retry.new(inner = c, max_attempts = 3)` and `ai.clients.RoundRobin.new(members = […])` have `.new`, but `ai.clients.Fallback { members: […] }` does **not**; construct it as a class literal. Then use `client: Fast` in the function, or the shorthand `client: "openai/gpt-6-luna"`. `baml describe openai` / `baml describe ai.Credential` / `baml describe ai.clients`.
-- **Shape the schema with field attributes.** `@sap.Description("…")` adds a `///` hint the model sees in `${ctx.output_format()}`; `@sap.Alias("name")` renames the emitted JSON key. Chain: `tags: string[] @sap.Alias("labels") @sap.Description("…")`. On output types, `///` comments, `@sap.Description`, and enum names all render into `ctx.output_format()`, so editing them edits the prompt; put notes in `//` comments.
+- **Shape the schema with field attributes.** `@sap.Description(text = "…")` adds a `///` hint the model sees in `${ctx.output_format()}`; `@sap.Alias(name = "name")` renames the emitted JSON key. Chain: `tags: string[] @sap.Alias(name = "labels") @sap.Description(text = "…")`. On output types, `///` comments, `@sap.Description`, and enum names all render into `ctx.output_format()`, so editing them edits the prompt; put notes in `//` comments.
 
 ### Running AI functions
 
@@ -271,8 +271,8 @@ class LineItem {
 }
 
 class Invoice {
-    vendor: string @sap.Alias("seller"),
-    status: "draft" | "final" @sap.Description("invoice state"),
+    vendor: string @sap.Alias(name = "seller"),
+    status: "draft" | "final" @sap.Description(text = "invoice state"),
     items: LineItem[],
     note: string?,
 }

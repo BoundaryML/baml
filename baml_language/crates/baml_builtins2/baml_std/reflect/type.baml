@@ -141,24 +141,6 @@ class Type {
     //rust:allow_object_writes
     rust function _validate_renderable(self) -> void throws root.errors.CompilationError
 
-    /// Pair this type value with schema metadata without changing its identity.
-    function meta(
-        self,
-        alias: string? = null,
-        description: string? = null,
-        docstring: string? = null,
-        other: map<string, string>? = null,
-    ) -> root.WithMeta<root.Type> throws never {
-        let wrapped: root.WithMeta<root.Type> = root.WithMeta {
-            ty: self,
-            alias: alias,
-            description: description,
-            docstring: docstring,
-            other: root._copy_string_map(other),
-        };
-        wrapped
-    }
-
     /// (internal) The rendering behind `baml.ToString` for every type value.
     /// `reflect.Type` and each kind view implement `baml.ToString` by
     /// out-of-body `implement` blocks beside the interface

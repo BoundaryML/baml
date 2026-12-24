@@ -607,46 +607,7 @@ class DynRow {
     let dcol = dcls.fields()[0].tag<ColTag>();
     if (dcol == null || dcol.alias != "dyn_k") { return "bad-dcol"; }
 
-    // Also verify runtime-constructed Class.new / Enum.new metadata bridges into sap.* tags.
-    let dyn_enum = reflect.Enum.new(
-        "DynColor",
-        [reflect.Enum.value("RED", alias = "k7", description = "warm")],
-    );
-    let dv = dyn_enum.values()[0];
-    let dv_alias = dv.tag<sap.Alias>();
-    if (dv_alias == null || dv_alias.name != "k7") { return "bad-dyn-enum-alias"; }
-    let dv_desc = dv.tag<sap.Description>();
-    if (dv_desc == null || dv_desc.text != "warm") { return "bad-dyn-enum-desc"; }
-
-    let dyn_cls = reflect.Class.new(
-        "DynCheck",
-        {
-            "ok": reflect.Type.of<bool>().meta(alias = "is_ok", description = "Passes?"),
-        },
-    );
-    let df = dyn_cls.fields()[0];
-    let df_alias = df.tag<sap.Alias>();
-    if (df_alias == null || df_alias.name != "is_ok") { return "bad-dyn-cls-alias"; }
-    let df_desc = df.tag<sap.Description>();
-    if (df_desc == null || df_desc.text != "Passes?") { return "bad-dyn-cls-desc"; }
-
-    // Also verify reflect.Class.builder (both direct Type.meta and fields_from copies).
-    let b = reflect.Class.builder("DynBuilt")
-        .fields_from(dyn_cls)
-        .field("note", reflect.Type.of<string>().meta(alias = "memo", description = "Extra note"));
-    let built_cls = b.build();
-    let bf0 = built_cls.fields()[0];
-    let bf0_alias = bf0.tag<sap.Alias>();
-    if (bf0_alias == null || bf0_alias.name != "is_ok") { return "bad-built-copied-alias"; }
-    let bf0_desc = bf0.tag<sap.Description>();
-    if (bf0_desc == null || bf0_desc.text != "Passes?") { return "bad-built-copied-desc"; }
-    let bf1 = built_cls.fields()[1];
-    let bf1_alias = bf1.tag<sap.Alias>();
-    if (bf1_alias == null || bf1_alias.name != "memo") { return "bad-built-field-alias"; }
-    let bf1_desc = bf1.tag<sap.Description>();
-    if (bf1_desc == null || bf1_desc.text != "Extra note") { return "bad-built-field-desc"; }
-
-    // Copying fields from a source class preserves non-SAP tags too (json.Rename, trace.Redact, custom).
+    // Copying fields from a source class preserves all tags (custom, json.Rename, trace.Redact).
     let copied_src = reflect.Class.builder("DynCopiedSrc").fields_from(cls).build();
     let cf0 = copied_src.fields()[0];
     let cf0_col = cf0.tag<ColTag>();
@@ -1657,4 +1618,96 @@ enum Bar {
 }
 "#,
     );
+}
+
+#[tokio::test]
+async fn const_bindings_and_compound_const_exprs_work_as_tag_args() {
+    use std::sync::Arc;
+
+    use baml_db::OptLevel;
+    use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder};
+    use sys_native::SysOpsExt;
+
+    let program = baml_tests::engine::compile_source_with_opt(
+        r#"
+const WIRE_KEY = "wire_user_name";
+const EXTRA_KEY = "extra";
+const LIMIT = 42;
+const ENABLED = true;
+
+class Meta {
+    label: string,
+    count: int,
+}
+
+class RichTag {
+    keys: string[],
+    scores: map<string, int>,
+    pair: (string, bool),
+    meta: Meta,
+    implements reflect.Tag {}
+    implements reflect.FieldTag {
+        function build_tag(
+            keys: string[] = [],
+            scores: map<string, int> = {},
+            pair: (string, bool) = ("", false),
+            meta: Meta = Meta { label: "", count: 0 },
+        ) -> Self throws never {
+            RichTag { keys: keys, scores: scores, pair: pair, meta: meta }
+        }
+    }
+}
+
+class User {
+    name: string
+        @baml.json.Rename(key = WIRE_KEY)
+        @RichTag(
+            keys = [WIRE_KEY, EXTRA_KEY],
+            scores = { WIRE_KEY: -LIMIT },
+            pair = (WIRE_KEY, !ENABLED),
+            meta = Meta { label: EXTRA_KEY, count: LIMIT },
+        ),
+}
+
+function check_const_tags() -> string {
+    let u = User { name: "alice" };
+    let encoded = baml.json.stringify(u);
+    if (encoded != "{\"wire_user_name\":\"alice\"}") {
+        return `bad-json:${encoded}`;
+    }
+
+    let cls = reflect.Type.of<User>().as_class();
+    if (cls == null) { return "no-cls"; }
+    let f = cls.fields()[0];
+    let ren = f.tag<baml.json.Rename>();
+    if (ren == null || ren.key != "wire_user_name") { return "bad-rename-tag"; }
+
+    let rich = f.tag<RichTag>();
+    if (rich == null) { return "no-rich"; }
+    if (rich.keys.length() != 2 || rich.keys[0] != "wire_user_name" || rich.keys[1] != "extra") {
+        return "bad-keys";
+    }
+    if (rich.scores["wire_user_name"] != -42) { return "bad-scores"; }
+    if (rich.pair.0 != "wire_user_name" || rich.pair.1 != false) { return "bad-pair"; }
+    if (rich.meta.label != "extra" || rich.meta.count != 42) { return "bad-meta"; }
+
+    "ok"
+}
+"#,
+        OptLevel::Zero,
+    );
+    let engine = Arc::new(
+        BexEngine::new(program, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("BexEngine starts"),
+    );
+    let result = engine
+        .call_function(
+            "user.check_const_tags",
+            Vec::new(),
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await
+        .expect("check_const_tags executes on VM");
+    assert_eq!(result, BexExternalValue::String("ok".into()));
 }

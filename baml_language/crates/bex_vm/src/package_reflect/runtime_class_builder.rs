@@ -29,9 +29,9 @@ use indexmap::IndexMap;
 use super::{
     BamlClassClassBuilder, BamlClassClassPendingType, PackageReflectImpl, copy,
     type_kinds::{
-        ReflectedTypeRow, WitnessField, alloc_compilation_error, alloc_with_meta,
-        compiler_diagnostic, is_baml_identifier, prepare_class_witnesses, reflected_class_fields,
-        reflected_type_row, register_class_witnesses, validate_class_witnesses, with_meta_row,
+        WitnessField, alloc_compilation_error, compiler_diagnostic, is_baml_identifier,
+        prepare_class_witnesses, reflected_class_fields, reflected_type_row,
+        register_class_witnesses, validate_class_witnesses,
     },
 };
 use crate::{BexVm, errors::VmRustFnError};
@@ -87,23 +87,6 @@ impl PendingOp {
 #[derive(Clone, Copy)]
 struct PendingHandle {
     op: PendingOp,
-}
-
-/// The schema metadata a field root carries, independent of how its type is
-/// spelled. Empty for a bare `type` or a bare `PendingType`.
-#[derive(Clone, Default)]
-struct FieldMeta {
-    alias: Option<String>,
-    description: Option<String>,
-    docstring: Option<String>,
-    other: IndexMap<String, String>,
-}
-
-/// A field root that names a not-yet-frozen builder, bare or wrapped in
-/// `reflect.WithMeta`.
-struct PendingFieldRoot {
-    pending: Value,
-    meta: Option<FieldMeta>,
 }
 
 struct BuilderNode {
@@ -193,35 +176,6 @@ fn pending_parts(vm: &BexVm, value: Value) -> Result<(HeapPtr, PendingHandle), S
         .map_err(|_| "pending type is not an instance".to_string())?;
     let op = PendingOp::of(vm, instance.load_value(0))?;
     Ok((ptr, PendingHandle { op }))
-}
-
-/// Split a field root into the pending reference it names and the metadata
-/// attached to it. `None` when the root is not a pending reference at all —
-/// a `type` value or a `reflect.WithMeta<reflect.Type>` row, which the ordinary
-/// resolved-field path reads.
-fn pending_field_root(vm: &BexVm, root: Value) -> Option<Result<PendingFieldRoot, String>> {
-    if is_instance_of(vm, root, PENDING) {
-        return Some(Ok(PendingFieldRoot {
-            pending: root,
-            meta: None,
-        }));
-    }
-    let row = match with_meta_row(vm, root)? {
-        Ok(row) => row,
-        Err(message) => return Some(Err(message)),
-    };
-    if !is_instance_of(vm, row.payload, PENDING) {
-        return None;
-    }
-    Some(Ok(PendingFieldRoot {
-        pending: row.payload,
-        meta: Some(FieldMeta {
-            alias: row.alias,
-            description: row.description,
-            docstring: row.docstring,
-            other: row.other,
-        }),
-    }))
 }
 
 fn instance_array_field(vm: &BexVm, value: Value, index: usize) -> Result<Vec<Value>, String> {
@@ -359,41 +313,18 @@ impl BamlClassClassBuilder for PackageReflectImpl {
             }
         }
 
-        let pending_root =
-            match pending_field_root(vm, *ty) {
-                Some(root) => Some(root.map_err(|message| {
-                    compilation_error(vm, DiagnosticId::TypeMismatch, message)
-                })?),
-                None => None,
-            };
-        let (stored_type, pending_builders) = if let Some(root) = pending_root {
-            match resolve_pending_if_ready(vm, root.pending, &[])
+        let (stored_type, pending_builders) = if is_instance_of(vm, *ty, PENDING) {
+            match resolve_pending_if_ready(vm, *ty, &[])
                 .map_err(|message| compilation_error(vm, DiagnosticId::TypeMismatch, message))?
             {
-                // The group this reference names is already frozen, so the
-                // field stores an ordinary type — re-wrapped so metadata the
-                // caller attached to the pending reference is not dropped.
                 Some(resolved) => {
                     reflected_type_row(vm, resolved).map_err(|message| {
                         compilation_error(vm, DiagnosticId::TypeMismatch, message)
                     })?;
-                    let stored = match &root.meta {
-                        Some(meta) => alloc_with_meta(
-                            vm,
-                            resolved,
-                            meta.alias.as_deref(),
-                            meta.description.as_deref(),
-                            meta.docstring.as_deref(),
-                            &meta.other,
-                        ),
-                        None => resolved,
-                    };
-                    (stored, Vec::new())
+                    (resolved, Vec::new())
                 }
-                // Still pending: store the root exactly as written (wrapper
-                // included) and wire the builders into one recursive group.
                 None => {
-                    let builders = direct_builders(vm, root.pending).map_err(|message| {
+                    let builders = direct_builders(vm, *ty).map_err(|message| {
                         compilation_error(vm, DiagnosticId::TypeMismatch, message)
                     })?;
                     let mut unfrozen = Vec::with_capacity(builders.len());
@@ -423,6 +354,10 @@ impl BamlClassClassBuilder for PackageReflectImpl {
         lock_state(&handle, vm).fields.push(BuilderField {
             name: name.to_string(),
             root_index,
+            alias: None,
+            description: None,
+            docstring: None,
+            other: IndexMap::new(),
             skip: false,
             json: JsonAttrs::default(),
             redact: false,
@@ -478,15 +413,7 @@ impl BamlClassClassBuilder for PackageReflectImpl {
             .map_err(|message| compilation_error(vm, DiagnosticId::TypeMismatch, message))?;
         let mut fields = Vec::with_capacity(copied.len());
         for (field, type_value) in copied {
-            let type_value = Value::object(vm.tlab.alloc_type(type_value));
-            let root = alloc_with_meta(
-                vm,
-                type_value,
-                field.alias.as_deref(),
-                field.description.as_deref(),
-                field.docstring.as_deref(),
-                &field.other,
-            );
+            let root = Value::object(vm.tlab.alloc_type(type_value));
             let root_index = roots.len();
             roots.push(root);
             let mut tag_root_pairs = Vec::with_capacity(field.tags.len());
@@ -505,6 +432,10 @@ impl BamlClassClassBuilder for PackageReflectImpl {
             fields.push(BuilderField {
                 name: field.name,
                 root_index,
+                alias: field.alias,
+                description: field.description,
+                docstring: field.docstring,
+                other: field.other,
                 skip: field.skip,
                 json: JsonAttrs {
                     rename: field.json_rename.clone(),
@@ -684,31 +615,20 @@ fn prepare_group(
                 continue;
             };
 
-            let pending_root = match pending_field_root(vm, root) {
-                Some(Ok(root)) => Some(root),
-                Some(Err(message)) => {
-                    diagnostics.push(compiler_diagnostic(DiagnosticId::TypeMismatch, message));
-                    continue;
-                }
-                None => None,
-            };
-            let row = if let Some(pending_root) = pending_root {
-                match validate_pending(vm, pending_root.pending, group) {
-                    Ok(()) => {
-                        let meta = pending_root.meta.unwrap_or_default();
-                        PreparedField {
-                            name: field.name.clone(),
-                            field_type: PreparedFieldType::Pending(pending_root.pending),
-                            alias: meta.alias,
-                            description: meta.description,
-                            docstring: meta.docstring,
-                            other: meta.other,
-                            skip: field.skip,
-                            json: field.json.clone(),
-                            redact: field.redact,
-                            tag_root_pairs: field.tag_root_pairs.clone(),
-                        }
-                    }
+            let row = if is_instance_of(vm, root, PENDING) {
+                match validate_pending(vm, root, group) {
+                    Ok(()) => PreparedField {
+                        name: field.name.clone(),
+                        field_type: PreparedFieldType::Pending(root),
+                        alias: field.alias.clone(),
+                        description: field.description.clone(),
+                        docstring: field.docstring.clone(),
+                        other: field.other.clone(),
+                        skip: field.skip,
+                        json: field.json.clone(),
+                        redact: field.redact,
+                        tag_root_pairs: field.tag_root_pairs.clone(),
+                    },
                     Err(message) => {
                         diagnostics.push(compiler_diagnostic(DiagnosticId::TypeMismatch, message));
                         continue;
@@ -716,19 +636,13 @@ fn prepare_group(
                 }
             } else {
                 match reflected_type_row(vm, root) {
-                    Ok(ReflectedTypeRow {
-                        type_value,
-                        alias,
-                        description,
-                        docstring,
-                        other,
-                    }) => PreparedField {
+                    Ok(row) => PreparedField {
                         name: field.name.clone(),
-                        field_type: PreparedFieldType::Concrete(Box::new(type_value)),
-                        alias,
-                        description,
-                        docstring,
-                        other,
+                        field_type: PreparedFieldType::Concrete(Box::new(row.type_value)),
+                        alias: field.alias.clone(),
+                        description: field.description.clone(),
+                        docstring: field.docstring.clone(),
+                        other: field.other.clone(),
                         skip: field.skip,
                         json: field.json.clone(),
                         redact: field.redact,
@@ -1050,38 +964,27 @@ fn build_group(
                     })
                 }
             };
-            let tags = if !field.tag_root_pairs.is_empty() {
-                let mut copied_tags = Vec::with_capacity(field.tag_root_pairs.len());
-                for &(class_idx, builder_idx) in &field.tag_root_pairs {
-                    let Some(class_ptr) = node.roots.get(class_idx).and_then(Value::as_object_ptr)
-                    else {
-                        continue;
-                    };
-                    let Some(builder_ptr) =
-                        node.roots.get(builder_idx).and_then(Value::as_object_ptr)
-                    else {
-                        continue;
-                    };
-                    let Object::Class(tag_cls) = vm.get_object(class_ptr) else {
-                        continue;
-                    };
-                    copied_tags.push(bex_vm_types::TagEntry {
-                        tag_class: bex_vm_types::TypeHead::new(class_ptr, tag_cls.type_tag),
-                        builder: bex_vm_types::ClassMethodDef {
-                            function: bex_vm_types::ObjectIndex::from_raw(0),
-                            function_ptr: builder_ptr,
-                        },
-                    });
-                }
-                copied_tags
-            } else {
-                super::type_kinds::synthesize_sap_metadata_tags(
-                    vm,
-                    field.alias.as_deref(),
-                    field.description.as_deref(),
-                    field.skip,
-                )
-            };
+            let mut tags = Vec::with_capacity(field.tag_root_pairs.len());
+            for &(class_idx, builder_idx) in &field.tag_root_pairs {
+                let Some(class_ptr) = node.roots.get(class_idx).and_then(Value::as_object_ptr)
+                else {
+                    continue;
+                };
+                let Some(builder_ptr) = node.roots.get(builder_idx).and_then(Value::as_object_ptr)
+                else {
+                    continue;
+                };
+                let Object::Class(tag_cls) = vm.get_object(class_ptr) else {
+                    continue;
+                };
+                tags.push(bex_vm_types::TagEntry {
+                    tag_class: bex_vm_types::TypeHead::new(class_ptr, tag_cls.type_tag),
+                    builder: bex_vm_types::ClassMethodDef {
+                        function: bex_vm_types::ObjectIndex::from_raw(0),
+                        function_ptr: builder_ptr,
+                    },
+                });
+            }
             class_fields.push(ClassField {
                 name: field.name.clone(),
                 field_type: type_value.ty.clone().into(),

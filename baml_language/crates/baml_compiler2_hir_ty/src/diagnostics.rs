@@ -218,6 +218,8 @@ pub enum ReturnContext {
     GlobalInitializer { name: Name },
     /// A parameter default, evaluated when the argument is omitted.
     ParameterDefault,
+    /// A tag argument expression.
+    TagArgument,
     /// A tagged template's interpolation, which runs when the template is
     /// rendered.
     TemplateInterpolation,
@@ -3479,6 +3481,11 @@ impl TirTypeError {
                         "`return` is not allowed in a parameter default — a default is an \
                          expression evaluated when the argument is omitted, not part of the \
                          function body; its value is its last expression"
+                    ),
+                    ReturnContext::TagArgument => write!(
+                        f,
+                        "`return` is not allowed in a tag argument — tag arguments must be \
+                         compile-time constant expressions"
                     ),
                     ReturnContext::TemplateInterpolation => write!(
                         f,

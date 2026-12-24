@@ -3086,6 +3086,83 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn new_for_tag_owner(
+        db: &'db dyn crate::Db,
+        interner: &'a mut ModuleInterner<'db>,
+        func_id: FuncId,
+        owner: baml_compiler2_hir::body::BodyOwnerId<'db>,
+        tables: crate::inference_provider::InferenceTables<'db>,
+        expr_body: AstExprBody,
+        source_map: Option<AstSourceMap>,
+        opt: crate::OptLevel,
+    ) -> Self {
+        let file = owner.file(db);
+        let owner_name = match owner {
+            baml_compiler2_hir::body::BodyOwnerId::ClassTags(class) => {
+                baml_compiler2_hir::item_data::class_data(db, class)
+                    .name
+                    .clone()
+            }
+            baml_compiler2_hir::body::BodyOwnerId::EnumTags(enm) => {
+                baml_compiler2_hir::item_data::enum_data(db, enm)
+                    .name
+                    .clone()
+            }
+            _ => unreachable!("new_for_tag_owner only accepts ClassTags or EnumTags"),
+        };
+        let scope_id = baml_compiler2_hir::body::body_scope(db, owner)
+            .expect("every item-tree class/enum has a recorded scope")
+            .file_scope_id(db);
+
+        let inference = tables.body();
+        let expr_body = with_bare_global_paths(expr_body, inference);
+
+        let pkg_id = file_package(db, file).root;
+        let pkg_data = package_lowering_data(db, pkg_id);
+
+        LoweringContext {
+            db,
+            interner,
+            builder: MirBuilder::new(InlineCallee::Func(func_id), 0),
+            binding_locals: HashMap::new(),
+            binding_types: HashMap::new(),
+            self_binding: None,
+            loop_context: None,
+            catch_rethrow_locals: Vec::new(),
+            exit_block: BlockId(0),
+            tables,
+            facts: baml_compiler2_hir_ty::facts::Facts::new(db, pkg_id),
+            lambda_param_tir_types: FxHashMap::default(),
+            match_scrutinee: None,
+            tested_pattern_values: HashMap::new(),
+            evaluated: HashMap::new(),
+            atomic_pattern_test: false,
+            testing_caught_error: false,
+            current_scope: scope_id,
+            current_metadata_scope: MetadataScope::TagArg(scope_id),
+            inference,
+            body: expr_body,
+            source_map,
+            file,
+            func_loc: None,
+            let_loc: None,
+            source_param_scope: None,
+            scope_func_name: Some(owner_name),
+            resolved_aliases: &pkg_data.resolved_aliases,
+            interface_method_names: &pkg_data.interface_method_names,
+            defer_stack: Vec::new(),
+            synthetic_ordinals: SyntheticOrdinals::default(),
+            pending_lambdas: Vec::new(),
+            scoped_type_binding_params: Vec::new(),
+            capture_indices: None,
+            transitive_captures_needed: Vec::new(),
+            tagged_body_param_bindings: HashMap::new(),
+            chain_null_exits: Vec::new(),
+            opt,
+        }
+    }
+
     fn scope_is_descendant_or_self(
         index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'_>,
         scope_id: FileScopeId,
@@ -5198,7 +5275,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
         self.builder.set_current_block(self.exit_block);
         self.builder.return_();
-        if cfg!(debug_assertions) {
+        if cfg!(debug_assertions)
+            && !matches!(self.current_metadata_scope, MetadataScope::TagArg(_))
+        {
             self.verify_bindings_recorded(scope, skipped);
         }
     }
@@ -5532,6 +5611,85 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         } else {
             self.assign_constant(Place::local(ret), Constant::Null);
         }
+        self.close_body(self.current_scope, None);
+        let mut body = self.take_builder().build_body();
+        optimize::optimize_function_body(self.interner, &mut body, self.opt, self.file);
+        Ok(body)
+    }
+
+    fn lower_tag_thunk_inner(
+        &mut self,
+        tag: &baml_compiler2_hir_ty::tags::ResolvedTag<'db>,
+    ) -> Lowered<MirFunctionBody> {
+        let ret_ty = RuntimeTy::Class(tag.tag_class.clone(), Box::new([]));
+        let bcu_ret_template = self.interner.intern_template(&baml_type::TyTemplate::Class(
+            tag.tag_class.clone(),
+            Box::new([]),
+        ));
+        let ret = self.declare_local(Some(Name::new("_0")), ret_ty.clone());
+
+        self.open_body();
+
+        let mut args = Vec::with_capacity(tag.param_args.len());
+        for param_arg in &tag.param_args {
+            let operand = match param_arg {
+                None => Operand::Constant(Constant::OmittedArg),
+                Some(expr_id) => self.lower_to_operand(*expr_id)?,
+            };
+            args.push(operand);
+        }
+
+        let build_fn_id = self.interner.intern_func(tag.build_tag);
+        if let Some(deep_copy_ref) = baml_compiler2_hir_ty::callable::lang_function(
+            self.db,
+            baml_base::LangPackage::Baml,
+            &[],
+            "deep_copy",
+        ) {
+            let raw_local = self.temp(ret_ty);
+            let copy_block = self.builder.create_block();
+            self.builder.call(
+                Operand::Constant(Constant::Function(build_fn_id)),
+                args,
+                Place::local(raw_local),
+                copy_block,
+            );
+            self.builder.set_current_block(copy_block);
+            // Deep-copy the returned tag graph so callers always receive a fresh,
+            // independent instance even if `build_tag` returns a cached/shared object.
+            let deep_copy_fn_id = self.interner.intern_func(deep_copy_ref);
+            let ty_local = self.temp(RuntimeTy::Type);
+            self.builder.assign(
+                Place::local(ty_local),
+                Rvalue::LoadType {
+                    template: bcu_ret_template,
+                    scoped_ty: None,
+                },
+            );
+            let done_block = self.builder.create_block();
+            self.builder.call_with_type_args(
+                Operand::Constant(Constant::Function(deep_copy_fn_id)),
+                vec![
+                    Operand::Copy(Place::local(ty_local)),
+                    Operand::Copy(Place::local(raw_local)),
+                ],
+                1,
+                false,
+                Place::local(ret),
+                done_block,
+            );
+            self.builder.set_current_block(done_block);
+        } else {
+            let done_block = self.builder.create_block();
+            self.builder.call(
+                Operand::Constant(Constant::Function(build_fn_id)),
+                args,
+                Place::local(ret),
+                done_block,
+            );
+            self.builder.set_current_block(done_block);
+        }
+
         self.close_body(self.current_scope, None);
         let mut body = self.take_builder().build_body();
         optimize::optimize_function_body(self.interner, &mut body, self.opt, self.file);
@@ -16958,131 +17116,34 @@ pub(crate) fn lower_package_init_direct<'db>(
 }
 
 /// Synthesize a 0-arg pure thunk invoking `<TagClass>.<PosTag>.build_tag(args...)`
-/// with compile-time constant arguments (and `Constant::OmittedArg` for omitted
+/// using standard expression lowering (`LoweringContext::lower_to_operand`) for
+/// compile-time constant arguments (and `Constant::OmittedArg` for omitted
 /// defaulted parameters).
 pub(crate) fn lower_tag_thunk_direct<'db>(
     db: &'db dyn crate::Db,
     interner: &mut ModuleInterner<'db>,
     func_id: FuncId,
-    root: baml_base::SourceRoot,
     tag: &baml_compiler2_hir_ty::tags::ResolvedTag<'db>,
-) -> MirFunction {
-    let lowering = RuntimeLowering::of(db, root);
-    let make_local = |interner: &mut ModuleInterner<'db>, ty: RuntimeTy| {
-        let checked_unknown = matches!(ty, RuntimeTy::Unknown);
-        let bcu_ty = interner.intern_runtime_ty(&ty);
-        LocalDecl {
-            name: None,
-            checked_unknown,
-            ty: bcu_ty,
-            is_captured: false,
-            span: None,
-            scope_span: None,
-            maybe_omitted: false,
-        }
-    };
-
-    let ret_ty = RuntimeTy::Class(tag.tag_class.clone(), Box::new([]));
-    let bcu_ret_template = interner.intern_template(&baml_type::TyTemplate::Class(
-        tag.tag_class.clone(),
-        Box::new([]),
-    ));
-    let mut locals = vec![
-        make_local(interner, ret_ty.clone()),
-        make_local(interner, ret_ty),
-    ];
-    let raw_local = Local(1);
-    let mut entry_block = BasicBlock::new(BlockId(0));
-
-    let mut args = Vec::with_capacity(tag.param_args.len());
-    for param_arg in &tag.param_args {
-        let operand = match param_arg {
-            None => Operand::Constant(Constant::OmittedArg),
-            Some(val) => lower_tag_const_val(
-                interner,
-                &lowering,
-                val,
-                &mut locals,
-                &mut entry_block.statements,
-            ),
-        };
-        args.push(operand);
-    }
-
-    let build_fn_id = interner.intern_func(tag.build_tag);
-    let blocks = if let Some(deep_copy_ref) = baml_compiler2_hir_ty::callable::lang_function(
-        db,
-        baml_base::LangPackage::Baml,
-        &[],
-        "deep_copy",
-    ) {
-        let deep_copy_fn_id = interner.intern_func(deep_copy_ref);
-        let ty_local = Local(locals.len());
-        locals.push(make_local(interner, RuntimeTy::Type));
-        entry_block.terminator = Some(Terminator::Call {
-            has_trace: false,
-            callee: Operand::Constant(Constant::Function(build_fn_id)),
-            args,
-            ntypeargs: 0,
-            destination: Place::Local(raw_local),
-            target: BlockId(1),
-            unwind: None,
-        });
-        // Deep-copy the returned tag graph so callers always receive a fresh,
-        // independent instance even if `build_tag` returns a cached/shared object.
-        let mut copy_block = BasicBlock::new(BlockId(1));
-        copy_block.statements.push(Statement {
-            kind: StatementKind::Assign {
-                destination: Place::Local(ty_local),
-                value: Rvalue::LoadType {
-                    template: bcu_ret_template,
-                    scoped_ty: None,
-                },
-            },
-            span: None,
-        });
-        copy_block.terminator = Some(Terminator::Call {
-            has_trace: false,
-            callee: Operand::Constant(Constant::Function(deep_copy_fn_id)),
-            args: vec![
-                Operand::Copy(Place::Local(ty_local)),
-                Operand::Copy(Place::Local(raw_local)),
-            ],
-            ntypeargs: 1,
-            destination: Place::Local(Local(0)),
-            target: BlockId(2),
-            unwind: None,
-        });
-        let mut ret_block = BasicBlock::new(BlockId(2));
-        ret_block.terminator = Some(Terminator::Return);
-        vec![entry_block, copy_block, ret_block]
-    } else {
-        entry_block.terminator = Some(Terminator::Call {
-            has_trace: false,
-            callee: Operand::Constant(Constant::Function(build_fn_id)),
-            args,
-            ntypeargs: 0,
-            destination: Place::Local(Local(0)),
-            target: BlockId(1),
-            unwind: None,
-        });
-        let mut ret_block = BasicBlock::new(BlockId(1));
-        ret_block.terminator = Some(Terminator::Return);
-        vec![entry_block, ret_block]
-    };
+    opt: crate::OptLevel,
+) -> Result<MirFunction, MirInternalError> {
+    let owner_body = baml_compiler2_hir::body::body(db, tag.owner);
+    let expr_body = owner_body.expr_body().cloned().unwrap_or_default();
+    let source_map = baml_compiler2_hir::body::body_source_map(db, tag.owner);
+    let tables = crate::inference_provider::InferenceTables::for_tag_owner(db, tag.owner)?;
+    let mut ctx = LoweringContext::new_for_tag_owner(
+        db, interner, func_id, tag.owner, tables, expr_body, source_map, opt,
+    );
+    let body = ctx.lower_tag_thunk_inner(tag)?;
+    let lambdas = std::mem::take(&mut ctx.pending_lambdas);
 
     let function = MirFunction {
         origin: baml_bcu::mir::FunctionOrigin::Internal,
         trace_passthrough: true,
+        lambdas,
         ..crate::builder::bare_function(
             0,
             None,
-            MirFunctionKind::Bytecode(MirFunctionBody {
-                blocks,
-                entry: BlockId(0),
-                captures: Vec::new(),
-                locals,
-            }),
+            MirFunctionKind::Bytecode(body),
             baml_type::CallLayout::default(),
         )
     };
@@ -17094,109 +17155,7 @@ pub(crate) fn lower_tag_thunk_direct<'db>(
             function: &function,
         },
     );
-    function
-}
-
-fn lower_tag_const_val(
-    interner: &mut ModuleInterner<'_>,
-    lowering: &RuntimeLowering<'_>,
-    val: &baml_compiler2_hir_ty::tags::TagConstVal,
-    locals: &mut Vec<LocalDecl>,
-    stmts: &mut Vec<Statement>,
-) -> Operand {
-    use baml_compiler2_hir_ty::tags::TagConstVal;
-    match val {
-        TagConstVal::Null => Operand::Constant(Constant::Null),
-        TagConstVal::Bool(b) => Operand::Constant(Constant::Bool(*b)),
-        TagConstVal::Int(i) => Operand::Constant(Constant::Int(*i)),
-        TagConstVal::Bigint(bi) => Operand::Constant(Constant::Bigint(bi.clone())),
-        TagConstVal::Float(f) => Operand::Constant(Constant::Float(*f)),
-        TagConstVal::String(s) => Operand::Constant(Constant::String(s.clone())),
-        TagConstVal::EnumVariant {
-            enum_name,
-            variant_idx,
-            ..
-        } => {
-            let enum_ref = interner.intern_type_def(enum_name);
-            Operand::Constant(Constant::EnumVariant {
-                enum_ref,
-                index: *variant_idx,
-            })
-        }
-        TagConstVal::Array { elem_ty, elements } => {
-            let elem_operands: Vec<Operand> = elements
-                .iter()
-                .map(|e| lower_tag_const_val(interner, lowering, e, locals, stmts))
-                .collect();
-            let elem_rt = lowering.convert(elem_ty);
-            let elem_tpl = tir2_to_template(elem_ty, lowering, &[]);
-            let bcu_elem_tpl = interner.intern_template(&elem_tpl);
-            let arr_rt = RuntimeTy::List(Box::new(elem_rt));
-            let bcu_arr_ty = interner.intern_runtime_ty(&arr_rt);
-            let dest = Local(locals.len());
-            locals.push(LocalDecl {
-                name: None,
-                checked_unknown: false,
-                ty: bcu_arr_ty,
-                is_captured: false,
-                span: None,
-                scope_span: None,
-                maybe_omitted: false,
-            });
-            stmts.push(Statement {
-                kind: StatementKind::Assign {
-                    destination: Place::Local(dest),
-                    value: Rvalue::Array(bcu_elem_tpl, elem_operands),
-                },
-                span: None,
-            });
-            Operand::Move(Place::Local(dest))
-        }
-        TagConstVal::Map {
-            key_ty,
-            val_ty,
-            entries,
-        } => {
-            let entry_operands: Vec<(Operand, Operand)> = entries
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        lower_tag_const_val(interner, lowering, k, locals, stmts),
-                        lower_tag_const_val(interner, lowering, v, locals, stmts),
-                    )
-                })
-                .collect();
-            let key_rt = lowering.convert(key_ty);
-            let val_rt = lowering.convert(val_ty);
-            let key_tpl = tir2_to_template(key_ty, lowering, &[]);
-            let val_tpl = tir2_to_template(val_ty, lowering, &[]);
-            let bcu_key_tpl = interner.intern_template(&key_tpl);
-            let bcu_val_tpl = interner.intern_template(&val_tpl);
-            let map_rt = RuntimeTy::Map {
-                key: Box::new(key_rt),
-                value: Box::new(val_rt),
-            };
-            let bcu_map_ty = interner.intern_runtime_ty(&map_rt);
-            let dest = Local(locals.len());
-            locals.push(LocalDecl {
-                name: None,
-                checked_unknown: false,
-                ty: bcu_map_ty,
-                is_captured: false,
-                span: None,
-                scope_span: None,
-                maybe_omitted: false,
-            });
-            stmts.push(Statement {
-                kind: StatementKind::Assign {
-                    destination: Place::Local(dest),
-                    value: Rvalue::Map(bcu_key_tpl, bcu_val_tpl, entry_operands),
-                },
-                span: None,
-            });
-            Operand::Move(Place::Local(dest))
-        }
-    }
+    Ok(function)
 }
 
 /// `body` with every qualified global path (`root.ns.x.rest`) rewritten to

@@ -578,7 +578,7 @@ fn lower_one_local_func<'db>(
                     }
                 }
             };
-            let mir = crate::lower::lower_tag_thunk_direct(db, interner, func_id, root, resolved);
+            let mir = crate::lower::lower_tag_thunk_direct(db, interner, func_id, resolved, opt)?;
             let src_file = match owner_decl {
                 super::intern::TagOwnerDecl::Class(c) => c.file(db),
                 super::intern::TagOwnerDecl::Enum(e) => e.file(db),

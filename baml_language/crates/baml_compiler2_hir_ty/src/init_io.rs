@@ -117,8 +117,10 @@ pub fn body_evaluated_calls<'db>(
     match owner {
         BodyOwnerId::Function(function) => function_evaluated_calls(db, function),
         BodyOwnerId::Let(let_binding) => let_evaluated_calls(db, let_binding),
-        // Parameter defaults are evaluated per CALL, not at `$init`.
-        BodyOwnerId::ParameterDefaults(_) => &EMPTY,
+        // Parameter defaults and tag arguments are not evaluated at `$init`.
+        BodyOwnerId::ParameterDefaults(_)
+        | BodyOwnerId::ClassTags(_)
+        | BodyOwnerId::EnumTags(_) => &EMPTY,
     }
 }
 
@@ -154,8 +156,10 @@ fn evaluated_calls_impl<'db>(
             LetBody::Expr(body) => body,
             LetBody::Missing => return EvaluatedCalls::EMPTY,
         },
-        // Parameter defaults are evaluated per CALL, not at `$init`.
-        OwnerBody::ParameterDefaults(_) => return EvaluatedCalls::EMPTY,
+        // Parameter defaults and tag arguments are not evaluated at `$init`.
+        OwnerBody::ParameterDefaults(_) | OwnerBody::ClassTags(_) | OwnerBody::EnumTags(_) => {
+            return EvaluatedCalls::EMPTY;
+        }
     };
     let Some(root) = body.root_expr else {
         return EvaluatedCalls::EMPTY;

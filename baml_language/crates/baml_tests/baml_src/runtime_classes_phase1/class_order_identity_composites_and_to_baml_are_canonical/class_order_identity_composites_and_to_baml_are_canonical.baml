@@ -1,11 +1,11 @@
 function main() -> string {
     let left = reflect.Class.new(
         "Ordered",
-        { "a": int.type(), "b": string.type().meta(description = "second") },
+        { "a": int.type(), "b": string.type() },
     );
     let right = reflect.Class.new(
         "Ordered",
-        { "b": string.type().meta(description = "second"), "a": int.type() },
+        { "b": string.type(), "a": int.type() },
     );
     let literal = reflect.Literal.new("fixed");
     let union = reflect.Union.new([literal, int.type()]);
@@ -40,6 +40,6 @@ function main() -> string {
 test "class_order_identity_composites_and_to_baml_are_canonical" {
     assert.equal(
         main(),
-        "class Ordered {\n  a int\n  b string @sap.Description(text = \"second\")\n}\n<RIGHT>\nclass Ordered {\n  b string @sap.Description(text = \"second\")\n  a int\n}\n<OPTIONAL>\ntype RuntimeType = map<string, \"fixed\" | int>[]?\n<FLAGS>true|true|true|true|true|true|true|true",
+        "class Ordered {\n  a int\n  b string\n}\n<RIGHT>\nclass Ordered {\n  b string\n  a int\n}\n<OPTIONAL>\ntype RuntimeType = map<string, \"fixed\" | int>[]?\n<FLAGS>true|true|true|true|true|true|true|true",
     )
 }

@@ -410,7 +410,6 @@ pub mod reflect {
         Arg, Array, Class, CompileArtifact, Diagnostic, DiagnosticAnnotation, DiagnosticHighlight,
         DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Kind, Literal, Map,
         Package, Phase, Primitive, Severity, Signature, Span, Tuple, Type, TypeAlias, Union,
-        WithMeta,
     };
     pub mod class {
         pub use ::std_common_bindings::reflect::class::{

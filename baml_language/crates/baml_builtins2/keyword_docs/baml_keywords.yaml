@@ -92,132 +92,128 @@ enum:
     }
 
 alias:
-  summary: "Overrides the serialized and parsed name of a class, enum, field, or enum variant. Expects exactly one string argument."
+  summary: "Overrides the prompt and parsed name of a class, enum, field, or enum variant via the `sap.Alias` typed tag."
   syntax: |
     class User {
-      user_id string @alias("id")
-      @@alias("user")
+      user_id: string @sap.Alias(name = "id"),
+      @@sap.Alias(name = "user")
     }
   details: |
-    `@alias("name")` applies to fields and enum variants. `@@alias("name")` applies to classes and enums. Each declaration accepts at most one alias, and the argument must be a string literal.
+    `@sap.Alias(name = "...")` applies to fields and enum variants. `@@sap.Alias(name = "...")` applies to classes and enums. Each declaration accepts at most one `sap.Alias` tag, and `name` must be passed by name as a compile-time string constant.
 
 description:
-  summary: "Attaches a human-readable description to a class, enum, field, or enum variant. Expects exactly one string argument."
+  summary: "Attaches a human-readable prompt description to a class, enum, field, or enum variant via the `sap.Description` typed tag."
   syntax: |
     class User {
-      name string @description("The user's display name")
-      @@description("A user returned by the API")
+      name: string @sap.Description(text = "The user's display name"),
+      @@sap.Description(text = "A user returned by the API")
     }
   details: |
-    `@description("text")` applies to fields and enum variants. `@@description("text")` applies to classes and enums. Each declaration accepts at most one description, and the argument must be a string literal.
+    `@sap.Description(text = "...")` applies to fields and enum variants. `@@sap.Description(text = "...")` applies to classes and enums. Each declaration accepts at most one `sap.Description` tag, and `text` must be passed by name as a compile-time string constant.
 
 skip:
-  summary: "Excludes a field or enum variant from generated schemas. Takes no arguments."
+  summary: "Excludes a field or enum variant from LLM prompts and SAP schemas via the `sap.Skip` typed tag."
   syntax: |
     class InternalRecord {
-      public_value string
-      internal_value string @skip
+      public_value: string,
+      internal_value: string @sap.Skip,
     }
   details: |
-    `@skip` takes no arguments and may appear at most once on a declaration.
+    `@sap.Skip` takes no arguments and may appear at most once on a class field or enum variant.
 
 stream.done:
-  summary: "Holds a field at its default, or a whole class back, until the streamed value is complete. Takes no arguments."
+  summary: "Holds a field at its default, or a whole class back, until the streamed value is complete via the `sap.stream.Done` typed tag."
   syntax: |
     class Article {
-      slug string @stream.done
-      body string
+      slug: string @sap.stream.Done,
+      body: string,
     }
   details: |
-    `@stream.done` applies to a class field: while the value is incomplete the partial parse uses the field's default, `""` for a string, rather than the text received so far. `@@stream.done` applies to a class: the object has no partial parse until every field is complete. Without either, a field streams its partial value whenever its type has one, which strings, arrays, maps, classes, and unions do. Takes no arguments, at most once per declaration.
+    `@sap.stream.Done` applies to a class field: while the value is incomplete the partial parse uses the field's default, `""` for a string, rather than the text received so far. `@@sap.stream.Done` applies to a class: the object has no partial parse until every field is complete. Without either, a field streams its partial value whenever its type has one, which strings, arrays, maps, classes, and unions do. Takes no arguments, at most once per declaration.
 
 rust_type:
   summary: "Standard library only: the class's state lives in the runtime, not in fields."
   syntax: |
-    class Regex {
-      function has_match(self, haystack: string) -> bool {
-        $rust_function
-      }
-
-      @@rust_type("Regex")
+    rust class Regex {
+      rust function has_match(self, haystack: string) -> bool throws never
     }
   details: |
-    A `@@rust_type("Kind")` class declares no fields; each instance holds runtime state of that kind, reached only through the class's methods. The attribute goes last in the class body. No literal builds an instance, and only media kinds have a JSON form. Outside the standard library the attribute is an error.
+    A `rust class` declares no fields; each instance holds runtime state owned by Rust, reached only through the class's methods. No literal builds an instance, and only media kinds have a JSON form. Outside the standard library `rust class` is an error.
 
 stream.must_exist:
-  summary: "Removes a class field's default, so the class has no partial parse until that field arrives. Takes no arguments."
+  summary: "Removes a class field's default, so the class has no partial parse until that field arrives via the `sap.stream.MustExist` typed tag."
   syntax: |
     class Invoice {
-      customer string
-      currency string @stream.must_exist
+      customer: string,
+      currency: string @sap.stream.MustExist,
     }
   details: |
-    A class field normally has a default the partial parse uses before the field arrives, `""` for a string. `@stream.must_exist` makes that default `never`, and a class with any `never` field has no partial parse, so nothing is produced for `Invoice` until `currency` is present. Reach for it when a partial object missing that field would mislead. Applies to class fields only. Takes no arguments, at most once per declaration.
+    A class field normally has a default the partial parse uses before the field arrives, `""` for a string. `@sap.stream.MustExist` makes that default `never`, and a class with any `never` field has no partial parse, so nothing is produced for `Invoice` until `currency` is present. Reach for it when a partial object missing that field would mislead. Applies to class fields only. Takes no arguments, at most once per declaration.
 
 json:
-  summary: "An untyped JSON value, and the `@json` attributes that set a class's JSON shape."
+  summary: "An untyped JSON value, and the `baml.json.*` typed tags that set a class's JSON shape."
   syntax: |
     class Network {
-      vpcId string @json.rename("vpc_id")
-      extra map<string, json> @json.flatten
+      vpcId: string @baml.json.Rename(key = "vpc_id"),
+      extra: map<string, json> @baml.json.Flatten,
 
-      @@json.omit_nulls
+      @@baml.json.OmitNulls
     }
   details: |
-    `json` is `baml.json.json`: `null`, a bool, a number, a string, a list or a map. Reach an arm with `match`, or decode it with `baml.json.to<T>`. To shape a class's JSON, use `@json.rename`, `@json.flatten`, `@json.fallback` and `@@json.omit_nulls`. Prefer them to a `baml.ToJson` or `baml.FromJson` override: they need no code, and generated `serde` impls follow them. A class can't have both.
+    `json` is `baml.json.json`: `null`, a bool, a number, a string, a list or a map. Reach an arm with `match`, or decode it with `baml.json.to<T>`. To shape a class's JSON, use `@baml.json.Rename(key = "...")`, `@baml.json.Flatten`, `@baml.json.Fallback` and `@@baml.json.OmitNulls`. Prefer them to a `baml.ToJson` or `baml.FromJson` override: they need no code, and generated `serde` impls follow them. A class can't have both.
 
 json.rename:
-  summary: "Sets a field's JSON key, or an enum variant's JSON string. Takes the key."
+  summary: "Sets a field's JSON key, or an enum variant's JSON string via the `baml.json.Rename` typed tag."
   syntax: |
     class Network {
-      vpcId string @json.rename("vpc_id")
+      vpcId: string @baml.json.Rename(key = "vpc_id"),
     }
   details: |
-    The field reads from and writes to this key under every naming, in `baml.json` and in the Rust SDK's `serde` impls. `@alias` stays the name a model is shown. A field with both uses `@json.rename` as its JSON key, and a model's answer may use either. A class with a `baml.ToJson` or `baml.FromJson` override can't use `@json` attributes.
+    The field reads from and writes to this key under every naming, in `baml.json` and in the Rust SDK's `serde` impls. `@sap.Alias` stays the name a model is shown. A field with both uses `@baml.json.Rename` as its JSON key, and a model's answer may use either. A class with a `baml.ToJson` or `baml.FromJson` override can't use `@baml.json.*` tags.
 
 json.flatten:
-  summary: "Makes a `map<string, json>` field hold every key no other field took. Takes no arguments."
+  summary: "Makes a `map<string, json>` field hold every key no other field took via the `baml.json.Flatten` typed tag."
   syntax: |
     class Config {
-      id string
-      extra map<string, json> @json.flatten
+      id: string,
+      extra: map<string, json> @baml.json.Flatten,
     }
   details: |
-    The field writes its keys next to the class's other fields. If the map holds a key a declared field also writes, the declared field wins and the map entry is skipped. A class has one `@json.flatten` or `@json.fallback` field.
+    The field writes its keys next to the class's other fields. If the map holds a key a declared field also writes, the declared field wins and the map entry is skipped. A class has one `@baml.json.Flatten` or `@baml.json.Fallback` field.
 
 json.fallback:
-  summary: "Makes a class the union member for objects with a tag no other member has. Takes no arguments."
+  summary: "Makes a class the union member for objects with a tag no other member has via the `baml.json.Fallback` typed tag."
   syntax: |
     class NetworkOther {
-      type "UNKNOWN"
-      raw map<string, json> @json.fallback
+      type: "UNKNOWN",
+      raw: map<string, json> @baml.json.Fallback,
     }
   details: |
     The field holds the whole object, and writes it back and nothing else. The class's other fields must be literals: they name the union's tag, which every other member has too. An object with no tag is an error. Only the tag decides: once it picks a member, anything else wrong is an error rather than a fall through to the fallback. Members sharing a tag value are told apart by the next literal field. The compiler rejects a union with a member that has no tag, such as a map, or with two members no literal field tells apart.
 
 json.omit_nulls:
-  summary: "Leaves a class's optional fields out of its JSON while they hold `null`. Takes no arguments."
+  summary: "Leaves a class's optional fields out of its JSON while they hold `null` via the `baml.json.OmitNulls` typed tag."
   syntax: |
     class Request {
-      name string
-      note string?
+      name: string,
+      note: string?,
 
-      @@json.omit_nulls
+      @@baml.json.OmitNulls
     }
   details: |
     Reading doesn't change: a missing optional field reads as `null`. It applies to the class's own fields, not to nested classes. A field is optional when its declared type has a `null` arm. A `json` field keeps its `null`, because there `null` is a value.
 
 trace.redact:
-  summary: "Keeps a class field's value, or every instance of a class, out of telemetry recordings. Takes no arguments."
+  summary: "Keeps a class field's value, or every instance of a class, out of telemetry recordings via the `trace.Redact` typed tag."
   syntax: |
     class Account {
         name: string,
-        api_key: string @trace.redact,
+        api_key: string @trace.Redact,
     }
 
     class Credentials {
         token: string,
-        @@trace.redact
+        @@trace.Redact
     }
   details: |
     A recording keeps a marker saying the value was redacted in its place, wherever the value is captured: a function's inputs or output, a thrown error, or `log.*` data. `@trace.redact` applies to a class field, and `@@trace.redact` to a class, whose every instance is withheld whole, fields and all. Only recordings change: the program reads, prints and serializes the value as before. A value copied out of a redacted field into a plain string or another field is recorded as that copy. Takes no arguments, at most once per declaration.

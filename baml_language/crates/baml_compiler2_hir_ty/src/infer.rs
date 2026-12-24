@@ -1558,6 +1558,9 @@ enum PendingDiag<'db> {
         first: Ty,
         other: Ty,
     },
+    TagArgNotConstant {
+        expr: ExprId,
+    },
 }
 
 /// Grows one map per slice; consumers must treat a missing entry as "not
@@ -2168,6 +2171,36 @@ fn infer_parameter_defaults<'db>(
     infer_body_impl(db, BodyOwnerId::ParameterDefaults(function))
 }
 
+/// TRACKED: a class's typed-tag argument expressions as its own inference root.
+#[salsa::tracked(returns(ref))]
+fn infer_class_tags<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: baml_compiler2_hir::loc::ClassLoc<'db>,
+) -> InferenceResult<'db> {
+    if crate::tags::checked_class_tags(db, class)
+        .arg_checks
+        .is_empty()
+    {
+        return InferenceResult::empty(baml_type::Ty::Never);
+    }
+    infer_body_impl(db, BodyOwnerId::ClassTags(class))
+}
+
+/// TRACKED: an enum's typed-tag argument expressions as its own inference root.
+#[salsa::tracked(returns(ref))]
+fn infer_enum_tags<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    enm: baml_compiler2_hir::loc::EnumLoc<'db>,
+) -> InferenceResult<'db> {
+    if crate::tags::checked_enum_tags(db, enm)
+        .arg_checks
+        .is_empty()
+    {
+        return InferenceResult::empty(baml_type::Ty::Never);
+    }
+    infer_body_impl(db, BodyOwnerId::EnumTags(enm))
+}
+
 /// The bounds the owner declared — the param env a body owner's inference
 /// runs in (each rigid type variable's declared bound conjunction), in the
 /// declaration side's own plain vocabulary (the lowering ctx and the fact
@@ -2180,7 +2213,9 @@ pub(crate) fn owner_declared_bounds<'db>(
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
             crate::lower::function_generic_bounds(db, function)
         }
-        BodyOwnerId::Let(_) => FxHashMap::default(),
+        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+            FxHashMap::default()
+        }
     }
 }
 
@@ -2198,6 +2233,8 @@ pub fn infer_body<'db>(
         BodyOwnerId::Function(function) => infer_function_body(db, function),
         BodyOwnerId::Let(let_binding) => infer_let_body(db, let_binding),
         BodyOwnerId::ParameterDefaults(function) => infer_parameter_defaults(db, function),
+        BodyOwnerId::ClassTags(class) => infer_class_tags(db, class),
+        BodyOwnerId::EnumTags(enm) => infer_enum_tags(db, enm),
     }
 }
 
@@ -2254,6 +2291,8 @@ pub fn checked_body<'db>(
         BodyOwnerId::Function(function) => checked_function_body(db, function),
         BodyOwnerId::Let(let_binding) => checked_let_body(db, let_binding),
         BodyOwnerId::ParameterDefaults(function) => checked_parameter_defaults(db, function),
+        BodyOwnerId::ClassTags(class) => checked_class_tags_body(db, class),
+        BodyOwnerId::EnumTags(enm) => checked_enum_tags_body(db, enm),
     }
     .as_ref()
 }
@@ -2280,6 +2319,22 @@ fn checked_parameter_defaults<'db>(
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
     checked_body_impl(db, infer_parameter_defaults(db, function))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_class_tags_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: baml_compiler2_hir::loc::ClassLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(db, infer_class_tags(db, class))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_enum_tags_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    enm: baml_compiler2_hir::loc::EnumLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(db, infer_enum_tags(db, enm))
 }
 
 fn checked_body_impl<'db>(
@@ -2364,6 +2419,9 @@ fn infer_body_impl<'db>(
                 .map(crate::impls::interned_ty),
             None,
         ),
+        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+            (Vec::new(), Vec::new(), None, None)
+        }
     };
     let concrete_self = match owner {
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
@@ -2385,13 +2443,13 @@ fn infer_body_impl<'db>(
                 _ => crate::lower::owner_self_ty(db, function),
             }
         }
-        BodyOwnerId::Let(_) => None,
+        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
     };
     let impl_target = match owner {
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
             crate::lower::owner_impl_target(db, function, &frame)
         }
-        BodyOwnerId::Let(_) => None,
+        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
     };
     let lower = lower_ctx_for_file(db, owner.file(db))
         .with_frame(frame)
@@ -2425,6 +2483,40 @@ fn infer_body_impl<'db>(
                     _ => {
                         ctx.infer_expr(arena, default.expr.expr(), &Expectation::None);
                     }
+                }
+            }
+            ctx.check_tag_values(arena);
+            ctx.backfill_untyped_patterns(arena);
+        }
+    } else if matches!(owner, BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_)) {
+        // The tag arena has no single root: each matched tag argument checks
+        // against its `build_tag` parameter's declared type and must satisfy
+        // the compile-time constant expression gate.
+        let arg_checks: &[(ExprId, Option<baml_type::Ty>)] = match owner {
+            BodyOwnerId::ClassTags(class) => &crate::tags::checked_class_tags(db, class).arg_checks,
+            BodyOwnerId::EnumTags(enm) => &crate::tags::checked_enum_tags(db, enm).arg_checks,
+            _ => unreachable!(),
+        };
+        if let Some(arena) = body.expr_body() {
+            ctx.register_property_shorthands(arena);
+            for (expr_id, expected) in arg_checks {
+                match expected {
+                    Some(ty) => {
+                        let expected_ty = crate::impls::interned_ty(ty);
+                        if expected_ty.has_error() {
+                            ctx.infer_expr(arena, *expr_id, &Expectation::None);
+                        } else {
+                            ctx.check_expr(arena, *expr_id, &expected_ty);
+                        }
+                    }
+                    None => {
+                        ctx.infer_expr(arena, *expr_id, &Expectation::None);
+                    }
+                }
+                if !crate::tags::is_const_tag_expr(arena, *expr_id, &ctx.result, |ty| {
+                    ty.has_error()
+                }) {
+                    ctx.report(PendingDiag::TagArgNotConstant { expr: *expr_id });
                 }
             }
             ctx.check_tag_values(arena);
@@ -2849,9 +2941,14 @@ impl<'db> InferenceContext<'db> {
     /// included - their frame names their scope).
     fn metadata_key(&self, expr: ExprId) -> Option<ExprMetadataKey> {
         let scope = self.current_scope()?;
-        let defaults_owner = matches!(self.owner, BodyOwnerId::ParameterDefaults(_));
-        let metadata_scope = if defaults_owner && Some(scope) == self.owner_scope {
-            ExprMetadataScope::ParameterDefault(scope)
+        let metadata_scope = if Some(scope) == self.owner_scope {
+            match self.owner {
+                BodyOwnerId::ParameterDefaults(_) => ExprMetadataScope::ParameterDefault(scope),
+                BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+                    ExprMetadataScope::TagArg(scope)
+                }
+                BodyOwnerId::Function(_) | BodyOwnerId::Let(_) => ExprMetadataScope::Body(scope),
+            }
         } else {
             ExprMetadataScope::Body(scope)
         };
@@ -3368,7 +3465,7 @@ impl<'db> InferenceContext<'db> {
             BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
                 Some(function)
             }
-            BodyOwnerId::Let(_) => None,
+            BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
         }
     }
 
@@ -15868,6 +15965,15 @@ impl<'db> InferenceContext<'db> {
                             },
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
+                            related: Vec::new(),
+                        });
+                        continue;
+                    }
+                    PendingDiag::TagArgNotConstant { expr } => {
+                        diags.push(TirDiagnostic {
+                            error: TirTypeError::TagArgNotConstant,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
+                            primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),
                         });
                         continue;

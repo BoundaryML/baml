@@ -29,11 +29,11 @@ function Echo<T>(x: T) -> T { x }
 const BUILT: &str = r#"
 function main(n: int) -> int {
     let row = reflect.Class.new("Row", {
-        "name": string.type().meta(description = "Full \"name\"\nand ${more}\u{7}", alias = "full_name"),
+        "name": string.type(),
         "age": int.type().optional(),
         "owner": Resume.type(),
         "mood": Mood.type(),
-        "tags": reflect.Type.of<string[]>().meta(other = {"source": "crm"}),
+        "tags": reflect.Type.of<string[]>(),
     });
     let type Row = row;
     Pick<Row>(null);
@@ -47,7 +47,7 @@ function main(n: int) -> int {
 
     let node = reflect.Class.builder("Node");
     node.field("value", int.type())
-        .field("next", node.type().optional().meta(description = "The next node"))
+        .field("next", node.type().optional())
         .field("children", node.type().array())
         .field("either", node.type().union([string.type(), Resume.type()]));
     let type Node = node.build();
@@ -61,7 +61,7 @@ function main(n: int) -> int {
     let type Plan = plan.build();
     Pick<Plan>(null);
 
-    let type Color = reflect.Enum.new("Color", ["Red", reflect.Enum.value("Blue", description = "Sky")]);
+    let type Color = reflect.Enum.new("Color", ["Red", reflect.Enum.value("Blue")]);
     Pick<Color | Row>(null);
 
     let type OtherRow = reflect.Class.new("Row", { "other": int.type() });
@@ -130,11 +130,11 @@ async fn recorded_runtime_types_rebuild_from_their_code() {
         text(&recorded.rows[0][1]),
         r#"{
     let type Row = reflect.Class.new("Row", {
-        "name": reflect.Type.of<string>().meta(alias = "full_name", description = "Full \"name\"\nand ${more}\u{7}"),
+        "name": reflect.Type.of<string>(),
         "age": reflect.Type.of<int | null>(),
         "owner": reflect.Type.of<Resume>(),
         "mood": reflect.Type.of<Mood>(),
-        "tags": reflect.Type.of<string[]>().meta(other = {"source": "crm"}),
+        "tags": reflect.Type.of<string[]>(),
     });
     reflect.Type.of<Row>()
 }"#

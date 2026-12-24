@@ -88,7 +88,7 @@ pub fn completions(
             declarations::complete_items(*container, &mut out);
         }
         CompletionAnalysis::Attribute { position } => {
-            declarations::complete_attributes(*position, &mut out);
+            declarations::complete_attributes(db, file, *position, &mut out);
         }
         CompletionAnalysis::Unsupported => {}
     }
@@ -1427,6 +1427,90 @@ function f() -> int throws <[CURSOR]
             .unwrap_or_else(|| unreachable!("the dotted names are offered"));
         let text = test.cursor.file.text(&test.db);
         assert_eq!(&text[done.source_range], "sap.stream.");
+    }
+
+    #[test]
+    fn user_defined_tag_classes_complete_by_position_interface() {
+        let field_test = CursorTest::new(
+            r#"
+class MyFieldTag {
+    implements reflect.Tag {}
+    implements reflect.FieldTag {
+        function build_tag() -> Self throws never {
+            MyFieldTag {}
+        }
+    }
+}
+
+class MyClassTag {
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag() -> Self throws never {
+            MyClassTag {}
+        }
+    }
+}
+
+class PlainClass {
+    x: int,
+}
+
+class User {
+    name: string @<[CURSOR]
+}
+"#,
+        );
+        let field_items = complete(&field_test);
+        let field_labels = labels(&field_items);
+        assert!(
+            field_labels.contains(&"MyFieldTag"),
+            "user-defined FieldTag should appear in `@` completions: {field_labels:?}"
+        );
+        assert!(
+            !field_labels.contains(&"MyClassTag"),
+            "ClassTag must not appear in field `@` completions: {field_labels:?}"
+        );
+        assert!(
+            !field_labels.contains(&"PlainClass"),
+            "non-tag class must not appear in `@` completions: {field_labels:?}"
+        );
+
+        let class_test = CursorTest::new(
+            r#"
+class MyFieldTag {
+    implements reflect.Tag {}
+    implements reflect.FieldTag {
+        function build_tag() -> Self throws never {
+            MyFieldTag {}
+        }
+    }
+}
+
+class MyClassTag {
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag() -> Self throws never {
+            MyClassTag {}
+        }
+    }
+}
+
+class User {
+    name: string,
+    @@<[CURSOR]
+}
+"#,
+        );
+        let class_items = complete(&class_test);
+        let class_labels = labels(&class_items);
+        assert!(
+            class_labels.contains(&"MyClassTag"),
+            "user-defined ClassTag should appear in `@@` completions: {class_labels:?}"
+        );
+        assert!(
+            !class_labels.contains(&"MyFieldTag"),
+            "FieldTag must not appear in class `@@` completions: {class_labels:?}"
+        );
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! A `reflect.class.Builder`'s state: the class it is defining, field by
 //! field, until `build` freezes it.
 
+use indexmap::IndexMap;
+
 use crate::RetainedFootprint;
 
 /// A runtime class being defined. Plain data: a field's type is a root the
@@ -22,12 +24,16 @@ pub struct BuilderField {
     pub name: String,
     /// The position of the field's type in the builder's `_roots`.
     pub root_index: usize,
-    /// `@skip`. A `WithMeta` row has no slot for it, so only `fields_from`,
-    /// which copies another class's fields, sets it.
+    /// Optional metadata copied from another class via `fields_from`.
+    pub alias: Option<String>,
+    pub description: Option<String>,
+    pub docstring: Option<String>,
+    pub other: IndexMap<String, String>,
+    /// `@sap.Skip`, set only when `fields_from` copies another class's fields.
     pub skip: bool,
-    /// The `@json` attributes, which only `fields_from` sets too.
+    /// The `@baml.json.*` attributes, set only when `fields_from` copies another class's fields.
     pub json: JsonAttrs,
-    /// `@trace.redact`, set the same way: a copied field stays redacted.
+    /// `@trace.Redact`, set the same way: a copied field stays redacted.
     pub redact: bool,
     /// `(class_root_idx, builder_root_idx)` pairs into the builder's GC-traced
     /// `_roots` array for tags copied from another class via `fields_from`.
@@ -52,6 +58,14 @@ impl RetainedFootprint for BuilderState {
                 .iter()
                 .map(|field| {
                     field.name.capacity()
+                        + field.alias.as_ref().map_or(0, String::capacity)
+                        + field.description.as_ref().map_or(0, String::capacity)
+                        + field.docstring.as_ref().map_or(0, String::capacity)
+                        + field
+                            .other
+                            .iter()
+                            .map(|(k, v)| k.capacity() + v.capacity())
+                            .sum::<usize>()
                         + field.tag_root_pairs.capacity() * size_of::<(usize, usize)>()
                 })
                 .sum::<usize>()

@@ -66,7 +66,7 @@ test "a class kind and an array of it are field types" {
         "Tags",
         {
             "items": item.array(),
-            "first": item.meta(description = "the first item"),
+            "first": item,
             "mood": mood_enum().optional(),
         },
     );

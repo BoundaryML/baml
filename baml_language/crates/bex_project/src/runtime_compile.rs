@@ -296,8 +296,6 @@ fn projected_interface(
                     name.clone(),
                     slots.wire_ty(ty)?,
                     ExportedFieldAttrs {
-                        alias: attrs.alias.clone(),
-                        description: attrs.description.clone(),
                         docstring: attrs.docstring.clone(),
                         ..Default::default()
                     },

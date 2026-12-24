@@ -22,6 +22,7 @@ use text_size::{TextRange, TextSize};
 pub enum ExprMetadataScope {
     Body(FileScopeId),
     ParameterDefault(FileScopeId),
+    TagArg(FileScopeId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

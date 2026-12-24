@@ -444,7 +444,9 @@ pub fn body_analysis<'db>(
     match owner {
         BodyOwnerId::Function(function) => Some(function_analysis(db, function)),
         BodyOwnerId::Let(binding) => Some(let_analysis(db, binding)),
-        BodyOwnerId::ParameterDefaults(_) => None,
+        BodyOwnerId::ParameterDefaults(_)
+        | BodyOwnerId::ClassTags(_)
+        | BodyOwnerId::EnumTags(_) => None,
     }
 }
 
@@ -453,12 +455,15 @@ pub fn body_call_effects<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
 ) -> &'db HashMap<ExprId, Effects<'db>> {
+    static EMPTY: std::sync::LazyLock<HashMap<ExprId, Effects<'static>>> =
+        std::sync::LazyLock::new(HashMap::new);
     match owner {
         BodyOwnerId::Function(function) => &function_analysis(db, function).call_effects,
         BodyOwnerId::ParameterDefaults(function) => {
             &function_analysis(db, function).default_call_effects
         }
         BodyOwnerId::Let(binding) => &let_analysis(db, binding).call_effects,
+        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => &EMPTY,
     }
 }
 
@@ -1553,6 +1558,7 @@ fn analyze<'db>(
     };
     let mut analysis = BodyAnalysis::default();
     match &owner_body {
+        OwnerBody::ClassTags(_) | OwnerBody::EnumTags(_) => {}
         OwnerBody::ParameterDefaults(defaults) => {
             // Each default is its own root.
             let names: Vec<Name> = function

@@ -183,6 +183,16 @@ pub fn prime_inference_parallel(db: &ProjectDatabase) {
                             baml_compiler2_hir::item_data::file_lets(&db, file)
                                 .iter()
                                 .map(|&binding| BodyOwnerId::Let(binding)),
+                        )
+                        .chain(
+                            baml_compiler2_hir::item_data::file_classes(&db, file)
+                                .iter()
+                                .map(|&class| BodyOwnerId::ClassTags(class)),
+                        )
+                        .chain(
+                            baml_compiler2_hir::item_data::file_enums(&db, file)
+                                .iter()
+                                .map(|&enm| BodyOwnerId::EnumTags(enm)),
                         );
                     for owner in owners {
                         if baml_compiler2_hir::body::body(&db, owner)
@@ -554,6 +564,12 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             if let BodyOwnerId::Function(function) = owner {
                 owners.push(BodyOwnerId::ParameterDefaults(function));
             }
+        }
+        for &class in baml_compiler2_hir::item_data::file_classes(db, file) {
+            owners.push(BodyOwnerId::ClassTags(class));
+        }
+        for &enm in baml_compiler2_hir::item_data::file_enums(db, file) {
+            owners.push(BodyOwnerId::EnumTags(enm));
         }
         for owner in owners {
             // A scopeless owner (a builtin declaration's parameter

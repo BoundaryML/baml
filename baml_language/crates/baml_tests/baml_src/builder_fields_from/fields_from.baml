@@ -57,12 +57,7 @@ test "fields_from_copy_renders_like_the_source_fields" {
     let source = reflect.Class.new(
         "Tagged",
         {
-            "tag": string.type().meta(
-                alias = "wire_tag",
-                description = "dispatch key",
-                docstring = "source docs",
-                other = { "owner": "slice3" },
-            ),
+            "tag": string.type(),
             "count": reflect.Type.of<int?>(),
         },
     );
@@ -159,7 +154,7 @@ test "fields_from_inside_a_recursive_builder_group" {
     let step = reflect.Class.builder("Step");
     let plan = reflect.Class.builder("Plan");
     step.fields_from(action)
-        .field("next", step.type().optional().meta(description = "The step after this one."))
+        .field("next", step.type().optional())
         .field("plan", plan.type());
     plan.field("steps", step.type().array());
 
