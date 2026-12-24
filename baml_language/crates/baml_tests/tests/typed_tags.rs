@@ -1744,3 +1744,57 @@ class Broken {
         "expected tag type mismatch (E0001) despite unrelated method syntax error, got: {errors:#?}"
     );
 }
+
+#[test]
+fn non_const_global_initializers_rejected_in_tags() {
+    // Direct call-initialized const
+    assert_error_contains(
+        r#"
+function make_key() -> string { "wire" }
+const K = make_key();
+class U {
+    a: string @baml.json.Rename(key = K),
+}
+"#,
+        "compile-time constant",
+    );
+
+    // Field projection on a call-initialized const object
+    assert_error_contains(
+        r#"
+class Config { label: string }
+function make_cfg() -> Config { Config { label: "wire" } }
+const CFG = make_cfg();
+class U {
+    a: string @baml.json.Rename(key = CFG.label),
+}
+"#,
+        "compile-time constant",
+    );
+
+    // Spread of a call-initialized const object
+    assert_error_contains(
+        r#"
+class Config { label: string }
+function make_cfg() -> Config { Config { label: "wire" } }
+const BASE = make_cfg();
+const CFG = Config { ...BASE };
+class U {
+    a: string @baml.json.Rename(key = CFG.label),
+}
+"#,
+        "compile-time constant",
+    );
+
+    // Non-constant binary expression inside a const object initializer
+    assert_error_contains(
+        r#"
+class Config { label: string }
+const CFG = Config { label: "wire_" + "key" };
+class U {
+    a: string @baml.json.Rename(key = CFG.label),
+}
+"#,
+        "compile-time constant",
+    );
+}

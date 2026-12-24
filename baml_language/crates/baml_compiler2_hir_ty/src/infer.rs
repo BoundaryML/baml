@@ -2513,7 +2513,7 @@ fn infer_body_impl<'db>(
                         ctx.infer_expr(arena, *expr_id, &Expectation::None);
                     }
                 }
-                if !crate::tags::is_const_tag_expr(arena, *expr_id, &ctx.result, |ty| {
+                if !crate::tags::is_const_tag_expr(db, arena, *expr_id, &ctx.result, |ty| {
                     ty.has_error()
                 }) {
                     ctx.report(PendingDiag::TagArgNotConstant { expr: *expr_id });

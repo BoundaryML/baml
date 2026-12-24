@@ -817,18 +817,32 @@ fn match_tag_args(
 /// Compile-time constant gate for typed-tag argument expressions.
 ///
 /// Accepts literals, unary negation/not, pure backtick templates, module-level
-/// `const` bindings (including field accesses on a `const`), enum variants,
-/// arrays, maps, parenthesized / empty-block expressions, tuples, and class
-/// literals composed of constants.
+/// `const` bindings whose initializers are themselves compile-time constants
+/// (including field accesses on `const` objects), enum variants, arrays, maps,
+/// parenthesized / empty-block expressions, tuples, and class literals composed
+/// of constants.
 ///
 /// Expressions that already recorded an inference error sentinel (or
 /// `Expr::Missing`) return `true` so we do not stack a secondary
 /// `TagArgNotConstant` on top of an unresolved-name or syntax error.
-pub(crate) fn is_const_tag_expr<T>(
+pub(crate) fn is_const_tag_expr<'db, T>(
+    db: &'db dyn baml_compiler2_hir::Db,
     body: &ExprBody,
     expr_id: ExprId,
-    inference: &InferenceResult<'_, T>,
+    inference: &InferenceResult<'db, T>,
     is_error_ty: impl Copy + Fn(&T) -> bool,
+) -> bool {
+    let mut visited_lets = FxHashSet::default();
+    is_const_tag_expr_inner(db, body, expr_id, inference, is_error_ty, &mut visited_lets)
+}
+
+fn is_const_tag_expr_inner<'db, T>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    body: &ExprBody,
+    expr_id: ExprId,
+    inference: &InferenceResult<'db, T>,
+    is_error_ty: impl Copy + Fn(&T) -> bool,
+    visited_lets: &mut FxHashSet<LetLoc<'db>>,
 ) -> bool {
     if inference
         .type_of_expr
@@ -843,7 +857,7 @@ pub(crate) fn is_const_tag_expr<T>(
         Expr::Unary {
             op: UnaryOp::Neg | UnaryOp::Not,
             expr,
-        } => is_const_tag_expr(body, *expr, inference, is_error_ty),
+        } => is_const_tag_expr_inner(db, body, *expr, inference, is_error_ty, visited_lets),
         Expr::Template {
             tag: TemplateTag::Default { .. },
             segments,
@@ -851,13 +865,42 @@ pub(crate) fn is_const_tag_expr<T>(
             .iter()
             .all(|seg| matches!(seg, TemplateSegment::Text(_))),
         Expr::Path(_) => {
-            if inference.global_roots.contains_key(&expr_id) {
-                match inference.path_resolutions.get(&expr_id) {
+            if let Some(root) = inference.global_roots.get(&expr_id) {
+                let trailing_ok = match inference.path_resolutions.get(&expr_id) {
                     Some(resolved) => resolved.segments.iter().skip(1).all(|seg| {
                         matches!(seg.resolution, Some(MemberResolution::Field { .. }) | None)
                     }),
                     None => true,
+                };
+                if !trailing_ok {
+                    return false;
                 }
+                let DeclRef::Source(let_loc) = root.binding else {
+                    return false;
+                };
+                if !visited_lets.insert(let_loc) {
+                    return false;
+                }
+                let ok = (|| {
+                    let init_body = baml_compiler2_hir::body::let_body(db, let_loc);
+                    let LetBody::Expr(init_expr_body) = init_body.as_ref() else {
+                        return false;
+                    };
+                    let Some(root_expr) = init_expr_body.root_expr else {
+                        return false;
+                    };
+                    let let_inference = crate::infer::infer_body(db, BodyOwnerId::Let(let_loc));
+                    is_const_tag_expr_inner(
+                        db,
+                        init_expr_body,
+                        root_expr,
+                        let_inference,
+                        baml_type::contains_error,
+                        visited_lets,
+                    )
+                })();
+                visited_lets.remove(&let_loc);
+                ok
             } else {
                 matches!(
                     inference.member_resolutions.get(&expr_id),
@@ -868,39 +911,49 @@ pub(crate) fn is_const_tag_expr<T>(
         Expr::MemberAccess { base, .. } => match inference.member_resolutions.get(&expr_id) {
             Some(MemberResolution::Variant { .. }) => true,
             Some(MemberResolution::Field { .. }) => {
-                is_const_tag_expr(body, *base, inference, is_error_ty)
+                is_const_tag_expr_inner(db, body, *base, inference, is_error_ty, visited_lets)
             }
             _ => false,
         },
         Expr::Array { elements } => elements.iter().all(|elem| match elem {
             ArrayExprElement::Item(id) | ArrayExprElement::Spread(id) => {
-                is_const_tag_expr(body, *id, inference, is_error_ty)
+                is_const_tag_expr_inner(db, body, *id, inference, is_error_ty, visited_lets)
             }
         }),
         Expr::Tuple { elements } => elements
             .iter()
-            .all(|&id| is_const_tag_expr(body, id, inference, is_error_ty)),
+            .all(|&id| is_const_tag_expr_inner(db, body, id, inference, is_error_ty, visited_lets)),
         Expr::Map { members } => members.iter().all(|member| match member {
             MapExprMember::Entry(entry) => {
-                is_const_tag_expr(body, entry.key, inference, is_error_ty)
-                    && is_const_tag_expr(body, entry.value, inference, is_error_ty)
+                is_const_tag_expr_inner(db, body, entry.key, inference, is_error_ty, visited_lets)
+                    && is_const_tag_expr_inner(
+                        db,
+                        body,
+                        entry.value,
+                        inference,
+                        is_error_ty,
+                        visited_lets,
+                    )
             }
-            MapExprMember::Spread(id) => is_const_tag_expr(body, *id, inference, is_error_ty),
+            MapExprMember::Spread(id) => {
+                is_const_tag_expr_inner(db, body, *id, inference, is_error_ty, visited_lets)
+            }
         }),
         Expr::Object {
             fields, spreads, ..
         } => {
-            fields
-                .iter()
-                .all(|field| is_const_tag_expr(body, field.value, inference, is_error_ty))
-                && spreads
-                    .iter()
-                    .all(|spread| is_const_tag_expr(body, spread.expr, inference, is_error_ty))
+            fields.iter().all(|field| {
+                is_const_tag_expr_inner(db, body, field.value, inference, is_error_ty, visited_lets)
+            }) && spreads.iter().all(|spread| {
+                is_const_tag_expr_inner(db, body, spread.expr, inference, is_error_ty, visited_lets)
+            })
         }
         Expr::Block {
             stmts,
             tail_expr: Some(inner),
-        } if stmts.is_empty() => is_const_tag_expr(body, *inner, inference, is_error_ty),
+        } if stmts.is_empty() => {
+            is_const_tag_expr_inner(db, body, *inner, inference, is_error_ty, visited_lets)
+        }
         _ => false,
     }
 }
