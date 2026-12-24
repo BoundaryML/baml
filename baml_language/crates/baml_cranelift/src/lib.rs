@@ -449,14 +449,14 @@ mod tests {
         assert!(matches!(err, CompileError::Module(_)));
     }
 
-    /// Builds a MIR program exercising ALL shared mutable `Value` slot kinds:
-    /// - class instance field read & write (`Place::Field`)
-    /// - captured cell deref read & write (`Place::Deref`)
-    /// - tuple slot read & write (`Place::Field`)
-    /// - global slot read & write (`StatementKind::StoreGlobal`, `Constant::GlobalItem`)
-    fn atomic_slots_program() -> LinkedMirProgram {
+    /// Builds `exercise_atomics()`: a field, a cell, a tuple slot and a global,
+    /// each stored then loaded. With `publish`, the instance and the tuple
+    /// are stored into globals first, so another thread may reach them.
+    fn slots_program(publish: bool) -> LinkedMirProgram {
         let class_id = TypeDefId::new(0);
         let global_id = GlobalId::new(0);
+        let published_box = GlobalId::new(1);
+        let published_pair = GlobalId::new(2);
         let cell = || Place::Deref(CellId::Local(Local(2)));
 
         // Locals:
@@ -474,7 +474,7 @@ mod tests {
         ];
         locals.extend((4..=8).map(|_| tmp(RuntimeTy::Int)));
 
-        let statements = vec![
+        let mut statements = vec![
             // 1. Allocate class instance (plain init writes), then atomic write & read field 0.
             assign(1, new_class(class_id, vec![int(10)])),
             assign_to(field(local(1), 0), Rvalue::Use(int(11))),
@@ -512,6 +512,40 @@ mod tests {
             assign(7, bin(BinOp::Add, copy(7), copy(8))),
             assign(0, bin(BinOp::Add, copy(5), copy(7))),
         ];
+        if publish {
+            let tuple_at = statements
+                .iter()
+                .position(|s| {
+                    matches!(
+                        &s.kind,
+                        StatementKind::Assign {
+                            destination: Place::Local(Local(3)),
+                            ..
+                        }
+                    )
+                })
+                .expect("tuple allocation");
+            statements.insert(
+                tuple_at + 1,
+                stmt(StatementKind::StoreGlobal {
+                    global: published_pair,
+                    value: copy(3),
+                }),
+            );
+            statements.insert(
+                1,
+                stmt(StatementKind::StoreGlobal {
+                    global: published_box,
+                    value: copy(1),
+                }),
+            );
+        }
+        let global = |name: &str, ty: RuntimeTy| LocalGlobal {
+            namespace: Vec::new(),
+            name: Name::new(name),
+            ty,
+            span: None,
+        };
 
         linked_program(
             "atomic_test_pkg",
@@ -523,12 +557,14 @@ mod tests {
                     TyTemplate::Int,
                 )])),
             )],
-            vec![LocalGlobal {
-                namespace: Vec::new(),
-                name: Name::new("G_COUNTER"),
-                ty: RuntimeTy::Int,
-                span: None,
-            }],
+            vec![
+                global("G_COUNTER", RuntimeTy::Int),
+                global("G_BOX", class_rt(class_id)),
+                global(
+                    "G_PAIR",
+                    RuntimeTy::Tuple(Box::new([RuntimeTy::Int, RuntimeTy::Int])),
+                ),
+            ],
             vec![unfiled(
                 free("exercise_atomics"),
                 bytecode(
@@ -565,7 +601,7 @@ mod tests {
 
     #[test]
     fn compiles_i128_atomics_across_all_three_targets_and_verifies_clif() {
-        let program = atomic_slots_program();
+        let program = slots_program(true);
         let opts = o2(true, true);
         let disasm_checks: [fn(&str, &str); 3] = [darwin_lse2_relaxed, x64_portable, x64_portable];
 
@@ -627,6 +663,101 @@ mod tests {
                 native.disassembly.as_deref().expect("disassembly emitted"),
             );
         }
+    }
+
+    /// `program` compiled for `triple`, as an executable when `executable`.
+    fn compile_slots(
+        program: &LinkedMirProgram,
+        triple: &str,
+        executable: bool,
+        opts: CompileOptions,
+    ) -> NativeObject {
+        let roots = CompileRoots::root_package(program);
+        let pack = PackMode::Single {
+            func: roots.funcs[0],
+            display_name: "exercise_atomics".to_string(),
+        };
+        compile(
+            program,
+            &roots,
+            executable.then_some(&pack),
+            &TargetTriple(triple.to_string()),
+            &opts,
+        )
+        .unwrap_or_else(|e| panic!("failed to compile for {triple}: {e}"))
+    }
+
+    /// The count of 128-bit atomic loads and stores in the CLIF of `program`
+    /// compiled for `triple`, as an executable when `executable`.
+    fn atomic_counts(program: &LinkedMirProgram, triple: &str, executable: bool) -> (usize, usize) {
+        let native = compile_slots(program, triple, executable, o2(true, false));
+        let clif = native.clif.expect("CLIF emitted");
+        let user_fn = clif
+            .split("\nfunction ")
+            .find(|f| f.contains("exercise_atomics"))
+            .unwrap_or(&clif)
+            .to_string();
+        (
+            user_fn.matches("atomic_load.i128").count(),
+            atomic_store_count(&user_fn),
+        )
+    }
+
+    #[test]
+    fn thread_local_objects_use_plain_slots() {
+        for triple in SHIPPED_TARGETS {
+            let (shared_loads, shared_stores) = atomic_counts(&slots_program(true), triple, false);
+            let (local_loads, local_stores) = atomic_counts(&slots_program(false), triple, false);
+            // The field and the tuple slot of objects that never leave the
+            // function go plain; the cell and the global stay atomic. The
+            // shared program also has the two stores that publish them.
+            assert_eq!(
+                (shared_loads - local_loads, shared_stores - local_stores),
+                (2, 4),
+                "{triple}: shared {shared_loads}/{shared_stores}, local {local_loads}/{local_stores}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_threaded_executable_uses_no_atomic_slots() {
+        for triple in SHIPPED_TARGETS {
+            assert_eq!(
+                atomic_counts(&slots_program(true), triple, true),
+                (0, 0),
+                "{triple}"
+            );
+        }
+    }
+
+    /// The runtime learns from `PackDispatch::flags` to run one task at a time.
+    #[test]
+    fn a_single_threaded_executable_tells_the_runtime() {
+        use cranelift_object::object::{self, Object as _, ObjectSection as _, ObjectSymbol as _};
+
+        let flags = |executable: bool| {
+            let native = compile_slots(
+                &slots_program(true),
+                "x86_64-unknown-linux-gnu",
+                executable,
+                CompileOptions::default(),
+            );
+            let elf = object::read::elf::ElfFile64::<object::Endianness>::parse(&*native.object)
+                .expect("ELF object");
+            let symbol = elf
+                .symbols()
+                .find(|s| s.name() == Ok(bex2_abi::PACK_DISPATCH_SYMBOL))
+                .expect("pack dispatch is exported");
+            let section = elf
+                .section_by_index(symbol.section_index().expect("defined"))
+                .expect("section");
+            let at = usize::try_from(symbol.address()).expect("small object")
+                + std::mem::offset_of!(bex2_abi::PackDispatch, flags);
+            let bytes = &section.data().expect("data")[at..at + 4];
+            u32::from_le_bytes(bytes.try_into().expect("four bytes"))
+        };
+        assert_eq!(flags(true), bex2_abi::PACK_FLAG_SINGLE_THREADED);
+        assert_eq!(flags(false), 0);
     }
 
     /// `aarch64-apple-darwin`: >= 4 relaxed `FEAT_LSE2` loads and stores in
@@ -803,7 +934,7 @@ mod tests {
                 x64_cmpxchg16b,
             ),
         ];
-        let program = atomic_slots_program();
+        let program = slots_program(true);
         let roots = CompileRoots::root_package(&program);
         for (name, triple, isa_flags, check) in rows {
             let native = codegen::compile_program_with_isa_overrides(
@@ -1915,7 +2046,7 @@ mod tests {
             self, Object, ObjectSection, RelocationFlags, SectionFlags,
         };
 
-        let program = atomic_slots_program();
+        let program = slots_program(true);
         let roots = CompileRoots::root_package(&program);
         let opts = CompileOptions {
             opt_level: OptLevel::Two,

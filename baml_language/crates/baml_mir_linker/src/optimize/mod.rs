@@ -16,13 +16,12 @@
 //!      scalar replacement of non-escaping local classes ([`scalar_replace`]).
 //!    - Redundancy elimination ([`redundancy`]: CSE, negated branch folding,
 //!      return threading) and loop optimization ([`loops`]: thread-local
-//!      invariant hoisting via [`escape_local`], loop rotation).
+//!      invariant hoisting via [`crate::escape`], loop rotation).
 //!    - Infallible operand-prefix materialization and RPO block reordering.
 
 pub(crate) mod cleanup;
 pub(crate) mod devirtualize;
 pub(crate) mod effects;
-pub(crate) mod escape_local;
 pub(crate) mod inline;
 pub(crate) mod loops;
 pub(crate) mod redundancy;
@@ -46,7 +45,8 @@ use baml_type::RuntimeFunctionParamTy;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use crate::types::{LinkedMirProgram, PackageIdx};
+pub(crate) use self::values::Liveness;
+use crate::types::{LinkedMirProgram, PackageIdx, PackageKind};
 
 /// Safety cap on fixpoint iterations per function body so optimization always
 /// terminates cleanly even on adversarial inputs.
@@ -103,8 +103,8 @@ pub fn optimize_with_active(
         .iter()
         .map(|(_, lf)| lf.body.layout.clone())
         .collect();
-    let escape_meta =
-        (opt >= OptLevel::Two).then(|| escape_local::EscapeProgramMeta::extract(program));
+    let mut escape =
+        (opt >= OptLevel::Two).then(|| crate::escape::ProgramEscape::without_summaries(program));
     let well_known = if opt >= OptLevel::Two {
         scalar_replace::WellKnownTypes::extract(program)
     } else {
@@ -130,6 +130,14 @@ pub fn optimize_with_active(
         if inlined.iter().any(|&changed| changed) {
             devirtualize::devirtualize_funcs(&impl_index, funcs, Some(&inlined));
         }
+        // Summaries of the inlined bodies stay sound for the bodies the
+        // passes below produce: those compute the same values. With hot
+        // swapping on, a save can replace any ordinary (user) function while
+        // its callers keep running, so those calls stay opaque.
+        let escape = escape.as_mut().expect("computed for O2+");
+        escape.summarize(type_defs, funcs, |pkg| {
+            !hotswap || matches!(packages[pkg.as_usize()].kind, PackageKind::Language(_))
+        });
         O2Env {
             types: scalar_replace::LinkedTypeEnv {
                 type_defs,
@@ -137,10 +145,8 @@ pub fn optimize_with_active(
                 impl_index: &impl_index,
                 well_known,
             },
-            escape: escape_meta
-                .as_ref()
-                .expect("computed for O2+")
-                .env(type_defs),
+            escape,
+            type_defs,
         }
     });
     funcs.par_iter_mut().enumerate().for_each(|(idx, (_, lf))| {
@@ -228,7 +234,8 @@ fn body_size(body: &MirFunctionBody) -> (usize, usize, usize, usize) {
 /// The whole-program facts the O2-only passes read.
 struct O2Env<'a> {
     types: scalar_replace::LinkedTypeEnv<'a>,
-    escape: escape_local::EscapeLocalEnv<'a>,
+    escape: &'a crate::escape::ProgramEscape,
+    type_defs: &'a [(PackageIdx, LocalTypeDef)],
 }
 
 /// Optimize `func` and its lambdas at O1, or at O2 when `o2` is given.
@@ -288,7 +295,7 @@ fn optimize_body(o2: Option<&O2Env<'_>>, body: &mut MirFunctionBody, arity: usiz
     }
 
     if let Some(o2) = o2 {
-        redundancy::optimize(body, arity, &o2.escape);
+        redundancy::optimize(body, arity, o2.escape, o2.type_defs);
         scalar_replace::settle_type_changes(&o2.types, body);
     }
     values::materialize_operand_prefixes(body);

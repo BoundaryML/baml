@@ -30,6 +30,9 @@ pub struct LargeObjectEntry {
     pub obj_size: usize,
     pub marked: bool,
     pub is_noscan: bool,
+    /// Allocated after the last Major GC, so not counted in
+    /// [`LargeObjectSpace::live_bytes_after_major`].
+    pub since_major: bool,
 }
 
 /// Non-moving Large Object Space backed by a target-specific [`LosBacking`].
@@ -130,6 +133,7 @@ impl LargeObjectSpace {
                 obj_size: size,
                 marked: false,
                 is_noscan,
+                since_major: true,
             },
         );
         // Charge `mapped_len` (page-rounded footprint) rather than logical `size`
@@ -211,6 +215,22 @@ impl LargeObjectSpace {
         self.free_extents.insert(merged_start, merged_len);
     }
 
+    /// Releases the live object starting at `start` before any collection,
+    /// returning its entry if there was one. It still counts toward
+    /// [`Self::bytes_allocated_since_major`], which paces major collections by
+    /// allocation volume. Its cards stay as they are: a minor collection scans
+    /// only the cards of live objects, and an object later allocated over them
+    /// at worst rescans a clean slot.
+    pub fn free_object(&mut self, start: usize, va: &HeapVaLayout) -> Option<LargeObjectEntry> {
+        let entry = self.objects.remove(&start)?;
+        if !entry.since_major {
+            self.live_bytes_after_major =
+                self.live_bytes_after_major.saturating_sub(entry.obj_size);
+        }
+        self.release_extent(entry.start, entry.mapped_len, va);
+        Some(entry)
+    }
+
     /// Sweeps all unmarked LOS objects during Major GC,
     /// returning `(reclaimed_count, live_bytes)`.
     pub fn sweep_unmarked(
@@ -222,9 +242,10 @@ impl LargeObjectSpace {
         let mut to_free: Vec<(usize, usize)> = Vec::new();
         let mut live_bytes = 0usize;
 
-        for entry in self.objects.values() {
+        for entry in self.objects.values_mut() {
             if entry.marked {
                 live_bytes += entry.obj_size;
+                entry.since_major = false;
             } else {
                 to_free.push((entry.start, entry.mapped_len));
             }

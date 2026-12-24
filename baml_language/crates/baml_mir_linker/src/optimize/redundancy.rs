@@ -11,10 +11,18 @@ use baml_bcu::mir::{
 use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
-use super::escape_local::{self, EscapeLocalEnv, LocalEscapeFacts};
+use crate::{
+    escape::{EscapeFacts, ProgramEscape},
+    types::PackageIdx,
+};
 
 /// The redundancy passes, then the loop passes over what they left.
-pub(super) fn optimize(body: &mut MirFunctionBody, arity: usize, escape_env: &EscapeLocalEnv<'_>) {
+pub(super) fn optimize(
+    body: &mut MirFunctionBody,
+    arity: usize,
+    escape: &ProgramEscape,
+    type_defs: &[(PackageIdx, baml_bcu::LocalTypeDef)],
+) {
     reuse_available_values(body);
     fold_negated_branches(body, arity);
     thread_returns(body);
@@ -23,10 +31,10 @@ pub(super) fn optimize(body: &mut MirFunctionBody, arity: usize, escape_env: &Es
     super::cleanup::eliminate_dead_blocks(body);
     super::cleanup::eliminate_dead_locals(body, arity);
 
-    let mut facts: Option<LocalEscapeFacts> = None;
+    let mut facts: Option<EscapeFacts> = None;
     super::loops::hoist_invariants(body, arity, &mut |body, place| {
         facts
-            .get_or_insert_with(|| escape_local::analyze_local(escape_env, body, arity))
+            .get_or_insert_with(|| escape.facts(type_defs, body, arity))
             .object_is_thread_local(place)
     });
     super::loops::rotate_loops(body, arity);
