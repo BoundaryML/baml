@@ -63,14 +63,13 @@ pub use roots::{
     RootVisitor, Survival, Weak,
 };
 pub use runtime_compile::{
-    DeclFingerprints, MountHead, RuntimeCompileDiagnostic, RuntimeCompileMode,
-    RuntimeCompileRequest, RuntimeDiagnosticAnnotation, RuntimeDiagnosticDetails,
-    RuntimeDiagnosticHighlight, RuntimeDiagnosticHighlightKind, RuntimeDiagnosticPhase,
-    RuntimeDiagnosticRelatedInfo, RuntimeDiagnosticSeverity, RuntimeMountEdge, RuntimeMountSurface,
-    RuntimeMountedAlias, RuntimeMountedClass, RuntimeMountedEnum, RuntimeMountedFieldAttrs,
-    RuntimeMountedImpl, RuntimeMountedVariantAttrs, RuntimePackageIdentity, RuntimePackageMount,
-    RuntimeProjectedSurface, RuntimeReExport, RuntimeReExportKind, RuntimeSessionCompileRequest,
-    RuntimeSourceSpan, SessionContract, SessionEvalLease, SessionVisibleKind, SessionVisibleSymbol,
+    DeclFingerprints, MountHead, RecordBuild, RuntimeCompileDiagnostic, RuntimeCompileRequest,
+    RuntimeDiagnosticAnnotation, RuntimeDiagnosticDetails, RuntimeDiagnosticHighlight,
+    RuntimeDiagnosticHighlightKind, RuntimeDiagnosticPhase, RuntimeDiagnosticRelatedInfo,
+    RuntimeDiagnosticSeverity, RuntimeMountEdge, RuntimeMountSurface, RuntimeMountedAlias,
+    RuntimeMountedClass, RuntimeMountedEnum, RuntimeMountedFieldAttrs, RuntimeMountedImpl,
+    RuntimeMountedVariantAttrs, RuntimePackageIdentity, RuntimePackageMount,
+    RuntimeProjectedSurface, RuntimeReExport, RuntimeReExportKind, RuntimeSourceSpan,
 };
 pub use rust_data::{
     BexRustData, MeteredGuard, MeteredMutex, RetainedBytes, RetainedFootprint, RustDataArc,
@@ -169,30 +168,17 @@ impl std::fmt::Display for UnnameableHead {
 
 impl std::error::Error for UnnameableHead {}
 
-/// Re-anchor a runtime type onto names, for handing it outside the VM.
-///
-/// A [`TypeHead`] is a live pointer into this process's heap, so it is
-/// meaningless in an FFI payload or a file. Every boundary out of the VM
-/// converts through here — see [`TypeHead::declared_name`].
-pub fn name_headed(ty: &RuntimeTy) -> Result<baml_type::RuntimeTy, UnnameableHead> {
-    ty.try_map_heads(&mut |head| head.declared_name().ok_or(UnnameableHead(head.tag())))
-}
-
-/// [`name_headed`] for a realized type.
-pub fn name_headed_realized(ty: &RealizedTy) -> Result<baml_type::RealizedTy, UnnameableHead> {
-    ty.try_map_heads(&mut |head| head.declared_name().ok_or(UnnameableHead(head.tag())))
-}
 pub use types::{
     ArrayContainer, ArrayReadGuard, ArrayWriteGuard, AtomicValueSlot, BodyKey, BoundMethod,
     CLEANED, Class, ClassBody, ClassField, ClassLayout, ClassMethodDef, ClassShape, CleanupLatch,
     CleanupSubject, ConstValue, DeclPath, DeclarationName, EntryId, Enum, EnumVariant, FORWARDED,
     Field, FieldRef, FloatBits, FnPath, Function, FunctionKind, FunctionMeta, FunctionOrigin,
-    Future, FutureRead, GenericFunction, HEADER_FLAGS, HostClosure, ImplBodyCoherence, ImplBodyKey,
-    ImplCoherenceKey, InstanceRef, InterfaceBound, InterfaceKey, ItemPath, LockedContainer,
-    LockedReadGuard, LockedWriteGuard, MapContainer, MapData, MapEntry, MapEpochChanged,
-    MapKeyUndecided, MapReadGuard, MapWriteGuard, OBJECT_BODY, OBJECT_CELL_WORDS, Object,
-    ObjectType, PanicClass, Program, RenderedCallable, RustInstance, RustPayload, SlotKind,
-    SlotKindMismatch, SpelledBound, SysOp, SysOpErrorCategory, SysOpPanicCategory, Tuple,
+    Future, FutureRead, GenericFunction, HEADER_FLAGS, HostClosure, IdentityId, ImplBodyCoherence,
+    ImplBodyKey, ImplCoherenceKey, InstanceRef, InterfaceBound, InterfaceKey, ItemPath,
+    LockedContainer, LockedReadGuard, LockedWriteGuard, MapContainer, MapData, MapEntry,
+    MapEpochChanged, MapKeyUndecided, MapReadGuard, MapWriteGuard, OBJECT_BODY, OBJECT_CELL_WORDS,
+    Object, ObjectType, PanicClass, Program, RenderedCallable, RustInstance, RustPayload, SlotKind,
+    SlotKindMismatch, SpelledBound, SysOp, SysOpErrorCategory, SysOpPanicCategory, TagEntry, Tuple,
     TupleShapeMismatch, Uint8ArrayContainer, Uint8ArrayReadGuard, Uint8ArrayWriteGuard,
     Unbuildable, Value, ValueKind, Variant, WORD_BYTES, format_float, map_int_hash, map_key_hasher,
     map_string_hash, payload, sys_op_for_path, type_tags,

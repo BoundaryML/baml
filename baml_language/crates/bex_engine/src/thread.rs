@@ -132,6 +132,9 @@ pub struct BexThread {
     pub name: Option<String>,
     pub cancel: TaskCancel,
     pub(crate) host_environment: u64,
+    /// Active BEP-042 finalizer sequence ID owning this thread (or its spawn
+    /// ancestor); `0` outside finalizer execution.
+    pub(crate) finalizer_id: u64,
     pub(crate) entry_reservation: Option<Arc<bex_vm_types::trace::ReservedSpanData>>,
     /// The token the thread's in-flight sys-op observes — never `cancel`
     /// itself: whether the thread is shielded is read only once `cancel`
@@ -158,6 +161,7 @@ impl BexThread {
             name: None,
             cancel,
             host_environment: 0,
+            finalizer_id: 0,
             entry_reservation: None,
             sysop_cancel: CancellationToken::new(),
             settles_future: None,
@@ -179,6 +183,7 @@ impl BexThread {
             name,
             cancel,
             host_environment: 0,
+            finalizer_id: 0,
             entry_reservation: None,
             sysop_cancel: CancellationToken::new(),
             settles_future: Some(settles_future),
@@ -250,6 +255,7 @@ impl RootHaver for BexThread {
             name: _,
             cancel: _,
             host_environment: _,
+            finalizer_id: _,
             entry_reservation: _,
             sysop_cancel: _,
             settles_future: _,

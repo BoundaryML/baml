@@ -2,7 +2,7 @@
 //! `.baml` file cannot safely hold.
 //!
 //! The rest of the backtick suite lives in
-//! `crates/baml_tests/baml_src/ns_backtick_strings/` as native `test` blocks —
+//! `crates/baml_tests/baml_src/backtick_strings/` as native `test` blocks —
 //! see `baml_language/TEST_INSTRUCTIONS.md`. These three cannot go there.
 //!
 //! Each one asserts something about how the *lexer* treats a byte that repo

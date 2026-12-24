@@ -8,7 +8,8 @@
 use baml_base::{AttributePosition, FileId, Name, Span};
 use baml_compiler_diagnostics::{
     diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase},
-    runtime_type::{self, DuplicateMemberKind, SerializedKeyContainer},
+    message::DiagnosticText,
+    runtime_type::{self, DuplicateMemberKind},
 };
 use text_size::TextRange;
 
@@ -19,6 +20,25 @@ use crate::contributions::DefinitionKind;
 pub struct MemberSite {
     pub range: TextRange,
     pub kind: DefinitionKind,
+}
+
+/// A method a class may not declare directly: an interface provides it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MagicMethod {
+    ToString,
+    ToJson,
+    FromJson,
+}
+
+impl MagicMethod {
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "to_string" => Some(Self::ToString),
+            "to_json" => Some(Self::ToJson),
+            "from_json" => Some(Self::FromJson),
+            _ => None,
+        }
+    }
 }
 
 /// Per-file diagnostic produced during HIR2 semantic indexing.
@@ -36,31 +56,31 @@ pub enum Hir2Diagnostic {
         scope: Option<Name>,
         sites: Vec<MemberSite>,
     },
-    /// An attribute the language does not define. Attributes are a fixed
-    /// vocabulary (`baml_base::SCHEMA_ATTRIBUTE_SPECS`), so an unknown name is
-    /// a misspelling or a removed attribute, never a pass-through annotation.
+    /// A `@` / `@@` tag written on a declaration position that admits no tags
+    /// (interface, interface field, or function).
     UnknownAttribute {
         attr_name: Name,
         position: AttributePosition,
         span: TextRange,
     },
-    /// A schema attribute written at a declaration position it has no meaning
-    /// at: `@stream.done` on an enum variant, `@@skip` on a class.
-    AttributeNotAllowedHere {
-        attr_name: Name,
-        position: AttributePosition,
-        allowed: &'static [AttributePosition],
-        span: TextRange,
-    },
     /// Builtin-only syntax used outside builtin stdlib files.
     BuiltinOnlySyntax { feature: String, span: TextRange },
-    /// A `@@rust_type` class declared a field; `span` is the first one's name.
-    RustTypeClassHasFields { class_name: Name, span: TextRange },
+    /// A rust class declared a field; `span` is the first one's name.
+    RustClassHasFields { class_name: Name, span: TextRange },
+    /// A `rust "<crate>"` declaration used an invalid Rust crate identifier.
+    InvalidRustCrateName { crate_name: Name, span: TextRange },
+    /// A `self` method on a `rust class` explicitly named a different rust
+    /// crate than the enclosing `rust class`.
+    RustMethodCrateMismatch {
+        class_name: Name,
+        method_name: Name,
+        class_crate: Name,
+        method_crate: Name,
+        span: TextRange,
+    },
     /// A binding, item, or type parameter named `root`, the path to the
     /// package itself.
     RootIsReserved { span: TextRange },
-    /// A file under a directory `ns_root/`: a namespace named `root`.
-    RootNamespace { span: TextRange },
     /// Generic single-span diagnostic for builtin contract validation.
     DiagnosticMessage {
         diagnostic_id: DiagnosticId,
@@ -82,35 +102,6 @@ pub enum Hir2Diagnostic {
     /// `Pair { a: null, a: 1 }`). `sites` lists every field-name span for
     /// `name` in source order; the first is the original.
     DuplicateObjectField { name: Name, sites: Vec<TextRange> },
-    /// Two or more members of a class or enum serialize to the same JSON key —
-    /// either two members share an `@alias("k")`, or one member's name equals
-    /// another member's `@alias`. Because an aliased member's real name is never
-    /// used for matching (see `bex_sap`'s `AnnotatedField::key_matches`), such
-    /// members are indistinguishable in the serialized schema: `ctx.output_format()`
-    /// renders duplicate keys and only one member can ever be populated at parse
-    /// time (for classes) or produced during parsing (for enum variants).
-    ///
-    /// `key` is the shared serialized key. `sites` lists the name span of every
-    /// contributing member in source order; the first is treated as the original
-    /// and the rest as duplicates.
-    DuplicateFieldAlias {
-        key: String,
-        sites: Vec<TextRange>,
-        container: SerializedKeyContainer,
-    },
-    /// A single declaration (class, enum, field, or variant) carries the same
-    /// single-valued schema attribute more than once — e.g. two `@alias`, two
-    /// `@description`, or two `@skip`. These attributes take effect at most once
-    /// (for valued attrs the last write silently wins, discarding the earlier
-    /// ones), so a repeat is always a mistake (Linear B-648).
-    ///
-    /// `attr_name` is the duplicated attribute name (without the leading `@`).
-    /// `sites` lists the span of every occurrence in source order; the first is
-    /// treated as the original and the rest as duplicates.
-    DuplicateAttribute {
-        attr_name: String,
-        sites: Vec<TextRange>,
-    },
     /// An `Or` pattern's alternatives don't all bind the same name set.
     /// A name introduced in some alternatives but not others would only
     /// sometimes be in scope in the arm body — semantically incoherent.
@@ -180,19 +171,16 @@ pub enum Hir2Diagnostic {
         method_name: Name,
         span: TextRange,
     },
-    /// A class declares a `to_string` method directly in its body. `to_string`
-    /// is provided by the `baml.ToString` interface, not as a magic method, so
-    /// it must live inside an `implements baml.ToString { ... }` block.
-    ToStringMustImplementInterface { class_name: Name, span: TextRange },
-    /// A class declares a `to_json` method directly in its body. `to_json` is
-    /// provided by the `baml.ToJson` interface, not as a magic method, so it must
-    /// live inside an `implements baml.ToJson { ... }` block.
-    ToJsonMustImplementInterface { class_name: Name, span: TextRange },
-    /// A class declares a `from_json` method directly in its body. `from_json` is
-    /// provided by the `baml.FromJson` interface, not as a magic method, so it
-    /// must live inside an `implements baml.FromJson { ... }` block. (The
-    /// auto-derived structural-default `from_json` delegate is exempt.)
-    FromJsonMustImplementInterface { class_name: Name, span: TextRange },
+    /// A class declares `to_string`, `to_json` or `from_json` directly in its
+    /// body. Each is provided by an interface (`baml.ToString`, `baml.ToJson`,
+    /// `baml.FromJson`), not as a magic method, so it must live inside that
+    /// interface's `implements` block. (The auto-derived structural-default
+    /// `from_json` delegate is exempt.)
+    MagicMethodMustImplementInterface {
+        method: MagicMethod,
+        class_name: Name,
+        span: TextRange,
+    },
     /// A class field has a different type than the interface declares for
     /// that name.
     InterfaceFieldTypeMismatch {
@@ -293,13 +281,22 @@ pub enum Hir2Diagnostic {
         missing_parents: Vec<Name>,
         span: TextRange,
     },
-    /// Top-level `implements I for T` cannot implement an interface that
-    /// declares fields, because `T`'s data shape is already fixed.
-    OutOfBodyImplementsFieldInterface {
-        target_name: String,
-        interface_name: Name,
-        span: TextRange,
-    },
+}
+
+/// `diag` with a secondary label on the first of `sites` and a primary label
+/// on each of the rest (a default range stands in for an empty `sites`).
+fn first_then_rest(
+    diag: Diagnostic,
+    at: impl Fn(TextRange) -> Span,
+    sites: &[TextRange],
+    first: impl Into<DiagnosticText>,
+    rest: &str,
+) -> Diagnostic {
+    let mut diag = diag.with_secondary(at(sites.first().copied().unwrap_or_default()), first);
+    for range in sites.get(1..).unwrap_or(&[]) {
+        diag = diag.with_primary(at(*range), rest);
+    }
+    diag.with_phase(DiagnosticPhase::Hir)
 }
 
 impl Hir2Diagnostic {
@@ -308,6 +305,7 @@ impl Hir2Diagnostic {
     /// `file_id` is the file this diagnostic was produced in — needed to
     /// construct `Span` values from the stored `TextRange`s.
     pub fn to_diagnostic(&self, file_id: FileId) -> Diagnostic {
+        let at = |range: TextRange| Span { file_id, range };
         match self {
             Hir2Diagnostic::DuplicateDefinition { name, scope, sites } => {
                 let first = &sites[0];
@@ -358,17 +356,11 @@ impl Hir2Diagnostic {
                     };
                     Diagnostic::error(DiagnosticId::DuplicateField, message)
                 };
-                let first_span = Span {
-                    file_id,
-                    range: first.range,
-                };
+                let first_span = at(first.range);
                 diag = diag
                     .with_secondary(first_span, format!("first defined as {} here", first.kind));
                 for site in rest {
-                    let span = Span {
-                        file_id,
-                        range: site.range,
-                    };
+                    let span = at(site.range);
                     diag = diag.with_primary(span, format!("duplicate {} definition", site.kind));
                 }
                 diag.with_phase(DiagnosticPhase::Hir)
@@ -379,58 +371,62 @@ impl Hir2Diagnostic {
                 span,
             } => {
                 let sigil = position.sigil();
-                let valid = baml_base::user_attribute_specs_at(*position)
-                    .map(|spec| format!("`{sigil}{}`", spec.name))
-                    .collect::<Vec<_>>();
-                let valid = if valid.is_empty() {
-                    format!("no attribute is valid on {}", position.describe())
-                } else {
-                    format!("valid on {}: {}", position.describe(), valid.join(", "))
-                };
-                Diagnostic::error(
-                    DiagnosticId::UnknownAttribute,
-                    format!("unknown attribute `{sigil}{attr_name}`; {valid}"),
-                )
-                .with_primary(Span { file_id, range: *span }, "unknown attribute")
-                .with_phase(DiagnosticPhase::Hir)
-            }
-            Hir2Diagnostic::AttributeNotAllowedHere {
-                attr_name,
-                position,
-                allowed,
-                span,
-            } => {
-                let allowed = allowed
-                    .iter()
-                    .map(|allowed| {
-                        format!("`{}{attr_name}` on {}", allowed.sigil(), allowed.describe())
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
                 Diagnostic::error(
                     DiagnosticId::InvalidAttributeContext,
                     format!(
-                        "attribute `{}{attr_name}` is not valid on {}; allowed: {allowed}",
-                        position.sigil(),
+                        "tags are not allowed on {}; `{sigil}{attr_name}` cannot be attached here",
                         position.describe(),
                     ),
                 )
-                .with_primary(Span { file_id, range: *span }, "not valid here")
+                .with_primary(at(*span), "tags are not allowed here")
                 .with_phase(DiagnosticPhase::Hir)
             }
-            Hir2Diagnostic::RustTypeClassHasFields { class_name, span } => Diagnostic::error(
-                DiagnosticId::RustTypeClassHasFields,
+            Hir2Diagnostic::RustClassHasFields { class_name, span } => Diagnostic::error(
+                DiagnosticId::RustClassHasFields,
                 format!(
-                    "class `{class_name}` is a `@@rust_type` class and cannot declare fields: its \
-                     state lives in Rust"
+                    "`{class_name}` is a rust class and cannot declare fields: its state is a \
+                     Rust value"
+                ),
+            )
+            .with_primary(at(*span), "field on a rust class")
+            .with_phase(DiagnosticPhase::Hir),
+            Hir2Diagnostic::InvalidRustCrateName { crate_name, span } => {
+                let (message, label) = if crate_name.as_str() == "baml_runtime" {
+                    (
+                        "rust crate name `baml_runtime` is reserved for the BAML standard library"
+                            .to_string(),
+                        "reserved rust crate name",
+                    )
+                } else {
+                    (
+                        format!(
+                            "invalid rust crate name `{crate_name}`: must be a non-empty ASCII \
+                             identifier matching `[a-z][a-z0-9_]*`"
+                        ),
+                        "invalid rust crate name",
+                    )
+                };
+                Diagnostic::error(DiagnosticId::InvalidRustCrateName, message)
+                    .with_primary(at(*span), label)
+                    .with_phase(DiagnosticPhase::Hir)
+            }
+            Hir2Diagnostic::RustMethodCrateMismatch {
+                class_name,
+                method_name,
+                class_crate,
+                method_crate,
+                span,
+            } => Diagnostic::error(
+                DiagnosticId::RustMethodCrateMismatch,
+                format!(
+                    "`self` method `{class_name}.{method_name}` specifies rust crate \
+                     `{method_crate}`, but enclosing `rust class` `{class_name}` uses \
+                     `{class_crate}`"
                 ),
             )
             .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "field on a `@@rust_type` class",
+                at(*span),
+                format!("conflicts with enclosing class crate `{class_crate}`"),
             )
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::RootIsReserved { span } => Diagnostic::error(
@@ -439,172 +435,56 @@ impl Hir2Diagnostic {
                  type parameter"
                     .to_string(),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "`root` is this package",
-            )
-            .with_phase(DiagnosticPhase::Hir),
-            Hir2Diagnostic::RootNamespace { span } => Diagnostic::error(
-                DiagnosticId::RootIsReserved,
-                "`root` is the path to this package and cannot name a namespace: rename the \
-                 directory `ns_root/`"
-                    .to_string(),
-            )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "this file is in `ns_root/`",
-            )
+            .with_primary(at(*span), "`root` is this package")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::BuiltinOnlySyntax { feature, span } => Diagnostic::error(
                 DiagnosticId::InvalidAttributeContext,
                 format!("builtin-only syntax `{feature}` is only allowed in builtin stdlib files"),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "builtin-only syntax",
-            )
+            .with_primary(at(*span), "builtin-only syntax")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::DiagnosticMessage {
                 diagnostic_id,
                 message,
                 span,
             } => Diagnostic::error(*diagnostic_id, message.clone())
-                .with_primary(
-                    Span {
-                        file_id,
-                        range: *span,
-                    },
-                    "invalid builtin declaration",
-                )
+                .with_primary(at(*span), "invalid builtin declaration")
                 .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::DuplicatePatternBinding { name, sites } => {
-                let first = sites.first().copied().unwrap_or_default();
-                let rest = sites.get(1..).unwrap_or(&[]);
-                let mut diag = Diagnostic::error(
-                    DiagnosticId::DuplicateBinding,
-                    format!("duplicate binding `{name}` in pattern"),
-                )
-                .with_secondary(
-                    Span { file_id, range: first },
+                first_then_rest(
+                    Diagnostic::error(
+                        DiagnosticId::DuplicateBinding,
+                        format!("duplicate binding `{name}` in pattern"),
+                    ),
+                    at,
+                    sites,
                     format!("`{name}` first bound here"),
-                );
-                for range in rest {
-                    diag = diag.with_primary(
-                        Span { file_id, range: *range },
-                        format!("`{name}` bound again here"),
-                    );
-                }
-                diag.with_phase(DiagnosticPhase::Hir)
+                    &format!("`{name}` bound again here"),
+                )
             }
             Hir2Diagnostic::DuplicatePatternField { name, sites } => {
-                let first = sites.first().copied().unwrap_or_default();
-                let rest = sites.get(1..).unwrap_or(&[]);
-                let mut diag = Diagnostic::error(
-                    DiagnosticId::DuplicateField,
-                    format!("duplicate field `{name}` in class destructure pattern"),
-                )
-                .with_secondary(
-                    Span {
-                        file_id,
-                        range: first,
-                    },
+                first_then_rest(
+                    Diagnostic::error(
+                        DiagnosticId::DuplicateField,
+                        format!("duplicate field `{name}` in class destructure pattern"),
+                    ),
+                    at,
+                    sites,
                     format!("field `{name}` first destructured here"),
-                );
-                for range in rest {
-                    diag = diag.with_primary(
-                        Span {
-                            file_id,
-                            range: *range,
-                        },
-                        format!("field `{name}` destructured again here"),
-                    );
-                }
-                diag.with_phase(DiagnosticPhase::Hir)
+                    &format!("field `{name}` destructured again here"),
+                )
             }
             Hir2Diagnostic::DuplicateObjectField { name, sites } => {
-                let first = sites.first().copied().unwrap_or_default();
-                let rest = sites.get(1..).unwrap_or(&[]);
-                let mut diag = Diagnostic::error(
-                    DiagnosticId::DuplicateField,
-                    format!("duplicate field `{name}` in class literal"),
-                )
-                .with_secondary(
-                    Span {
-                        file_id,
-                        range: first,
-                    },
+                first_then_rest(
+                    Diagnostic::error(
+                        DiagnosticId::DuplicateField,
+                        format!("duplicate field `{name}` in class literal"),
+                    ),
+                    at,
+                    sites,
                     format!("field `{name}` first set here"),
-                );
-                for range in rest {
-                    diag = diag.with_primary(
-                        Span {
-                            file_id,
-                            range: *range,
-                        },
-                        format!("field `{name}` set again here"),
-                    );
-                }
-                diag.with_phase(DiagnosticPhase::Hir)
-            }
-            Hir2Diagnostic::DuplicateFieldAlias {
-                key,
-                sites,
-                container,
-            } => {
-                let first = sites.first().copied().unwrap_or_default();
-                let rest = sites.get(1..).unwrap_or(&[]);
-                let mut diag = runtime_type::duplicate_serialized_key(key, *container)
-                .with_secondary(
-                    Span {
-                        file_id,
-                        range: first,
-                    },
-                    format!("key `{key}` first serialized here"),
-                );
-                for range in rest {
-                    diag = diag.with_primary(
-                        Span {
-                            file_id,
-                            range: *range,
-                        },
-                        format!("also serialized as `{key}` here"),
-                    );
-                }
-                diag.with_phase(DiagnosticPhase::Hir)
-            }
-            Hir2Diagnostic::DuplicateAttribute { attr_name, sites } => {
-                let first = sites.first().copied().unwrap_or_default();
-                let rest = sites.get(1..).unwrap_or(&[]);
-                let mut diag = Diagnostic::error(
-                    DiagnosticId::DuplicateAttribute,
-                    format!("duplicate attribute `@{attr_name}`"),
+                    &format!("field `{name}` set again here"),
                 )
-                .with_secondary(
-                    Span {
-                        file_id,
-                        range: first,
-                    },
-                    format!("`@{attr_name}` first applied here"),
-                );
-                for range in rest {
-                    diag = diag.with_primary(
-                        Span {
-                            file_id,
-                            range: *range,
-                        },
-                        format!("duplicate `@{attr_name}` — only the last takes effect"),
-                    );
-                }
-                diag.with_phase(DiagnosticPhase::Hir)
             }
             Hir2Diagnostic::OrPatternBindingMismatch {
                 or_span,
@@ -622,10 +502,7 @@ impl Hir2Diagnostic {
                          Inconsistent across branches: {names_str}",
                     ),
                 )
-                .with_primary(
-                    Span { file_id, range: *or_span },
-                    "alternatives bind different names",
-                )
+                .with_primary(at(*or_span), "alternatives bind different names")
                 .with_phase(DiagnosticPhase::Hir)
             }
             Hir2Diagnostic::UnknownInterface {
@@ -639,13 +516,7 @@ impl Hir2Diagnostic {
                      no interface with that name is in scope"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "interface not found",
-            )
+            .with_primary(at(*span), "interface not found")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::NotAnInterface {
                 class_name,
@@ -658,13 +529,7 @@ impl Hir2Diagnostic {
                      class `{class_name}` can only implement interfaces"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "not an interface",
-            )
+            .with_primary(at(*span), "not an interface")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::InterfaceRequiresNonInterface {
                 interface_name,
@@ -677,13 +542,7 @@ impl Hir2Diagnostic {
                      interface `{interface_name}` can only require interfaces"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "not an interface",
-            )
+            .with_primary(at(*span), "not an interface")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::UnknownRequiredInterface {
                 interface_name,
@@ -696,13 +555,7 @@ impl Hir2Diagnostic {
                      no interface with that name is in scope"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "interface not found",
-            )
+            .with_primary(at(*span), "interface not found")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::MissingInterfaceMethod {
                 class_name,
@@ -716,45 +569,26 @@ impl Hir2Diagnostic {
                      interface `{interface_name}`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                format!("missing `{method_name}` here"),
-            )
+            .with_primary(at(*span), format!("missing `{method_name}` here"))
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::DuplicateImplementsBlock {
                 class_name,
                 interface_name,
                 sites,
             } => {
-                let first = sites.first().copied().unwrap_or_default();
-                let rest = sites.get(1..).unwrap_or(&[]);
-                let mut diag = Diagnostic::error(
-                    DiagnosticId::DuplicateImplementsBlock,
-                    format!(
-                        "class `{class_name}` has multiple `implements {interface_name}` blocks; \
-                         a class may implement each interface at most once"
+                first_then_rest(
+                    Diagnostic::error(
+                        DiagnosticId::DuplicateImplementsBlock,
+                        format!(
+                            "class `{class_name}` has multiple `implements {interface_name}` blocks; \
+                             a class may implement each interface at most once"
+                        ),
                     ),
-                )
-                .with_secondary(
-                    Span {
-                        file_id,
-                        range: first,
-                    },
+                    at,
+                    sites,
                     "first `implements` block here",
-                );
-                for r in rest {
-                    diag = diag.with_primary(
-                        Span {
-                            file_id,
-                            range: *r,
-                        },
-                        "duplicate `implements` block",
-                    );
-                }
-                diag.with_phase(DiagnosticPhase::Hir)
+                    "duplicate `implements` block",
+                )
             }
             Hir2Diagnostic::UnknownInterfaceMember {
                 interface_name,
@@ -767,62 +601,42 @@ impl Hir2Diagnostic {
                      remove it or add it to the interface"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "not a member of the interface",
-            )
+            .with_primary(at(*span), "not a member of the interface")
             .with_phase(DiagnosticPhase::Hir),
 
-            Hir2Diagnostic::ToStringMustImplementInterface { class_name, span } => Diagnostic::error(
-                DiagnosticId::ToStringMustImplementInterface,
-                format!(
-                    "`to_string` cannot be defined as a method on class `{class_name}`; \
-                     implement the `baml.ToString` interface instead"
-                ),
-            )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "move this into `implements baml.ToString { ... }`",
-            )
-            .with_phase(DiagnosticPhase::Hir),
-
-            Hir2Diagnostic::ToJsonMustImplementInterface { class_name, span } => Diagnostic::error(
-                DiagnosticId::ToJsonMustImplementInterface,
-                format!(
-                    "`to_json` cannot be defined as a method on class `{class_name}`; \
-                     implement the `baml.ToJson` interface instead"
-                ),
-            )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "move this into `implements baml.ToJson { ... }`",
-            )
-            .with_phase(DiagnosticPhase::Hir),
-
-            Hir2Diagnostic::FromJsonMustImplementInterface { class_name, span } => Diagnostic::error(
-                DiagnosticId::FromJsonMustImplementInterface,
-                format!(
-                    "`from_json` cannot be defined as a method on class `{class_name}`; \
-                     implement the `baml.FromJson` interface instead"
-                ),
-            )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "move this into `implements baml.FromJson { ... }`",
-            )
-            .with_phase(DiagnosticPhase::Hir),
+            Hir2Diagnostic::MagicMethodMustImplementInterface {
+                method,
+                class_name,
+                span,
+            } => {
+                let (name, interface, id) = match method {
+                    MagicMethod::ToString => (
+                        "to_string",
+                        "ToString",
+                        DiagnosticId::ToStringMustImplementInterface,
+                    ),
+                    MagicMethod::ToJson => {
+                        ("to_json", "ToJson", DiagnosticId::ToJsonMustImplementInterface)
+                    }
+                    MagicMethod::FromJson => (
+                        "from_json",
+                        "FromJson",
+                        DiagnosticId::FromJsonMustImplementInterface,
+                    ),
+                };
+                Diagnostic::error(
+                    id,
+                    format!(
+                        "`{name}` cannot be defined as a method on class `{class_name}`; \
+                         implement the `baml.{interface}` interface instead"
+                    ),
+                )
+                .with_primary(
+                    at(*span),
+                    format!("move this into `implements baml.{interface} {{ ... }}`"),
+                )
+                .with_phase(DiagnosticPhase::Hir)
+            }
 
             Hir2Diagnostic::InterfaceFieldTypeMismatch {
                 class_name,
@@ -839,13 +653,7 @@ impl Hir2Diagnostic {
                      interface `{interface_name}` requires `{interface_field_name}` to have type `{interface_type}`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                format!("expected `{interface_type}`, found `{class_type}`"),
-            )
+            .with_primary(at(*span), format!("expected `{interface_type}`, found `{class_type}`"))
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::ConflictingInterfaceFieldTypes {
                 class_name,
@@ -863,13 +671,7 @@ impl Hir2Diagnostic {
                      in `{first_interface}` but `{second_type}` in `{second_interface}`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "conflicting field types from two interfaces",
-            )
+            .with_primary(at(*span), "conflicting field types from two interfaces")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::InterfaceExtendsCycle { chain, span } => {
                 let chain_str = chain
@@ -881,13 +683,7 @@ impl Hir2Diagnostic {
                     DiagnosticId::InterfaceExtendsCycle,
                     format!("interface `requires` chain forms a cycle: {chain_str}"),
                 )
-                .with_primary(
-                    Span {
-                        file_id,
-                        range: *span,
-                    },
-                    "cyclic `requires`",
-                )
+                .with_primary(at(*span), "cyclic `requires`")
                 .with_phase(DiagnosticPhase::Hir)
             }
             Hir2Diagnostic::InterfaceExtendsFieldConflict {
@@ -905,13 +701,7 @@ impl Hir2Diagnostic {
                      `{first_type}` from `{first_interface}`, `{second_type}` from `{second_interface}`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "conflicting field types inherited via `requires`",
-            )
+            .with_primary(at(*span), "conflicting field types inherited via `requires`")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::InterfaceMethodSignatureMismatch {
                 class_name,
@@ -927,13 +717,7 @@ impl Hir2Diagnostic {
                      `{interface_name}`: expected `{expected}`, found `{actual}`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "signature mismatch",
-            )
+            .with_primary(at(*span), "signature mismatch")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::AmbiguousInterfaceMethod {
                 class_name,
@@ -960,18 +744,12 @@ impl Hir2Diagnostic {
                 );
                 if let Some(((first_iface, first_span), rest)) = sources.split_first() {
                     diag = diag.with_secondary(
-                        Span {
-                            file_id,
-                            range: *first_span,
-                        },
+                        at(*first_span),
                         format!("first declared in `implements {first_iface}` here"),
                     );
                     for (iface, span) in rest {
                         diag = diag.with_primary(
-                            Span {
-                                file_id,
-                                range: *span,
-                            },
+                            at(*span),
                             format!("also declared in `implements {iface}`"),
                         );
                     }
@@ -991,10 +769,7 @@ impl Hir2Diagnostic {
                 ),
             )
             .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
+                at(*span),
                 format!("add class field `{field_name}`, or link it with `{field_name} as class_field`"),
             )
             .with_phase(DiagnosticPhase::Hir),
@@ -1006,13 +781,7 @@ impl Hir2Diagnostic {
                 DiagnosticId::UnknownInterfaceFieldLink,
                 format!("interface `{interface_name}` has no field `{field_name}`"),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "not a field of the interface",
-            )
+            .with_primary(at(*span), "not a field of the interface")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::UnknownClassFieldInInterfaceLink {
                 class_name,
@@ -1025,13 +794,7 @@ impl Hir2Diagnostic {
                     "class `{class_name}` has no field `{field_name}` to link for interface `{interface_name}`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "not a field of the class",
-            )
+            .with_primary(at(*span), "not a field of the class")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::DuplicateInterfaceFieldLink {
                 interface_name,
@@ -1045,21 +808,9 @@ impl Hir2Diagnostic {
                     ),
                 );
                 if let Some((first, rest)) = sites.split_first() {
-                    diag = diag.with_secondary(
-                        Span {
-                            file_id,
-                            range: *first,
-                        },
-                        "first link here",
-                    );
+                    diag = diag.with_secondary(at(*first), "first link here");
                     for span in rest {
-                        diag = diag.with_primary(
-                            Span {
-                                file_id,
-                                range: *span,
-                            },
-                            "duplicate link here",
-                        );
+                        diag = diag.with_primary(at(*span), "duplicate link here");
                     }
                 }
                 diag.with_phase(DiagnosticPhase::Hir)
@@ -1082,34 +833,9 @@ impl Hir2Diagnostic {
                          {list}, but `{class_name}` does not implement them"
                     ),
                 )
-                .with_primary(
-                    Span {
-                        file_id,
-                        range: *span,
-                    },
-                    format!("requires {list}"),
-                )
+                .with_primary(at(*span), format!("requires {list}"))
                 .with_phase(DiagnosticPhase::Hir)
             }
-            Hir2Diagnostic::OutOfBodyImplementsFieldInterface {
-                target_name,
-                interface_name,
-                span,
-            } => Diagnostic::error(
-                DiagnosticId::OutOfBodyImplementsFieldInterface,
-                format!(
-                    "`implements {interface_name} for {target_name}` cannot implement \
-                     field-bearing interface `{interface_name}` outside the class body"
-                ),
-            )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "field-bearing interfaces must be implemented inside the class body",
-            )
-            .with_phase(DiagnosticPhase::Hir),
         }
     }
 }

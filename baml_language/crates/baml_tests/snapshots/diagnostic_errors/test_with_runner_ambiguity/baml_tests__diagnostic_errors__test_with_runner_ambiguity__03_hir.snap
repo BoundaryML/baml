@@ -6,5 +6,5 @@ class user.MyRunner {
   threshold: float
 }
 function user.$init_test_main( __registry: testing.TestCollector) -> null  [expr] {
-  {  __registry.register_test_at("root", "simple runner", () -> null { {  } assert.is_true(true) }, my_runner);  __registry.register_test_at("root", "call runner", () -> null { {  } assert.is_true(true) }, testing.Quorum(5, 3));  __registry.register_test_at("root", "constructor runner", () -> null { {  } assert.is_true(true) }, user.MyRunner { threshold: 0.5 }) } null
+  {  __registry.register_test_at("root", "simple runner", () -> null { {  } assert.is_true(true) }, my_runner, "main#0");  __registry.register_test_at("root", "call runner", () -> null { {  } assert.is_true(true) }, testing.Quorum(5, 3), "main#1");  __registry.register_test_at("root", "constructor runner", () -> null { {  } assert.is_true(true) }, user.MyRunner { threshold: 0.5 }, "main#2") } null
 }

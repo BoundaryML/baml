@@ -15,7 +15,8 @@ fn project(source: &str) -> ProjectMetrics {
             SourceRootKind::Workspace,
         ))
         .unwrap_or_else(|e| unreachable!("fresh database accepts one workspace root: {e}"));
-    db.add_or_update_file_in(root, Path::new("/metrics-test/main.baml"), source);
+    db.add_or_update_file_in(root, Path::new("/metrics-test/main.baml"), source)
+        .unwrap();
     let files = root.files(&db).clone();
     project_metrics(&db, &files)
 }
@@ -307,12 +308,7 @@ class A {
 #[test]
 fn llm_function_measures_prompt() {
     let source = r#"
-client<llm> GPT4 {
-    provider openai
-    options {
-        model "gpt-4o"
-    }
-}
+const GPT4 = openai.ResponsesClient.new(model = "gpt-4o", api_key = "test");
 
 function shout(x: string) -> string { x }
 
@@ -347,12 +343,7 @@ function Branchy(xs: string[], flag: bool) -> string {
 #[test]
 fn prompt_lambda_calls_count() {
     let source = r#"
-client<llm> GPT4 {
-    provider openai
-    options {
-        model "gpt-4o"
-    }
-}
+const GPT4 = openai.ResponsesClient.new(model = "gpt-4o", api_key = "test");
 
 function shout(x: string) -> string { x }
 

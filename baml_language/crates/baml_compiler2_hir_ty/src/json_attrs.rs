@@ -6,17 +6,17 @@
 //! union whose members can't be told apart by their tags.
 
 use baml_base::{Literal, Name, SourceRoot};
-use baml_compiler2_hir::{
-    item_tree::ClassFieldAttrs,
-    loc::{ClassLoc, DeclRef},
-};
+use baml_compiler2_hir::loc::{ClassLoc, DeclRef};
 use baml_type::{
     DeclName, StructuralInterface, Ty,
     json_tags::{Untagged, tag_tree},
 };
 use text_size::TextRange;
 
-use crate::diagnostics::TirTypeError;
+use crate::{
+    diagnostics::TirTypeError,
+    tags::{StdlibFieldTags, checked_class_tags, stdlib_class_tags, stdlib_field_tags},
+};
 
 /// The interface each class or enum in `package` overrides, by its name and
 /// sorted by it: `baml.ToJson` or `baml.FromJson`, when an impl provides the
@@ -77,7 +77,20 @@ pub fn class_errors<'db>(
 ) -> Vec<(TextRange, TirTypeError)> {
     let data = baml_compiler2_hir::item_data::class_data(db, class);
     let source_map = baml_compiler2_hir::item_data::class_source_map(db, class);
-    let fields = crate::lower::resolve_class_fields(db, class);
+    let checked = checked_class_tags(db, class);
+    let class_st = stdlib_class_tags(db, &checked.class_tags);
+    let fields: Vec<(Name, Ty, StdlibFieldTags)> = crate::lower::resolve_class_fields(db, class)
+        .iter()
+        .enumerate()
+        .map(|(idx, (name, ty))| {
+            let st = checked
+                .field_tags
+                .get(idx)
+                .map(|tags| stdlib_field_tags(db, tags))
+                .unwrap_or_default();
+            (name.clone(), ty.clone(), st)
+        })
+        .collect();
     let mut errors = Vec::new();
 
     let mut held_rest = false;
@@ -158,7 +171,7 @@ pub fn class_errors<'db>(
         }
     }
 
-    let uses_attributes = data.attrs.json_omit_nulls
+    let uses_attributes = class_st.json_omit_nulls
         || fields.iter().any(|(_, _, attrs)| {
             attrs.json_rename.is_some() || attrs.json_flatten || attrs.json_fallback
         });
@@ -174,29 +187,52 @@ pub fn class_errors<'db>(
     errors
 }
 
-fn rest_attribute(attrs: &ClassFieldAttrs) -> &'static str {
+fn rest_attribute(attrs: &StdlibFieldTags) -> &'static str {
     if attrs.json_fallback {
-        "@json.fallback"
+        "@baml.json.Fallback"
     } else {
-        "@json.flatten"
+        "@baml.json.Flatten"
     }
 }
 
 /// `ty`, or the type an alias of it resolves to.
 fn resolved(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
-    let mut seen = Vec::new();
-    let mut current = ty.clone();
-    while let Ty::TypeAlias(head) = &current {
-        if crate::impls::is_json_alias(db, head) || seen.contains(head) {
-            break;
+    fn go(db: &dyn baml_compiler2_hir::Db, ty: &Ty, active: &mut Vec<DeclName>) -> Ty {
+        match ty {
+            Ty::TypeAlias(head) => {
+                if crate::impls::is_json_alias(db, head) || active.contains(head) {
+                    return ty.clone();
+                }
+                let Some(alias) = crate::layout::alias_ref_of(db, head) else {
+                    return ty.clone();
+                };
+                active.push(head.clone());
+                let result = go(db, &crate::layout::alias_value(db, alias), active);
+                active.pop();
+                result
+            }
+            Ty::GenericTypeAlias(head, args) => {
+                if active.contains(head) {
+                    return ty.clone();
+                }
+                // Resolve arguments before entering `head` so nested applications
+                // like `Id<Id<"TAG">>` unwrap both layers without tripping the
+                // cycle guard on `head`.
+                let resolved_args: Vec<Ty> = args.iter().map(|arg| go(db, arg, active)).collect();
+                let Some(expanded) =
+                    crate::facts::uncached_generic_alias_def(db, head, &resolved_args)
+                else {
+                    return ty.clone();
+                };
+                active.push(head.clone());
+                let result = go(db, &expanded, active);
+                active.pop();
+                result
+            }
+            _ => ty.clone(),
         }
-        let Some(alias) = crate::layout::alias_ref_of(db, head) else {
-            break;
-        };
-        seen.push(head.clone());
-        current = crate::layout::alias_value(db, alias);
     }
-    current
+    go(db, ty, &mut Vec::new())
 }
 
 /// Whether `ty` is `map<string, json>`, through any aliases.
@@ -267,7 +303,38 @@ fn members_of(
                 unfolding.pop();
             }
         }
-        _ => out.push(ty.clone()),
+        Ty::GenericTypeAlias(head, args) => {
+            if unfolding.contains(head) {
+                return;
+            }
+            // Flatten alias applications inside arguments before pushing `head`
+            // so nested applications like `Id<Id<Fallback>>` or
+            // `Id<Id<Fallback> | Other>` do not trip `head`'s cycle guard.
+            let resolved_args: Vec<Ty> = args
+                .iter()
+                .map(|arg| {
+                    let mut flat_arg = Vec::new();
+                    members_of(db, arg, unfolding, &mut flat_arg);
+                    match flat_arg.len() {
+                        0 => arg.clone(),
+                        1 => flat_arg.pop().expect("len == 1"),
+                        _ => Ty::Union(flat_arg.into_boxed_slice()),
+                    }
+                })
+                .collect();
+            if let Some(expanded) =
+                crate::facts::uncached_generic_alias_def(db, head, &resolved_args)
+            {
+                unfolding.push(head.clone());
+                members_of(db, &expanded, unfolding, out);
+                unfolding.pop();
+            }
+        }
+        _ => {
+            if !out.contains(ty) {
+                out.push(ty.clone());
+            }
+        }
     }
 }
 
@@ -276,9 +343,25 @@ fn members_of(
 fn source_fields(
     db: &dyn baml_compiler2_hir::Db,
     head: &DeclName,
-) -> Option<Vec<(Name, Ty, ClassFieldAttrs)>> {
+) -> Option<Vec<(Name, Ty, StdlibFieldTags)>> {
     match crate::layout::class_ref_of(db, head)? {
-        DeclRef::Source(class) => Some(crate::lower::resolve_class_fields(db, class).clone()),
+        DeclRef::Source(class) => {
+            let checked = checked_class_tags(db, class);
+            Some(
+                crate::lower::resolve_class_fields(db, class)
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, (name, ty))| {
+                        let st = checked
+                            .field_tags
+                            .get(idx)
+                            .map(|tags| stdlib_field_tags(db, tags))
+                            .unwrap_or_default();
+                        (name.clone(), ty.clone(), st)
+                    })
+                    .collect(),
+            )
+        }
         DeclRef::External(_) => None,
     }
 }
@@ -287,14 +370,14 @@ fn source_fields(
 /// aliased names.
 fn literals(
     db: &dyn baml_compiler2_hir::Db,
-    fields: &[(Name, Ty, ClassFieldAttrs)],
+    fields: &[(Name, Ty, StdlibFieldTags)],
     aliased: bool,
 ) -> Vec<(String, Literal)> {
     fields
         .iter()
         .filter(|(_, _, attrs)| !attrs.skip)
         .filter_map(|(name, ty, attrs)| {
-            let alias = attrs.schema.alias.as_deref().filter(|_| aliased);
+            let alias = attrs.alias.as_deref().filter(|_| aliased);
             let key = attrs
                 .json_rename
                 .as_deref()
@@ -321,6 +404,16 @@ fn tag_error(
     let mut untagged = Vec::new();
     for member in members {
         match member {
+            // Media reads its own tagged object, with nothing to match on.
+            Ty::Class(head, _)
+                if baml_type::compiler_aliases::media_class(
+                    baml_compiler2_hir::package::lang_roots(db),
+                    head,
+                )
+                .is_some() =>
+            {
+                untagged.push(member);
+            }
             Ty::Class(head, _) => {
                 // A class this check can't see is taken at its word.
                 let Some(fields) = source_fields(db, head) else {
@@ -336,7 +429,7 @@ fn tag_error(
                 }
             }
             // Each reads any object, with nothing to match on.
-            Ty::Map { .. } | Ty::Unknown | Ty::Interface(..) | Ty::Media(_) | Ty::TypeVar(_) => {
+            Ty::Map { .. } | Ty::Unknown | Ty::Interface(..) | Ty::TypeVar(_) => {
                 untagged.push(member);
             }
             member if is_json(db, member) => untagged.push(member),

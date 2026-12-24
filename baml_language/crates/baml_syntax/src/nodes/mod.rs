@@ -7,9 +7,10 @@
 //! `Bogus` variant for recovered garbage.
 //!
 //! Trivia (whitespace, comments) never appear in a node; they stay in the
-//! token array between the tokens nodes own. The one exception is the `//#`
-//! header line: in a block it is a statement ([`HeaderStmt`]), directly
-//! above a function it is the function's title ([`HeaderLine`]).
+//! token array between the tokens nodes own. A `///` or `//baml:` line is
+//! syntax a declaration owns; a `//#` header line is a statement in a block
+//! ([`HeaderStmt`]) or, directly above a function, the function's title
+//! ([`HeaderLine`]).
 
 mod exprs;
 mod items;
@@ -40,11 +41,11 @@ crate::define_tree! {
         SourceFile, FunctionDef, ReturnType, ThrowsClause, LlmBody, ClientField, PromptField, ToolsField,
         ClassDef, Field, EnumDef, EnumVariant, InterfaceDef, RequiresClause, MethodSig, AssocTypeDecl,
         AssocTypeDef,
-        ImplementsBlock, ImplementsFor, InterfaceFieldLink, TypeAliasDef, ClientValueDef, TestDef,
+        ImplementsBlock, ImplementsFor, InterfaceFieldLink, TypeAliasDef, TestDef,
         WithClause, RemovedItem,
         GenericParamList, GenericParam, GenericParamBounds, GenericArgs, TypeArgs, AssocTypeBinding,
         ParamList, Param, TypeAscription, DefaultValue,
-        Attribute, BlockAttr, DottedName, AttrArgs, JinjaArg,
+        Attribute, BlockAttr, DottedName,
         // types
         PathType, LiteralType, ParenType, TupleType, FunctionType, FunctionTypeParam, OptionalType, ArrayType,
         UnionType, QualifiedPath,
@@ -71,15 +72,14 @@ crate::define_tree! {
         // separator-led arms and segments
         UnionArm, PatternArm, BoundArm,
         AnyItem, AnyLlmField, AnyClassMember, AnyEnumMember, AnyInterfaceMember, AnyImplMember,
-        AnyStmt, AnyObjectMember, AnyTemplatePart,
-        AnyDoc, Id<Attribute>, Id<CatchClause>, Id<CatchArm>, Id<MatchArm>, Id<MapEntry>,
+        AnyStmt, AnyObjectMember, AnyMapMember, AnyTemplatePart,
+        AnyDoc, Id<Attribute>, Id<CatchClause>, Id<CatchArm>, Id<MatchArm>,
         Id<TemplateElif>,
         PathSegment, ArrayElement,
         SepItem<AnyType, punct::Comma>,
         SepItem<AnyTypeArg, punct::Comma>,
         SepItem<Id<GenericParam>, punct::Comma>,
         SepItem<Id<Param>, punct::Comma>,
-        SepItem<AnyAttrArg, punct::Comma>,
         SepItem<Id<FunctionTypeParam>, punct::Comma>,
         SepItem<Id<FieldPattern>, punct::Comma>,
         SepItem<AnyArrayPatternElement, punct::Comma>,

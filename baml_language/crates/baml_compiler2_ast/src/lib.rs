@@ -8,7 +8,6 @@
 //! can be constructed directly in tests without parsing.
 
 pub mod ast;
-pub mod cleanup_guard;
 pub(crate) mod companions;
 pub(crate) mod lower_cst;
 pub(crate) mod lower_expr_body;
@@ -24,7 +23,10 @@ pub use ast::*;
 /// callers don't need to change their import path.
 pub use baml_base::escape::unescape_string_literal;
 pub use companions::is_injected_llm_param;
-pub use lower_cst::{SHORTHAND_PROVIDERS, is_init_test_function};
+pub use lower_cst::{
+    SHORTHAND_PROVIDERS, init_test_key_from_path, is_init_test_function, synthesize_test_list_let,
+    test_file_global_name, test_site_key,
+};
 pub use lower_expr_body::EnvVarRef;
 pub use lowering_diagnostic::LoweringDiagnostic;
 // Re-exported so callers of `TypeExprKind::at(span)` can name the span type
@@ -40,27 +42,6 @@ pub use traverse::BodyNode;
 /// is the single source of truth for that spelling; prefer the
 /// `is_default_receiver_root` helpers over comparing the literal string.
 pub const DEFAULT_RECEIVER_KEYWORD: &str = "default";
-
-/// Parse a quoted string attribute value into its runtime string.
-///
-/// The input is the raw, still-quoted token text as it appears in
-/// [`RawAttributeArg::value`]. Returns `None` if the value is not a recognized
-/// string literal. This is the single source of truth for turning an
-/// `@alias`/`@description` argument into the value used both by the emitter
-/// (for the runtime alias) and by HIR validation (for effective-key collision
-/// detection), so the two agree on quote/escape/raw-string normalization.
-pub fn parse_string_attr_value(raw: &str) -> Option<String> {
-    // Double-quoted string: "text"
-    if raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2 {
-        return Some(unescape_string_literal(&raw[1..raw.len() - 1]));
-    }
-    // Single-quoted string: 'text'
-    if raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2 {
-        return Some(unescape_string_literal(&raw[1..raw.len() - 1]));
-    }
-
-    None
-}
 
 /// Push diagnostics for a failed numeric literal. `InvalidDigits` gets one
 /// diagnostic per offending digit with a one-character span (rustc-style);
@@ -92,14 +73,29 @@ fn push_num_lit_error(
 /// Lower the raw text of an `INTEGER_LITERAL` token (`42`, `1_000`, `0xFF`,
 /// `0o755`, `0b1010`) into its value, emitting diagnostics for invalid
 /// literals and returning `0` as the placeholder (compilation already
-/// failed). Signs are handled by callers; the VM's i63 `int` range is
-/// enforced later in type inference.
+/// failed). Signs are handled by callers.
 pub fn lower_int_literal(
     text: &str,
     token_range: text_size::TextRange,
     diags: &mut Vec<LoweringDiagnostic>,
 ) -> i64 {
     match baml_base::num_lit::parse_int_literal(text) {
+        Ok(v) => v,
+        Err(e) => {
+            push_num_lit_error(e, token_range, diags);
+            0
+        }
+    }
+}
+
+/// [`lower_int_literal`] for a literal written directly under a unary minus:
+/// its negative value, which reaches `i64::MIN`.
+pub fn lower_negated_int_literal(
+    text: &str,
+    token_range: text_size::TextRange,
+    diags: &mut Vec<LoweringDiagnostic>,
+) -> i64 {
+    match baml_base::num_lit::parse_negated_int_literal(text) {
         Ok(v) => v,
         Err(e) => {
             push_num_lit_error(e, token_range, diags);
@@ -139,7 +135,7 @@ mod tests {
     use baml_syntax::nodes::FileTree;
 
     use crate::{
-        ast::{BuiltinKind, Expr, FunctionBodyDef, Item, Stmt, TypeExpr, TypeExprKind},
+        ast::{BuiltinKind, Expr, FunctionBodyDef, Item, Stmt, TypeExprKind},
         lower_tree::lower_file,
         unescape_string_literal,
     };
@@ -176,6 +172,19 @@ mod tests {
         assert_eq!(unescape_string_literal("plain text"), "plain text");
     }
 
+    /// The first item of kind `$kind` in `$items`, named `$name` when given.
+    macro_rules! item {
+        ($items:expr, $kind:ident $(, $name:expr)?) => {
+            $items
+                .iter()
+                .find_map(|item| match item {
+                    Item::$kind(def) $(if def.name.as_str() == $name)? => Some(def),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("expected {}", stringify!($kind)))
+        };
+    }
+
     /// Build a `TypeExpr` value for use in `assert_eq!` comparisons.
     /// All spans are zeroed:
     ///
@@ -195,11 +204,7 @@ mod tests {
 
         // ── Path ──
         (Path($name:expr)) => {
-            TypeExprKind::Path {
-                path: baml_base::Path::bare(baml_base::Name::new($name)),
-                generic_args: vec![],
-                associated_type_bindings: vec![],
-            }
+            TypeExprKind::named(baml_base::Path::bare(baml_base::Name::new($name)))
             .at(text_size::TextRange::default())
         };
 
@@ -231,90 +236,6 @@ mod tests {
         };
     }
 
-    /// Strip all `TextRange` spans from a `TypeExpr` tree (recursively),
-    /// replacing them with `TextRange::default()`. This allows `assert_eq!`
-    /// comparison against hand-built expected values.
-    fn strip_spans(expr: &TypeExpr) -> TypeExpr {
-        let __stripped = match &expr.kind {
-            TypeExprKind::Int => TypeExprKind::Int,
-            TypeExprKind::Bigint => TypeExprKind::Bigint,
-            TypeExprKind::Float => TypeExprKind::Float,
-            TypeExprKind::String => TypeExprKind::String,
-            TypeExprKind::Bool => TypeExprKind::Bool,
-            TypeExprKind::Null => TypeExprKind::Null,
-            TypeExprKind::Uint8Array => TypeExprKind::Uint8Array,
-            TypeExprKind::Never => TypeExprKind::Never,
-            TypeExprKind::Path {
-                path,
-                generic_args,
-                associated_type_bindings,
-            } => TypeExprKind::Path {
-                path: path.clone(),
-                generic_args: generic_args.iter().map(strip_spans).collect(),
-                associated_type_bindings: associated_type_bindings
-                    .iter()
-                    .map(|binding| crate::ast::AssociatedTypeBinding {
-                        name: binding.name.clone(),
-                        ty: Box::new(strip_spans(&binding.ty)),
-                    })
-                    .collect(),
-            },
-            TypeExprKind::AssociatedTypeProjection {
-                base,
-                interface,
-                member,
-            } => TypeExprKind::AssociatedTypeProjection {
-                base: Box::new(strip_spans(base)),
-                interface: interface
-                    .as_ref()
-                    .map(|interface| Box::new(strip_spans(interface))),
-                member: member.clone(),
-            },
-            TypeExprKind::Optional { inner } => TypeExprKind::Optional {
-                inner: Box::new(strip_spans(inner)),
-            },
-            TypeExprKind::List { inner } => TypeExprKind::List {
-                inner: Box::new(strip_spans(inner)),
-            },
-            TypeExprKind::Map { key, value } => TypeExprKind::Map {
-                key: Box::new(strip_spans(key)),
-                value: Box::new(strip_spans(value)),
-            },
-            TypeExprKind::Union { variants } => TypeExprKind::Union {
-                variants: variants.iter().map(strip_spans).collect(),
-            },
-            TypeExprKind::Tuple { elements } => TypeExprKind::Tuple {
-                elements: elements.iter().map(strip_spans).collect(),
-            },
-            TypeExprKind::Literal { value } => TypeExprKind::Literal {
-                value: value.clone(),
-            },
-            TypeExprKind::Function {
-                params,
-                ret,
-                throws,
-            } => TypeExprKind::Function {
-                params: params
-                    .iter()
-                    .map(|p| crate::ast::FunctionTypeParam {
-                        name: p.name.clone(),
-                        optional: p.optional,
-                        ty: strip_spans(&p.ty),
-                    })
-                    .collect(),
-                ret: Box::new(strip_spans(ret)),
-                throws: throws.as_ref().map(|throws| Box::new(strip_spans(throws))),
-            },
-            TypeExprKind::Media { kind } => TypeExprKind::Media { kind: *kind },
-            TypeExprKind::Unknown => TypeExprKind::Unknown,
-            TypeExprKind::Type => TypeExprKind::Type,
-            TypeExprKind::Error => TypeExprKind::Error,
-            TypeExprKind::Missing => TypeExprKind::Missing,
-            TypeExprKind::Infer => TypeExprKind::Infer,
-        };
-        __stripped.at(text_size::TextRange::default())
-    }
-
     /// Parse BAML source text that must parse cleanly.
     fn parse(source: &str) -> FileTree {
         let parsed = baml_parser::parse(source);
@@ -344,6 +265,15 @@ mod tests {
     ) -> (Vec<Item>, Vec<crate::LoweringDiagnostic>) {
         let tree = parse(source);
         let (items, diags, _env_var_refs) = lower_file(&tree, None, None);
+        (items, diags)
+    }
+
+    fn parse_and_lower_stdlib_with_diagnostics(
+        source: &str,
+    ) -> (Vec<Item>, Vec<crate::LoweringDiagnostic>) {
+        let tree = parse(source);
+        let (items, diags, _env_var_refs) =
+            crate::lower_tree::lower_file_with_stdlib(&tree, None, None, true);
         (items, diags)
     }
 
@@ -383,17 +313,23 @@ mod tests {
             .collect()
     }
 
-    fn first_function(items: Vec<Item>) -> crate::ast::FunctionDef {
-        items
-            .into_iter()
-            .find_map(|item| {
-                if let Item::Function(f) = item {
-                    Some(f)
-                } else {
-                    None
-                }
-            })
-            .expect("expected a FunctionDef")
+    /// A function's expression body, its source map, and its root expression.
+    fn expr_body(
+        function: &crate::ast::FunctionDef,
+    ) -> (
+        &crate::ast::ExprBody,
+        &crate::ast::AstSourceMap,
+        crate::ast::ExprId,
+    ) {
+        let Some(FunctionBodyDef::Expr(body, source_map)) = &function.body else {
+            panic!("expected expression body");
+        };
+        let root = body.root_expr.expect("expected body root expression");
+        (body, source_map, root)
+    }
+
+    fn first_function(items: &[Item]) -> crate::ast::FunctionDef {
+        item!(items, Function).clone()
     }
 
     fn only_type_binding(body: &crate::ast::ExprBody) -> &Stmt {
@@ -408,7 +344,7 @@ mod tests {
 
     #[test]
     fn let_type_lowers_its_operand_bounds_and_else_block() {
-        let function = first_function(parse_and_lower(
+        let function = first_function(&parse_and_lower(
             "function main(t: reflect.Type) -> int { let type T extends A & B = t else { return 0 }; 1 }",
         ));
         let Some(crate::ast::FunctionBodyDef::Expr(body, _)) = function.body else {
@@ -453,7 +389,7 @@ mod tests {
             "function main() -> int { type T = int[]; 0 }",
         ] {
             let items = lower_removed_syntax(source);
-            let Some(crate::ast::FunctionBodyDef::Expr(body, _)) = first_function(items).body
+            let Some(crate::ast::FunctionBodyDef::Expr(body, _)) = first_function(&items).body
             else {
                 panic!("expected expression body")
             };
@@ -508,13 +444,7 @@ function Extract(client: string, text: string) -> string {
             "expected reserved LLM client param diagnostic, got: {diags:#?}"
         );
 
-        let function = items
-            .into_iter()
-            .find_map(|item| match item {
-                Item::Function(function) if function.name.as_str() == "Extract" => Some(function),
-                _ => None,
-            })
-            .expect("expected Extract function");
+        let function = item!(items, Function, "Extract");
         let param_names: Vec<&str> = function.params.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(param_names, vec!["text", "client", "on_event"]);
         for injected in [&function.params[1], &function.params[2]] {
@@ -531,53 +461,11 @@ function Extract(client: string, text: string) -> string {
     }
 
     #[test]
-    fn client_block_is_a_migration_error() {
-        let source = r#"
-client<llm> C {
-  provider openai
-  options { model "gpt-4o" }
-}
-"#;
-        let (items, diags) = parse_and_lower_with_diagnostics(source);
-        assert!(items.is_empty(), "client blocks lower to no items");
-        assert!(
-            diags.iter().any(|diag| matches!(
-                diag,
-                crate::LoweringDiagnostic::ClientBlockRemoved { name, .. } if name == "C"
-            )),
-            "expected ClientBlockRemoved, got: {diags:#?}"
-        );
-    }
-
-    #[test]
-    fn client_value_decl_lowers_to_client_let() {
-        use crate::ast::LetOrigin;
-        let source = r#"
-client Fast = openai.ResponsesClient.new(model = "gpt-4o-mini");
-"#;
-        let items = parse_and_lower(source);
-        assert_eq!(items.len(), 1, "expected exactly one item");
-        let Item::Let(let_def) = &items[0] else {
-            panic!("expected Item::Let, got {:?}", items[0]);
-        };
-        assert_eq!(let_def.name.as_str(), "Fast");
-        assert_eq!(let_def.origin, LetOrigin::Client);
-        let (body, _) = let_def.initializer.as_ref().expect("expected initializer");
-        let root = body.root_expr.expect("expected root expr");
-        assert!(
-            matches!(&body.exprs[root], Expr::Call { .. }),
-            "initializer is the user's constructor call"
-        );
-    }
-
-    #[test]
     fn ast_function_def_has_generic_params() {
         let source = r#"
-function deep_copy<T>(value: T) -> T {
-  $rust_function
-}
+rust function deep_copy<T>(value: T) -> T
 "#;
-        let function = first_function(parse_and_lower(source));
+        let function = first_function(&parse_and_lower(source));
 
         assert_eq!(function.generic_params.len(), 1);
         assert_eq!(function.generic_params[0].name.as_str(), "T");
@@ -590,7 +478,7 @@ function Search(query: string, max_results: int = 10) -> int {
   Search(query = "cats", max_results = 5)
 }
 "#;
-        let function = first_function(parse_and_lower(source));
+        let function = first_function(&parse_and_lower(source));
 
         assert!(function.params[0].default.is_none());
         let default_id = function.params[1]
@@ -601,10 +489,7 @@ function Search(query: string, max_results: int = 10) -> int {
             Expr::Literal(_)
         ));
 
-        let Some(FunctionBodyDef::Expr(body, _source_map)) = &function.body else {
-            panic!("expected expression body");
-        };
-        let call_id = body.root_expr.expect("expected body root expression");
+        let (body, _source_map, call_id) = expr_body(&function);
         let Expr::Block {
             tail_expr: Some(tail),
             ..
@@ -640,11 +525,8 @@ function Demo(items: string[]) -> string {
   sql`a ${1} ${for (let x in items)}${x},${endfor}`
 }
 "#;
-        let function = first_function(parse_and_lower(source));
-        let Some(FunctionBodyDef::Expr(body, source_map)) = &function.body else {
-            panic!("expected expression body");
-        };
-        let root = body.root_expr.expect("expected body root expression");
+        let function = first_function(&parse_and_lower(source));
+        let (body, source_map, root) = expr_body(&function);
         let Expr::Block {
             tail_expr: Some(tail),
             ..
@@ -703,11 +585,8 @@ function Demo(items: string[]) -> string {
   sql`a ${1} ${for (let x in items)}${x},${endfor}${if (true)}w${else}e${endif}`
 }
 "#;
-        let function = first_function(parse_and_lower(source));
-        let Some(FunctionBodyDef::Expr(body, _source_map)) = &function.body else {
-            panic!("expected expression body");
-        };
-        let root = body.root_expr.expect("expected body root expression");
+        let function = first_function(&parse_and_lower(source));
+        let (body, _source_map, root) = expr_body(&function);
         let Expr::Block {
             tail_expr: Some(tail),
             ..
@@ -786,14 +665,11 @@ function Demo(items: string[]) -> string {
     fn ast_does_not_treat_upcast_target_as_method_type_args() {
         let source = r#"
 function main(m: MultiFormat) -> string {
-  return m.as<Converter<int>>.convert()
+  return m.upcast<Converter<int>>().convert()
 }
 "#;
-        let function = first_function(parse_and_lower(source));
-        let Some(FunctionBodyDef::Expr(body, _source_map)) = &function.body else {
-            panic!("expected expression body");
-        };
-        let root = body.root_expr.expect("expected body root expression");
+        let function = first_function(&parse_and_lower(source));
+        let (body, _source_map, root) = expr_body(&function);
         let Expr::Block { stmts, .. } = &body.exprs[root] else {
             panic!("expected block root expression");
         };
@@ -809,7 +685,7 @@ function main(m: MultiFormat) -> string {
         };
         assert!(
             type_args.is_empty(),
-            ".as<Interface> target must not be lowered as method type args"
+            ".upcast<Interface>() target must not be lowered as method type args"
         );
 
         let Expr::MemberAccess { base, member } = &body.exprs[*callee] else {
@@ -840,13 +716,7 @@ implements ToJson for Dog {
 }
 "#;
         let items = parse_and_lower(source);
-        let imp = items
-            .iter()
-            .find_map(|item| match item {
-                Item::ImplementsFor(imp) => Some(imp),
-                _ => None,
-            })
-            .expect("external class target should remain an ImplementsFor item");
+        let imp = item!(items, ImplementsFor);
 
         assert_eq!(imp.interface_target.to_string(), "ToJson");
         assert_eq!(imp.for_target.to_string(), "Dog");
@@ -870,21 +740,9 @@ implements ToJson for other.Dog {
 }
 "#;
         let items = parse_and_lower(source);
-        let class = items
-            .iter()
-            .find_map(|item| match item {
-                Item::Class(class) if class.name.as_str() == "Dog" => Some(class),
-                _ => None,
-            })
-            .expect("expected local Dog class");
+        let class = item!(items, Class, "Dog");
 
-        let imp = items
-            .iter()
-            .find_map(|item| match item {
-                Item::ImplementsFor(imp) => Some(imp),
-                _ => None,
-            })
-            .expect("qualified target should remain an ImplementsFor item");
+        let imp = item!(items, ImplementsFor);
         assert_eq!(imp.for_target.to_string(), "other.Dog");
         assert!(
             !imp.is_for_class(class),
@@ -910,21 +768,9 @@ implements ToJson for Dog<int> {
 }
 "#;
         let items = parse_and_lower(source);
-        let class = items
-            .iter()
-            .find_map(|item| match item {
-                Item::Class(class) if class.name.as_str() == "Dog" => Some(class),
-                _ => None,
-            })
-            .expect("expected local Dog class");
+        let class = item!(items, Class, "Dog");
 
-        let imp = items
-            .iter()
-            .find_map(|item| match item {
-                Item::ImplementsFor(imp) => Some(imp),
-                _ => None,
-            })
-            .expect("generic target should remain an ImplementsFor item");
+        let imp = item!(items, ImplementsFor);
         assert_eq!(imp.for_target.to_string(), "Dog<int>");
         assert!(
             !imp.is_for_class(class),
@@ -944,13 +790,7 @@ interface Box<T extends Named, E> {
 }
 "#;
         let items = parse_and_lower(source);
-        let interface = items
-            .iter()
-            .find_map(|item| match item {
-                Item::Interface(interface) if interface.name.as_str() == "Box" => Some(interface),
-                _ => None,
-            })
-            .expect("expected Box interface");
+        let interface = item!(items, Interface, "Box");
 
         assert_eq!(
             rendered_generic_params(&interface.generic_params),
@@ -979,25 +819,13 @@ function pack<U extends Named & Sized>(value: U) -> U {
 }
 "#;
         let items = parse_and_lower(source);
-        let interface = items
-            .iter()
-            .find_map(|item| match item {
-                Item::Interface(interface) if interface.name.as_str() == "Box" => Some(interface),
-                _ => None,
-            })
-            .expect("expected Box interface");
+        let interface = item!(items, Interface, "Box");
         assert_eq!(
             rendered_generic_params(&interface.generic_params),
             vec!["T extends Named & Sized", "E"]
         );
 
-        let function = items
-            .iter()
-            .find_map(|item| match item {
-                Item::Function(function) if function.name.as_str() == "pack" => Some(function),
-                _ => None,
-            })
-            .expect("expected pack function");
+        let function = item!(items, Function, "pack");
         assert_eq!(
             rendered_generic_params(&function.generic_params),
             vec!["U extends Named & Sized"]
@@ -1016,15 +844,7 @@ interface Mapper {
 }
 "#;
         let items = parse_and_lower(source);
-        let interface = items
-            .iter()
-            .find_map(|item| match item {
-                Item::Interface(interface) if interface.name.as_str() == "Mapper" => {
-                    Some(interface)
-                }
-                _ => None,
-            })
-            .expect("expected Mapper interface");
+        let interface = item!(items, Interface, "Mapper");
         let method = interface
             .required_methods
             .first()
@@ -1044,7 +864,7 @@ function Broken(: int = 1, value: int = 2) -> int {
 }
 "#;
         let (items, _diags, _env_var_refs) = lower_file(&parse_lenient(source), None, None);
-        let function = first_function(items);
+        let function = first_function(&items);
 
         assert_eq!(function.params.len(), 1);
         assert_eq!(function.params[0].name.as_str(), "value");
@@ -1057,6 +877,18 @@ function Broken(: int = 1, value: int = 2) -> int {
         ));
     }
 
+    /// `upcast` is a keyword only in the interface view, so `env.upcast`
+    /// still reads an environment variable of that name: it is recorded as
+    /// one, as `env.OTHER` is, and is not a path into `env`.
+    #[test]
+    fn env_access_reads_a_variable_named_upcast() {
+        let source = "function f() -> string? { env.upcast ?? env.OTHER }";
+        let (_items, diags, env_var_refs) = lower_file(&parse(source), None, None);
+        assert!(diags.is_empty(), "expected no diagnostics, got: {diags:#?}");
+        let names: Vec<&str> = env_var_refs.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["upcast", "OTHER"]);
+    }
+
     #[test]
     fn constructorless_recovered_object_lowers_to_missing() {
         let source = r#"
@@ -1065,7 +897,7 @@ function Broken() -> int {
 }
 "#;
         let (items, diags, _env_var_refs) = lower_file(&parse_lenient(source), None, None);
-        let function = first_function(items);
+        let function = first_function(&items);
         let Some(crate::ast::FunctionBodyDef::Expr(body, _)) = function.body else {
             panic!("expected expression body")
         };
@@ -1098,7 +930,7 @@ function legacy() -> string {
             "removed hash strings must fail parsing"
         );
         let (items, _diags, _env_var_refs) = lower_file(&parsed.tree, None, None);
-        let function = first_function(items);
+        let function = first_function(&items);
         let Some(FunctionBodyDef::Expr(body, _)) = function.body else {
             panic!("expected expression body")
         };
@@ -1130,7 +962,7 @@ function Broken(: int, b: string = "x") -> string {
             "the parser reports the recovered missing name"
         );
         let (items, _diags, _env_var_refs) = lower_file(&parsed.tree, None, None);
-        let function = first_function(items);
+        let function = first_function(&items);
 
         assert_eq!(
             function.params.len(),
@@ -1141,7 +973,7 @@ function Broken(: int, b: string = "x") -> string {
         assert_eq!(
             function.defaults.exprs.exprs.len(),
             1,
-            "lower_expr_body::lower_default_expr_nodes should only lower b's default"
+            "only b's default should be lowered"
         );
 
         let default_id = function.params[0]
@@ -1160,25 +992,21 @@ function Broken(: int, b: string = "x") -> string {
         let source = r#"
 class Response {
   @@internal.uses(engine_ctx)
-  function text(self) -> string throws baml.errors.Io {
-    $rust_io_function
-  }
+  //baml:effects Net
+  //rust:async
+  rust function text(self) -> string throws baml.errors.Io
 }
 "#;
         let items = parse_and_lower(source);
-        let class = items
-            .into_iter()
-            .find_map(|item| match item {
-                Item::Class(class) => Some(class),
-                _ => None,
-            })
-            .expect("expected ClassDef");
+        let class = item!(items, Class);
         assert_eq!(class.attributes.len(), 1);
-        assert_eq!(class.attributes[0].name.as_str(), "internal.uses");
+        assert_eq!(class.attributes[0].dotted_name(), "internal.uses");
         assert_eq!(class.attributes[0].args.len(), 1);
-        assert_eq!(class.attributes[0].args[0].value, "engine_ctx");
+        assert_eq!(
+            &class.tag_exprs.exprs.exprs[class.attributes[0].args[0].expr],
+            &Expr::Path(baml_base::Path::bare(baml_base::Name::new("engine_ctx")))
+        );
         let method = class.methods.first().expect("expected method");
-        assert!(method.attributes.is_empty());
         let throws = method.throws.as_ref().expect("expected throws contract");
         assert_eq!(
             throws.kind,
@@ -1202,13 +1030,7 @@ class InterfaceTwo {
 }
 "#;
         let items = parse_and_lower(source);
-        let class = items
-            .into_iter()
-            .find_map(|item| match item {
-                Item::Class(class) => Some(class),
-                _ => None,
-            })
-            .expect("expected ClassDef");
+        let class = item!(items, Class);
 
         let field = class.fields.first().expect("expected field");
         assert_eq!(field.name.as_str(), "interface");
@@ -1229,30 +1051,15 @@ function Foo(t: TypeValue) -> string {
 }
 "#;
         let items = parse_and_lower(source);
-        let class = items
-            .iter()
-            .find_map(|item| match item {
-                Item::Class(class) => Some(class),
-                _ => None,
-            })
-            .expect("expected ClassDef");
+        let class = item!(items, Class);
         assert!(
             !class.methods.is_empty(),
             "expected keyword-named method, got class {class:#?}"
         );
         assert_eq!(class.methods[0].name.as_str(), "implements");
 
-        let function = items
-            .into_iter()
-            .find_map(|item| match item {
-                Item::Function(function) => Some(function),
-                _ => None,
-            })
-            .expect("expected FunctionDef");
-        let Some(FunctionBodyDef::Expr(body, _source_map)) = &function.body else {
-            panic!("expected expression body");
-        };
-        let root = body.root_expr.expect("expected body root expression");
+        let function = item!(items, Function);
+        let (body, _source_map, root) = expr_body(function);
         let Expr::Block { tail_expr, .. } = &body.exprs[root] else {
             panic!("expected block root expression");
         };
@@ -1274,13 +1081,7 @@ interface Response {
 }
 "#;
         let items = parse_and_lower(source);
-        let interface = items
-            .into_iter()
-            .find_map(|item| match item {
-                Item::Interface(interface) => Some(interface),
-                _ => None,
-            })
-            .expect("expected InterfaceDef");
+        let interface = item!(items, Interface);
         let method = interface
             .required_methods
             .first()
@@ -1309,22 +1110,11 @@ interface Response {
     fn ast_class_def_has_one_generic_param() {
         let source = r#"
 class Array<T> {
-  function at(self, index: int) -> T {
-    $rust_function
-  }
+  rust function at(self, index: int) -> T
 }
 "#;
         let items = parse_and_lower(source);
-        let class = items
-            .into_iter()
-            .find_map(|item| {
-                if let Item::Class(c) = item {
-                    Some(c)
-                } else {
-                    None
-                }
-            })
-            .expect("expected a ClassDef");
+        let class = item!(items, Class);
 
         assert_eq!(class.generic_params.len(), 1);
         assert_eq!(class.generic_params[0].name.as_str(), "T");
@@ -1334,22 +1124,11 @@ class Array<T> {
     fn ast_class_def_has_two_generic_params() {
         let source = r#"
 class Map<K, V> {
-  function has(self, key: K) -> bool {
-    $rust_function
-  }
+  rust function has(self, key: K) -> bool
 }
 "#;
         let items = parse_and_lower(source);
-        let class = items
-            .into_iter()
-            .find_map(|item| {
-                if let Item::Class(c) = item {
-                    Some(c)
-                } else {
-                    None
-                }
-            })
-            .expect("expected a ClassDef");
+        let class = item!(items, Class);
 
         assert_eq!(class.generic_params.len(), 2);
         assert_eq!(class.generic_params[0].name.as_str(), "K");
@@ -1364,42 +1143,22 @@ class User {
 }
 "#;
         let items = parse_and_lower(source);
-        let class = items
-            .into_iter()
-            .find_map(|item| {
-                if let Item::Class(c) = item {
-                    Some(c)
-                } else {
-                    None
-                }
-            })
-            .expect("expected a ClassDef");
+        let class = item!(items, Class);
 
         assert!(class.generic_params.is_empty());
     }
 
-    // ── 4.4: FunctionBodyDef::Builtin is produced for $rust_function ─────────
+    // ── 4.4: FunctionBodyDef::Builtin is produced for a rust function ────────
 
     #[test]
     fn function_body_rust_function_produces_builtin_vm() {
         let source = r#"
 class Array<T> {
-  function at(self, index: int) -> T {
-    $rust_function
-  }
+  rust function at(self, index: int) -> T
 }
 "#;
         let items = parse_and_lower(source);
-        let class = items
-            .into_iter()
-            .find_map(|item| {
-                if let Item::Class(c) = item {
-                    Some(c)
-                } else {
-                    None
-                }
-            })
-            .expect("expected a ClassDef");
+        let class = item!(items, Class);
 
         let method = class.methods.first().expect("expected a method");
         match &method.body {
@@ -1409,28 +1168,379 @@ class Array<T> {
     }
 
     #[test]
+    fn rust_io_function_effects_are_declared_or_rejected() {
+        use crate::ast::{EffectTag, EffectTags};
+        let source = r#"
+//baml:effects FsRead Net
+//rust:async
+rust function tagged() -> string
+
+//baml:effects none
+//rust:async
+rust function pure() -> string
+
+//rust:async
+rust function untagged() -> string
+"#;
+        let read_net = EffectTags::NONE
+            .with(EffectTag::FsRead)
+            .with(EffectTag::Net);
+
+        // Stdlib files require explicit `//baml:effects` on `//rust:async` functions.
+        let (stdlib_items, stdlib_diags) = parse_and_lower_stdlib_with_diagnostics(source);
+        let stdlib_effects: Vec<_> = stdlib_items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Function(f) => Some((f.name.as_str().to_string(), f.effects)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            stdlib_effects,
+            [
+                ("tagged".to_string(), Some(read_net)),
+                ("pure".to_string(), Some(EffectTags::NONE)),
+                ("untagged".to_string(), None),
+            ]
+        );
+        assert!(
+            matches!(
+                stdlib_diags.as_slice(),
+                [crate::LoweringDiagnostic::IoBuiltinWithoutEffects { .. }]
+            ),
+            "{stdlib_diags:#?}"
+        );
+
+        // A user's function without the directive is assumed to do all I/O,
+        // which is decided where its effects are read.
+        let (user_items, user_diags) = parse_and_lower_with_diagnostics(source);
+        let user_effects: Vec<_> = user_items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Function(f) => Some((f.name.as_str().to_string(), f.effects)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            user_effects,
+            [
+                ("tagged".to_string(), Some(read_net)),
+                ("pure".to_string(), Some(EffectTags::NONE)),
+                ("untagged".to_string(), None),
+            ]
+        );
+        assert!(user_diags.is_empty(), "{user_diags:#?}");
+    }
+
+    #[test]
+    fn a_repeated_payload_directive_is_an_error() {
+        let (_, diags) = parse_and_lower_with_diagnostics(
+            r#"
+//baml:effects FsRead
+//baml:effects Net
+//rust:async
+rust function twice(path: string) -> string
+"#,
+        );
+        assert!(
+            diags.iter().any(|d| matches!(
+                d,
+                crate::LoweringDiagnostic::DuplicateDirective {
+                    directive: "effects",
+                    ..
+                }
+            )),
+            "{diags:#?}"
+        );
+    }
+
+    #[test]
+    fn a_native_that_can_call_back_declares_what_it_dispatches() {
+        let source = r#"
+//rust:allow_object_writes
+//rust:async
+//baml:dispatches hash eq
+rust function declared(x: int) -> int
+
+//rust:allow_object_writes
+//rust:async
+rust function undeclared(x: int) -> int
+
+//baml:dispatches to_string
+rust function cannot_call_back(x: int) -> string
+"#;
+
+        // Stdlib files require explicit `//baml:dispatches` on `//rust:allow_object_writes` + `//rust:async`.
+        let (items, diags) = parse_and_lower_stdlib_with_diagnostics(source);
+        let declared = item!(items, Function, "declared");
+        let methods: Vec<&str> = declared.dispatches.expect("declared").iter().collect();
+        assert_eq!(methods, ["eq", "hash"]);
+        let flagged: Vec<bool> = diags
+            .iter()
+            .filter_map(|d| match d {
+                crate::LoweringDiagnostic::MayYieldWithoutDispatches { may_yield, .. } => {
+                    Some(*may_yield)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(flagged, [true, false], "{diags:#?}");
+
+        // Non-stdlib files default omitted `//baml:dispatches` on `//rust:allow_object_writes` + `//rust:async`
+        // to all `DispatchMethods::NAMES`, while still rejecting `//baml:dispatches` on
+        // functions that cannot yield.
+        let (user_items, user_diags) = parse_and_lower_with_diagnostics(source);
+        let undeclared = item!(user_items, Function, "undeclared");
+        let all_methods: Vec<&str> = undeclared.dispatches.expect("defaulted").iter().collect();
+        assert_eq!(all_methods, crate::ast::DispatchMethods::NAMES);
+        let user_flagged: Vec<bool> = user_diags
+            .iter()
+            .filter_map(|d| match d {
+                crate::LoweringDiagnostic::MayYieldWithoutDispatches { may_yield, .. } => {
+                    Some(*may_yield)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(user_flagged, [false], "{user_diags:#?}");
+
+        assert_eq!(crate::ast::DispatchMethods::parse("hash hash"), None);
+        assert_eq!(crate::ast::DispatchMethods::parse("frobnicate"), None);
+        assert_eq!(
+            crate::ast::DispatchMethods::parse("none"),
+            Some(crate::ast::DispatchMethods::NONE)
+        );
+    }
+
+    #[test]
+    fn effect_directives_parse_known_tags_once() {
+        use crate::ast::{EffectTag, EffectTags};
+        assert_eq!(EffectTags::parse("none"), Some(EffectTags::NONE));
+        assert_eq!(
+            EffectTags::parse(" Clock  Random "),
+            Some(
+                EffectTags::NONE
+                    .with(EffectTag::Clock)
+                    .with(EffectTag::Random)
+            )
+        );
+        assert_eq!(EffectTags::parse(""), None);
+        assert_eq!(EffectTags::parse("Clock Clock"), None);
+        assert_eq!(EffectTags::parse("Disk"), None);
+        assert!(!EffectTags::IO.has(EffectTag::Suspend));
+        assert!(EffectTags::IO.has(EffectTag::Console));
+    }
+
+    #[test]
     fn function_body_rust_io_function_produces_builtin_io() {
         let source = r#"
-function get(key: string) -> string? {
-  $rust_io_function
-}
+//baml:effects Env
+//rust:async
+rust function get(key: string) -> string?
 "#;
-        let items = parse_and_lower(source);
-        let func = items
-            .into_iter()
-            .find_map(|item| {
-                if let Item::Function(f) = item {
-                    Some(f)
-                } else {
-                    None
-                }
-            })
-            .expect("expected a FunctionDef");
+        let (items, _) = parse_and_lower_stdlib_with_diagnostics(source);
+        let func = item!(items, Function);
 
         match &func.body {
             Some(FunctionBodyDef::Builtin(BuiltinKind::Io)) => {}
             other => panic!("expected FunctionBodyDef::Builtin(Io), got {other:?}"),
         }
+    }
+
+    #[test]
+    fn builtin_function_produces_builtin_intrinsic() {
+        let func = first_function(&parse_and_lower(
+            "builtin function char_count(s: string) -> int\n",
+        ));
+        assert_eq!(
+            func.body,
+            Some(FunctionBodyDef::Builtin(BuiltinKind::Intrinsic))
+        );
+    }
+
+    #[test]
+    fn rust_function_in_class_and_at_top_level_keeps_rust_directives() {
+        let source = r#"
+//rust:allow_object_writes
+//rust:async
+//baml:dispatches none
+rust function f(a: int) -> int throws never
+
+class C {
+  //baml:effects none
+  //rust:async
+  rust function g(self) -> int
+}
+"#;
+        let (items, _) = parse_and_lower_stdlib_with_diagnostics(source);
+        let f = item!(items, Function);
+        assert_eq!(f.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)));
+        assert!(f.directives.has(crate::ast::RustDirective::ObjectWrites));
+        assert!(f.directives.has(crate::ast::RustDirective::Async));
+        let class = item!(items, Class);
+        let g = class.methods.first().expect("expected g");
+        assert_eq!(g.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Io)));
+        assert!(g.directives.has(crate::ast::RustDirective::Async));
+        assert!(!g.directives.has(crate::ast::RustDirective::ObjectWrites));
+    }
+
+    #[test]
+    fn a_users_async_rust_function_can_write_objects_and_call_baml() {
+        let func = first_function(&parse_and_lower(
+            "//rust:async\nrust function each(f: () -> int) -> int\n",
+        ));
+        assert_eq!(func.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)));
+        assert!(func.directives.has(crate::ast::RustDirective::ObjectWrites));
+        assert!(func.dispatches.is_some());
+    }
+
+    #[test]
+    fn rust_crate_syntax_lowers_crate_name_and_directives() {
+        let source = r#"
+//baml:effects none
+//rust:async
+rust "http" function get(url: string) -> string
+
+rust function bare() -> int
+
+rust "http" class Response {
+  //rust:allow_object_writes
+  rust function status(self) -> int
+  rust "other" function helper() -> int
+}
+
+rust class BareClass {}
+"#;
+        let (items, diags) = parse_and_lower_with_diagnostics(source);
+        assert!(diags.is_empty(), "unexpected diagnostics: {diags:#?}");
+
+        let funcs: Vec<&crate::ast::FunctionDef> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Function(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(funcs.len(), 2);
+        assert_eq!(funcs[0].name.as_str(), "get");
+        assert_eq!(funcs[0].rust_crate.as_deref(), Some("http"));
+        assert!(funcs[0].rust_crate_span.is_some());
+        assert!(funcs[0].directives.has(crate::ast::RustDirective::Async));
+        assert_eq!(funcs[1].name.as_str(), "bare");
+        assert_eq!(funcs[1].rust_crate, None);
+        assert_eq!(funcs[1].rust_crate_span, None);
+
+        let classes: Vec<&crate::ast::ClassDef> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Class(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(classes.len(), 2);
+        assert_eq!(classes[0].name.as_str(), "Response");
+        assert!(classes[0].is_rust);
+        assert_eq!(classes[0].rust_crate.as_deref(), Some("http"));
+        assert!(classes[0].rust_crate_span.is_some());
+        assert_eq!(classes[0].methods.len(), 2);
+        assert_eq!(classes[0].methods[0].rust_crate, None);
+        assert!(
+            classes[0].methods[0]
+                .directives
+                .has(crate::ast::RustDirective::ObjectWrites)
+        );
+        assert_eq!(classes[0].methods[1].rust_crate.as_deref(), Some("other"));
+        assert_eq!(classes[1].name.as_str(), "BareClass");
+        assert!(classes[1].is_rust);
+        assert_eq!(classes[1].rust_crate, None);
+    }
+
+    #[test]
+    fn bodiless_function_with_body_is_reported() {
+        let (_, diags) = parse_and_lower_with_diagnostics(
+            "rust function f() -> int {\n  1\n}\nbuiltin function g() -> int {\n  1\n}\n",
+        );
+        let keywords: Vec<&str> = diags
+            .iter()
+            .filter_map(|diag| match diag {
+                crate::LoweringDiagnostic::BodyOnBodilessFunction { keyword, .. } => Some(*keyword),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keywords, ["rust", "builtin"], "{diags:#?}");
+    }
+
+    #[test]
+    fn rust_directive_on_function_with_body_is_reported() {
+        let (_, diags) = parse_and_lower_with_diagnostics(
+            "//rust:async\nfunction f() -> int {\n  1\n}\n//rust:allow_object_writes\nbuiltin function g() -> int\n",
+        );
+        let directives: Vec<&str> = diags
+            .iter()
+            .filter_map(|diag| match diag {
+                crate::LoweringDiagnostic::RustDirectiveWithoutRustFunction {
+                    directive, ..
+                } => Some(directive.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            directives,
+            ["//rust:async", "//rust:allow_object_writes"],
+            "{diags:#?}"
+        );
+    }
+
+    #[test]
+    fn bodiless_function_in_block_is_reported() {
+        let (_, diags) = parse_and_lower_with_diagnostics(
+            "interface I {\n  rust function f(self) -> int\n}\nclass C {\n  implements I {\n    rust function f(self) -> int\n  }\n}\n",
+        );
+        let blocks: Vec<&str> = diags
+            .iter()
+            .filter_map(|diag| match diag {
+                crate::LoweringDiagnostic::BodilessFunctionInBlock { block, .. } => Some(*block),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(blocks.len(), 2, "{diags:#?}");
+    }
+
+    #[test]
+    fn open_throws_on_bodiless_function_is_reported() {
+        let (_, diags) = parse_and_lower_with_diagnostics(
+            "rust function f() -> int throws _\nbuiltin function g() -> int throws _\n",
+        );
+        let keywords: Vec<&str> = diags
+            .iter()
+            .filter_map(|diag| match diag {
+                crate::LoweringDiagnostic::OpenThrowsOnBodilessFunction { keyword, .. } => {
+                    Some(*keyword)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keywords, ["rust", "builtin"], "{diags:#?}");
+    }
+
+    #[test]
+    fn old_rust_function_marker_is_an_ordinary_path() {
+        let func = first_function(&parse_and_lower(
+            "function f() -> int {\n  $rust_function\n}\n",
+        ));
+        assert!(
+            matches!(func.body, Some(FunctionBodyDef::Expr(..))),
+            "{:?}",
+            func.body
+        );
+    }
+
+    #[test]
+    fn rust_is_still_a_name() {
+        let func = first_function(&parse_and_lower(
+            "function rust(rust: int) -> int {\n  rust\n}\n",
+        ));
+        assert_eq!(func.name.as_str(), "rust");
     }
 
     #[test]
@@ -1441,16 +1551,7 @@ function add(a: int, b: int) -> int {
 }
 "#;
         let items = parse_and_lower(source);
-        let func = items
-            .into_iter()
-            .find_map(|item| {
-                if let Item::Function(f) = item {
-                    Some(f)
-                } else {
-                    None
-                }
-            })
-            .expect("expected a FunctionDef");
+        let func = item!(items, Function);
 
         match &func.body {
             Some(FunctionBodyDef::Expr(_, _)) => {}
@@ -1466,21 +1567,13 @@ function add(a: int, b: int) -> int {
         // The stub content uses -> void for methods with no return value.
         let source = r#"
 class Array<T> {
-  function length(self) -> int {
-    $rust_function
-  }
+  rust function length(self) -> int
 
-  function at(self, index: int) -> T {
-    $rust_function
-  }
+  rust function at(self, index: int) -> T
 
-  function push(self, item: T) -> int {
-    $rust_function
-  }
+  rust function push(self, item: T) -> int
 
-  function concat(self, other: T[]) -> T[] {
-    $rust_function
-  }
+  rust function concat(self, other: T[]) -> T[]
 }
 "#;
         let items = parse_and_lower(source);
@@ -1515,21 +1608,13 @@ class Array<T> {
     fn roundtrip_no_panic_on_map_stub() {
         let source = r#"
 class Map<K, V> {
-  function length(self) -> int {
-    $rust_function
-  }
+  rust function length(self) -> int
 
-  function has(self, key: K) -> bool {
-    $rust_function
-  }
+  rust function has(self, key: K) -> bool
 
-  function keys(self) -> K[] {
-    $rust_function
-  }
+  rust function keys(self) -> K[]
 
-  function values(self) -> V[] {
-    $rust_function
-  }
+  rust function values(self) -> V[]
 }
 "#;
         let items = parse_and_lower(source);
@@ -1549,7 +1634,7 @@ function f() -> int throws never {
   return 1
 }
 "#;
-        let func = first_function(parse_and_lower(source));
+        let func = first_function(&parse_and_lower(source));
         let throws = func
             .throws
             .expect("expected throws clause to be lowered into FunctionDef.throws");
@@ -1678,90 +1763,51 @@ function f() -> int {
 
     // ── Postfix type expression tests ────────────────────────────────────────
 
-    fn first_type_alias(items: Vec<Item>) -> crate::ast::TypeAliasDef {
-        items
-            .into_iter()
-            .find_map(|item| {
-                if let Item::TypeAlias(ta) = item {
-                    Some(ta)
-                } else {
-                    None
-                }
-            })
-            .expect("expected a TypeAliasDef")
+    fn first_type_alias(items: &[Item]) -> crate::ast::TypeAliasDef {
+        item!(items, TypeAlias).clone()
     }
 
     #[test]
-    fn type_expr_simple_optional() {
-        let ta = first_type_alias(parse_and_lower("type T = int?\n"));
-        assert_eq!(
-            strip_spans(&ta.type_expr.unwrap()),
-            type_expr!(Optional(Int))
-        );
-    }
-
-    #[test]
-    fn type_expr_simple_array() {
-        let ta = first_type_alias(parse_and_lower("type T = int[]\n"));
-        assert_eq!(strip_spans(&ta.type_expr.unwrap()), type_expr!(List(Int)));
-    }
-
-    #[test]
-    fn type_expr_array_optional() {
-        // int[]? = Optional(List(Int))
-        let ta = first_type_alias(parse_and_lower("type T = int[]?\n"));
-        assert_eq!(
-            strip_spans(&ta.type_expr.unwrap()),
-            type_expr!(Optional(List(Int)))
-        );
-    }
-
-    #[test]
-    fn type_expr_optional_in_array() {
-        // string?[] = List(Optional(String))
-        let ta = first_type_alias(parse_and_lower("type T = string?[]\n"));
-        assert_eq!(
-            strip_spans(&ta.type_expr.unwrap()),
-            type_expr!(List(Optional(String)))
-        );
-    }
-
-    #[test]
-    fn type_expr_optional_array_optional() {
-        // string?[]? = Optional(List(Optional(String)))
-        let ta = first_type_alias(parse_and_lower("type T = string?[]?\n"));
-        assert_eq!(
-            strip_spans(&ta.type_expr.unwrap()),
-            type_expr!(Optional(List(Optional(String))))
-        );
-    }
-
-    #[test]
-    fn type_expr_nested_int_array() {
-        // int[][] = List(List(Int))
-        let ta = first_type_alias(parse_and_lower("type T = int[][]\n"));
-        assert_eq!(
-            strip_spans(&ta.type_expr.unwrap()),
-            type_expr!(List(List(Int)))
-        );
-    }
-
-    #[test]
-    fn type_expr_triple_nested_array() {
-        // int[][][] = List(List(List(Int)))
-        let ta = first_type_alias(parse_and_lower("type T = int[][][]\n"));
-        assert_eq!(
-            strip_spans(&ta.type_expr.unwrap()),
-            type_expr!(List(List(List(Int))))
-        );
+    fn postfix_type_expressions_nest_outside_in() {
+        for (source, expected) in [
+            ("type T = int?\n", type_expr!(Optional(Int))),
+            ("type T = int[]\n", type_expr!(List(Int))),
+            ("type T = int[]?\n", type_expr!(Optional(List(Int)))),
+            ("type T = string?[]\n", type_expr!(List(Optional(String)))),
+            (
+                "type T = string?[]?\n",
+                type_expr!(Optional(List(Optional(String)))),
+            ),
+            ("type T = int[][]\n", type_expr!(List(List(Int)))),
+            ("type T = int[][][]\n", type_expr!(List(List(List(Int))))),
+            (
+                "type T = (int | string)[]\n",
+                type_expr!(List(Union((Int), (String)))),
+            ),
+            (
+                "type T = (int | bool)[][]\n",
+                type_expr!(List(List(Union((Int), (Bool))))),
+            ),
+            (
+                "type T = (int | bool)[][]?\n",
+                type_expr!(Optional(List(List(Union((Int), (Bool)))))),
+            ),
+            (
+                "type T = (int | bool)?[]\n",
+                type_expr!(List(Optional(Union((Int), (Bool))))),
+            ),
+        ] {
+            let ta = first_type_alias(&parse_and_lower(source));
+            assert_eq!(ta.type_expr.unwrap(), expected, "{source}");
+        }
     }
 
     #[test]
     fn function_type_throws_preserves_omission_vs_explicit_never() {
-        let omitted = first_type_alias(parse_and_lower(
+        let omitted = first_type_alias(&parse_and_lower(
             "type Omitted = (cb: (value: int) -> string) -> void\n",
         ));
-        let explicit = first_type_alias(parse_and_lower(
+        let explicit = first_type_alias(&parse_and_lower(
             "type Explicit = (cb: (value: int) -> string throws never) -> void\n",
         ));
 
@@ -1790,46 +1836,6 @@ function f() -> int {
                 Some(TypeExprKind::Never)
             ),
             "expected explicit nested throws never to be preserved, got {throws:?}"
-        );
-    }
-
-    #[test]
-    fn type_expr_paren_union_array() {
-        // (int | string)[] = List(Union(Int, String))
-        let ta = first_type_alias(parse_and_lower("type T = (int | string)[]\n"));
-        assert_eq!(
-            strip_spans(&ta.type_expr.unwrap()),
-            type_expr!(List(Union((Int), (String))))
-        );
-    }
-
-    #[test]
-    fn type_expr_nested_union_array() {
-        // (int | bool)[][] = List(List(Union(Int, Bool)))
-        let ta = first_type_alias(parse_and_lower("type T = (int | bool)[][]\n"));
-        assert_eq!(
-            strip_spans(&ta.type_expr.unwrap()),
-            type_expr!(List(List(Union((Int), (Bool)))))
-        );
-    }
-
-    #[test]
-    fn type_expr_nested_union_array_opt() {
-        // (int | bool)[][]? = Optional(List(List(Union(Int, Bool))))
-        let ta = first_type_alias(parse_and_lower("type T = (int | bool)[][]?\n"));
-        assert_eq!(
-            strip_spans(&ta.type_expr.unwrap()),
-            type_expr!(Optional(List(List(Union((Int), (Bool))))))
-        );
-    }
-
-    #[test]
-    fn type_expr_opt_union_in_array() {
-        // (int | bool)?[] = List(Optional(Union(Int, Bool)))
-        let ta = first_type_alias(parse_and_lower("type T = (int | bool)?[]\n"));
-        assert_eq!(
-            strip_spans(&ta.type_expr.unwrap()),
-            type_expr!(List(Optional(Union((Int), (Bool)))))
         );
     }
 
@@ -1916,7 +1922,9 @@ function main() -> string {
                 other => panic!("unexpected parse error: {other:#?}"),
             })
             .collect();
-        assert_eq!(hints, vec![false, false, true]);
+        // Attribute arguments are ordinary expressions, so raw strings parse there
+        // too; type-level string literals remain non-expression literals.
+        assert_eq!(hints, vec![true, false, true]);
     }
 
     #[test]
@@ -1927,11 +1935,8 @@ function main() -> string {
 }
 "#;
 
-        let function = first_function(parse_and_lower(source));
-        let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
-            panic!("expected expression body");
-        };
-        let root = body.root_expr.expect("expected root expr");
+        let function = first_function(&parse_and_lower(source));
+        let (body, _, root) = expr_body(&function);
         let Expr::Block { tail_expr, .. } = &body.exprs[root] else {
             panic!("expected block root expression");
         };
@@ -1951,11 +1956,8 @@ function main() -> uint8array {
 }
 "#;
 
-        let function = first_function(parse_and_lower(source));
-        let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
-            panic!("expected expression body");
-        };
-        let root = body.root_expr.expect("expected root expr");
+        let function = first_function(&parse_and_lower(source));
+        let (body, _, root) = expr_body(&function);
         let Expr::Block { tail_expr, .. } = &body.exprs[root] else {
             panic!("expected block root expression");
         };
@@ -1975,12 +1977,8 @@ function main() -> string {
 }
 "#;
 
-        let function = first_function(parse_and_lower(source));
-        let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
-            panic!("expected expression body");
-        };
-
-        let root = body.root_expr.expect("expected root expr");
+        let function = first_function(&parse_and_lower(source));
+        let (body, _, root) = expr_body(&function);
         let Expr::Block { tail_expr, .. } = &body.exprs[root] else {
             panic!("expected block root expression");
         };
@@ -1995,14 +1993,14 @@ function main() -> string {
     // ── Field attribute tests ────────────────────────────────────────────────
 
     /// Names of the attributes lowered onto each field, in field order.
-    fn field_attribute_names(fields: &[crate::ast::FieldDef]) -> Vec<Vec<&str>> {
+    fn field_attribute_names(fields: &[crate::ast::FieldDef]) -> Vec<Vec<String>> {
         fields
             .iter()
             .map(|field| {
                 field
                     .attributes
                     .iter()
-                    .map(|attr| attr.name.as_str())
+                    .map(crate::ast::TagAttr::dotted_name)
                     .collect()
             })
             .collect()
@@ -2019,13 +2017,8 @@ class Foo {
   d string
 }
 "#;
-        let class = parse_and_lower(source)
-            .into_iter()
-            .find_map(|item| match item {
-                Item::Class(class) => Some(class),
-                _ => None,
-            })
-            .expect("expected ClassDef");
+        let items = parse_and_lower(source);
+        let class = item!(items, Class);
 
         assert_eq!(
             field_attribute_names(&class.fields),
@@ -2039,7 +2032,7 @@ class Foo {
         let types: Vec<_> = class
             .fields
             .iter()
-            .map(|field| strip_spans(&field.type_expr))
+            .map(|field| field.type_expr.clone())
             .collect();
         assert_eq!(
             types,
@@ -2059,24 +2052,16 @@ interface Named {
   name string @alias("label")
 }
 "#;
-        let interface = parse_and_lower(source)
-            .into_iter()
-            .find_map(|item| match item {
-                Item::Interface(interface) => Some(interface),
-                _ => None,
-            })
-            .expect("expected InterfaceDef");
+        let items = parse_and_lower(source);
+        let interface = item!(items, Interface);
 
         assert_eq!(field_attribute_names(&interface.fields), [vec!["alias"]]);
-        assert_eq!(
-            strip_spans(&interface.fields[0].type_expr),
-            type_expr!(String)
-        );
+        assert_eq!(interface.fields[0].type_expr, type_expr!(String));
     }
 
     #[test]
     fn trace_hook_is_attached_but_not_documentation() {
-        let function = first_function(parse_and_lower(
+        let function = first_function(&parse_and_lower(
             r#"
 /// Useful documentation.
 /// baml:$trace=trace.hidden
@@ -2095,12 +2080,9 @@ function helper() -> int { 1 }
 
     // ─── BEP-049: backtick string literal lowering ────────────────────────────
 
-    fn extract_first_string_literal(items: Vec<Item>) -> String {
+    fn extract_first_string_literal(items: &[Item]) -> String {
         let function = first_function(items);
-        let Some(FunctionBodyDef::Expr(body, _sm)) = &function.body else {
-            panic!("expected expression body");
-        };
-        let root = body.root_expr.expect("expected root expr");
+        let (body, _sm, root) = expr_body(&function);
         // Body is wrapped in a Block; find the tail or first statement string.
         let candidate = match &body.exprs[root] {
             Expr::Block {
@@ -2141,7 +2123,7 @@ function Demo() -> string {
 }
 ";
         let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(items), "hello world");
+        assert_eq!(extract_first_string_literal(&items), "hello world");
     }
 
     #[test]
@@ -2152,7 +2134,7 @@ function Demo() -> string {
 }
 "#;
         let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(items), "line\nbreak");
+        assert_eq!(extract_first_string_literal(&items), "line\nbreak");
     }
 
     #[test]
@@ -2163,7 +2145,7 @@ function Demo() -> string {
 }
 "#;
         let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(items), "hostname\n");
+        assert_eq!(extract_first_string_literal(&items), "hostname\n");
     }
 
     #[test]
@@ -2174,7 +2156,7 @@ function Demo() -> string {
 }
 "#;
         let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(items), "a`b${name}c");
+        assert_eq!(extract_first_string_literal(&items), "a`b${name}c");
     }
 
     #[test]
@@ -2188,7 +2170,7 @@ function Demo() -> string {
 }
 ";
         let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(items), "line one\nline two");
+        assert_eq!(extract_first_string_literal(&items), "line one\nline two");
     }
 
     #[test]
@@ -2199,7 +2181,7 @@ function Demo() -> string {
 }
 "#;
         let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(items), "  padded content  ");
+        assert_eq!(extract_first_string_literal(&items), "  padded content  ");
     }
 
     #[test]
@@ -2217,7 +2199,7 @@ function Demo() -> string {
         ]
         .join("\n");
         let items = parse_and_lower(&source);
-        assert_eq!(extract_first_string_literal(items), "line one\n\nline two");
+        assert_eq!(extract_first_string_literal(&items), "line one\n\nline two");
     }
 
     #[test]
@@ -2228,7 +2210,7 @@ function Demo() -> string {
 }
 ";
         let items = parse_and_lower(source);
-        assert_eq!(extract_first_string_literal(items), "inline `code` here");
+        assert_eq!(extract_first_string_literal(&items), "inline `code` here");
     }
 
     #[test]
@@ -2242,11 +2224,8 @@ function Demo(name: string) -> string {
 }
 ";
         let items = parse_and_lower(source);
-        let function = first_function(items);
-        let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
-            panic!("expected expression body");
-        };
-        let root = body.root_expr.expect("root");
+        let function = first_function(&items);
+        let (body, _, root) = expr_body(&function);
         let Expr::Block {
             tail_expr: Some(tail),
             ..
@@ -2300,7 +2279,7 @@ function build(name: string) -> unknown {
 }
 "#,
         );
-        let function = first_function(items);
+        let function = first_function(&items);
         let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
             panic!("expected expression body");
         };
@@ -2325,7 +2304,7 @@ function build(name: string) -> unknown {
 
     #[test]
     fn map_keys_lower_as_ordinary_expressions() {
-        let function = first_function(parse_and_lower(
+        let function = first_function(&parse_and_lower(
             r#"
 function build(name: string) -> unknown {
   { name: 0, "name": 1, KeyKind.Foo: 2, name + "!": 3, f(): 4, keys[0]: 5 }
@@ -2335,14 +2314,20 @@ function build(name: string) -> unknown {
         let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
             panic!("expected expression body");
         };
-        let entries = body
+        let entries: Vec<_> = body
             .exprs
             .iter()
             .find_map(|(_, expr)| match expr {
-                Expr::Map { entries } => Some(entries),
+                Expr::Map { members } => Some(members),
                 _ => None,
             })
-            .expect("map");
+            .expect("map")
+            .iter()
+            .map(|member| match member {
+                crate::ast::MapExprMember::Entry(entry) => entry,
+                crate::ast::MapExprMember::Spread(_) => panic!("no spread was written"),
+            })
+            .collect();
         assert_eq!(entries.len(), 6);
         assert!(
             matches!(&body.exprs[entries[0].key], Expr::Path(path) if path.segments() == [baml_base::Name::new("name")])
@@ -2356,6 +2341,63 @@ function build(name: string) -> unknown {
         assert!(matches!(&body.exprs[entries[3].key], Expr::Binary { .. }));
         assert!(matches!(&body.exprs[entries[4].key], Expr::Call { .. }));
         assert!(matches!(&body.exprs[entries[5].key], Expr::Index { .. }));
+    }
+
+    /// A spread keeps its source position among the plain elements: the
+    /// order is what the literal means.
+    #[test]
+    fn list_and_map_spreads_lower_in_source_order() {
+        use crate::ast::{ArrayExprElement, MapExprMember};
+
+        let function = first_function(&parse_and_lower(
+            r#"
+function build(xs: int[], m: map<string, int>) -> unknown {
+  let list = [...xs, 1, ...xs, 2,];
+  { ...m, "k": 1, ...m }
+}
+"#,
+        ));
+        let Some(FunctionBodyDef::Expr(body, _)) = &function.body else {
+            panic!("expected expression body");
+        };
+        let elements = body
+            .exprs
+            .iter()
+            .find_map(|(_, expr)| match expr {
+                Expr::Array { elements } => Some(elements),
+                _ => None,
+            })
+            .expect("list");
+        assert!(matches!(
+            elements.as_slice(),
+            [
+                ArrayExprElement::Spread(_),
+                ArrayExprElement::Item(_),
+                ArrayExprElement::Spread(_),
+                ArrayExprElement::Item(_),
+            ]
+        ));
+        let members = body
+            .exprs
+            .iter()
+            .find_map(|(_, expr)| match expr {
+                Expr::Map { members } => Some(members),
+                _ => None,
+            })
+            .expect("map");
+        assert!(matches!(
+            members.as_slice(),
+            [
+                MapExprMember::Spread(_),
+                MapExprMember::Entry(_),
+                MapExprMember::Spread(_),
+            ]
+        ));
+        for member in members {
+            if let MapExprMember::Spread(operand) = member {
+                assert!(matches!(&body.exprs[*operand], Expr::Path(_)));
+            }
+        }
     }
 }
 
@@ -2390,6 +2432,12 @@ mod traverse_coverage_tests {
             r#"function h(xs: int[]) -> int throws never {
   if let [first, ..rest] = xs { return first }
   return 0
+}"#,
+            // A spread operand is a child of its literal like any element.
+            r#"function s(xs: int[], m: map<string, int>) -> int throws string {
+  let list = [0, ...xs, ...[throw "list"]]
+  let merged = { "a": 1, ...m, ...{ "b": xs.length() } }
+  return list.length() + merged.length()
 }"#,
             // Backtick templates carry their expressions twice — once in
             // `segments`, once in the desugared tag payload — from the same
@@ -2470,13 +2518,52 @@ mod traverse_coverage_tests {
             }
         }
     }
+
+    #[test]
+    fn nb132_c_style_for_empty_condition_lowers_to_bool_true() {
+        use crate::{Literal, LoopOrigin, Stmt};
+        let source = r#"
+function main() -> int {
+    let n = 0;
+    for (let i = 0; ; i += 1) {
+        n += 1;
+        if (i == 2) { break; }
+    }
+    n
+}
+"#;
+        let items = super::tests::parse_and_lower(source);
+        let Item::Function(f) = &items[0] else {
+            panic!("expected function item");
+        };
+        let Some(FunctionBodyDef::Expr(body, _)) = &f.body else {
+            panic!("expected expr body");
+        };
+        let while_cond = body
+            .stmts
+            .iter()
+            .find_map(|(_, stmt)| match stmt {
+                Stmt::While {
+                    condition,
+                    origin: LoopOrigin::For { .. },
+                    ..
+                } => Some(*condition),
+                _ => None,
+            })
+            .expect("expected desugared C-style for loop Stmt::While");
+        assert!(
+            matches!(body.exprs[while_cond], Expr::Literal(Literal::Bool(true))),
+            "expected empty C-style for condition to lower to Literal::Bool(true), got {:?}",
+            body.exprs[while_cond]
+        );
+    }
 }
 
 #[cfg(test)]
 mod testset_nesting_tests {
     use crate::ast::{Expr, FunctionBodyDef, Item, Stmt};
 
-    /// Count `<collector>.register_test` / `register_test_set` calls in a body.
+    /// Count the compiler's test and testset registration calls in a body.
     ///
     /// Lambda bodies share this arena, so the flat scan already covers the
     /// registration lambdas the test/testset wrappers introduce.
@@ -2485,7 +2572,7 @@ mod testset_nesting_tests {
         for (_, expr) in body.exprs.iter() {
             if let Expr::Call { callee, .. } = expr {
                 if let Expr::MemberAccess { member, .. } = &body.exprs[*callee]
-                    && matches!(member.as_str(), "register_test" | "register_test_set")
+                    && matches!(member.as_str(), "_register_test" | "_register_test_set")
                 {
                     n += 1;
                 }

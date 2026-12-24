@@ -625,13 +625,16 @@ mod tests {
             docstring: None,
             other: indexmap::IndexMap::default(),
             stream_done: false,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag: TypeTag::of_static_index(0),
             cleanup: None,
             methods: indexmap::IndexMap::new(),
             generic_param_count: 0,
             owner: crate::types::Owner::Package(ptr_to(&mut package)),
             telemetry_definition: crate::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         }));
 
@@ -667,13 +670,16 @@ mod tests {
             docstring: None,
             other: indexmap::IndexMap::default(),
             stream_done: false,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag,
             cleanup: None,
             methods: indexmap::IndexMap::new(),
             generic_param_count: 0,
             owner: crate::types::Owner::anonymous(),
             telemetry_definition: crate::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         }));
         let head = TypeHead::new(ptr_to(&mut declaration), type_tag);

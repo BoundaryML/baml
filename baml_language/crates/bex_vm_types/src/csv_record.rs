@@ -48,7 +48,7 @@ impl CsvHeader {
 }
 
 /// One cell of a record, with whether its text was quoted.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct CsvCell {
     pub text: String,
     pub quoted: bool,
@@ -84,6 +84,17 @@ impl PartialEq for CsvRecord {
 }
 
 impl Eq for CsvRecord {}
+
+impl std::hash::Hash for CsvRecord {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.cells.hash(state);
+        self.header.as_ref().map(|h| &h.names).hash(state);
+        self.null_values.hash(state);
+        self.byte.hash(state);
+        self.line.hash(state);
+        self.record.hash(state);
+    }
+}
 
 impl CsvRecord {
     /// Report the cells, and the header and null spellings shared with the

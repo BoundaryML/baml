@@ -1,0 +1,43 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0149
+
+  × duplicate serialized key `k` in class
+   ╭─[json_attribute_duplicate_keys.baml:4:62]
+ 4 │ class TwoRenamesToOneKey { a: string @baml.json.Rename("k"), b: string @baml.json.Rename("k") }
+   ·                                                              ─
+   ╰────
+
+  [type] E0149
+
+  × duplicate serialized key `b` in class
+   ╭─[json_attribute_duplicate_keys.baml:7:61]
+ 7 │ class RenameToFieldName { a: string @baml.json.Rename("b"), b: string }
+   ·                                                             ─
+   ╰────
+
+  [type] E0149
+
+  × duplicate serialized key `k` in enum
+    ╭─[json_attribute_duplicate_keys.baml:10:59]
+ 10 │ enum TwoVariantRenamesToOneKey { A @baml.json.Rename("k") B @baml.json.Rename("k") }
+    ·                                                           ─
+    ╰────
+
+  [type] E0149
+
+  × duplicate serialized key `x` in class
+    ╭─[json_attribute_duplicate_keys.baml:13:59]
+ 13 │ class AliasAndRenameToOneKey { a: string @sap.Alias("x"), b: string @baml.json.Rename("x") }
+    ·                                                           ─
+    ╰────
+
+  [type] E0149
+
+  × duplicate serialized key `x` in enum
+    ╭─[json_attribute_duplicate_keys.baml:14:56]
+ 14 │ enum VariantAliasAndRenameToOneKey { A @sap.Alias("x") B @baml.json.Rename("x") }
+    ·                                                        ─
+    ╰────

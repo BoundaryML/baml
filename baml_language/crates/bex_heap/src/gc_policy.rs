@@ -324,7 +324,7 @@ impl AllocationBudget {
         }
         let old = self
             .spent
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
                 Some(old.saturating_add(delta))
             })
             .unwrap_or_else(|_| unreachable!("the update never declines"));

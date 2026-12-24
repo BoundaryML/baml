@@ -1,0 +1,21 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0001
+
+  × mismatched types
+    ╭─[rust_function_callbacks.baml:19:11]
+ 19 │     plain(boom)
+    ·           ──┬─
+    ·             ╰── expected `() -> int throws never`, found `() -> int throws Boom`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[rust_function_callbacks.baml:23:18]
+ 23 │     never_throws(boom)
+    ·                  ──┬─
+    ·                    ╰── expected `() -> int throws never`, found `() -> int throws Boom`
+    ╰────

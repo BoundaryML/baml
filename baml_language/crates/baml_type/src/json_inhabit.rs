@@ -91,7 +91,7 @@ pub enum JsonClass<H: Head> {
     /// A class built from its fields: every field it declares, `@skip` ones
     /// included, in declaration order.
     Fields(Vec<JsonField<H>>),
-    /// A class whose state is the runtime's own (a `@@rust_type` class, a
+    /// A class whose state is the runtime's own (a `rust class`, a
     /// capability such as `reflect.Package`): it has values, and none of them
     /// has a JSON form.
     RuntimeOwned,
@@ -135,6 +135,13 @@ pub trait JsonDefs<H: Head> {
     /// media. An error stops the analysis.
     fn opaque(&self, ty: &RuntimeTy<H>) -> Result<JsonStatus, Self::Error>;
 
+    /// Whether the class `head` implements `baml.media.Media`. JSON holds such
+    /// a class as a tagged media object, not by its fields, so the class takes
+    /// the status [`Self::opaque`] gives it. `false` by default.
+    fn media(&self, _head: &H) -> bool {
+        false
+    }
+
     /// Rejects a type the reader cannot take, wherever the analysis meets it
     /// in a part of a value JSON carries. Accepts every type by default.
     fn check(&self, _ty: &RuntimeTy<H>) -> Result<(), Self::Error> {
@@ -142,7 +149,7 @@ pub trait JsonDefs<H: Head> {
     }
 
     /// The type JSON holds in place of `ty`, a class or enum type: its
-    /// `baml.FromLlmOutput` `Shape`, for a reader of a model's answer. The
+    /// `sap.FromLlmOutput` `Shape`, for a reader of a model's answer. The
     /// analysis then gives `ty` the status of that type, and never looks at
     /// the fields or variants of `ty`. `None` by default: the type is read by
     /// its fields or variants.
@@ -453,8 +460,7 @@ impl<H: Head> JsonInhabitance<H> {
             RuntimeTy::Unknown
             | RuntimeTy::Interface(..)
             | RuntimeTy::TypeVar(..)
-            | RuntimeTy::AssociatedTypeProjection { .. }
-            | RuntimeTy::Media(_) => {
+            | RuntimeTy::AssociatedTypeProjection { .. } => {
                 if !self.opaque.contains_key(ty) {
                     let status = defs.opaque(ty).map_err(located(path))?;
                     self.opaque.insert(ty.clone(), status);
@@ -477,18 +483,23 @@ impl<H: Head> JsonInhabitance<H> {
                 self.variants.insert(head.clone(), variants);
                 Ok(())
             }
-            RuntimeTy::Union(members) => {
-                let mut flat = Vec::new();
-                flatten_union(members, &mut flat);
-                flat.into_iter()
-                    .try_for_each(|member| self.discover(member, defs, path))
-            }
+            RuntimeTy::Union(_) => ty
+                .union_members()
+                .into_iter()
+                .try_for_each(|member| self.discover(member, defs, path)),
             RuntimeTy::List(inner) | RuntimeTy::Map { value: inner, .. } => {
                 self.discover(inner, defs, path)
             }
             RuntimeTy::Tuple(elements) => elements
                 .iter()
                 .try_for_each(|element| self.discover(element, defs, path)),
+            RuntimeTy::Class(head, _) if defs.media(head) => {
+                if !self.opaque.contains_key(ty) {
+                    let status = defs.opaque(ty).map_err(located(path))?;
+                    self.opaque.insert(ty.clone(), status);
+                }
+                Ok(())
+            }
             RuntimeTy::Class(head, args) => {
                 let id = DefId::class(head, args);
                 if self.index.contains_key(&id) {
@@ -683,20 +694,20 @@ impl<H: Head> JsonInhabitance<H> {
             RuntimeTy::Unknown
             | RuntimeTy::Interface(..)
             | RuntimeTy::TypeVar(..)
-            | RuntimeTy::AssociatedTypeProjection { .. }
-            | RuntimeTy::Media(_) => match self.opaque.get(ty) {
+            | RuntimeTy::AssociatedTypeProjection { .. } => match self.opaque.get(ty) {
                 Some(JsonStatus::NoJson) => Node::NoJson,
                 Some(JsonStatus::Empty) => Node::Never,
                 Some(JsonStatus::Json) | None => Node::Leaf,
             },
-            RuntimeTy::Union(members) => {
-                let mut flat = Vec::new();
-                flatten_union(members, &mut flat);
-                Node::Union(flat)
-            }
+            RuntimeTy::Union(_) => Node::Union(ty.union_members()),
             RuntimeTy::List(inner) | RuntimeTy::Map { value: inner, .. } => Node::Container(inner),
             RuntimeTy::Tuple(elements) => Node::Product(elements),
-            RuntimeTy::Class(head, args) => Node::Def(DefId::class(head, args)),
+            RuntimeTy::Class(head, args) => match self.opaque.get(ty) {
+                Some(JsonStatus::NoJson) => Node::NoJson,
+                Some(JsonStatus::Empty) => Node::Never,
+                Some(JsonStatus::Json) => Node::Leaf,
+                None => Node::Def(DefId::class(head, args)),
+            },
             RuntimeTy::TypeAlias(head) => Node::Def(DefId::Alias(head.clone())),
         }
     }
@@ -820,7 +831,7 @@ impl<H: Head + HeadDisplay> Witness<'_, H> {
         match &self.cause {
             WitnessCause::Leaf(ty) => out.push_str(&format!("`{ty}` has no JSON form")),
             WitnessCause::Unfillable { class, field, .. } => out.push_str(&format!(
-                "field `{}.{field}` is `@skip`, so JSON leaves it out, and its type has no \
+                "field `{}.{field}` is `@sap.Skip`, so JSON leaves it out, and its type has no \
                  empty value to hold",
                 class.head_display_name()
             )),
@@ -889,6 +900,7 @@ fn has_empty_value_within<H: Head, D: JsonDefs<H>>(
             }
             false
         }
+        RuntimeTy::Class(head, _) if defs.media(head) => false,
         RuntimeTy::Class(head, args) => {
             let id = DefId::class(head, args);
             if within.contains(&id) {
@@ -927,8 +939,7 @@ fn has_empty_value_within<H: Head, D: JsonDefs<H>>(
             within.pop();
             has
         }
-        RuntimeTy::Media(_)
-        | RuntimeTy::Function { .. }
+        RuntimeTy::Function { .. }
         | RuntimeTy::Future(..)
         | RuntimeTy::Interface(..)
         | RuntimeTy::Type
@@ -944,16 +955,6 @@ fn id_args<H: Head>(id: &DefId<H>) -> Box<[RuntimeTy<H>]> {
     match id {
         DefId::Class(_, args) => args.clone(),
         DefId::Alias(_) | DefId::Enum(_) => Box::new([]),
-    }
-}
-
-/// The members of a union, nested unions spliced in.
-pub fn flatten_union<'t, H: Head>(members: &'t [RuntimeTy<H>], out: &mut Vec<&'t RuntimeTy<H>>) {
-    for member in members {
-        match member {
-            RuntimeTy::Union(inner) => flatten_union(inner, out),
-            _ => out.push(member),
-        }
     }
 }
 
@@ -1027,10 +1028,7 @@ mod tests {
         }
 
         fn opaque(&self, ty: &RuntimeTy) -> Result<JsonStatus, String> {
-            match ty {
-                RuntimeTy::Media(_) => Ok(JsonStatus::Json),
-                _ => Err(format!("`{ty}` has no schema")),
-            }
+            Err(format!("`{ty}` has no schema"))
         }
     }
 
@@ -1061,7 +1059,6 @@ mod tests {
             (RuntimeTy::string(), JsonStatus::Json),
             (RuntimeTy::uint8array(), JsonStatus::NoJson),
             (RuntimeTy::Never, JsonStatus::Empty),
-            (RuntimeTy::Media(crate::MediaKind::Image), JsonStatus::Json),
         ];
         for (ty, expected) in cases {
             assert_eq!(status(&defs, &ty, JsonNaming::Aliased), expected, "{ty}");
@@ -1177,7 +1174,7 @@ mod tests {
         );
         assert_eq!(
             reason(&defs, &class("Tagged")),
-            "field `Tagged.kind` is `@skip`, so JSON leaves it out, and its type has no empty \
+            "field `Tagged.kind` is `@sap.Skip`, so JSON leaves it out, and its type has no empty \
              value to hold"
         );
         assert_eq!(

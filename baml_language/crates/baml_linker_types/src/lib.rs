@@ -15,10 +15,7 @@
 //! The grain is the package because the package is the unit of naming and
 //! dependency in the language — a file is not a semantic entity, and cutting
 //! a package at file boundaries would turn every intra-package reference
-//! into an import of the package itself. The one place a unit is smaller
-//! than a package is a session: each submission is a unit of the growing
-//! session package, and reaches earlier submissions' declarations as
-//! imports at [`DepSlot::SELF`].
+//! into an import of the package itself.
 //!
 //! Nothing in a unit is a rendered spelling of a foreign declaration: a
 //! declaration is addressed by *which dependency* and *which item path in
@@ -81,7 +78,7 @@ pub type ItemPath = LocalName;
 
 /// The dependency table's vocabulary, shared with the package interface blob
 /// so a unit's imports and an interface's rows locate packages the same way.
-pub use baml_type::wire::{DepSlot, Digest, Locator};
+pub use baml_type::wire::{DepSlot, Dependencies, Digest, Locator};
 
 /// An import: the declaration a unit references, addressed inside the package
 /// bound to `dep`.
@@ -98,6 +95,20 @@ pub struct DeclKey {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub struct ImportEntry {
     pub key: DeclKey,
+}
+
+/// Put `dependencies` in the order an artifact stores a table in
+/// ([`Dependencies::arrange`]) and move every import's slot with it.
+///
+/// A unit's slots are handed out as its bodies are emitted. Its import
+/// keys are the only other place a slot is written.
+fn arrange_dependencies(dependencies: &mut Dependencies, imports: [&mut Vec<ImportEntry>; 2]) {
+    let moved = dependencies.arrange();
+    for entry in imports.into_iter().flatten() {
+        if let Some(index) = entry.key.dep.dependency_index() {
+            entry.key.dep = DepSlot::of_dependency_index(moved[index]);
+        }
+    }
 }
 
 /// Which per-unit bucket + offset an export points at. The linker places each
@@ -276,7 +287,7 @@ pub struct CompilationUnit {
     /// The packages this unit reaches, by slot (see [`DepSlot`]): the
     /// dependency table every import and head of the unit is addressed
     /// through.
-    pub dependencies: Vec<Locator>,
+    pub dependencies: Dependencies,
 
     // --- definitions, bucketed by kind ---
     /// `Object::Class` definitions, in declaration order.
@@ -303,6 +314,19 @@ pub struct CompilationUnit {
     pub impl_rules: Vec<ProgramImplRuleFrag>,
 }
 
+impl CompilationUnit {
+    /// This unit with its dependency table in the order an artifact stores
+    /// one in, and its imports addressed through it.
+    #[must_use]
+    pub fn in_deterministic_form(mut self) -> Self {
+        arrange_dependencies(
+            &mut self.dependencies,
+            [&mut self.object_imports, &mut self.global_imports],
+        );
+        self
+    }
+}
+
 /// The whole-package product of a compile, produced beside the unit
 /// (rustc's crate metadata beside its codegen units): the interface a
 /// dependent compiles against.
@@ -315,14 +339,12 @@ pub struct PackageRecord {
     pub metadata: Option<bex_vm_types::identity::PackageMetadata>,
 }
 
-/// One package's `$init` / `$init_test` tail: the package's
-/// `$init_let.<global>` helpers and `$init` (its init part), then its
-/// `$init_test` chainer (its test part), with tables of its own in the unit
-/// convention.
+/// One package's `$init` tail: the package's `$init_let.<global>` helpers
+/// and `$init`, with tables of its own in the unit convention.
 ///
 /// A tail is kept apart from the unit because it is placed apart: the linker
-/// lays the image out package-major, each package's buckets then its init
-/// part then its test part, and records the order init parts EXECUTE in
+/// lays the image out package-major, each package's buckets then its tail,
+/// and records the order tails EXECUTE in
 /// separately (`Program::init_order`) — an `$init` cannot reach another
 /// package's `let`s through a slot its own package has no edge for.
 ///
@@ -335,27 +357,31 @@ pub struct PackageRecord {
 #[derive(Clone, Debug, Default, BorshSerialize, BorshDeserialize)]
 pub struct InitTail {
     /// The packages this tail reaches, by slot (see [`DepSlot`]).
-    pub dependencies: Vec<Locator>,
-    /// Tail objects in pool order: the init part `[0, test_objects_start)`
-    /// then the test part.
+    pub dependencies: Dependencies,
+    /// Tail objects in pool order.
     pub objects: Vec<Object>,
     /// Every foreign object reference, by ordinal.
     pub object_imports: Vec<ImportEntry>,
     /// Every foreign global-slot reference, by ordinal.
     pub global_imports: Vec<ImportEntry>,
     /// Tail-local object index of each tail object that owns a global slot,
-    /// in slot order: init-part slots `[0, test_slots_start)` then test-part
-    /// slots. Every such slot holds `Object(that object)`.
+    /// in slot order. Every such slot holds `Object(that object)`.
     pub slot_objects: Vec<u32>,
     /// Tail-local index of the package's `$init`, when it has `let`s.
     pub init: Option<u32>,
-    /// Tail-local index of the package's `$init_test` chainer, when it has
-    /// tests.
-    pub init_test: Option<u32>,
-    /// Where the test part of [`Self::objects`] begins.
-    pub test_objects_start: u32,
-    /// Where the test part of [`Self::slot_objects`] begins.
-    pub test_slots_start: u32,
+}
+
+impl InitTail {
+    /// This tail with its dependency table in the order an artifact stores
+    /// one in, and its imports addressed through it.
+    #[must_use]
+    pub fn in_deterministic_form(mut self) -> Self {
+        arrange_dependencies(
+            &mut self.dependencies,
+            [&mut self.object_imports, &mut self.global_imports],
+        );
+        self
+    }
 }
 
 /// One package's compiled output for one link: what the emitter produces for
@@ -372,23 +398,40 @@ pub struct EmittedPackage {
     pub tail: Option<InitTail>,
 }
 
-/// One `let` of a session submission, as the emitter recorded it: the tail
-/// slot of the helper computing its value, and the binding it commits to.
-/// A submission's initializers are listed in execution (dependency) order;
-/// the session runs them one by one, so a throw commits the steps before it
-/// and nothing after — which is why a submission's tail carries no `$init`.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct SessionInitializer {
-    pub helper: u32,
-    pub target: ItemPath,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// One session submission's compiled output: the unit holds the
-/// submission's own declarations and reaches the session package's earlier
-/// ones as imports at [`DepSlot::SELF`]; the tail holds the submission's
-/// `let` helpers, addressed by [`Self::initializers`].
-#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
-pub struct EmittedSubmission {
-    pub package: EmittedPackage,
-    pub initializers: Vec<SessionInitializer>,
+    #[test]
+    fn a_unit_s_imports_follow_its_table_into_deterministic_form() {
+        // Slots as an emitter hands them out: `zeta` first, then `alpha`.
+        let mut dependencies = Dependencies::default();
+        let zeta = dependencies.add_direct(Name::new("zeta"), [1; 32]);
+        let alpha = dependencies.add_direct(Name::new("alpha"), [2; 32]);
+        let import = |dep: DepSlot, name: &str| ImportEntry {
+            key: DeclKey {
+                dep,
+                path: DeclPath::Class(ItemPath::new(Vec::new(), Name::new(name))),
+            },
+        };
+        let unit = CompilationUnit {
+            dependencies,
+            object_imports: vec![import(zeta, "z"), import(DepSlot::SELF, "own")],
+            global_imports: vec![import(alpha, "a")],
+            ..CompilationUnit::default()
+        }
+        .in_deterministic_form();
+
+        assert_eq!(unit.dependencies.arrangement_fault(), None);
+        let digest_of = |entry: &ImportEntry| match unit.dependencies.get(entry.key.dep) {
+            Some(Locator::Package { digest, .. }) => Some(digest[0]),
+            Some(Locator::Prelude(_)) | None => None,
+        };
+        assert_eq!(digest_of(&unit.object_imports[0]), Some(1));
+        assert_eq!(unit.object_imports[1].key.dep, DepSlot::SELF);
+        assert_eq!(digest_of(&unit.global_imports[0]), Some(2));
+        // `alpha` sorts first, so both slots moved.
+        assert_eq!(unit.global_imports[0].key.dep, DepSlot(1));
+        assert_eq!(unit.object_imports[0].key.dep, DepSlot(2));
+    }
 }

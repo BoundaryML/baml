@@ -25,6 +25,7 @@ ring-crypto = [
 native-tls = [ "reqwest/native-tls" ]
 rustls = [ "aws-crypto" ]
 bundle-http = [
+  "dep:base64",
   "dep:reqwest",
   "dep:hyper",
   "dep:hyper-util",
@@ -43,10 +44,10 @@ bex_heap = { workspace = true }
 bex_resource_types = { workspace = true }
 bridge_ctypes = { workspace = true, default-features = false }
 btel_settings = { workspace = true }
-sys_auth = { workspace = true }
 sys_glob = { workspace = true }
 sys_ops = { workspace = true }
 sys_types = { workspace = true }
+base64 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 flate2 = { workspace = true }
 fs2 = { workspace = true }
@@ -54,7 +55,7 @@ futures = { workspace = true }
 getrandom = { workspace = true }
 http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
-hyper-util = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true, features = [ "server", "server-auto", "tokio" ] }
 indexmap = { workspace = true }
 jiff = { workspace = true }
 libc = { workspace = true }

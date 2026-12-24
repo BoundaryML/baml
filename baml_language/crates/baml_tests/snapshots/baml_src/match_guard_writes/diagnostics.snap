@@ -1,0 +1,42 @@
+---
+source: crates/baml_tests/src/corpus.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0167
+
+  ⚠ this condition is always falsy: a value of type `false` can never be truthy
+    ╭─[guard_writes.baml:8:26]
+  8 │ ╭─▶         let s: string if {
+  9 │ │               v = 7;
+ 10 │ │               false
+ 11 │ ╰─▶         } =>
+ 12 │                 "never",
+    ·                 ───┬───
+    ·                    ╰── this match arm is unreachable
+    ╰────
+
+  [type] E0167
+
+  ⚠ this condition is always falsy: a value of type `false` can never be truthy
+    ╭─[guard_writes.baml:22:26]
+ 22 │ ╭─▶         let s: string if {
+ 23 │ │               v = 7;
+ 24 │ │               false
+ 25 │ ╰─▶         } =>
+ 26 │                 "never",
+    ·                 ───┬───
+    ·                    ╰── this match arm is unreachable
+    ╰────
+
+  [type] E0167
+
+  ⚠ this condition is always falsy: a value of type `false` can never be truthy
+    ╭─[guard_writes.baml:47:30]
+ 47 │ ╭─▶             let s: string if {
+ 48 │ │                   v = 7;
+ 49 │ │                   false
+ 50 │ ╰─▶             } =>
+ 51 │                     "never",
+    ·                     ───┬───
+    ·                        ╰── this match arm is unreachable
+    ╰────

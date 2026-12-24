@@ -4,7 +4,7 @@
 //! Three layers, one policy:
 //!
 //! - **Resolved types** ([`display_ty_for_file`], [`display_ty_canonical_for_file`],
-//!   [`display_ty`]): render a [`Ty`] via [`TyRenderStrategy`], so the
+//!   [`Reader::display_ty`]): render a [`Ty`] via [`TyRenderStrategy`], so the
 //!   structural walk lives once in `baml_type` and this module only supplies
 //!   naming policy (shortest unambiguous spelling for the file's
 //!   package/namespace, `callback` for synthetic effect params, the
@@ -286,18 +286,6 @@ pub fn display_ty_canonical_for_file(
     })
 }
 
-/// Format a resolved [`Ty`] as a user-friendly string without file context.
-///
-/// Full canonical paths so same-short-name types stay distinguishable;
-/// synthetic effect params show as `callback`. With file context available,
-/// prefer [`display_ty_for_file`].
-pub fn display_ty(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> String {
-    ty.render_with(&IdeTyRender {
-        viewpoint: &Viewpoint::canonical(db),
-        collapse_aliases: None,
-    })
-}
-
 /// Render `ty` for an owner line where no reader is looking (a symbol
 /// listing): full canonical paths, with builtin companion classes collapsed
 /// to their reader-facing alias (`baml.String` → `string`). Combined with
@@ -375,7 +363,6 @@ pub fn display_type_ref(store: &TypeRefStore, id: TypeRefId) -> String {
         K::Bool => "bool".to_string(),
         K::Null => "null".to_string(),
         K::Uint8Array => "uint8array".to_string(),
-        K::Media { kind } => format!("{kind:?}").to_lowercase(),
         K::Optional { inner } => format!("{}?", display_type_ref_as_postfix_base(store, *inner)),
         K::List { inner } => format!("{}[]", display_type_ref_as_postfix_base(store, *inner)),
         K::Map { key, value } => format!(

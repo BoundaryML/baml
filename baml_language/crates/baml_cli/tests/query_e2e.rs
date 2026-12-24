@@ -3,16 +3,17 @@ use std::{io::Write as _, path::Path, process::Command};
 
 use serde_json::Value;
 
+// `Leaf` declares a span so the optimizer keeps its call: an inlined
+// function has no record of its own. `Work` is kept because it recurses, and
+// declares nothing, so only a high-mode run retains its calls.
 const PROGRAM: &str = r"
+/// baml:$trace=trace.span
 function Leaf(n: int) -> int { n + 1 }
 function Work(n: int) -> int {
-    let i = 0;
-    let sum = 0;
-    while (i < n) {
-        sum = sum + Leaf(i);
-        i = i + 1;
+    if (n == 0) {
+        return 0;
     }
-    sum
+    Leaf(n - 1) + Work(n - 1)
 }
 function main() -> int {
     let child = spawn { Work(5) };
@@ -24,6 +25,7 @@ fn cli(project: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::process::Ou
     Command::new(env!("CARGO_BIN_EXE_baml-cli"))
         .args(args)
         .current_dir(project)
+        .env("CI", "true")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env_remove("BAML_TELEMETRY")
         .envs(envs.iter().copied())
@@ -73,7 +75,7 @@ fn launch_context_reaches_processes_roots_and_futures_without_nested_overrides()
     std::fs::create_dir(project.path().join("baml_src")).unwrap();
     std::fs::write(
         project.path().join("baml_src/main.baml"),
-        include_str!("../../baml_tests/baml_src/ns_trace_context/query.baml"),
+        include_str!("../../baml_tests/baml_src/trace_context/query.baml"),
     )
     .unwrap();
     let context = r#"{"distinct_id":"launch-user","metadata":{"root":"launch","count":42,"ratio":1.5,"enabled":true}}"#;
@@ -116,9 +118,12 @@ fn launch_context_reaches_processes_roots_and_futures_without_nested_overrides()
         spans["rows"],
         serde_json::json!([["launch-user", 4], ["query-user", 4]])
     );
+    // Test registration adds a startup future in each run. Count the launch
+    // futures here to check that their context still reaches spawned work.
     let (code, future) = query(
         project.path(),
         "SELECT COUNT(*) FROM spans WHERE span_type = 'future'
+         AND span_name <> '$init'
          AND context_distinct_id = 'launch-user' AND context_metadata['root'] = 'launch'",
     );
     assert_eq!(code, 0, "{future}");
@@ -200,11 +205,11 @@ fn fresh_query_processes_index_once_and_then_only_new_files() {
     assert_eq!(first["outcome"]["unsealed"], false);
 
     // Each `baml run` is its own process, which said how it ended and which
-    // sources it ran.
+    // sources it ran (while omitting OS argv regardless of destination).
     let (code, ended) = query(
         project.path(),
         "SELECT COUNT(*), SUM(status = 'success'), SUM(host = 'baml'),
-           SUM(baml_source_code_content_id IS NOT NULL), SUM(command LIKE '% run main')
+           SUM(baml_source_code_content_id IS NOT NULL), SUM(command IS NULL)
          FROM processes",
     );
     assert_eq!(code, 0, "{ended}");
@@ -235,10 +240,10 @@ fn fresh_query_processes_index_once_and_then_only_new_files() {
         project.path(),
         "SELECT SUM(invocation_count), SUM(return_count), SUM(error_count),
            SUM(panic_error_count), SUM(future_cancel_count), SUM(missing_count)
-         FROM profiler WHERE function_name = 'user.Leaf'",
+         FROM profiler WHERE function_name = 'user.Work'",
     );
     assert_eq!(code, 0);
-    assert_eq!(outcomes["rows"], serde_json::json!([[75, 75, 0, 0, 0, 0]]));
+    assert_eq!(outcomes["rows"], serde_json::json!([[81, 81, 0, 0, 0, 0]]));
     assert_eq!(outcomes["outcome"]["query"]["cas_loads"], 0);
 
     // Retained calls exist only for the high-mode run; values render as NULL
@@ -248,7 +253,7 @@ fn fresh_query_processes_index_once_and_then_only_new_files() {
         "SELECT span_name, output_value['x'] FROM spans WHERE span_name = 'user.Work'",
     );
     assert_eq!(code, 0);
-    assert_eq!(calls["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(calls["rows"].as_array().unwrap().len(), 27);
     assert_eq!(calls["outcome"]["status"], "complete");
 }
 

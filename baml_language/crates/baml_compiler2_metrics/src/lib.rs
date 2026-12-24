@@ -51,6 +51,7 @@ use text_size::TextRange;
 mod calls;
 mod lines;
 mod npath;
+pub mod shadow;
 mod structure;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +95,15 @@ pub struct FileMetrics {
 /// registrations), builtins, and bodiless declarations are skipped. Fan-in and
 /// recursion only see calls among the functions of `files`.
 pub fn project_metrics(db: &dyn baml_compiler2_hir::Db, files: &[SourceFile]) -> ProjectMetrics {
+    measure(db, files).0
+}
+
+/// [`project_metrics`], plus each measured function's callees, index-aligned
+/// with `ProjectMetrics::functions`.
+pub(crate) fn measure<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    files: &[SourceFile],
+) -> (ProjectMetrics, Vec<(FunctionLoc<'db>, calls::Callees<'db>)>) {
     let mut functions = Vec::new();
     let mut file_metrics = Vec::new();
     let mut all_callees = Vec::new();
@@ -155,10 +165,13 @@ pub fn project_metrics(db: &dyn baml_compiler2_hir::Db, files: &[SourceFile]) ->
         metrics.cognitive += u32::from(links.recursive);
     }
 
-    ProjectMetrics {
-        functions,
-        files: file_metrics,
-    }
+    (
+        ProjectMetrics {
+            functions,
+            files: file_metrics,
+        },
+        all_callees,
+    )
 }
 
 type Analysis<'db> = (structure::Structure, BigUint, calls::Callees<'db>);

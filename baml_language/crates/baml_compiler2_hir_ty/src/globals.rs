@@ -3,9 +3,7 @@
 //!
 //! # What a global is
 //!
-//! A top-level let binding — a global variable written in source (`const NAME
-//! = …`), a `client Foo = …` declaration, or a Session's persisted binding — is
-//! evaluated once, eagerly,
+//! Each global initializer (`const NAME = …`) is evaluated once, eagerly,
 //! by its package's synthesized `$init`, before any request runs. Its value is
 //! then frozen into the engine's shared global table, so an initializer that
 //! reads another global must run after that global's own initializer.
@@ -51,17 +49,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::infer::InferenceResult;
 
-/// Whether `binding` is a global variable written in source — as opposed to a
-/// `client` declaration or a Session's persisted binding. Only source globals
-/// can be annotated, and only their initializers are held to the
-/// initializer-is-an-expression rules (no top-level `return`).
-pub fn is_source_global(db: &dyn baml_compiler2_hir::Db, binding: LetLoc<'_>) -> bool {
-    matches!(
-        let_data(db, binding).origin,
-        baml_compiler2_ast::LetOrigin::Source
-    ) && !binding.file(db).is_session_submission(db)
-}
-
 /// The type every reader of global `binding` sees: its annotation when it has
 /// one, else its initializer's type widened as at any binding site (`let n =
 /// 5` is an `int`, not the literal `5`). `None` when the initializer is
@@ -83,21 +70,6 @@ pub fn global_value_type(
     let inference = crate::infer::infer_body(db, BodyOwnerId::Let(binding));
     let root_ty = inference.type_of_expr.get(&body.root_expr?)?;
     Some(root_ty.clone().widen_fresh())
-}
-
-pub fn global_int_literal(db: &dyn baml_compiler2_hir::Db, binding: LetLoc<'_>) -> Option<i64> {
-    if crate::lower::let_declared_type(db, binding).is_some() {
-        return None;
-    }
-    let body = baml_compiler2_hir::body::let_body(db, binding);
-    let baml_compiler2_hir::body::LetBody::Expr(body) = body.as_ref() else {
-        return None;
-    };
-    let inference = crate::infer::infer_body(db, BodyOwnerId::Let(binding));
-    match inference.type_of_expr.get(&body.root_expr?)? {
-        baml_type::Ty::Literal(baml_type::Literal::Int(value), _) => Some(*value),
-        _ => None,
-    }
 }
 
 /// What one body refers to that can matter to initialization order.
@@ -234,6 +206,12 @@ pub fn global_init_deps<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,
 ) -> GlobalDeps<'db> {
+    // A file's test global holds its registrar without calling it: nothing
+    // the tests reach runs during `$init`, so it waits on no other global.
+    // Walking the registrar would visit every function the file's tests call.
+    if let_data(db, binding).origin == baml_compiler2_ast::LetOrigin::TestFile {
+        return GlobalDeps(Vec::new());
+    }
     let refs = let_init_refs(db, binding);
     let mut deps = Vec::new();
     let mut seen_globals = FxHashSet::default();
@@ -316,16 +294,20 @@ pub fn package_global_init_plan<'db>(
     plan_global_init(db, &lets)
 }
 
-/// Source order: file path, then position. Independent of the order files
-/// were added to the database, which is not stable across processes.
-fn source_key(db: &dyn baml_compiler2_hir::Db, binding: LetLoc<'_>) -> (std::path::PathBuf, u32) {
+/// Source order within one package: file path, then position. Independent of
+/// the order files were added to the database, which is not stable across
+/// processes.
+fn source_key<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    binding: LetLoc<'db>,
+) -> (&'db baml_base::SourcePath, u32) {
     let span = baml_compiler2_hir::item_data::let_source_map(db, binding).span;
     (binding.file(db).path(db), u32::from(span.start()))
 }
 
 /// The initialization plan for `lets`: dependencies on globals outside the
-/// set are already satisfied (an earlier package's `$init`, an earlier
-/// Session submission) and impose no order.
+/// set are already satisfied (an earlier package's `$init`) and impose no
+/// order.
 pub fn plan_global_init<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     lets: &[LetLoc<'db>],
@@ -566,15 +548,13 @@ pub fn let_init_cycle_diagnostics<'db>(
 /// that names the risk, not an error; a `catch` in the initializer settles it
 /// either way (`baml.sys.panic` keeps the refusal explicit).
 ///
-/// Only source globals are judged. A `client` declaration's constructor may
-/// validate its arguments (`ai.RoundRobin` of no clients), and a Session
-/// binding's initializer runs inside `eval`, whose caller receives the throw
-/// as an ordinary `EvaluationError`.
+/// Only source globals are judged.
 pub fn let_init_throw_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,
 ) -> Vec<(text_size::TextRange, crate::diagnostics::TirTypeError)> {
-    if !is_source_global(db, binding) {
+    let data = let_data(db, binding);
+    if data.origin != baml_compiler2_ast::LetOrigin::Source {
         return Vec::new();
     }
     let inference = crate::infer::infer_body(db, BodyOwnerId::Let(binding));
@@ -583,12 +563,10 @@ pub fn let_init_throw_diagnostics<'db>(
     {
         return Vec::new();
     }
-    let data = let_data(db, binding);
     vec![(
         baml_compiler2_hir::item_data::let_source_map(db, binding).name_span,
         crate::diagnostics::TirTypeError::InitThrowNotHandled {
             declaration: data.name.clone(),
-            is_client: matches!(data.origin, baml_compiler2_ast::LetOrigin::Client),
             thrown: inference.throws.clone(),
         },
     )]

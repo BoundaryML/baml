@@ -65,7 +65,7 @@ pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
         InferTy::Class(..)
         | InferTy::Enum(..)
         | InferTy::EnumVariant(..)
-        | InferTy::Media(..)
+        | InferTy::FreshEnumVariant(..)
         | InferTy::Function { .. }
         | InferTy::Future(..)
         | InferTy::Type
@@ -95,28 +95,18 @@ pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
         | InferTy::TypeVar(..)
         | InferTy::AssociatedTypeProjection { .. }
         | InferTy::TypeAlias(..)
+        | InferTy::GenericTypeAlias(..)
         | InferTy::Never
         | InferTy::Error
         | InferTy::InferVar { .. } => Truthiness::Runtime,
     }
 }
 
-/// Literal truthiness: the zero of each base and the empty string are
-/// falsy; every other literal is truthy. Float literals carry their
-/// SOURCE text, so `-0.0` and `0e5` classify by parsed value; a literal
-/// that fails to parse (unreachable for checked source) stays truthy.
 fn literal_truthiness(lit: &Literal) -> Truthiness {
-    let falsy = match lit {
-        Literal::Bool(b) => !b,
-        Literal::Int(v) => *v == 0,
-        Literal::Bigint(v) => *v == num_bigint::BigInt::ZERO,
-        Literal::Float(text) => text.parse::<f64>().is_ok_and(|v| v == 0.0),
-        Literal::String(s) => s.is_empty(),
-    };
-    if falsy {
-        Truthiness::AlwaysFalsy
-    } else {
+    if lit.is_truthy() {
         Truthiness::AlwaysTruthy
+    } else {
+        Truthiness::AlwaysFalsy
     }
 }
 

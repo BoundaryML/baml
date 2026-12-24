@@ -29,30 +29,30 @@ enum WithCommas {
 
 // ===== Variant with attribute =====
 enum WithAttr {
-    Active @description("Currently active")
-    Inactive @description("Not active")
+    Active @sap.Description("Currently active")
+    Inactive @sap.Description("Not active")
 }
 
 // ===== Variant with multiple attributes =====
 enum MultiAttr {
-    Success @description("Operation succeeded") @alias("ok")
-    Failure @description("Operation failed") @alias("err")
+    Success @sap.Description("Operation succeeded") @sap.Alias("ok")
+    Failure @sap.Description("Operation failed") @sap.Alias("err")
 }
 
 // ===== Variant with long attribute exceeding limit =====
 enum LongAttr {
-    VeryImportantStatus @description("This is an extremely detailed description of the variant that pushes the line well past the default formatter line width of one hundred columns")
+    VeryImportantStatus @sap.Description("This is an extremely detailed description of the variant that pushes the line well past the default formatter line width of one hundred columns")
 }
 
 // ===== Variant with many attributes exceeding limit =====
 enum ManyAttrsExceedingLimit {
-    ConfiguredVariant @description("A configured variant with many attributes") @alias("configured") @stream.done @stream.not_null @stream.with_state
+    ConfiguredVariant @sap.Description("A configured variant with many attributes") @sap.Alias("configured") @sap.stream.Done @stream.not_null @stream.with_state
 }
 
 // ===== Long variant name + attributes exceeding limit =====
 enum LongVariantPlusAttrs {
-    ThisIsAnExtremelyLongVariantNameByItself @description("and it also has a description") @alias("long_variant")
-    AnotherVeryLongVariantNameThatNeedsWrapping @description("another long one") @alias("another")
+    ThisIsAnExtremelyLongVariantNameByItself @sap.Description("and it also has a description") @sap.Alias("long_variant")
+    AnotherVeryLongVariantNameThatNeedsWrapping @sap.Description("another long one") @sap.Alias("another")
 }
 
 // ===== Block attribute on enum =====
@@ -143,7 +143,7 @@ enum TriviaWrapVariantAttrs {
     // 17 close paren leading
     ) // 18 close paren trailing
     // 19 third attr leading
-    @stream.done // 20 third attr trailing
+    @sap.stream.Done // 20 third attr trailing
     // 21 fourth attr leading
     @stream.not_null // 22 fourth attr trailing
 }
@@ -169,7 +169,7 @@ enum TriviaWrapVariantAttrsBlock {
     /* 17 close paren leading */
     ) /* 18 close paren trailing */
     /* 19 third attr leading */
-    @stream.done /* 20 third attr trailing */
+    @sap.stream.Done /* 20 third attr trailing */
     /* 21 fourth attr leading */
     @stream.not_null /* 22 fourth attr trailing */
 }
@@ -210,11 +210,11 @@ enum ManyVariants {
 // ===== Extraneous whitespace =====
 enum    ExtraWhitespace    {
     A
-    B     @description(  "b"  )     @alias(  "bee"  )
+    B     @sap.Description(  "b"  )     @sap.Alias(  "bee"  )
 }
 
 // ===== Variant with dotted attribute =====
 enum DottedAttrEnum {
-    X @stream.done
+    X @sap.stream.Done
     Y @stream.not_null
 }

@@ -12,6 +12,8 @@ mod explicit_type_args;
 #[cfg(test)]
 mod inference;
 #[cfg(test)]
+mod list_map_spread;
+#[cfg(test)]
 // Archived tests for the superseded TIR PackageInterface API. Re-enabling
 // requires porting the fixtures and assertions to hir_ty; keeping the module
 // disconnected makes that separate repair explicit instead of compiling a
@@ -282,7 +284,15 @@ pub(crate) mod support {
                 format!("{tn} {{ {} }}", field_strs.join(", "))
             }
             Expr::Array { elements } => {
-                let elem_strs: Vec<String> = elements.iter().map(|e| expr_desc(*e, body)).collect();
+                let elem_strs: Vec<String> = elements
+                    .iter()
+                    .map(|e| match e {
+                        baml_compiler2_ast::ArrayExprElement::Item(e) => expr_desc(*e, body),
+                        baml_compiler2_ast::ArrayExprElement::Spread(e) => {
+                            format!("...{}", expr_desc(*e, body))
+                        }
+                    })
+                    .collect();
                 format!("[{}]", elem_strs.join(", "))
             }
             Expr::Tuple { elements } => baml_type::render_tuple(
@@ -291,15 +301,18 @@ pub(crate) mod support {
                     .map(|e| expr_desc(*e, body))
                     .collect::<Vec<_>>(),
             ),
-            Expr::Map { entries } => {
-                let entry_strs: Vec<String> = entries
+            Expr::Map { members } => {
+                let entry_strs: Vec<String> = members
                     .iter()
-                    .map(|entry| {
-                        format!(
+                    .map(|member| match member {
+                        baml_compiler2_ast::MapExprMember::Entry(entry) => format!(
                             "{}: {}",
                             expr_desc(entry.key, body),
                             expr_desc(entry.value, body)
-                        )
+                        ),
+                        baml_compiler2_ast::MapExprMember::Spread(e) => {
+                            format!("...{}", expr_desc(*e, body))
+                        }
                     })
                     .collect();
                 format!("map {{ {} }}", entry_strs.join(", "))
@@ -312,7 +325,7 @@ pub(crate) mod support {
                 format!("{}.{member}", expr_desc(*base, body))
             }
             Expr::Upcast { base, target } => {
-                format!("{}.as<{target}>", expr_desc(*base, body))
+                format!("{}.upcast<{target}>()", expr_desc(*base, body))
             }
             Expr::OptionalMemberAccess { base, member } => {
                 format!("{}?.{member}", expr_desc(*base, body))
@@ -1042,29 +1055,36 @@ pub(crate) mod support {
                                 let resolved = baml_compiler2_hir_ty::lower::resolve_class_fields(
                                     db, class_loc,
                                 );
+                                let checked_tags =
+                                    baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
                                 writeln!(output, "{kind_str} {fqn} {{").ok();
-                                for (fname, fty, fattrs) in resolved {
-                                    // The lowered attributes as they would be
-                                    // written, in the table's order.
+                                for (idx, (fname, fty)) in resolved.iter().enumerate() {
+                                    let fattrs = checked_tags
+                                        .field_tags
+                                        .get(idx)
+                                        .map(|tags| {
+                                            baml_compiler2_hir_ty::tags::stdlib_field_tags(db, tags)
+                                        })
+                                        .unwrap_or_default();
                                     let mut field_attr_strs: Vec<String> = Vec::new();
-                                    if let Some(description) = &fattrs.schema.description {
+                                    if let Some(description) = &fattrs.description {
                                         field_attr_strs
-                                            .push(format!("@description({description:?})"));
+                                            .push(format!("@sap.Description({description:?})"));
                                     }
-                                    if let Some(alias) = &fattrs.schema.alias {
-                                        field_attr_strs.push(format!("@alias({alias:?})"));
+                                    if let Some(alias) = &fattrs.alias {
+                                        field_attr_strs.push(format!("@sap.Alias({alias:?})"));
                                     }
                                     if fattrs.skip {
-                                        field_attr_strs.push("@skip".to_string());
+                                        field_attr_strs.push("@sap.Skip".to_string());
                                     }
                                     if fattrs.stream_done {
-                                        field_attr_strs.push("@stream.done".to_string());
+                                        field_attr_strs.push("@sap.stream.Done".to_string());
                                     }
                                     if fattrs.must_exist {
-                                        field_attr_strs.push("@stream.must_exist".to_string());
+                                        field_attr_strs.push("@sap.stream.MustExist".to_string());
                                     }
                                     if fattrs.redact {
-                                        field_attr_strs.push("@trace.redact".to_string());
+                                        field_attr_strs.push("@trace.Redact".to_string());
                                     }
                                     // Format: field: Ty @field_attr
                                     let ty_str = fty.render_with(&vp);
@@ -1370,9 +1390,6 @@ pub(crate) mod support {
                 baml_compiler2_ast::TypeExprKind::Null => "null".into(),
                 baml_compiler2_ast::TypeExprKind::Never => "never".into(),
                 baml_compiler2_ast::TypeExprKind::Uint8Array => "uint8array".into(),
-                baml_compiler2_ast::TypeExprKind::Media { kind: k, .. } => {
-                    format!("{:?}", k).to_lowercase()
-                }
                 baml_compiler2_ast::TypeExprKind::Optional { inner, .. } => {
                     format!(
                         "{}?",
@@ -1523,7 +1540,6 @@ pub(crate) mod support {
                 K::Null => "null".into(),
                 K::Never => "never".into(),
                 K::Uint8Array => "uint8array".into(),
-                K::Media { kind: k } => format!("{:?}", k).to_lowercase(),
                 K::Optional { inner } => {
                     format!(
                         "{}?",
@@ -1876,7 +1892,14 @@ pub(crate) mod support {
                 Expr::Array { elements } => {
                     let elem_strs: Vec<String> = elements
                         .iter()
-                        .map(|e| expr_desc_hir(*e, body, prefix, local_type_names))
+                        .map(|e| match e {
+                            baml_compiler2_ast::ArrayExprElement::Item(e) => {
+                                expr_desc_hir(*e, body, prefix, local_type_names)
+                            }
+                            baml_compiler2_ast::ArrayExprElement::Spread(e) => {
+                                format!("...{}", expr_desc_hir(*e, body, prefix, local_type_names))
+                            }
+                        })
                         .collect();
                     format!("[{}]", elem_strs.join(", "))
                 }
@@ -1886,15 +1909,18 @@ pub(crate) mod support {
                         .map(|e| expr_desc_hir(*e, body, prefix, local_type_names))
                         .collect::<Vec<_>>(),
                 ),
-                Expr::Map { entries } => {
-                    let entry_strs: Vec<String> = entries
+                Expr::Map { members } => {
+                    let entry_strs: Vec<String> = members
                         .iter()
-                        .map(|entry| {
-                            format!(
+                        .map(|member| match member {
+                            baml_compiler2_ast::MapExprMember::Entry(entry) => format!(
                                 "{}: {}",
                                 expr_desc_hir(entry.key, body, prefix, local_type_names),
                                 expr_desc_hir(entry.value, body, prefix, local_type_names)
-                            )
+                            ),
+                            baml_compiler2_ast::MapExprMember::Spread(e) => {
+                                format!("...{}", expr_desc_hir(*e, body, prefix, local_type_names))
+                            }
                         })
                         .collect();
                     format!("map {{ {} }}", entry_strs.join(", "))
@@ -1917,7 +1943,7 @@ pub(crate) mod support {
                 }
                 Expr::Upcast { base, target } => {
                     format!(
-                        "{}.as<{}>",
+                        "{}.upcast<{}>()",
                         expr_desc_hir(*base, body, prefix, local_type_names),
                         type_expr_to_string_hir(target, prefix, local_type_names)
                     )

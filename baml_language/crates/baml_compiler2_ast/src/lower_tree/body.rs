@@ -1,17 +1,16 @@
-//! Expression bodies: a typed [`Block`] → `ExprBody` + `AstSourceMap`, in the
-//! same arenas the rowan lowering fills. The arenas, the source map and the
-//! desugaring helpers are `LoweringContext`'s; this module reads the typed
-//! tree into them. Allocation order is the rowan lowering's — children in
-//! source order, then the parent — so the two bodies compare equal id for id.
+//! Expression bodies: a typed [`Block`] → `ExprBody` + `AstSourceMap`. The
+//! arenas, the source map and the desugaring helpers are `LoweringContext`'s;
+//! this module reads the typed tree into them. Allocation order is children
+//! in source order, then the parent.
 
 use baml_base::{Literal, Name, num_lit};
 use baml_syntax::{
     nodes::{
-        AnyArrayPatternElement, AnyElse, AnyExpr, AnyForHeader, AnyForInit, AnyForStep,
-        AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember, AnyPattern, AnyStmt,
-        AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern, Block, DestructurePattern,
-        FileTree, GenericArgs, HeaderStmt, IfExpr, IfLetExpr, LambdaExpr, LetStmt, ObjectLiteral,
-        ParamList, PathExpr, StringLit, TestDef, UnaryExpr, WithClause,
+        AnyArrayElement, AnyArrayPatternElement, AnyElse, AnyExpr, AnyForHeader, AnyForInit,
+        AnyForStep, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember,
+        AnyPattern, AnyStmt, AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern, Block,
+        DestructurePattern, FileTree, GenericArgs, HeaderStmt, IfExpr, IfLetExpr, LambdaExpr,
+        LetStmt, ObjectLiteral, ParamList, PathExpr, StringLit, TestDef, UnaryExpr, WithClause,
     },
     ops,
     token::TokenKind,
@@ -23,10 +22,11 @@ use super::{View, templates, types};
 use crate::{
     EnvVarRef, LoweringDiagnostic,
     ast::{
-        ArrayRestPat, AssignOp, AstSourceMap, BinaryOp, CallArg, CatchArm, CatchClause,
-        CatchClauseKind, DefaultExprId, Expr, ExprBody, ExprId, FieldPat, FunctionDefaults,
-        LambdaDef, LambdaKind, LetOrigin, LoopOrigin, MapExprEntry, MatchArm, ObjectExprField,
-        Param, PatId, Pattern, SpreadField, Stmt, StmtId, TypeExpr, TypeExprKind, UnaryOp,
+        ArrayExprElement, ArrayRestPat, AssignOp, AstSourceMap, BinaryOp, CallArg, CatchArm,
+        CatchClause, CatchClauseKind, DefaultExprId, Expr, ExprBody, ExprId, FieldPat,
+        FunctionDefaults, LambdaDef, LambdaKind, LetOrigin, LoopOrigin, MapExprMember, MatchArm,
+        ObjectExprField, Param, PatId, Pattern, SpreadField, Stmt, StmtId, TypeExpr, TypeExprKind,
+        UnaryOp,
     },
     lower_cst::check_missing_type,
     lower_expr_body::{LoweringContext, strip_raw_string_delimiters, strip_string_delimiters},
@@ -72,8 +72,8 @@ pub(super) fn block_body(
     for &stmt in v.tree.list(stmts) {
         stmts_out.extend(statement(ctx, v, stmt));
     }
-    // A diverging tail (`return x`, `throw e`, `break`, `continue`) is the
-    // statement it is in the rowan lowering: the block has no value.
+    // A diverging tail (`return x`, `throw e`, `break`, `continue`) is a
+    // statement: the block has no value.
     let tail_expr = match tail {
         Some(AnyExpr::Return(id)) => {
             let expr = *v.node(id);
@@ -270,9 +270,8 @@ pub(crate) fn testset_collector_body(
 }
 
 /// A `test`/`testset` nested in a testset body, as the
-/// `<collector>.register_test(name, lambda, runner)` /
-/// `<collector>.register_test_set(name, collector_lambda, runner)` call it
-/// desugars to.
+/// collector registration call it desugars to. Nested registrations carry
+/// their declaration offset alongside the name, closure and runner.
 fn nested_test_register_call(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -295,20 +294,15 @@ fn nested_test_register_call(
         let collector_param = Param {
             name: Name::new("testset"),
             type_expr: Some(
-                TypeExprKind::Path {
-                    path: baml_base::compiler_path!(testing.TestCollector),
-                    generic_args: vec![],
-                    associated_type_bindings: vec![],
-                }
-                .at(span),
+                TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector)).at(span),
             ),
             default: None,
             span,
             name_span: span,
         };
-        (vec![collector_param], "register_test_set")
+        (vec![collector_param], "_register_test_set")
     } else {
-        (vec![], "register_test")
+        (vec![], "_register_test")
     };
     let lambda = LambdaDef {
         kind: LambdaKind::Anonymous,
@@ -329,15 +323,19 @@ fn nested_test_register_call(
     );
     let lambda_arg = ctx.alloc_expr(Expr::Lambda(Box::new(lambda)), span);
     let runner_arg = test_runner(ctx, v, node.with, span);
+    let offset = i64::from(u32::from(span.start()));
+    let offset = ctx.alloc_expr(Expr::Literal(Literal::Int(offset)), span);
+    let args = vec![
+        CallArg::positional(name_expr),
+        CallArg::positional(lambda_arg),
+        CallArg::positional(runner_arg),
+        CallArg::positional(offset),
+    ];
     ctx.alloc_expr(
         Expr::Call {
             callee: method_target,
             type_args: vec![],
-            args: vec![
-                CallArg::positional(name_expr),
-                CallArg::positional(lambda_arg),
-                CallArg::positional(runner_arg),
-            ],
+            args,
         },
         span,
     )
@@ -406,7 +404,7 @@ pub(super) fn warn_const_introducer(
 }
 
 /// `target = value` or `target op= value`. The statement spans the
-/// assignment, not its `;`, as the rowan lowering spans it.
+/// assignment, not its `;`.
 pub(super) fn assignment(ctx: &mut LoweringContext, v: View<'_>, id: Id<AssignStmt>) -> StmtId {
     let node = *v.node(id);
     let op = match node.op.op() {
@@ -491,7 +489,7 @@ fn for_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<baml_syntax::nodes::F
 }
 
 /// `for (let i = 0; cond; step) { body }` as `{ let i = 0; while cond { body }
-/// after { step } }`, as the rowan lowering desugars it.
+/// after { step } }`.
 fn c_style_for(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -508,7 +506,7 @@ fn c_style_for(
     };
     let condition = match header.cond {
         Some(cond) => expression(ctx, v, cond),
-        None => ctx.alloc_expr(Expr::Missing, span),
+        None => ctx.alloc_expr(Expr::Literal(Literal::Bool(true)), span),
     };
     let after_stmt = header.step.map(|step| step_stmt(ctx, v, step));
     let body = block_or_missing(ctx, v, body, span);
@@ -851,29 +849,56 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
             let elements: Vec<_> = v.tree.list(node.elements).to_vec();
             let elements = elements
                 .into_iter()
-                .map(|element| expression(ctx, v, element.value))
+                .filter_map(|element| array_element(ctx, v, element.value, expression))
                 .collect();
             ctx.alloc_expr(Expr::Array { elements }, span)
         }
         AnyExpr::Map(id) => {
             let node = *v.node(id);
             let entries: Vec<_> = v.tree.list(node.entries).to_vec();
-            let entries = entries
+            let members = entries
                 .into_iter()
-                .filter_map(|entry| {
-                    let entry = *v.node(entry);
-                    let key = expression(ctx, v, entry.key);
-                    // An entry with no value is not one, as in the rowan
-                    // lowering (the parser reported it).
-                    let value = expression(ctx, v, entry.value.ok()?);
-                    Some(MapExprEntry::explicit(key, value))
+                .filter_map(|member| match member {
+                    AnyMapMember::Entry(entry) => {
+                        let entry = *v.node(entry);
+                        let key = expression(ctx, v, entry.key);
+                        // An entry with no value is not one (the parser
+                        // reported it).
+                        let value = expression(ctx, v, entry.value.ok()?);
+                        Some(MapExprMember::entry(key, value))
+                    }
+                    // A spread with no operand was reported by the parser.
+                    AnyMapMember::Spread(spread) => {
+                        let operand = v.node(spread).value.ok()?;
+                        Some(MapExprMember::Spread(expression(ctx, v, operand)))
+                    }
+                    AnyMapMember::Bogus(_) => None,
                 })
                 .collect();
-            ctx.alloc_expr(Expr::Map { entries }, span)
+            ctx.alloc_expr(Expr::Map { members }, span)
         }
         AnyExpr::Backtick(id) => templates::backtick_expr(ctx, v, id),
         AnyExpr::TaggedTemplate(id) => templates::tagged_template_expr(ctx, v, id),
         AnyExpr::Bogus(_) => ctx.alloc_expr(Expr::Missing, span),
+    }
+}
+
+/// One element of a list literal: a value, lowered by `value`, or a
+/// `...operand`, whose operand is always an ordinary expression. A spread
+/// with no operand was reported by the parser and is no element.
+pub(super) fn array_element(
+    ctx: &mut LoweringContext,
+    v: View<'_>,
+    element: AnyArrayElement,
+    value: impl FnOnce(&mut LoweringContext, View<'_>, AnyExpr) -> ExprId,
+) -> Option<ArrayExprElement> {
+    match element {
+        AnyArrayElement::Expr(expr) => Some(ArrayExprElement::Item(value(ctx, v, expr))),
+        AnyArrayElement::Spread(spread) => {
+            let operand = v.node(spread).value.ok()?;
+            Some(ArrayExprElement::Spread(expression(ctx, v, operand)))
+        }
+        AnyArrayElement::Bogus(_) => None,
     }
 }
 
@@ -967,7 +992,7 @@ fn literal_token(
     }
 }
 
-/// `"…"`, `r"…"`, `b"…"`, each decoded as the rowan lowering decoded it.
+/// `"…"`, `r"…"`, `b"…"`, each decoded.
 fn string_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<StringLit>) -> ExprId {
     let token = v.node(id).token.idx;
     let text = v.text(token);
@@ -1048,7 +1073,7 @@ fn call_expr(
 
 /// The `<…>` on the receiver of a member callee (`Box<T>.from(j)`): the base
 /// of a member-access chain that is itself a generic application, not
-/// reached through an `.as<…>`.
+/// reached through an `.upcast<…>()`.
 fn receiver_generic_args(v: View<'_>, callee: AnyExpr) -> Option<Id<GenericArgs>> {
     let base = match callee {
         AnyExpr::FieldAccess(id) => v.node(id).base,
@@ -1308,8 +1333,8 @@ fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> Ex
 }
 
 /// A parameter list, with its defaults in their own arena. A parameter with
-/// no name is reported and dropped; its default is still lowered, as the
-/// rowan lowering did, so the defaults arena reads the same.
+/// no name is reported and dropped; its default is still lowered into the
+/// defaults arena.
 pub(crate) fn lower_params(
     v: View<'_>,
     params: Id<ParamList>,
@@ -1422,8 +1447,7 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
         match member {
             AnyObjectMember::Field(field) => {
                 let field = *v.node(field);
-                // Only a name keys a field of a constructed object (a string
-                // or template key is a map's); the rowan lowering read none.
+                // A `Bogus` key (a quoted one) was reported by the parser.
                 let AnyObjectKey::Name(key) = field.key else {
                     continue;
                 };
@@ -1483,7 +1507,7 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
 }
 
 /// The arguments of a call, with the span of each label.
-fn call_args(
+pub(super) fn call_args(
     ctx: &mut LoweringContext,
     v: View<'_>,
     args: Id<ArgList>,
@@ -1578,6 +1602,16 @@ fn unary_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<UnaryExpr>) -> Expr
         }
         _ => None,
     };
+    // `-<literal>` past the positive range of `int` is one negative literal,
+    // never a positive intermediate: `-9223372036854775808` (the smallest
+    // `int`) has no positive counterpart. Its operand is not lowered.
+    if matches!(op, ops::UnaryOp::Neg)
+        && let Some(text) = direct_int_lit
+        && baml_base::num_lit::parse_int_literal(text).is_err()
+        && let Ok(value) = baml_base::num_lit::parse_negated_int_literal(text)
+    {
+        return ctx.alloc_expr(Expr::Literal(Literal::Int(value)), span);
+    }
     let expr = expr_or_missing(ctx, v, node.operand, span);
     match op {
         // `~x` is `-x - 1`, every node of it synthesized.
@@ -1602,23 +1636,13 @@ fn unary_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<UnaryExpr>) -> Expr
             ctx.synthesizing = prev_synth;
             result
         }
-        ops::UnaryOp::Neg => {
-            // `-<literal>` beyond the positive range is one negative literal
-            // (`INT_MIN`), never a positive intermediate the VM rejects.
-            if let Some(text) = direct_int_lit
-                && let Ok(value) = baml_base::num_lit::parse_int_literal(text)
-                && value > (i64::MAX >> 1)
-            {
-                return ctx.alloc_expr(Expr::Literal(Literal::Int(value.wrapping_neg())), span);
-            }
-            ctx.alloc_expr(
-                Expr::Unary {
-                    op: UnaryOp::Neg,
-                    expr,
-                },
-                span,
-            )
-        }
+        ops::UnaryOp::Neg => ctx.alloc_expr(
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                expr,
+            },
+            span,
+        ),
         ops::UnaryOp::Not => ctx.alloc_expr(
             Expr::Unary {
                 op: UnaryOp::Not,
@@ -1626,25 +1650,6 @@ fn unary_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<UnaryExpr>) -> Expr
             },
             span,
         ),
-        // `--x` is `-(-x)`.
-        ops::UnaryOp::PreDec => {
-            let inner = ctx.alloc_expr(
-                Expr::Unary {
-                    op: UnaryOp::Neg,
-                    expr,
-                },
-                span,
-            );
-            ctx.alloc_expr(
-                Expr::Unary {
-                    op: UnaryOp::Neg,
-                    expr: inner,
-                },
-                span,
-            )
-        }
-        // `++x` has no meaning; the operand stands (as in the rowan lowering).
-        ops::UnaryOp::PreInc => expr,
     }
 }
 
@@ -1751,7 +1756,7 @@ fn match_expr(
             ctx.alloc_match_arm(arm, arm_span)
         })
         .collect();
-    // A match with no scrutinee has it nowhere (as in the rowan lowering).
+    // A match with no scrutinee has it nowhere.
     let scrutinee =
         scrutinee.unwrap_or_else(|| ctx.alloc_expr(Expr::Missing, TextRange::default()));
     ctx.alloc_expr(

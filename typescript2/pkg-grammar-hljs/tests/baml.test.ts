@@ -30,16 +30,14 @@ const SHOWCASE_FIXTURES = new Set([
   'lsp_syntax_functions__jinja_control_prompt.baml',
 ]);
 
-// The ns_* namespace demos and showcase__* fixtures are showcase-style by
+// The showcase__* fixtures are showcase-style by
 // construction (real-world files: clients, prompts, generators, tests).
 const isShowcase = (name: string) =>
-  SHOWCASE_FIXTURES.has(name) ||
-  name.startsWith('ns_') ||
-  name.startsWith('showcase__');
+  SHOWCASE_FIXTURES.has(name) || name.startsWith('showcase__');
 
 // Representative fixtures whose highlighted HTML is snapshotted.
 const SNAPSHOT_FIXTURES = new Set([
-  'ns_sentiment__sentiment.baml', // client<llm>, prompt #"..."# with Jinja
+  'showcase__sentiment__sentiment.baml', // client<llm>, prompt #"..."# with Jinja
   'generators.baml', // generator config blocks
   'baml_tests__retry_policy_valid_retry.baml', // client + retry_policy blocks
   'lsp_syntax_functions__jinja_control_prompt.baml', // {% for %} control flow in prompt

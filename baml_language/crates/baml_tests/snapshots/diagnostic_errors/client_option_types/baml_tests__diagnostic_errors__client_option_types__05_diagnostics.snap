@@ -4,40 +4,23 @@ source: crates/baml_tests/src/generated_tests.rs
 === COMPILER2 DIAGNOSTICS ===
   [hir] E0010
 
-  × `client<llm>` config blocks are removed; declare a client value instead: `client LegacyOpenAI = openai.ResponsesClient.new(model = "...");` (compose reliability with ai.Retry / ai.Fallback /
-  │ ai.RoundRobin)
-    ╭─[client_option_types.baml:9:1]
-  9 │ ╭─▶ client<llm> LegacyOpenAI {
- 10 │ │       provider openai
- 11 │ │       options {
- 12 │ │           model "gpt-4"
- 13 │ │           max_tokens 100
- 14 │ │           temperature 0.7
- 15 │ │           base_url "https://api.openai.com/v1"
- 16 │ │       }
- 17 │ ├─▶ }
-    · ╰──── replace with `client Name = <expr>;`
-    ╰────
-
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `client Reliable = ai.Retry.new(<inner>, max_attempts = ...);` (`LegacyRetry` has no effect)
-    ╭─[client_option_types.baml:20:1]
- 20 │ ╭─▶ retry_policy LegacyRetry {
- 21 │ │       max_retries 3
- 22 │ ├─▶ }
-    · ╰──── retry composes at the client boundary now
-    ╰────
+  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`LegacyRetry` has no effect)
+   ╭─[client_option_types.baml:4:1]
+ 4 │ ╭─▶ retry_policy LegacyRetry {
+ 5 │ │       max_retries 3
+ 6 │ ├─▶ }
+   · ╰──── retry composes at the client boundary now
+   ╰────
 
   [hir] E0010
 
   × LLM function `UnknownProviderPrefix` has an unusable `client`: no builtin provider for prefix "aws-bedrock"; construct a client value instead (OpenAI-compatible endpoints:
   │ openai.GenericClient.new(base_url = ..., model = "anthropic.claude-3-haiku"))
-    ╭─[client_option_types.baml:38:57]
- 38 │ ╭─▶ function UnknownProviderPrefix(input: string) -> string {
- 39 │ │       client: "aws-bedrock/anthropic.claude-3-haiku"
- 40 │ │       prompt: `${input}`
- 41 │ ├─▶ }
+    ╭─[client_option_types.baml:21:57]
+ 21 │ ╭─▶ function UnknownProviderPrefix(input: string) -> string {
+ 22 │ │       client: "aws-bedrock/anthropic.claude-3-haiku"
+ 23 │ │       prompt: `${input}`
+ 24 │ ├─▶ }
     · ╰──── use a "provider/model" string or an expression evaluating to ai.Client
     ╰────
 
@@ -45,10 +28,10 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × LLM function `AzureShorthand` has an unusable `client`: there is no "azure/<model>" shorthand: an Azure request goes to a deployment, which a model name does not identify; build
   │ openai.AzureClient.new(model = ..., deployment_id = ..., resource_name = ...)
-    ╭─[client_option_types.baml:45:50]
- 45 │ ╭─▶ function AzureShorthand(input: string) -> string {
- 46 │ │       client: "azure/gpt-4o"
- 47 │ │       prompt: `${input}`
- 48 │ ├─▶ }
+    ╭─[client_option_types.baml:28:50]
+ 28 │ ╭─▶ function AzureShorthand(input: string) -> string {
+ 29 │ │       client: "azure/gpt-4o"
+ 30 │ │       prompt: `${input}`
+ 31 │ ├─▶ }
     · ╰──── use a "provider/model" string or an expression evaluating to ai.Client
     ╰────

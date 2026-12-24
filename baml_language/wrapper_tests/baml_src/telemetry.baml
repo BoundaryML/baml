@@ -48,7 +48,7 @@ testset "wrapper telemetry" {
                     ["toolchain", "--project-dir", fixture.cwd, "status", "--output-format", "json"],
                     ["toolchain", "--project-dir=" + fixture.cwd, "status", "--output-format", "json"],
                 ],
-                "baml self update": [["self", "update", "--help"], ["help", "self", "update"]],
+                "baml self update": [["self", "update", "--help"], ["help", "self", "update"], ["self-update", "--help"], ["help", "self-update"]],
                 "baml cloud": [
                     ["--color", "toolchain", "cloud", "recordings", "query", "--project", "private-cloud-project"],
                     ["cloud", "auth", "login", "--token", "private-token"],

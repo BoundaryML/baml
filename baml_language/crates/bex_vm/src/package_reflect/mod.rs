@@ -1,7 +1,7 @@
 //! Native implementations for the root `reflect` stdlib package.
 //!
 //! The generated trait hierarchy is built from `baml_std/reflect`, so every
-//! `$rust_function` declared by the package requires a Rust implementation.
+//! `rust function` declared by the package requires a Rust implementation.
 
 pub(crate) mod graft;
 pub(crate) mod reflect;

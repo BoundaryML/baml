@@ -3,10 +3,10 @@
 import { useState } from 'react';
 import { SIGNUP } from '@/components/home/links';
 
-// The top of /adopt: getting in touch, the primary action, then one install command and a button
+// The top of /adopt: early access, then one install command and a button
 // that copies a setup prompt for an agent. No login
 // step: Boundary Cloud goes through early access. Every command is the CLI's own (`baml --help`);
-// `baml agent install` needs no project.
+// `baml skill add` needs no project.
 
 const INSTALL = 'curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s';
 
@@ -15,7 +15,7 @@ const PROMPT = `Set up BAML in this repo.
 1. If the baml CLI isn't installed, install it:
    curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s
    (or \`brew install baml\`; on Windows: irm https://pkg.boundaryml.com/install.ps1 | iex)
-2. Run \`baml agent install\`, then use the BAML skill and \`baml describe\` to learn the language.
+2. Run \`baml skill add\`, then use the BAML skill and \`baml describe\` to learn the language.
 3. Be ambitious. BAML is a full programming language, not a prompt format: move whole workflows into it, the model calls and the logic around them, not just single prompts. Start with the part of this codebase that would gain the most.
 4. Call it from our code: \`baml generate add <language>\`, then \`baml generate\`.
 5. Keep it working: run \`baml check\` and \`baml fmt\` after every change, write tests and run them with \`baml test\`, and try functions with \`baml run\`.
@@ -38,7 +38,7 @@ function useCopied(): [boolean, (text: string) => void] {
   ];
 }
 
-/** The page's one primary action, getting in touch, with why; then the install command and a button
+/** The early access link, then the install command and a button
  *  that copies a setup prompt for an agent. The prompt goes to the clipboard, not onto the page. */
 export function Start() {
   const [installed, copyInstall] = useCopied();
@@ -52,12 +52,11 @@ export function Start() {
           rel="noopener"
           target="_blank"
         >
-          Get in touch
+          Request early access
         </a>
         <p className="max-w-[34rem] text-[15px] leading-snug text-ink-2">
-          Not sure BAML fits your use case? Talk to us. Our docs are still
-          catching up while we focus on the engineering, so we’d rather help you
-          directly.
+          Try Boundary Cloud with your BAML project, or join a live walkthrough
+          to see how code, tests, and production traces fit together.
         </p>
       </div>
       <div className="mt-8 flex flex-wrap items-center gap-3">

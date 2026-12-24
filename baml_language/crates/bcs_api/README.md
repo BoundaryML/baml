@@ -4,6 +4,8 @@ The BCS client as BAML hosts use it: the CLI, bridges, packed programs, and tele
 
 - `endpoint`: the Boundary API endpoint, `BOUNDARY_API_URL` before a configured URL before BCS's own.
 - `store`: the saved logins under `$BAML_HOME` (default `~/.baml`).
+- `services_endpoint` (feature `cloud`): the control plane, `BOUNDARY_CLOUD_SERVICES_URL` before a configured URL before Boundary's own. Only Boundary's own API endpoint has a default control plane, so a login's access token is never sent to a control plane it does not belong to.
+- `studio_endpoint` (feature `cloud`): the Studio that cloud resources link to, `BOUNDARY_STUDIO_URL` before Boundary's own. Only Boundary's own API endpoint has a default Studio.
 - `diagnostics`: credential-safe wording of each failure for BAML's users; a host chooses the operation's outcome.
 
 From `bcs-sdk`:
@@ -11,6 +13,7 @@ From `bcs-sdk`:
 - `auth`: device login and endpoint selection.
 - `api_keys`: read-only API-key identity and permission introspection.
 - `Store`: an AWS-style JSON login cache under `<home>/login/cache/`, with one owner-only file per canonical Boundary API endpoint. CLI, bridges and packed programs share the same file format. Files contain the persistent session credential and caller profile; writes replace the file atomically. These files are plaintext and readable by processes running as the same OS user.
+- `cloud` (feature `cloud`): `CloudClient`, the control plane's routes for a saved login: organizations, projects, environments, members, invitations, billing and dashboards.
 - `credentials`: redacted credentials, optional request targets, and shared process-local access-token state.
 - `query`: blocking NDJSON queries and cancellation.
 - `telemetry`: asynchronous upload preparation and heartbeat, plus protobuf uploads authorized by the upload plan.
@@ -68,7 +71,7 @@ Pack and bridge settings are independent. An unset, empty, or non-Unicode source
 
 An embedded credential fixes the destination by default. `env_var_names` accepts only name strings; publishers can rename both destination variables together. With named bindings, a project and API key select caller-owned ingestion; a project alone uses the caller's saved login and personal environment; a key alone lets the API infer its bound ingestion environment. The publisher's embedded key is never reused for a caller-selected destination. With no binding values set, the embedded credential remains selected. Without an embedded credential, omitted bindings accept the standard Boundary variables and saved login.
 
-New packed programs and generated bridges bind `BAML_TELEMETRY` by default; a name string remaps it, and only that variable controls recording. It accepts `off`, `low`, `medium` (default), or `high`, ignoring case and whitespace. `false`, `0`, and `no` mean off; `true`, `1`, `yes`, and `on` keep the default. Empty means unset; other values disable recording. Off disables local recording and cloud requests, including with embedded credentials. The control is read at engine startup. If a destination owns `BAML_TELEMETRY` (including Windows case aliases), use a distinct recording binding such as `ACME_TELEMETRY` for opt-out.
+New packed programs and generated bridges bind `BAML_TELEMETRY` by default; a name string remaps it, and only that variable controls recording. It accepts `low`, `medium` (default), or `high`, ignoring case and whitespace. Empty means unset. The control is read at engine startup. If a destination binding (`BOUNDARY_API_KEY` or `BOUNDARY_PROJECT`) owns `BAML_TELEMETRY` (including Windows case aliases), that name is not bound as the recording control and the artifact retains its stored recording level unless a distinct recording binding such as `ACME_TELEMETRY` is configured.
 
 A permitted API-key variable set to `local` selects local recording; empty destination variables are unset. `BOUNDARY_API_URL` overrides the baked endpoint, including embedded artifacts; an invalid URL records locally instead of stopping an enabled artifact.
 

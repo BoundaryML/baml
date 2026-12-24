@@ -1,4 +1,4 @@
-"""A generic class the runtime keeps to itself (`baml.sap._ParseCache<T>`): an
+"""A generic class the runtime keeps to itself (`sap._ParseCache<T>`): an
 instance crosses as a reference that carries its type arguments, so its
 methods bind `T` from the receiver, and one engine instance is one reference.
 """
@@ -7,7 +7,7 @@ import pytest
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
 from baml_bridge.proto import receiver_type_args
-from baml_sdk.baml.sap import _ParseCache, _new_parse_cache, _new_parse_cache_sync
+from baml_sdk.sap import _ParseCache, _new_parse_cache, _new_parse_cache_sync
 from baml_sdk.generic_tests import identity, identity_sync
 
 

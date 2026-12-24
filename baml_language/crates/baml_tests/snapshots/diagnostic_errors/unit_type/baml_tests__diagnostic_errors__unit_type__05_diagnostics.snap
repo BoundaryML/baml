@@ -2,22 +2,20 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
-  [type] E0144
+  [type] E0120
 
-  × `cleanup` on class `ReturnsValue` must have the signature `cleanup(self) -> void`; it is a reserved magic finalizer name
-    ╭─[cleanup_shape.baml:24:12]
- 24 │   function cleanup(self) -> int { 5 }
-    ·            ───┬───
-    ·               ╰── expected `cleanup(self) -> void`
+  × method `cleanup` has signature (self: ReturnsValue) -> int throws never, which does not conform to interface `baml.Cleanup`'s declared (self: ReturnsValue) -> null throws never
+    ╭─[cleanup_shape.baml:29:5]
+ 29 │     function cleanup(self) -> int { 5 }
+    ·     ───────────────────────────────────
     ╰────
 
-  [type] E0144
+  [type] E0120
 
-  × `cleanup` on class `ReturnsOptional` must have the signature `cleanup(self) -> void`; it is a reserved magic finalizer name
-    ╭─[cleanup_shape.baml:28:12]
- 28 │   function cleanup(self) -> int? {}
-    ·            ───┬───
-    ·               ╰── expected `cleanup(self) -> void`
+  × method `cleanup` has signature (self: ReturnsOptional) -> int | null throws never, which does not conform to interface `baml.Cleanup`'s declared (self: ReturnsOptional) -> null throws never
+    ╭─[cleanup_shape.baml:35:5]
+ 35 │     function cleanup(self) -> int? { null }
+    ·     ───────────────────────────────────────
     ╰────
 
   [type] E0029

@@ -101,6 +101,7 @@ impl BexEngine {
                     lambda_path: None,
                     package_name: Some(definition.module.clone()),
                     compilation_unit_hash: None,
+                    build_id: None,
                     namespace: vec![definition.language.clone()],
                     argument_layout: None,
                     source_map: None,
@@ -268,6 +269,7 @@ impl BexEngine {
                 .or_else(|| inherited.and_then(|state| state.ancestry.clone())),
             host_environment: inherited.map_or(0, |state| state.host_environment),
             hook_suppression: inherited.is_some_and(|state| state.hook_suppression),
+            finalizer_id: inherited.map_or(0, |state| state.finalizer_id),
         };
         Ok(HostInvocation {
             state,

@@ -7,7 +7,7 @@
 //! marker types in [`trivia`]/[`kw`]/[`ctx`]/[`punct`]/[`lit`], and the
 //! [`Token!`](crate::Token)/[`TokenKind!`](crate::TokenKind) macros.
 
-use std::{marker::PhantomData, ops::Range};
+use std::marker::PhantomData;
 
 use logos::Logos;
 use text_size::{TextRange, TextSize};
@@ -36,9 +36,11 @@ use crate::{
 #[repr(u8)]
 pub enum TokenKind {
     // ----- trivia -----------------------------------------------------------
+    /// Blanks and tabs; a byte-order mark (U+FEFF) counts as a blank, so a
+    /// file that opens with one lexes like one that does not.
     #[group(trivia)]
     #[describe = "whitespace"]
-    #[regex(r"[ \t]+")]
+    #[regex(r"[ \t\u{feff}]+")]
     Whitespace,
     #[group(trivia)]
     #[describe = "newline"]
@@ -57,13 +59,15 @@ pub enum TokenKind {
     #[group(doc)]
     #[describe = "`///` doc comment"]
     DocComment,
-    /// `//baml:…`: a directive on the declaration it precedes — syntax, not
+    /// `//baml:…` or `//rust:…`: a directive on the declaration it precedes — syntax, not
     /// trivia.
     #[group(doc)]
-    #[describe = "`//baml:` directive"]
+    #[describe = "`//baml:` or `//rust:` directive"]
     DirectiveComment,
-    /// `//#…`.
-    #[group(trivia)]
+    /// `//#…`: a section heading — a statement in a block, or the title
+    /// directly above a function. Syntax, not trivia; anywhere else it is an
+    /// error.
+    #[group(doc)]
     #[describe = "`//#` header comment"]
     HeaderComment,
     /// Not nested; closes at the first `*/`.
@@ -102,7 +106,7 @@ pub enum TokenKind {
     #[group(keyword)]
     #[token("function")]
     Function,
-    #[group(keyword)]
+    #[group(contextual)]
     #[token("client")]
     Client,
     #[group(keyword)]
@@ -180,7 +184,7 @@ pub enum TokenKind {
 
     // ----- contextual keywords: a name anywhere the grammar does not give
     // ----- them meaning. Logos prefers a `#[token]` over a regex of the same
-    // ----- length, so these win over `Word`; a longer word (`type-x`) is a `Word`.
+    // ----- length, so these win over `Word`; a longer word (`typed`) is a `Word`.
     #[group(contextual)]
     #[token("type")]
     Type,
@@ -193,6 +197,10 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("as")]
     As,
+    /// `value.upcast<Interface>()`: the interface view.
+    #[group(contextual)]
+    #[token("upcast")]
+    Upcast,
     #[group(contextual)]
     #[token("true")]
     True,
@@ -255,6 +263,12 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("dynamic")]
     Dynamic,
+    #[group(contextual)]
+    #[token("rust")]
+    Rust,
+    #[group(contextual)]
+    #[token("builtin")]
+    Builtin,
 
     // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.
@@ -366,7 +380,6 @@ pub enum TokenKind {
     #[token("<=")]
     LessEquals,
     #[group(punct)]
-    #[group(punct)]
     #[token("<<")]
     LessLess,
     #[group(punct)]
@@ -394,12 +407,6 @@ pub enum TokenKind {
     #[token("~")]
     Tilde,
     #[group(punct)]
-    #[token("++")]
-    PlusPlus,
-    #[group(punct)]
-    #[token("--")]
-    MinusMinus,
-    #[group(punct)]
     #[token("+")]
     Plus,
     #[group(punct)]
@@ -419,12 +426,12 @@ pub enum TokenKind {
     Backslash,
 
     // ----- literals and other variable-text kinds ---------------------------
-    /// `name`, `gpt-4o` (hyphens after the first character), `$name`,
-    /// `Foo$bar`; never ends in `$`.
+    /// `name`, `$name`, `Foo$bar`; never ends in `$`. A `-` is never part
+    /// of a name: `a-b` is a subtraction.
     #[group(literal)]
     #[describe = "identifier"]
     #[regex(r"\$[a-zA-Z_][a-zA-Z0-9_]*")]
-    #[regex(r"[a-zA-Z_][a-zA-Z0-9_-]*(\$[a-zA-Z_][a-zA-Z0-9_-]*)*")]
+    #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*(\$[a-zA-Z_][a-zA-Z0-9_]*)*")]
     Word,
     /// Decimal, hex, octal or binary. The prefixed forms over-accept so a
     /// malformed literal stays one token; validation reports it precisely.
@@ -653,10 +660,12 @@ pub mod sets {
         /// `->`, or `=>` accepted in its place.
         AnyArrow = Arrow | FatArrow;
         ImplementsKw = Implements | Implement;
+        /// `rust` or `builtin` before `function`: a function with no body.
+        FunctionModifier = Rust | Builtin;
         TestKw = Test | Testset;
         CatchKw = Catch | CatchAll | CatchAllPanics;
         /// The keyword of a removed item form, kept only for its diagnostic.
-        RemovedKw = Client | RetryPolicy | TemplateString | Generator | TypeBuilder | Dynamic | Test;
+        RemovedKw = RetryPolicy | TemplateString | Generator | TypeBuilder | Dynamic | Test;
         LiteralExprToken = Integer | Float | Bigint | True | False | Null;
         /// A string literal, closed or not: the parser accepts an unclosed one
         /// as the literal it was meant to be and reports the missing closer.
@@ -669,6 +678,9 @@ pub mod sets {
         /// `.` or the `$` member separator.
         MemberDot = Dot | Dollar;
         TupleDot = Dot | QuestionDot;
+        /// The keyword of `value.upcast<Interface>()`; `as` is its removed
+        /// spelling, kept only for its diagnostic.
+        UpcastKw = Upcast | As;
         /// The selector of `F@spec`, `F@stream`, ….
         SpecSelector = Spec | Stream | RenderPrompt | BuildRequest | Parse;
         EndTagKw = Endfor | Endif;
@@ -682,14 +694,13 @@ pub mod sets {
     }
 
     /// Any token that may name something: a word, a contextual keyword, or a
-    /// reserved word the grammar accepts as a name in some position (`client`
-    /// as a field, `class` as a path segment, …). Which positions accept which
+    /// reserved word the grammar accepts as a name in some position (`class`
+    /// as a path segment, for example). Which positions accept which
     /// is the parser's decision; the tree records the token it accepted.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct NameToken;
     impl TokenSet for NameToken {
         const KINDS: KindSet = Ident::KINDS.union(KindSet::new(&[
-            TokenKind::Client,
             TokenKind::Class,
             TokenKind::Enum,
             TokenKind::Function,
@@ -708,9 +719,7 @@ pub mod sets {
 /// The names `Token![Name]` resolves: kinds whose text varies (`Word`,
 /// `String`, `TemplateChunk`, …) and token sets (`Ident`, `LetIntroducer`, …).
 pub mod by_name {
-    // A trivia token is a node's field in exactly one place: a `//#` line that
-    // is a statement.
-    pub use super::{Ident, doc::*, lit::*, sets::*, trivia::HeaderComment};
+    pub use super::{Ident, doc::*, lit::*, sets::*};
     pub use crate::ops::UnaryOpToken;
 }
 
@@ -879,11 +888,6 @@ impl Tokens {
                 u32::try_from(i).unwrap_or_else(|_| unreachable!("a file never has 2^32 tokens")),
             )
         })
-    }
-
-    /// Tokens in `range`, in order.
-    pub fn between(&self, range: Range<TokenIdx>) -> impl Iterator<Item = TokenIdx> + '_ {
-        (range.start.0..range.end.0).map(TokenIdx)
     }
 
     /// Whether `idx` follows the previous token with no trivia between them.

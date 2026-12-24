@@ -250,10 +250,6 @@ impl TraceControl {
             | RustPayload::HttpServer(_)
             | RustPayload::TlsKeys(_)
             | RustPayload::HostValue(_)
-            | RustPayload::Image(_)
-            | RustPayload::Audio(_)
-            | RustPayload::Pdf(_)
-            | RustPayload::Video(_)
             | RustPayload::Prompt(_)
             | RustPayload::OutputFormat(_)
             | RustPayload::Lock(_) => None,
@@ -759,16 +755,6 @@ impl BexExternalValue {
         }
     }
 
-    /// Return the inner bool if this is a `Bool` value, peeling off any
-    /// surrounding `Union` wrapper. See [`Self::as_string`].
-    pub fn as_bool(&self) -> Option<bool> {
-        match self {
-            BexExternalValue::Bool(value) => Some(*value),
-            BexExternalValue::Union { value, .. } => value.as_bool(),
-            _ => None,
-        }
-    }
-
     /// Human-readable, structural rendering of this value — the form `baml run`
     /// prints in debug mode and the form the CLI surfaces for an uncaught
     /// `throw`.
@@ -992,18 +978,12 @@ impl AsBexExternalValue for Vec<u8> {
     }
 }
 
-/// The value a `@@rust_type` instance's payload stands for on its own,
+/// The value a `rust class` instance's payload stands for on its own,
 /// copied out of the VM: a media value, a rendered prompt, or a host's value.
 /// `None` for state that has no form outside the VM.
 pub fn payload_value(payload: &bex_vm_types::RustPayload) -> Option<BexExternalValue> {
     use bex_vm_types::RustPayload;
     match payload {
-        RustPayload::Image(media)
-        | RustPayload::Audio(media)
-        | RustPayload::Pdf(media)
-        | RustPayload::Video(media) => Some(BexExternalValue::Adt(BexExternalAdt::Media(
-            std::sync::Arc::clone(media),
-        ))),
         RustPayload::Prompt(prompt) => Some(BexExternalValue::Adt(BexExternalAdt::PromptAst(
             std::sync::Arc::clone(prompt),
         ))),

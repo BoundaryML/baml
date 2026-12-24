@@ -51,7 +51,7 @@
 
 use std::fmt::{self, Write as _};
 
-use baml_base::{MediaKind, Name, SourceFile, SourceRoot};
+use baml_base::{Name, SourceFile, SourceRoot};
 use baml_compiler2_ast::ast::FunctionOrigin;
 use baml_compiler2_hir::{
     contributions::Definition,
@@ -69,7 +69,7 @@ use text_size::TextRange;
 /// before reading anything else.
 pub const FORMAT_VERSION: u32 = 1;
 
-type Db = dyn baml_compiler2_hir::Db;
+type Db = dyn baml_db::LocatedDb;
 
 // ── Type heads (rustdoc-style lossy impl attachment) ─────────────────────────
 //
@@ -128,14 +128,8 @@ fn ty_head(db: &Db, viewer: SourceRoot, ty: &Ty) -> Option<TyHead> {
         Ty::Bool => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Bool))),
         Ty::Null => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Null))),
         Ty::Uint8Array => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Uint8Array))),
-        Ty::Media(kind) => match kind {
-            MediaKind::Image => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Image))),
-            MediaKind::Audio => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Audio))),
-            MediaKind::Video => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Video))),
-            MediaKind::Pdf => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Pdf))),
-            // "Any media" has no single companion class.
-            MediaKind::Generic => None,
-        },
+        // Media values are instances of the `baml.media` classes, headed by
+        // their class; this structural form has no head of its own.
         Ty::Literal(lit, _) => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::from_literal(
             lit,
         )))),
@@ -152,9 +146,9 @@ fn ty_head(db: &Db, viewer: SourceRoot, ty: &Ty) -> Option<TyHead> {
         Ty::Function { .. } => Some(TyHead::Function),
         Ty::Future(_, _) => Some(TyHead::Future),
         // Lossy by design: the alias head attaches without expansion.
-        Ty::TypeAlias(qtn) => Some(TyHead::Nominal(crate::render::labelled_head(
-            db, viewer, qtn,
-        ))),
+        Ty::TypeAlias(qtn) | Ty::GenericTypeAlias(qtn, _) => Some(TyHead::Nominal(
+            crate::render::labelled_head(db, viewer, qtn),
+        )),
         Ty::TypeVar(_) => Some(TyHead::Blanket),
         Ty::Union(_) => None,
         Ty::Tuple(_) => None,
@@ -444,7 +438,10 @@ impl TyRef {
             // `Error` sentinel and the `Infer` hole) while keeping symbolic
             // projections and type variables — the precise "is this a real
             // type" oracle.
-            unresolved: RuntimeTy::try_from(ty).is_err(),
+            unresolved: RuntimeTy::try_from(&baml_compiler2_hir_ty::facts::expand_generic_aliases(
+                db, ty,
+            ))
+            .is_err(),
         }
     }
 }
@@ -977,7 +974,7 @@ impl<'db> ImplIndex<'db> {
 
 fn source_export(db: &Db, file: SourceFile, span: TextRange) -> SourceExport {
     SourceExport {
-        file: file.path(db).to_string_lossy().into_owned(),
+        file: db.file_location(file).to_string_lossy().into_owned(),
         start: span.start().into(),
         end: span.end().into(),
     }

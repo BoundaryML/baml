@@ -4,7 +4,7 @@
 //! way the table was solved, so BAML source cannot tell a hashed table from a
 //! sorted one, nor see the tags its keys were assigned. These tests read the
 //! image instead; what the matches DO is pinned by the corpus
-//! (`baml_src/ns_match_optimization`, `baml_src/ns_match_wide_switch`).
+//! (`baml_src/match_optimization`, `baml_src/match_wide_switch`).
 
 use std::fmt::Write as _;
 
@@ -155,4 +155,38 @@ fn every_table_of_a_linked_image_dispatches() {
             table.key_names.join(", ")
         );
     }
+}
+
+/// SEED-01: reading the scrutinee inside an `int` literal or-pattern arm
+/// (`92 | 34 | 10 => b`) lowers to a direct integer switch followed by a
+/// `narrow` to `92 | 34 | 10`, which must satisfy `Rule::UntestedNarrow`.
+#[test]
+fn int_literal_or_pattern_reading_scrutinee_compiles_cleanly() {
+    let program = compile_source(
+        "function classify(b: int) -> int {\n\
+           match (b) {\n\
+             92 | 34 | 10 => b,\n\
+             _ => 0,\n\
+           }\n\
+         }\n\
+         function classify_captured_unnarrowed() -> int {\n\
+           let b = 10;\n\
+           let updater = (x: int) -> { b = x };\n\
+           match (b) {\n\
+             92 | 34 | 10 => b,\n\
+             _ => 0,\n\
+           }\n\
+         }\n\
+         function classify_captured_rebound() -> 92 | 34 | 10 {\n\
+           let b = 10;\n\
+           let updater = (x: int) -> { b = x };\n\
+           match (b) {\n\
+             let m: 92 | 34 | 10 => m,\n\
+             _ => 10,\n\
+           }\n\
+         }\n",
+    );
+    let _ = function_named(&program, "classify");
+    let _ = function_named(&program, "classify_captured_unnarrowed");
+    let _ = function_named(&program, "classify_captured_rebound");
 }

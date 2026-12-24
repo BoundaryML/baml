@@ -52,7 +52,7 @@ fn lower_codegen_default(
         ast::Expr::Array { elements } if elements.is_empty() => Some(
             cg::FunctionArgumentDefault::Literal(cg::DefaultLiteral::EmptyList),
         ),
-        ast::Expr::Map { entries } if entries.is_empty() => Some(
+        ast::Expr::Map { members } if members.is_empty() => Some(
             cg::FunctionArgumentDefault::Literal(cg::DefaultLiteral::EmptyMap),
         ),
         // Only empty array/map defaults become structured
@@ -162,7 +162,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
         let alias_map: &HashMap<DeclName, TirTy> = alias_map;
         let recursive_aliases: &std::collections::HashSet<DeclName> = recursive_aliases;
 
-        let source_file_path: String = source_file.path(db).to_string_lossy().into_owned();
+        let source_file_path: String = db.file_location(source_file).to_string_lossy().into_owned();
 
         // Collect function locs that are not package-level functions so the
         // free-function walk below can skip them. Class methods, interface
@@ -198,10 +198,14 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
             let cg_name = cg::Name::qualified(pkg.clone(), ns_path.clone(), class.name.clone());
             let class_generic_params =
                 baml_compiler2_hir_ty::lower::class_generic_frame(db, class_loc);
+            let checked_tags = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
+            let class_st =
+                baml_compiler2_hir_ty::tags::stdlib_class_tags(db, &checked_tags.class_tags);
             let properties = class
                 .fields
                 .iter()
-                .filter_map(|field| {
+                .enumerate()
+                .filter_map(|(idx, field)| {
                     let ty = resolve_type_ref(
                         db,
                         viewer,
@@ -211,13 +215,18 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                         &class_generic_params,
                         alias_map,
                     )?;
+                    let field_st = checked_tags
+                        .field_tags
+                        .get(idx)
+                        .map(|tags| baml_compiler2_hir_ty::tags::stdlib_field_tags(db, tags))
+                        .unwrap_or_default();
                     Some(cg::ClassProperty {
                         name: field.name.clone(),
                         docstring: field.docstring.clone(),
                         ty,
-                        json_rename: field.attrs.json_rename.clone(),
-                        json_flatten: field.attrs.json_flatten,
-                        json_fallback: field.attrs.json_fallback,
+                        json_rename: field_st.json_rename,
+                        json_flatten: field_st.json_flatten,
+                        json_fallback: field_st.json_fallback,
                     })
                 })
                 .collect();
@@ -368,7 +377,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                         .collect(),
                     docstring: class.docstring.clone(),
                     properties,
-                    json_omit_nulls: class.attrs.json_omit_nulls,
+                    json_omit_nulls: class_st.json_omit_nulls,
                     crossing: baml_compiler2_hir_ty::layout::class_crossing(
                         db,
                         baml_compiler2_hir::loc::DeclRef::Source(class_loc),
@@ -390,15 +399,24 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
         // Enums
         for &enum_loc in baml_compiler2_hir::item_data::file_enums(db, source_file) {
             let enum_def = baml_compiler2_hir::item_data::enum_data(db, enum_loc);
+            let checked_enum = baml_compiler2_hir_ty::tags::checked_enum_tags(db, enum_loc);
             let cg_name = cg::Name::qualified(pkg.clone(), ns_path.clone(), enum_def.name.clone());
             let variants = enum_def
                 .variants
                 .iter()
-                .map(|v| cg::EnumVariant {
-                    name: v.name.clone(),
-                    docstring: v.docstring.clone(),
-                    value: v.name.to_string(),
-                    json_rename: v.attrs.json_rename.clone(),
+                .enumerate()
+                .map(|(idx, v)| {
+                    let var_st = checked_enum
+                        .variant_tags
+                        .get(idx)
+                        .map(|tags| baml_compiler2_hir_ty::tags::stdlib_variant_tags(db, tags))
+                        .unwrap_or_default();
+                    cg::EnumVariant {
+                        name: v.name.clone(),
+                        docstring: v.docstring.clone(),
+                        value: v.name.to_string(),
+                        json_rename: var_st.json_rename,
+                    }
                 })
                 .collect();
             pool.insert(
@@ -663,6 +681,7 @@ fn convert_tir_to_codegen_ty(
     let unit = UnitCtx(baml_type::unify::AliasEquivCtx {
         aliases: alias_map,
         lang: baml_compiler2_hir::package::lang_roots(db),
+        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
     });
     convert_tir_leaf(db, viewer, ty, &unit).canonicalize()
 }
@@ -697,8 +716,16 @@ fn convert_tir_leaf(
         TirTy::Bool => cg::Ty::Bool,
         TirTy::Null => cg::Ty::Null,
         TirTy::Uint8Array => cg::Ty::Uint8Array,
-        TirTy::Media(kind) => cg::Ty::Media(*kind),
         TirTy::Literal(literal, _) => cg::Ty::Literal(literal.clone(), Freshness::Regular),
+        // A host knows a `baml.media` class's values as media.
+        TirTy::Class(qtn, _)
+            if let Some(kind) = baml_type::compiler_aliases::media_class(
+                baml_compiler2_hir::package::lang_roots(db),
+                qtn,
+            ) =>
+        {
+            cg::Ty::Media(kind)
+        }
         TirTy::Class(qtn, type_args) => cg::Ty::Class(
             name_from_qtn(db, viewer, qtn),
             type_args.iter().map(convert).collect(),
@@ -716,6 +743,15 @@ fn convert_tir_leaf(
             cg::Ty::EnumVariant(name_from_qtn(db, viewer, qtn), variant.clone())
         }
         TirTy::TypeAlias(qtn) => cg::Ty::TypeAlias(name_from_qtn(db, viewer, qtn)),
+        TirTy::GenericTypeAlias(qtn, args) => {
+            if let Some(expanded) =
+                baml_compiler2_hir_ty::facts::uncached_generic_alias_def(db, qtn, args)
+            {
+                convert(&expanded)
+            } else {
+                cg::Ty::Unknown
+            }
+        }
         TirTy::List(inner) => cg::Ty::List(Box::new(convert(inner))),
         TirTy::Map {
             key: k, value: v, ..
@@ -1135,13 +1171,7 @@ function Watch(on_event: ((string) -> void throws never)? = null) -> string {
         db.file(
             root.join("main.baml").as_path(),
             r##"
-client<llm> GPT4 {
-  provider "openai"
-  options {
-    model "gpt-4o"
-    api_key "test"
-  }
-}
+const GPT4 = openai.ResponsesClient.new(model = "gpt-4o", api_key = "test");
 
 function extract(client: string, text: string) -> string {
   client: GPT4
@@ -1578,7 +1608,7 @@ class GenericMirror<T> {
         assert_eq!(id("lib"), cg::Ty::String);
     }
 
-    /// A file in the `ns_foo` subdirectory should produce a class with
+    /// A file in the `foo` subdirectory should produce a class with
     /// `namespace_path == ["foo"]` and `pkg == "user"`.
     #[test]
     fn test_namespaced_class_has_path() {
@@ -1586,7 +1616,7 @@ class GenericMirror<T> {
         let mut db = ProjectDatabase::new();
         db.workspace(root);
         db.file(
-            root.join("ns_foo").join("sentiment.baml").as_path(),
+            root.join("foo").join("sentiment.baml").as_path(),
             "class Sentiment { label string }\n",
         );
 
@@ -1865,11 +1895,11 @@ function normalize(value: null | string | null) -> null | string | null { value 
         let mut db = ProjectDatabase::new();
         db.workspace(root);
         db.file(
-            root.join("ns_left/types.baml").as_path(),
+            root.join("left/types.baml").as_path(),
             "type Shared = string\nclass Left { value Shared }\n",
         );
         db.file(
-            root.join("ns_right/types.baml").as_path(),
+            root.join("right/types.baml").as_path(),
             "type Shared = int\nclass Right { value Shared }\n",
         );
 

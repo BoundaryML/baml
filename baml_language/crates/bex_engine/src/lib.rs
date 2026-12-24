@@ -97,8 +97,6 @@ mod telemetry;
 #[cfg(not(target_arch = "wasm32"))]
 pub use bcs_api::diagnostics::Diagnostic as CloudAuthorizationFailure;
 mod thread;
-/// Compiled bodies supplied through [`EngineConfig::compiled_bodies`].
-pub use bex_vm::{CompiledBodies, CompiledBodyTable, compiled_rt::STACKFUL_FIBERS_SUPPORTED};
 #[cfg(not(target_arch = "wasm32"))]
 pub use btel_types::ProcessStatus;
 #[cfg(all(not(target_arch = "wasm32"), feature = "telemetry_diagnostics"))]
@@ -112,7 +110,7 @@ mod telemetry_state;
 pub mod trace_heap;
 mod trace_value_encode;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     num::NonZeroU64,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
@@ -161,6 +159,9 @@ pub use tokio_util::sync::CancellationToken;
 /// A runtime compile request beside the dependency packages it pins (see
 /// [`bex_vm::PinnedArtifact`]): minted under the heap permit, carried across
 /// the compile task, and stored with the artifact.
+type RuntimeMountMap =
+    IndexMap<bex_vm_types::RuntimePackageIdentity, bex_vm_types::RuntimePackageMount>;
+
 struct PendingRuntimeCompile {
     request: bex_vm_types::RuntimeCompileRequest,
     pins: IndexMap<String, bex_external_types::Handle>,
@@ -283,7 +284,7 @@ struct RuntimeTypeOverlay {
     enum_definitions: indexmap::IndexMap<::sys_types::DefKey, sys_types::EnumDefinition>,
     enum_handles: indexmap::IndexMap<::sys_types::DefKey, bex_external_types::Handle>,
     /// What a model writes in place of each class instantiation or enum the
-    /// type arguments reach that implements `baml.FromLlmOutput`
+    /// type arguments reach that implements `sap.FromLlmOutput`
     /// ([`sys_types::SysOpContext::llm_shapes`]). Filled only for the ops that
     /// describe a model's answer.
     llm_shapes: indexmap::IndexMap<::sys_types::SapTy, ::sys_types::SapTy>,
@@ -298,6 +299,9 @@ pub struct UnhandledSpawnError {
     /// linked token, its parent, shutdown), so its error is not a failure of
     /// the program.
     pub cancelled: bool,
+    /// True iff the thrown value is a panic (an instance of a class declaring
+    /// in-body `implements baml.panics.Panic {}`).
+    pub is_panic: bool,
 }
 
 impl UnhandledSpawnError {
@@ -305,6 +309,7 @@ impl UnhandledSpawnError {
         EngineError::UnhandledThrow {
             value: Box::new(self.value),
             trace: self.trace,
+            is_panic: self.is_panic,
         }
     }
 }
@@ -322,6 +327,71 @@ enum RootedUnhandledValue {
 struct RootedPendingFinalizer {
     instance: bex_external_types::Handle,
     cleanup: bex_external_types::Handle,
+}
+
+/// Shared BEP-042 finalizer queue and in-flight tracking.
+///
+/// Every finalizer enqueued at the end of a collection receives a strictly
+/// increasing sequence ID. A collection records the highest ID assigned up to
+/// its own end, which tells [`BexEngine::drain_finalizers`] what to run and
+/// what to wait for.
+struct FinalizerQueue {
+    next_id: u64,
+    /// Not claimed by any drain, oldest first. Ordered by ID rather than by
+    /// insertion, because a cancelled drain puts back what it did not start.
+    pending: BTreeMap<u64, RootedPendingFinalizer>,
+    /// Claimed by a drain, and not finished.
+    in_flight: rustc_hash::FxHashSet<u64>,
+}
+
+/// The reason given for `collect_garbage`, the one collection that waits for
+/// finalizers another task is running.
+const EXPLICIT_COLLECTION: &str = "explicit";
+
+/// Removes an in-flight finalizer ID and wakes waiters even on panic or
+/// cancellation of the draining future.
+struct InFlightFinalizerGuard<'a> {
+    engine: &'a BexEngine,
+    id: u64,
+}
+
+impl Drop for InFlightFinalizerGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .engine
+            .finalizers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.in_flight.remove(&self.id);
+        drop(state);
+        self.engine.finalizer_done.notify_waiters();
+    }
+}
+
+/// The finalizers one drain has claimed and not started. Dropping it, as when
+/// the draining future is cancelled, puts them back in the queue.
+struct ClaimedFinalizers<'a> {
+    engine: &'a BexEngine,
+    items: BTreeMap<u64, RootedPendingFinalizer>,
+}
+
+impl Drop for ClaimedFinalizers<'_> {
+    fn drop(&mut self) {
+        if self.items.is_empty() {
+            return;
+        }
+        let mut state = self
+            .engine
+            .finalizers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for id in self.items.keys() {
+            state.in_flight.remove(id);
+        }
+        state.pending.append(&mut self.items);
+        drop(state);
+        self.engine.finalizer_done.notify_waiters();
+    }
 }
 
 #[derive(Clone)]
@@ -576,6 +646,7 @@ struct ActiveCall {
         Option<bex_vm::telemetry::ThreadSpawnContext>,
         u64,
         bool,
+        u64,
     )>,
 }
 
@@ -838,7 +909,7 @@ pub enum EngineError {
     /// Function exists, but its `FunctionKind` is not invokable as an
     /// engine entry point. Only bytecode functions can be called via
     /// [`BexEngine::call_function`] / [`BexEngine::call_function_bound_args`]:
-    /// native (`$rust_function`) entries would re-enter the VM through
+    /// native (`rust function`) entries would re-enter the VM through
     /// `YieldToCall` with no bytecode frame to return to. Sysops + builtins
     /// reach their natives from inside a calling bytecode body.
     #[error("Function `{name}` is not invokable as an entry point (kind: {kind})")]
@@ -858,6 +929,8 @@ pub enum EngineError {
     UnhandledThrow {
         value: Box<BexExternalValue>,
         trace: Vec<bex_vm::StackFrame>,
+        /// True iff the thrown value is a panic (`Class.is_panic`).
+        is_panic: bool,
     },
 
     /// Clean process-termination request from `baml.sys.exit(code)`.
@@ -1108,6 +1181,7 @@ pub fn cancelled_unhandled_throw() -> EngineError {
             fields,
         }),
         trace: Vec::new(),
+        is_panic: true,
     }
 }
 
@@ -1135,8 +1209,6 @@ pub struct EngineConfig {
     pub artifact_telemetry: Option<btel_settings::artifact::ArtifactTelemetry>,
     #[cfg(not(target_arch = "wasm32"))]
     pub recording: Option<TelemetryRecording>,
-    /// Compiled bodies and the verified digest of the artifact containing `program`.
-    pub compiled_bodies: Option<bex_vm::CompiledBodies>,
     /// The heap's collection policy before the environment: baked values and
     /// the variable names that override them (`BAML_GC_*` by default).
     pub gc: GcConfig,
@@ -1152,7 +1224,6 @@ impl Default for EngineConfig {
             artifact_telemetry: None,
             #[cfg(not(target_arch = "wasm32"))]
             recording: None,
-            compiled_bodies: None,
             gc: GcConfig::default(),
         }
     }
@@ -1285,9 +1356,6 @@ pub struct BexEngine {
     _globals_permit: bex_heap::InactiveHeapPermit<SharedGlobals>,
     /// Resolved function/class/enum names for lookup
     resolved_function_names: HashMap<String, (HeapPtr, bex_vm_types::FunctionKind)>,
-    /// The world's root package — the one the program was compiled for:
-    /// whose tests a run collects.
-    root_package: HeapPtr,
     /// The class that owns each method, from the classes' own method
     /// tables: what tells a callee's class-generic prefix from its own.
     method_owners: HashMap<HeapPtr, HeapPtr>,
@@ -1336,8 +1404,10 @@ pub struct BexEngine {
     /// BEP-042: instances a collection kept alive for their `cleanup`, with
     /// the finalizer to call, rooted as handles inside the pause that found
     /// them so a collection before the drain cannot move them out from under
-    /// the queue.
-    rooted_pending_finalizers: Mutex<VecDeque<RootedPendingFinalizer>>,
+    /// the queue, plus in-flight tracking for concurrent `collect_garbage`
+    /// callers.
+    finalizers: Mutex<FinalizerQueue>,
+    finalizer_done: tokio::sync::Notify,
     unhandled_spawn_state: Mutex<UnhandledSpawnState>,
     unhandled_spawn_delivery: tokio::sync::Mutex<()>,
 
@@ -1435,44 +1505,6 @@ fn truncate_preview(mut value: String, max_chars: usize) -> String {
     value
 }
 
-/// Extract an owned `RuntimeTy` from a `SysOp::BamlHostCallHostValue` type-arg operand
-/// (an `Object::Type(Box<TypeValue>)`).
-///
-/// The VM packs the sys-op args as `[handle, args_array, ret_ty, throws_ty]`
-/// (see `bex_vm::vm`'s `CallIndirect`-`HostClosure` path): `ret_ty` is
-/// `type_arg_0` (`T`, the declared return type) and `throws_ty` is `type_arg_1`
-/// (`E`, the declared error contract). Returns `Err` if the slot is absent or
-/// not a `Type` object — an engine/compiler ABI bug, which the caller surfaces
-/// as a fatal internal error rather than soft-failing the check it was going to
-/// make. `slot_name` is used only for the diagnostic message.
-fn host_call_type_arg(
-    ty_arg: Option<Value>,
-    slot_index: usize,
-    slot_name: &'static str,
-) -> Result<bex_vm_types::RuntimeTy, bex_vm::errors::VmInternalError> {
-    let bad_slot = || bex_vm::errors::VmInternalError::BridgeFailure {
-        message: format!(
-            "_call_host_value: missing or non-Type {slot_name} (sysop arg slot \
-             {slot_index}); this is an engine/compiler ABI bug — expected the \
-             VM to pack args as [handle, args_array, ret_ty, throws_ty]"
-        ),
-    };
-    let ptr = ty_arg
-        .as_ref()
-        .and_then(Value::as_object_ptr)
-        .ok_or_else(bad_slot)?;
-    // SAFETY: the pointer was just allocated by the VM for this sys-op call.
-    // This MUST be read while the heap permit is held (i.e. *before* the sys-op
-    // await releases it): the engine-local `args` Vec is not a GC root, so after
-    // the await a moving GC may relocate/collect this `Object::Type` and the raw
-    // pointer would dangle. The caller clones the `RuntimeTy` out before awaiting.
-    match unsafe { ptr.get() } {
-        // `Object::Type` stores a realized type; widen it within the head.
-        Object::Type(type_value) => Ok(type_value.ty.clone().into()),
-        _ => Err(bad_slot()),
-    }
-}
-
 /// The host callable a `_call_host_value` sys-op calls, read off its closure:
 /// the host's own reference to it and the parameters it declares.
 fn host_callee(
@@ -1505,7 +1537,7 @@ fn host_callee(
 
 /// Convert a sysop `OpError`'s inner `VmRustFnError` into a heap-allocated
 /// VM exception `Value` using the VM's own conversion helpers — the same
-/// path a `$rust_function` error or `throw` opcode takes:
+/// path a `rust function` error or `throw` opcode takes:
 ///   * `VmBamlError`  → [`BexVm::error_to_exception_value`] (a `baml.errors.*` instance)
 ///   * `VmPanic`      → [`BexVm::panic_to_exception_value`] (a `baml.panics.*` instance)
 ///   * pre-built `Thrown(value)` → returned as-is
@@ -2025,17 +2057,17 @@ impl BexEngine {
             artifact_telemetry,
             #[cfg(not(target_arch = "wasm32"))]
             recording,
-            compiled_bodies,
             gc,
         } = config;
         // Before any other work: a bad GC variable stops startup here.
         let gc = gc
             .resolve()
             .map_err(|error| EngineError::Other(error.to_string()))?;
-        // Application identity is execution context, independent of recording.
-        // Apply it before any package initializer executes, so pack and every
-        // bridge inherit the same root metadata. The language version is shared
-        // with the recorded process context; app identity belongs to this program,
+        // Application identity and environment metadata are execution context,
+        // independent of recording destination. Apply them before any package
+        // initializer executes, so pack and every bridge inherit the same root
+        // metadata. The language version and environment fields are shared with
+        // the recorded process context; app identity belongs to this program,
         // since one OS process can host multiple differently versioned programs.
         let mut versions = btel_types::context::ContextPatch::default();
         versions.metadata.insert(
@@ -2045,19 +2077,25 @@ impl BexEngine {
             )),
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let process_context = launch_context.with_patch(&versions);
+        let process_context =
+            telemetry::environment::context(&launch_context.with_patch(&versions));
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut launch_context = process_context.clone();
+        #[cfg(target_arch = "wasm32")]
+        let mut launch_context = launch_context.with_patch(&versions);
         if let Some(version) = bytecode_program
             .packages
             .get(bytecode_program.root as usize)
             .and_then(|package| package.metadata.as_ref())
             .and_then(|metadata| metadata.claimed.version.as_ref())
         {
-            versions.metadata.insert(
+            let mut app_version = btel_types::context::ContextPatch::default();
+            app_version.metadata.insert(
                 "baml.ctx.app_version".into(),
                 Some(btel_types::context::ContextValue::String(version.clone())),
             );
+            launch_context = launch_context.with_patch(&app_version);
         }
-        let launch_context = launch_context.with_patch(&versions);
         let auto_telemetry_level = match &artifact_telemetry {
             Some(policy) => policy.resolve_level(),
             None => btel_settings::mode::from_env()
@@ -2082,6 +2120,8 @@ impl BexEngine {
             .source_content_hash
             .map(bex_events::ids::SourceSnapshotId);
         #[cfg(not(target_arch = "wasm32"))]
+        let program_build = bytecode_program.build().cloned();
+        #[cfg(not(target_arch = "wasm32"))]
         let trace_scope = recording
             .as_ref()
             .map_or_else(btel_types::new_recording_id, TelemetryRecording::id);
@@ -2094,22 +2134,19 @@ impl BexEngine {
         // Convert the pure bytecode to a VM-ready program with native functions
         // attached. It is lowered below, once float boxing has settled the
         // constants.
-        let bytecode = bex_vm::vm::convert_program_for_load(
-            bytecode_program,
-            auto_telemetry_level.is_some(),
-            compiled_bodies,
-        )
-        .map_err(EngineError::VmInternalError)?;
+        let bytecode =
+            bex_vm::vm::convert_program_for_load(bytecode_program, auto_telemetry_level.is_some())
+                .map_err(EngineError::VmInternalError)?;
 
         // Extract compile-time objects for the heap
         let mut compile_time_objects: Vec<Object> = bytecode.objects.into_iter().collect();
 
-        // Box every reachable `ConstValue::Float` that has no inline `Value`
-        // encoding (NaN, ±inf, extreme magnitudes) into a compile-time
-        // `Object::Float`. `bytecode.globals` are rewritten further down,
-        // during the `ConstValue` → `Value` conversion, using the returned
-        // index map.
-        let float_indices = bex_vm_types::types::box_compile_time_floats(
+        // Box every reachable numeric constant that has no inline `Value`
+        // encoding (floats: NaN, ±inf, extreme magnitudes; ints outside the
+        // inline range) into a compile-time `Object::Float` / `Object::Int`.
+        // `bytecode.globals` are rewritten further down, during the
+        // `ConstValue` → `Value` conversion, using the returned index map.
+        let boxed_constants = bex_vm_types::types::box_compile_time_constants(
             &mut compile_time_objects,
             &bytecode.globals,
         );
@@ -2154,7 +2191,6 @@ impl BexEngine {
         // Shared with every VM so spawned workers see the same package index
         // without re-resolving it.
         let packages = Arc::new(package_index);
-        let root_package = packages.root();
         // Calls consult redirects only in a program that can be swapped.
         let hotswap_baseline = hotswap_baseline.filter(|_| baml_env::hotswap_enabled());
         if hotswap_baseline.is_some() {
@@ -2238,18 +2274,15 @@ impl BexEngine {
             pending_globals[slot] = true;
         }
 
-        // Float globals with no inline encoding were redirected to
-        // compile-time Object::Float entries by the boxing pre-pass above; the
-        // rest resolve inline in `to_value`.
+        // Numeric globals with no inline encoding were redirected to
+        // compile-time boxes by the boxing pre-pass above; the rest resolve
+        // inline in `to_value`.
         let globals_vec: Vec<Value> = bytecode
             .globals
             .into_iter()
-            .map(|cv| match cv {
-                bex_vm_types::ConstValue::Float(f) if float_indices.contains_key(&f) => {
-                    let idx = float_indices[&f];
-                    Value::object(heap.compile_time_ptr(idx))
-                }
-                other => other.to_value(|idx| heap.compile_time_ptr(idx.into_raw())),
+            .map(|cv| match boxed_constants.index_of(&cv) {
+                Some(idx) => Value::object(heap.compile_time_ptr(idx)),
+                None => cv.to_value(|idx| heap.compile_time_ptr(idx.into_raw())),
             })
             .collect();
         // Mutable during `$init` so `StoreGlobal` can populate top-level let
@@ -2274,6 +2307,7 @@ impl BexEngine {
                     Some(recording) => recording.start(
                         source_snapshot_id.map(|id| id.0),
                         Some(program_id.0),
+                        program_build,
                         Arc::new(heap.static_function_metadata()),
                         &process_context,
                     )?,
@@ -2336,6 +2370,12 @@ impl BexEngine {
             let init = package
                 .init
                 .unwrap_or_else(|| unreachable!("the init order lists packages with an `$init`"));
+            // Language (stdlib) package `$init` (e.g. `ai`'s process-wide token
+            // cache) is internal runtime setup, not a user invocation, so it
+            // must not emit a root telemetry recording.
+            let init_telemetry = matches!(package.kind, bex_vm_types::types::PackageKind::Ordinary)
+                .then_some(telemetry.as_ref())
+                .flatten();
             let init_ptr = heap.compile_time_ptr(init.into_raw());
             let mut vm = BexVm::new(
                 Arc::clone(&heap),
@@ -2353,7 +2393,7 @@ impl BexEngine {
                 Arc::clone(&stdlib_heads),
                 Arc::clone(&monitors),
                 INIT_TASK,
-                EngineTelemetry::new_root(telemetry.as_ref()),
+                EngineTelemetry::new_root(init_telemetry),
                 trace_scope,
             );
             vm.set_root_context(launch_context.clone());
@@ -2370,7 +2410,7 @@ impl BexEngine {
             loop {
                 match active.vm.exec() {
                     Ok(VmExecState::Complete(_)) => {
-                        if let Some(telemetry) = &telemetry {
+                        if let Some(telemetry) = init_telemetry {
                             telemetry.validate(&active.vm, true);
                         }
                         active
@@ -2415,7 +2455,7 @@ impl BexEngine {
                     // Nothing cancels `$init`: take the settled input.
                     Ok(VmExecState::Checkpoint) => active.vm.pass_checkpoint(),
                     Ok(other) => {
-                        if let Some(telemetry) = &telemetry {
+                        if let Some(telemetry) = init_telemetry {
                             telemetry.validate(&active.vm, true);
                         }
                         active
@@ -2428,7 +2468,7 @@ impl BexEngine {
                         )));
                     }
                     Err(e) => {
-                        if let Some(telemetry) = &telemetry {
+                        if let Some(telemetry) = init_telemetry {
                             telemetry.validate(&active.vm, true);
                         }
                         active
@@ -2571,7 +2611,6 @@ impl BexEngine {
             globals,
             _globals_permit: globals_permit,
             resolved_function_names,
-            root_package,
             method_owners,
             resolved_class_names,
             #[cfg(not(target_arch = "wasm32"))]
@@ -2595,7 +2634,12 @@ impl BexEngine {
             shutdown_required: AtomicBool::new(true),
             futures: FutureManager::new(futures_permit),
             rooted_unhandled_spawn_errors: Mutex::new(VecDeque::new()),
-            rooted_pending_finalizers: Mutex::new(VecDeque::new()),
+            finalizers: Mutex::new(FinalizerQueue {
+                next_id: 0,
+                pending: BTreeMap::new(),
+                in_flight: rustc_hash::FxHashSet::default(),
+            }),
+            finalizer_done: tokio::sync::Notify::new(),
             unhandled_spawn_state: Mutex::new(UnhandledSpawnState {
                 handler: None,
                 queued: VecDeque::new(),
@@ -2615,11 +2659,6 @@ impl BexEngine {
             panic_class_ptrs,
             stdlib_heads,
         })
-    }
-
-    #[must_use]
-    pub fn process_euid(&self) -> ProcessEuid {
-        self.process_euid
     }
 
     #[must_use]
@@ -2764,7 +2803,7 @@ impl BexEngine {
     fn runtime_type_overlay(&self, vm: &BexVm, op: SysOp, args: &[Value]) -> RuntimeTypeOverlay {
         let mut overlay = RuntimeTypeOverlay::default();
         // The ops that describe a model's answer describe a type that
-        // implements `baml.FromLlmOutput` by its shape.
+        // implements `sap.FromLlmOutput` by its shape.
         let describes_answer = matches!(
             op,
             SysOp::BamlJsonSchema
@@ -3224,7 +3263,7 @@ impl BexEngine {
             }
         }
 
-        self.collect_garbage_with_reason("shutdown").await;
+        self.collect_garbage_with_reason("shutdown", 0).await;
         #[cfg(not(target_arch = "wasm32"))]
         if let Err(error) = tokio::spawn(Arc::clone(self).finish_shutdown_native(shutdown)).await {
             tracing::error!(%error, "native shutdown task failed");
@@ -3378,6 +3417,7 @@ impl BexEngine {
                         Value::object(ptr)
                     }
                 };
+                let is_panic = vm.is_panic(value);
                 // A report names what was thrown; a value no host can hold
                 // (a future) is reported by what the converter says of it.
                 let value = self
@@ -3393,6 +3433,7 @@ impl BexEngine {
                     value,
                     trace: error.trace,
                     cancelled: error.cancelled,
+                    is_panic,
                 }
             })
             .collect();
@@ -3473,13 +3514,17 @@ impl BexEngine {
     /// Explicitly trigger garbage collection.
     ///
     /// Requests and waits for all heap permit holders to park.
-    /// Once they are parked, runs the GC.
+    /// Once they are parked, runs the GC, then waits for every `cleanup` queued
+    /// by then to finish, including one that another task is running. Do not
+    /// await this from work such a `cleanup` is itself waiting for, such as a
+    /// host callback it called: each would wait for the other.
     ///
     /// # Returns
     ///
     /// Statistics about the collection (live count, collected count, etc.)
     pub async fn collect_garbage(self: &Arc<Self>) -> bex_heap::GcStats {
-        self.collect_garbage_with_reason("explicit").await
+        self.collect_garbage_with_reason(EXPLICIT_COLLECTION, 0)
+            .await
     }
 
     /// Every unfinished task: its stack, what it waits for, and each cycle of
@@ -3577,9 +3622,11 @@ impl BexEngine {
         }))
     }
 
+    /// `finalizer_id` is the caller's, for [`Self::drain_finalizers`].
     async fn collect_garbage_with_reason(
         self: &Arc<Self>,
         reason: &'static str,
+        finalizer_id: u64,
     ) -> bex_heap::GcStats {
         let cycle = bex_heap::GcCycleProfiler::start();
         #[cfg(not(target_arch = "wasm32"))]
@@ -3591,7 +3638,7 @@ impl BexEngine {
         // Boxed so a collection's state (roots, forwarding map, statistics) is
         // not laid out inside every call's future: this is awaited from the VM
         // event loop, and a collection is rare and already allocates.
-        Box::pin(self.collect_garbage_parked(reason, heap_guard, cycle)).await
+        Box::pin(self.collect_garbage_parked(reason, heap_guard, cycle, finalizer_id)).await
     }
 
     async fn collect_garbage_parked(
@@ -3599,6 +3646,7 @@ impl BexEngine {
         reason: &'static str,
         mut heap_guard: HeapGuard<'_>,
         mut cycle: bex_heap::GcCycleProfiler,
+        finalizer_id: u64,
     ) -> bex_heap::GcStats {
         #[cfg(not(target_arch = "wasm32"))]
         let mut gc_telemetry = telemetry_state::GcTelemetry::start(self.telemetry.as_ref());
@@ -3720,10 +3768,18 @@ impl BexEngine {
                 cleanup: self.heap.create_handle(cleanup),
             })
             .collect::<Vec<_>>();
-        self.rooted_pending_finalizers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(pending_finalizers);
+        let finalizer_target_id = {
+            let mut state = self
+                .finalizers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for item in pending_finalizers {
+                state.next_id += 1;
+                let id = state.next_id;
+                state.pending.insert(id, item);
+            }
+            state.next_id
+        };
 
         self.bex_work.collected(cleanup_version);
         drop(heap_guard);
@@ -3746,11 +3802,16 @@ impl BexEngine {
 
         self.dispatch_unhandled_spawn_errors().await;
 
-        // BEP-042: run the `cleanup` finalizer for every instance this
-        // collection kept alive. The `heap_guard` is dropped (so `call_function`
+        // BEP-042: run every `cleanup` finalizer still queued at the end of
+        // this collection. The `heap_guard` is dropped (so `call_function`
         // can acquire a permit); the queue was rooted into handles inside the
         // pause, so a collection between here and the drain is harmless.
-        self.drain_finalizers().await;
+        self.drain_finalizers(
+            finalizer_target_id,
+            finalizer_id,
+            reason == EXPLICIT_COLLECTION,
+        )
+        .await;
 
         cycle.finish(&mut stats, reason, &self.heap);
         tracing::debug!(
@@ -3876,7 +3937,7 @@ impl BexEngine {
     }
 
     /// Call a function resolved by identity — the name boundary is
-    /// [`Self::lookup_function`]; a package's `$init_test`, which no host
+    /// [`Self::lookup_function`]; a package's `$init`, which no host
     /// names, arrives here straight from its package table. `function_name`
     /// labels diagnostics only.
     async fn call_resolved_with_trace(
@@ -3895,6 +3956,7 @@ impl BexEngine {
             trace_options,
             trace_reservation,
             host_environment,
+            finalizer_id,
             timeout: _,
             deadline_ns: _,
             deadline,
@@ -3931,6 +3993,7 @@ impl BexEngine {
             trace_options,
             trace_reservation,
             host_environment,
+            finalizer_id,
         )?;
         self.prepare_cancellation(
             &mut thread,
@@ -4235,7 +4298,7 @@ impl BexEngine {
                         )
                     })
                     .collect(),
-                mode: bex_vm_types::RuntimeCompileMode::Package,
+                record_build: None,
             }
         };
         // Compile without the heap permit, as `Package.compile` does.
@@ -4280,7 +4343,7 @@ impl BexEngine {
         });
         // A patch allocates a package, installed or not; with every call
         // blocked elsewhere, nothing else would notice the pressure.
-        self.maybe_collect_garbage().await;
+        self.maybe_collect_garbage(0).await;
         reported
     }
 
@@ -4694,22 +4757,6 @@ impl BexEngine {
         .and_then(|result| result.value)
     }
 
-    pub async fn call_callable_with_outcome(
-        self: &Arc<Self>,
-        handle: bex_external_types::Handle,
-        args: Vec<BexExternalValue>,
-        call_ctx: FunctionCallContext,
-        copy_objects: bool,
-    ) -> Result<BexCallResult, EngineError> {
-        self.call_callable_with_outcome_impl(
-            handle,
-            CallableArgs::Positional(args),
-            call_ctx,
-            copy_objects,
-        )
-        .await
-    }
-
     /// Invoke a callable for the runtime's own code (a sys-op calling back
     /// into BAML): its arguments are the runtime's own values, and so is its
     /// result ([`Self::runtime_result`]).
@@ -4790,6 +4837,9 @@ impl BexEngine {
                                 bex_vm_types::Field::Float(float) => {
                                     Ok(sys_types::OpValue::External(BexExternalValue::Float(float)))
                                 }
+                                bex_vm_types::Field::Int(int) => {
+                                    Ok(sys_types::OpValue::External(BexExternalValue::Int(int)))
+                                }
                             })
                             .collect::<Result<_, _>>()?;
                         return Ok(sys_types::OpValue::Instance { class, fields });
@@ -4850,6 +4900,7 @@ impl BexEngine {
             trace_options,
             trace_reservation,
             host_environment,
+            finalizer_id,
             timeout: _,
             deadline_ns: _,
             deadline,
@@ -4953,6 +5004,7 @@ impl BexEngine {
             trace_options,
             trace_reservation,
             host_environment,
+            finalizer_id,
         )?;
         self.prepare_cancellation(
             &mut thread,
@@ -5269,6 +5321,7 @@ impl BexEngine {
         options: Option<bex_vm_types::trace::TraceOptionsData>,
         reservation: Option<Arc<bex_vm_types::trace::ReservedSpanData>>,
         host_environment: u64,
+        finalizer_id: u64,
     ) -> Result<(), EngineError> {
         let mut context = self.launch_context.clone();
         if let Some(inherited) = inherited {
@@ -5279,12 +5332,16 @@ impl BexEngine {
             }
             context = inherited.context.clone();
             thread.host_environment = inherited.host_environment;
+            thread.finalizer_id = inherited.finalizer_id;
             thread
                 .vm
                 .inherit_hook_suppression(inherited.hook_suppression);
         }
         if host_environment != 0 {
             thread.host_environment = host_environment;
+        }
+        if finalizer_id != 0 {
+            thread.finalizer_id = finalizer_id;
         }
         let options = if let Some(reservation) = reservation {
             // A host/prepared invocation is an independent execution, not the
@@ -5333,6 +5390,7 @@ impl BexEngine {
                 thread.vm.invocation_ancestry(),
                 thread.host_environment,
                 thread.vm.hooks_suppressed(),
+                thread.finalizer_id,
             ));
         }
     }
@@ -5362,6 +5420,7 @@ impl BexEngine {
             ancestry: frame.1.clone(),
             host_environment: frame.2,
             hook_suppression: frame.3,
+            finalizer_id: frame.4,
         })
     }
 
@@ -5524,13 +5583,6 @@ impl BexEngine {
             .map(|(k, _)| k)
     }
 
-    /// Get the return type for a function by dereferencing its heap object.
-    pub fn function_return_type(&self, name: &str) -> Option<RuntimeTy> {
-        let resolved = self.resolve_function_name(name)?;
-        let (ptr, _kind) = self.resolved_function_names.get(resolved)?;
-        Self::function_return_type_of(*ptr).and_then(|ty| named_ty(&ty).ok())
-    }
-
     fn function_return_type_of(function: HeapPtr) -> Option<bex_vm_types::RuntimeTy> {
         // SAFETY: a resolved function is a compile-time object.
         let obj = unsafe { function.get() };
@@ -5670,7 +5722,7 @@ impl BexEngine {
 
     /// Find a user-callable function by qualified name (`user.main`),
     /// display name (`main`), or unambiguous namespace-leaf suffix
-    /// (`lorem.Func` resolving to `user.ns_lorem.Func`). Uses the
+    /// (`lorem.Func` resolving to `user.lorem.Func`). Uses the
     /// shared [`sys_types::resolve_name`] rule and post-filters to
     /// user-callable bytecode functions.
     pub fn find_user_function(&self, name: &str) -> Option<UserFunctionInfo> {
@@ -5706,94 +5758,15 @@ impl BexEngine {
             .collect()
     }
 
-    // ========================================================================
-    // Test Collection API
-    // ========================================================================
-
-    /// The root package's `$init_test` chainer: `None` when the root declares
-    /// no test blocks.
-    fn root_test_init(&self) -> Option<HeapPtr> {
-        // SAFETY: the package index holds compile-time package objects.
-        match unsafe { self.root_package.get() } {
-            Object::Package(package) => package.test_init,
-            _ => None,
-        }
-    }
-
-    /// Collect the root package's tests by invoking its `$init_test(collector)`.
-    ///
-    /// Returns a `BexExternalValue::Handle` pointing to a live `testing.TestRegistry`
-    /// heap object (GC-rooted), or `BexExternalValue::Null` if the package has no tests.
-    ///
-    /// If the root has no test blocks, `$init_test` will not exist in the program
-    /// and `Null` is returned immediately.
-    ///
-    /// # Arguments
-    ///
-    /// - `cancel`: A [`CancellationToken`] for caller-controlled cancellation.
-    pub async fn collect_tests(
-        self: &Arc<Self>,
-        call_id: CallId,
-        cancel: CancellationToken,
-    ) -> Result<BexExternalValue, EngineError> {
-        // A root with no test blocks has no `$init_test`.
-        let Some(test_init) = self.root_test_init() else {
-            return Ok(BexExternalValue::Null);
-        };
-
-        let ctx = || {
-            FunctionCallContextBuilder::new(call_id)
-                .with_cancel_token(cancel.clone())
-                .build()
-        };
-
-        // Step 1: Create a live TestCollector on the heap
-        let collector = self
-            .call_function(
-                "testing.TestCollector.new",
-                vec![BexExternalValue::String("".into())],
-                ctx(),
-                false, // return Handle, not deep copy
-            )
-            .await?;
-
-        // Step 2: Populate the collector in-place via $init_test. The call's
-        // outer error is the entry failing to start; its `value` is the run
-        // itself, where a registration throw (a reserved `::` in a test name)
-        // surfaces and must fail discovery rather than yield an empty registry.
-        self.call_resolved_with_trace(
-            test_init,
-            bex_vm_types::FunctionKind::Bytecode,
-            "$init_test",
-            SentArgs::Host(vec![BexCallArg::Provided(Box::new(collector.clone()))]),
-            ctx(),
-            true, // return value is null, doesn't matter
-        )
-        .await?
-        .value?;
-
-        // Step 3: Wrap in a TestRegistry
-        let registry = self
-            .call_function(
-                "testing.TestRegistry.new",
-                vec![collector],
-                ctx(),
-                false, // return Handle to live registry
-            )
-            .await?;
-
-        Ok(registry)
-    }
-
     /// Run GC if conditions are met (called at safepoints),
     /// or yield if another thread is running GC.
     ///
     /// Allocation spending requests a full collection. Other VMs cooperate
     /// with both automatic and explicit collections through permit renewal.
-    async fn gc_safepoint<T: RootHaver>(
+    async fn gc_safepoint(
         self: &Arc<Self>,
-        mut permit: ActiveHeapPermit<T>,
-    ) -> ActiveHeapPermit<T> {
+        mut permit: ActiveHeapPermit<BexThread>,
+    ) -> ActiveHeapPermit<BexThread> {
         let i_am_checking = self
             .checking_gc
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -5801,9 +5774,11 @@ impl BexEngine {
         if i_am_checking {
             let checking = GcCheckGuard(&self.checking_gc);
             // We won the CAS, so we own the GC check.
-            if bex_vm::compiled_rt::collection_due(&self.heap) {
+            if self.heap.should_gc() {
+                let finalizer_id = permit.finalizer_id;
                 let inactive = permit.release();
-                self.collect_garbage_with_reason("automatic").await;
+                self.collect_garbage_with_reason("automatic", finalizer_id)
+                    .await;
                 permit = inactive.acquire().await;
             }
             drop(checking);
@@ -5821,15 +5796,16 @@ impl BexEngine {
     /// permit-released state (e.g., the engine's `Await` branch waiting on
     /// a `SetOnce`) — calling [`Self::gc_safepoint`] there would do an
     /// extra release-and-reacquire pair around the heuristic for nothing.
-    async fn maybe_collect_garbage(self: &Arc<Self>) {
+    async fn maybe_collect_garbage(self: &Arc<Self>, finalizer_id: u64) {
         let i_am_checking = self
             .checking_gc
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_ok();
         if i_am_checking {
             let _checking = GcCheckGuard(&self.checking_gc);
-            if bex_vm::compiled_rt::collection_due(&self.heap) {
-                self.collect_garbage_with_reason("automatic").await;
+            if self.heap.should_gc() {
+                self.collect_garbage_with_reason("automatic", finalizer_id)
+                    .await;
             }
         }
         // If we are not the checker, the actual checker (some other VM) is
@@ -5837,60 +5813,96 @@ impl BexEngine {
         // is permit-released, so they're not blocking that wait.
     }
 
-    /// BEP-042: run the `cleanup` finalizer for each instance the GC kept alive
-    /// during the collection that just completed.
+    /// BEP-042: run every `cleanup` finalizer queued up to `target_id`.
     ///
     /// Called immediately after a collection (the GC copied each pending instance
     /// into the survivor space, so it is alive). The collection rooted the queued
-    /// instances into handles before it released the heap, so they stay valid
-    /// across any nested or concurrent collection — `collect_garbage` is `pub` and
-    /// can be called directly, where the `checking_gc` guard is NOT held, so we do
-    /// not rely on it. Each `cleanup` runs as an ordinary function call on the
-    /// real instance (passed by handle, never copied), so it sets the instance's
-    /// run-once latch; a `cleanup` racing on another fiber via an explicit call
-    /// or `defer` is deduped by that latch.
+    /// instances into handles and assigned each a monotonic sequence ID before it
+    /// released the heap, so they stay valid across any nested or concurrent
+    /// collection — `collect_garbage` is `pub` and can be called directly, where
+    /// the `checking_gc` guard is NOT held, so we do not rely on it. Each
+    /// `cleanup` runs as an ordinary function call on the real instance (passed
+    /// by handle, never copied), so it sets the instance's run-once latch.
+    ///
+    /// A drain claims everything it will run before it runs any of it, so a
+    /// collection in another task cannot take a finalizer out of this batch: it
+    /// would run it inline, and that finalizer may be waiting for that task.
+    ///
+    /// `finalizer_id` is 0, or for a caller inside a finalizer the last ID of
+    /// that finalizer's batch. Nothing run for this caller waits for that batch
+    /// or an older one: the batch cannot go on before the caller returns. Waits
+    /// only ever point at later batches, so they cannot form a cycle. A batch
+    /// put back by a cancelled drain can be older than the caller's, and then
+    /// takes on the caller's ID.
+    ///
+    /// Another drain may have claimed finalizers up to `target_id` too. With
+    /// `wait`, for an explicit collection, this waits for those, so
+    /// `collect_garbage` returns only once every finalizer queued by then has
+    /// run. A collection nobody asked for must not wait: it runs in whichever
+    /// task allocates or parks, and a running finalizer may be waiting for that
+    /// task, or be the one about to start.
     ///
     /// A throwing `cleanup` is logged and swallowed — there is no caller to
     /// propagate to on the GC path, and a bad finalizer must not break the GC
     /// (BEP-042; matches Python's `__del__`).
-    // BUG: a drain takes the WHOLE pending queue, then runs it with an
-    // `await` per finalizer, so overlapping collections break
-    // `baml.sys.collect_garbage`'s promise to run queued finalizers before
-    // returning: when one collection's drain has taken an instance's finalizer
-    // and not yet run it, a second `collect_garbage` finds the queue empty and
-    // returns first. Seen in the shared-engine corpus (any test that forces a
-    // collection, e.g. `ns_cleanup`, is exposed). The fix is for
-    // `collect_garbage` to wait for every finalizer taken up to the end of its
-    // own collection — without a `cleanup` that itself collects waiting on its
-    // own batch.
-    async fn drain_finalizers(self: &Arc<Self>) {
-        // The queue was rooted into handles inside the collection that filled
-        // it (`collect_garbage_parked`), so every pending instance — and the
-        // finalizer of a class declared at run time — stays valid however many
-        // collections a `cleanup` body triggers before its turn.
-        let pending: VecDeque<_> = std::mem::take(
-            &mut *self
-                .rooted_pending_finalizers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        for RootedPendingFinalizer { instance, cleanup } in pending {
-            let ctx = FunctionCallContextBuilder::new(sys_types::CallId::next()).build();
-            // The finalizer is called as the function it is: the collector
-            // read it off the instance's class, so no name is resolved — a
-            // class no host name reaches is finalized like any other.
-            // `Box::pin` breaks the async-recursion cycle: a `cleanup` body can
-            // allocate and trigger another collection, which re-enters this
-            // drain — boxing erases the otherwise-infinite future size.
-            let call = Box::pin(self.call_callable_for_runtime(
-                cleanup,
-                vec![sys_types::OpValue::External(BexExternalValue::Handle(
-                    instance,
-                ))],
-                ctx,
-            ));
-            if let Err(e) = call.await {
-                tracing::warn!("BEP-042 cleanup finalizer failed: {e}");
+    async fn drain_finalizers(self: &Arc<Self>, target_id: u64, finalizer_id: u64, wait: bool) {
+        loop {
+            // Register before inspecting queue state so a completion between
+            // dropping the mutex and awaiting cannot be missed.
+            let notified = self.finalizer_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let items = {
+                let mut state = self
+                    .finalizers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let later = state.pending.split_off(&(target_id + 1));
+                let items = std::mem::replace(&mut state.pending, later);
+                if items.is_empty()
+                    && !(wait
+                        && state
+                            .in_flight
+                            .iter()
+                            .any(|&id| id > finalizer_id && id <= target_id))
+                {
+                    return;
+                }
+                state.in_flight.extend(items.keys());
+                items
+            };
+            let Some((&last_id, _)) = items.last_key_value() else {
+                notified.await;
+                continue;
+            };
+
+            let mut claimed = ClaimedFinalizers {
+                engine: self,
+                items,
+            };
+            while let Some((id, RootedPendingFinalizer { instance, cleanup })) =
+                claimed.items.pop_first()
+            {
+                let _guard = InFlightFinalizerGuard { engine: self, id };
+                let mut ctx = FunctionCallContextBuilder::new(sys_types::CallId::next()).build();
+                ctx.finalizer_id = last_id.max(finalizer_id);
+                // The finalizer is called as the function it is: the collector
+                // read it off the instance's class, so no name is resolved — a
+                // class no host name reaches is finalized like any other.
+                // `Box::pin` breaks the async-recursion cycle: a `cleanup` body can
+                // allocate and trigger another collection, which re-enters this
+                // drain — boxing erases the otherwise-infinite future size.
+                let call = Box::pin(self.call_callable_for_runtime(
+                    cleanup,
+                    vec![sys_types::OpValue::External(BexExternalValue::Handle(
+                        instance,
+                    ))],
+                    ctx,
+                ));
+                if let Err(e) = call.await {
+                    tracing::warn!("BEP-042 cleanup finalizer failed: {e}");
+                }
             }
         }
     }
@@ -5958,7 +5970,7 @@ impl BexEngine {
             .logger
             .capture_with(capture.boundary_id, call, |trace_heap| {
                 let metadata = TraceLogMetadata {
-                    level: Some(level.as_str().to_owned()),
+                    level,
                     event_name: event_name.map(str::to_owned),
                     source: Self::source_location_from_event(source_location),
                     timestamp_ms: epoch_ms(),
@@ -6003,6 +6015,7 @@ impl BexEngine {
                 Object::String(value) => value.to_string(),
                 Object::Bigint(value) => value.to_string(),
                 Object::Float(value) => value.to_string(),
+                Object::Int(value) => value.to_string(),
                 _ => return None,
             },
         };
@@ -6046,8 +6059,8 @@ impl BexEngine {
         // engine-level failure mode, not a value the function opted into
         // via `throws` — so it crosses at `unknown`, as a value thrown by a
         // function with no `throws` clause does. Re-typing it against a
-        // 2+-member throws union would select no member: no `baml.panics.*`
-        // instance is one.
+        // 2+-member throws union would select no member: no panic instance
+        // is a member of a throws union.
         let value_is_panic = thread.vm.is_panic(value);
         let external = match throws_type {
             Some(held) if !value_is_panic => {
@@ -6070,6 +6083,7 @@ impl BexEngine {
         Err(EngineError::UnhandledThrow {
             value: Box::new(external),
             trace,
+            is_panic: value_is_panic,
         })
     }
 
@@ -6275,8 +6289,9 @@ impl BexEngine {
                 ),
             )
         });
+        let finalizer_id = thread.finalizer_id;
         let inactive = thread.release();
-        self.maybe_collect_garbage().await;
+        self.maybe_collect_garbage(finalizer_id).await;
         let mut wait = std::pin::pin!(wait);
         let done = tokio::select! {
             biased;
@@ -6493,6 +6508,7 @@ impl BexEngine {
                     context,
                     thread.vm.hooks_suppressed(),
                     thread.host_environment,
+                    thread.finalizer_id,
                     log_capture.cloned(),
                 )
                 .await?;
@@ -6558,6 +6574,7 @@ impl BexEngine {
         context: btel_types::context::Context,
         hook_suppression: bool,
         host_environment: u64,
+        finalizer_id: u64,
         log_capture: Option<LogCaptureContext>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<(), EngineError>> + Send + 'static>,
@@ -6573,6 +6590,7 @@ impl BexEngine {
             context,
             hook_suppression,
             host_environment,
+            finalizer_id,
             log_capture,
         ))
     }
@@ -6599,6 +6617,7 @@ impl BexEngine {
         context: btel_types::context::Context,
         hook_suppression: bool,
         host_environment: u64,
+        finalizer_id: u64,
         log_capture: Option<LogCaptureContext>,
     ) -> Result<(), EngineError> {
         // Count the producer until its task exits, even if its future was
@@ -6648,6 +6667,7 @@ impl BexEngine {
         let mut child_thread =
             BexThread::new_child(child_vm, child_cancel.clone(), name, future_id);
         child_thread.host_environment = host_environment;
+        child_thread.finalizer_id = finalizer_id;
         let inactive = self.heap_permit_manager.new_permit(child_thread).await;
 
         // Return type / throws type are approximated; the future's value is
@@ -6886,7 +6906,10 @@ impl BexEngine {
                         let return_value = match value.as_object_ptr() {
                             Some(ptr)
                                 if !copy_objects
-                                    && !matches!(unsafe { ptr.get() }, Object::Float(_)) =>
+                                    && !matches!(
+                                        unsafe { ptr.get() },
+                                        Object::Float(_) | Object::Int(_)
+                                    ) =>
                             {
                                 BexExternalValue::Handle(self.heap.create_handle(ptr))
                             }
@@ -6949,22 +6972,8 @@ impl BexEngine {
                             SysOp::ReflectPackageCompile => {
                                 Some(Ok(Self::runtime_compile_request(&thread.vm, &args)?))
                             }
-                            SysOp::ReflectSessionCompile => {
-                                Some(Self::runtime_session_compile_request(&mut thread.vm, &args))
-                            }
                             _ => None,
                         };
-                        if let Some(Ok(pending)) = runtime_compile_request.as_ref()
-                            && let bex_vm_types::RuntimeCompileMode::Session(session) =
-                                &pending.request.mode
-                            && let Some(future_id) = thread.vm_thread_settles_future()
-                        {
-                            let mut guard = self.futures.acquire(thread.proof()).await;
-                            let registered =
-                                guard.register_session_lease(future_id, &session.lease);
-                            drop(guard);
-                            registered?;
-                        }
                         let runtime_schema_overlay = self.runtime_schema_overlay(&thread.vm, &args);
 
                         let bex_args: Vec<BexExternalValue> = if operation
@@ -7022,6 +7031,7 @@ impl BexEngine {
                                 ancestry: thread.vm.invocation_ancestry(),
                                 host_environment: thread.host_environment,
                                 hook_suppression: thread.vm.hooks_suppressed(),
+                                finalizer_id: thread.finalizer_id,
                             };
                             let host_options = (operation == SysOp::BamlHostCallHostValue)
                                 .then(|| thread.vm.take_host_call_options());
@@ -7333,16 +7343,6 @@ impl BexEngine {
                         // parent's heap permit. Cooperate only after the child
                         // is registered and its future is rooted on our stack;
                         // collection can now move both VMs' reachable objects.
-                        //
-                        // BUG: parking here releases the permit before the
-                        // parent's next instruction, and the child just fired
-                        // may take it and run first. A read the parent makes
-                        // between `spawn` and its next `await` then sees the
-                        // child's writes (`cells_read_then_spawn_writes` fails
-                        // under a full-corpus load, when another thread's
-                        // collection request lands on this safepoint). The
-                        // child should become runnable only when the parent
-                        // yields at an await.
                         let gc_requested = self.heap.should_gc();
                         #[cfg(not(target_arch = "wasm32"))]
                         let gc_requested =
@@ -7644,8 +7644,11 @@ impl BexEngine {
             // collect, drain `cleanup()` finalizers, and only afterward resume
             // the caller.
             let engine = self.clone();
+            let finalizer_id = invocation.state.finalizer_id;
             return SysOpResult::Async(Box::pin(async move {
-                engine.collect_garbage().await;
+                engine
+                    .collect_garbage_with_reason(EXPLICIT_COLLECTION, finalizer_id)
+                    .await;
                 Ok(BexExternalValue::Null.into())
             }));
         }
@@ -7700,10 +7703,7 @@ impl BexEngine {
     fn mounts_reached(
         vm: &BexVm,
         aliased: &IndexMap<String, bex_vm_types::HeapPtr>,
-    ) -> Result<
-        IndexMap<bex_vm_types::RuntimePackageIdentity, bex_vm_types::RuntimePackageMount>,
-        EngineError,
-    > {
+    ) -> Result<RuntimeMountMap, EngineError> {
         let mut packages = IndexMap::new();
         let mut pending: Vec<bex_vm_types::HeapPtr> = aliased.values().rev().copied().collect();
         while let Some(ptr) = pending.pop() {
@@ -7726,10 +7726,11 @@ impl BexEngine {
                         bex_vm_types::types::ExportSurface::Compiled(blob) => {
                             bex_vm_types::RuntimeMountSurface::Compiled(blob.clone())
                         }
-                        bex_vm_types::types::ExportSurface::Projected => {
+                        bex_vm_types::types::ExportSurface::Projected { identity } => {
                             bex_vm_types::RuntimeMountSurface::Projected(Self::projected_surface(
                                 vm,
                                 ptr,
+                                *identity,
                                 &edges,
                                 package
                                     .classes
@@ -7776,8 +7777,9 @@ impl BexEngine {
     }
 
     /// An anonymous declaration as a mount of its own: a root of one row,
-    /// its witness rules, and edges — synthesized here, since a declaration
-    /// keeps none — to wherever the declarations it names are defined.
+    /// its witness rules, and its [`declaration_edges`].
+    ///
+    /// [`declaration_edges`]: bex_vm::reachable::declaration_edges
     fn declaration_mount(
         vm: &BexVm,
         declaration: bex_vm_types::HeapPtr,
@@ -7788,49 +7790,25 @@ impl BexEngine {
         ),
         EngineError,
     > {
-        use bex_vm::reachable::Reached;
         let object = vm.get_object(declaration);
-        let (item, witnesses): (baml_type::Name, Vec<bex_vm_types::HeapPtr>) = match object {
-            Object::Class(class) => (class.path.name.clone(), class.owner.witnesses().to_vec()),
-            Object::Enum(enm) => (enm.path.name.clone(), enm.owner.witnesses().to_vec()),
+        let (item, identity, witnesses) = match object {
+            Object::Class(class) => (
+                class.path.name.clone(),
+                class.type_tag,
+                class.owner.witnesses().to_vec(),
+            ),
+            Object::Enum(enm) => (
+                enm.path.name.clone(),
+                enm.type_tag,
+                enm.owner.witnesses().to_vec(),
+            ),
             _ => unreachable!("a declaration mount is a class or an enum"),
         };
-        let mut heads = Vec::new();
-        for ptr in std::iter::once(declaration).chain(witnesses.iter().copied()) {
-            bex_vm_types::head_walk::visit_object_heads(vm.get_object(ptr), &mut |head| {
-                if head.is_resolved() && head.ptr() != declaration {
-                    heads.push(head.ptr());
-                }
-            });
-        }
-        for &rule in &witnesses {
-            let Object::ImplRule(rule) = vm.get_object(rule) else {
-                unreachable!("an anonymous declaration's witnesses are impl rules")
-            };
-            heads.push(rule.interface_head);
-        }
-        let mut edges = IndexMap::new();
-        for reached in bex_vm::reachable::defined_in(vm, heads) {
-            let target = match reached {
-                Reached::Package(package) => {
-                    if vm.is_language_package(package) {
-                        continue;
-                    }
-                    package
-                }
-                Reached::Anonymous(other) => other,
-            };
-            edges.insert(
-                baml_type::Name::new(format!("${}", edges.len())),
-                bex_vm_types::types::Edge {
-                    target,
-                    kind: bex_vm_types::types::EdgeKind::Dependency,
-                },
-            );
-        }
+        let edges = bex_vm::reachable::declaration_edges(vm, declaration);
         let surface = Self::projected_surface(
             vm,
             declaration,
+            identity,
             &edges,
             std::iter::once((
                 bex_vm_types::types::LocalName {
@@ -7853,6 +7831,7 @@ impl BexEngine {
     fn projected_surface(
         vm: &BexVm,
         own: bex_vm_types::HeapPtr,
+        identity: baml_type::typetag::TypeTag,
         edges: &IndexMap<baml_type::Name, bex_vm_types::types::Edge>,
         exports: impl Iterator<Item = (bex_vm_types::types::LocalName, bex_vm_types::HeapPtr)>,
         rules: &[bex_vm_types::HeapPtr],
@@ -7949,7 +7928,14 @@ impl BexEngine {
             wire_ty(&bex_vm_types::RuntimeTy::from(ty))
         };
 
-        let mut surface = bex_vm_types::RuntimeProjectedSurface::default();
+        let mut surface = bex_vm_types::RuntimeProjectedSurface {
+            identity,
+            classes: Vec::new(),
+            enums: Vec::new(),
+            aliases: Vec::new(),
+            reexports: Vec::new(),
+            impls: Vec::new(),
+        };
         for (name, declaration) in exports {
             if !is_own(declaration)? {
                 let kind = match vm.get_object(declaration) {
@@ -7968,7 +7954,7 @@ impl BexEngine {
             }
             match vm.get_object(declaration) {
                 Object::Class(class) => surface.classes.push(bex_vm_types::RuntimeMountedClass {
-                    name: name.name.clone(),
+                    name: name.name,
                     docstring: class.docstring.clone(),
                     fields: class
                         .declared_fields()
@@ -7987,7 +7973,7 @@ impl BexEngine {
                         .collect::<Result<Vec<_>, EngineError>>()?,
                 }),
                 Object::Enum(enm) => surface.enums.push(bex_vm_types::RuntimeMountedEnum {
-                    name: name.name.clone(),
+                    name: name.name,
                     docstring: enm.docstring.clone(),
                     variants: enm
                         .variants
@@ -8172,153 +8158,9 @@ impl BexEngine {
                         )
                     })
                     .collect(),
-                mode: bex_vm_types::RuntimeCompileMode::Package,
+                record_build: None,
             },
             pins,
-        })
-    }
-
-    fn runtime_session_compile_request(
-        vm: &mut BexVm,
-        args: &[Value],
-    ) -> Result<PendingRuntimeCompile, OpError> {
-        let operation = SysOp::ReflectSessionCompile;
-        // The compiler admitted this call against `Session.eval`'s
-        // declaration, so a receiver or source that is not what it declares
-        // was forged or corrupted: an internal error, never a catchable throw.
-        let invalid = |message: String| {
-            OpError::new(
-                operation,
-                bex_vm::errors::VmInternalError::MalformedArgument { message },
-            )
-        };
-        let receiver = args
-            .first()
-            .copied()
-            .ok_or_else(|| invalid("Session.eval is missing its receiver".to_string()))?;
-        let wrapper_ptr = receiver
-            .as_object_ptr()
-            .ok_or_else(|| invalid("Session.eval receiver is not an instance".to_string()))?;
-        let package_ptr = match vm.get_object(wrapper_ptr) {
-            Object::Package(_) => wrapper_ptr,
-            Object::Instance => vm
-                .get_instance(wrapper_ptr)
-                .expect("an instance pointer")
-                .load_value(0)
-                .as_object_ptr()
-                .ok_or_else(|| invalid("Session is not initialized".to_string()))?,
-            _ => {
-                return Err(invalid(
-                    "Session.eval receiver is not an instance".to_string(),
-                ));
-            }
-        };
-        let source_ptr = args
-            .get(1)
-            .and_then(Value::as_object_ptr)
-            .ok_or_else(|| invalid("Session.eval source is not a string".to_string()))?;
-        let Object::String(source) = vm.get_object(source_ptr) else {
-            return Err(invalid("Session.eval source is not a string".to_string()));
-        };
-        let source = source.to_string();
-        let expected = host_call_type_arg(args.get(2).copied(), 2, "eval type contract")
-            .map_err(|error| OpError::new(operation, error))?;
-        // Spell the contract for the compiler HERE, while this thread still
-        // holds the heap permit: the request outlives the permit (the compile
-        // task runs across the sys-op await), so a head inside it could go
-        // stale under a collection before the compiler read it.
-        let expected = match expected.try_map_heads(&mut bex_vm_types::TypeHead::to_name) {
-            Ok(named) => bex_vm_types::SessionContract::Checkable(named),
-            Err(_) => bex_vm_types::SessionContract::NamesRuntimeDeclaration,
-        };
-
-        let busy = {
-            let Object::Package(package) = vm.get_object(package_ptr) else {
-                return Err(invalid(
-                    "Session has an invalid runtime payload".to_string(),
-                ));
-            };
-            package
-                .session()
-                .map(|state| state.busy.clone())
-                .ok_or_else(|| invalid("Session has an invalid runtime payload".to_string()))?
-        };
-        let Some(lease) = bex_vm_types::SessionEvalLease::acquire(busy) else {
-            return Err(OpError::engine_thrown(
-                operation,
-                BexExternalValue::Instance {
-                    class_name: "reflect.errors.SessionBusy".to_string(),
-                    type_args: Vec::new(),
-                    fields: indexmap::indexmap! {
-                        "message".to_string() => BexExternalValue::String(
-                            "a Session permits only one active eval".into(),
-                        ),
-                    },
-                },
-            ));
-        };
-        let (history, visible, mounts, sequence) = {
-            // SAFETY: the session's `busy` lease, acquired just above, keeps
-            // every other eval from writing the package; it does not keep
-            // readers out. See the `BUG:` on `BexVm::get_object_mut`.
-            let mut metered = unsafe { vm.get_object_mut(package_ptr) };
-            let Object::Package(package) = &mut *metered else {
-                return Err(invalid(
-                    "Session has an invalid runtime payload".to_string(),
-                ));
-            };
-            let Some(state) = package.session.as_deref_mut() else {
-                return Err(invalid(
-                    "Session has an invalid runtime payload".to_string(),
-                ));
-            };
-            let sequence = state.submission_counter;
-            state.submission_counter = state.submission_counter.saturating_add(1);
-            // The session's declared mounts: its edges minus the prelude,
-            // which the compile serves from its own embedded interfaces.
-            let mounts = package
-                .edges
-                .iter()
-                .filter(|(_, edge)| !vm.is_language_package(edge.target))
-                .map(|(alias, edge)| (alias.to_string(), edge.target))
-                .collect::<IndexMap<String, HeapPtr>>();
-            (
-                state.history.clone(),
-                state.visible.clone(),
-                mounts,
-                sequence,
-            )
-        };
-        let packages =
-            Self::mounts_reached(vm, &mounts).map_err(|error| invalid(error.to_string()))?;
-        let aliases = mounts
-            .iter()
-            .map(|(alias, ptr)| {
-                (
-                    alias.clone(),
-                    bex_vm_types::RuntimePackageIdentity::of(*ptr),
-                )
-            })
-            .collect();
-        let submission_name = format!("$submission_{sequence}.baml");
-        let session = bex_vm_types::RuntimeSessionCompileRequest {
-            submission_name,
-            source,
-            history,
-            visible,
-            expected,
-            lease,
-        };
-        // A session's dependencies are pinned by the session package itself
-        // (its edges), which `_finish` binds against.
-        Ok(PendingRuntimeCompile {
-            request: bex_vm_types::RuntimeCompileRequest {
-                files: IndexMap::new(),
-                packages,
-                aliases,
-                mode: bex_vm_types::RuntimeCompileMode::Session(Box::new(session)),
-            },
-            pins: IndexMap::new(),
         })
     }
 
@@ -8494,13 +8336,28 @@ impl BexEngine {
             }
         }
 
-        let PendingRuntimeCompile { request, pins } = pending;
+        #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
+        let PendingRuntimeCompile { mut request, pins } = pending;
         let compiler = self.runtime_compiler.clone();
+        // A package compiled while builds register with BCS is a build
+        // of its own (BEP-088): the compile describes it, and it registers
+        // once the compile succeeds.
+        #[cfg(not(target_arch = "wasm32"))]
+        let delivery = self
+            .telemetry
+            .as_ref()
+            .and_then(|telemetry| telemetry.delivery.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            request.record_build = delivery
+                .as_ref()
+                .and_then(telemetry::RecordingDelivery::record_build);
+        }
         let compile = async move {
             let Some(compiler) = compiler else {
-                // `reflect.*._compile` declares only `CompilationError`
-                // (and `SessionBusy`), so an absent compiler is not an error
-                // value either can carry: it is a missing host facility.
+                // `reflect.Package._compile` declares only `CompilationError`,
+                // so an absent compiler is not an error value it can carry: it
+                // is a missing host facility.
                 return Err(OpError::new(
                     operation,
                     bex_vm_types::errors::VmPanic::HostUnavailable {
@@ -8527,6 +8384,12 @@ impl BexEngine {
                         details: None,
                     }])
                 });
+            #[cfg(not(target_arch = "wasm32"))]
+            if let (Some(delivery), Ok(artifact)) = (&delivery, &compiled) {
+                if let Some(build) = &artifact.build {
+                    delivery.register_build(build);
+                }
+            }
             match compiled {
                 Ok(artifact) => Ok(sys_types::OpValue::RustInstance {
                     class: bex_vm::lang_items::REFLECT_COMPILE_ARTIFACT,
@@ -8816,7 +8679,7 @@ mod concurrent_tests {
         drop(tlab);
         let checking_engine = engine.clone();
         let task = tokio::spawn(async move {
-            checking_engine.maybe_collect_garbage().await;
+            checking_engine.maybe_collect_garbage(0).await;
         });
         tokio::time::timeout(Duration::from_secs(5), async {
             while !engine.checking_gc.load(Ordering::Acquire) {
@@ -8831,12 +8694,126 @@ mod concurrent_tests {
         assert!(!engine.checking_gc.load(Ordering::Acquire));
         assert!(engine.heap.should_gc());
         drop(active);
-        tokio::time::timeout(Duration::from_secs(5), engine.maybe_collect_garbage())
+        tokio::time::timeout(Duration::from_secs(5), engine.maybe_collect_garbage(0))
             .await
             .unwrap();
         assert!(!engine.heap.should_gc());
         assert_eq!(engine.heap.gc_budget().full_collections, 1);
         engine.shutdown().await;
+    }
+
+    /// An engine after one collection of two dropped resources: the first
+    /// `cleanup` is running and does not end, the second waits its turn.
+    /// Enough is then allocated that an automatic collection is due. Returns
+    /// the engine and the collecting task.
+    async fn engine_with_a_stuck_cleanup() -> (
+        std::sync::Arc<super::BexEngine>,
+        tokio::task::JoinHandle<bex_heap::GcStats>,
+    ) {
+        use std::{sync::Arc, time::Duration};
+
+        use sys_native::SysOpsExt;
+
+        use super::{BexEngine, FunctionCallContextBuilder};
+
+        let engine = Arc::new(
+            BexEngine::new(
+                baml_test_support::compile_source(
+                    r#"
+class Resource {
+  log string[]
+  implements baml.Cleanup {
+    function cleanup(self) -> void throws never {
+      self.log.push("cleanup");
+      if (self.log.length() == 1) {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(3600000));
+      }
+      baml.sys.collect_garbage();
+    }
+  }
+}
+function drop_two() -> int {
+  let log: string[] = [];
+  let _a = Resource { log: log };
+  let _b = Resource { log: log };
+  2
+}
+"#,
+                ),
+                Arc::new(sys_native::SysOps::native()),
+                vec![],
+            )
+            .unwrap(),
+        );
+        engine
+            .call_function(
+                "drop_two",
+                vec![],
+                FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+                true,
+            )
+            .await
+            .unwrap();
+        let collecting = tokio::spawn({
+            let engine = Arc::clone(&engine);
+            async move { engine.collect_garbage().await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !engine.finalizers.lock().unwrap().in_flight.contains(&1) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the first cleanup starts");
+        let mut tlab = bex_heap::Tlab::new_empty(engine.heap.clone());
+        while !engine.heap.should_gc() {
+            tlab.alloc_string("inline");
+        }
+        (engine, collecting)
+    }
+
+    /// The task that collects may be the one either `cleanup` waits for, so it
+    /// neither waits for the first nor takes the second to run it itself.
+    #[tokio::test]
+    async fn automatic_collection_leaves_another_collections_cleanups_alone() {
+        let (engine, collecting) = engine_with_a_stuck_cleanup().await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            engine.maybe_collect_garbage(0),
+        )
+        .await
+        .expect("an automatic collection waited for a cleanup another task is running");
+        assert!(!engine.heap.should_gc());
+        assert_eq!(engine.finalizers.lock().unwrap().in_flight.len(), 2);
+        assert!(!collecting.is_finished());
+        collecting.abort();
+    }
+
+    /// The first collection is cancelled, and a later `cleanup` collects and
+    /// runs what it left. Two things must not wait for a `cleanup` that cannot
+    /// go on: the collection on entry to the older `cleanup`, for that one, and
+    /// the older `cleanup`'s own `collect_garbage`, for the later one.
+    #[tokio::test]
+    async fn cleanup_left_by_a_cancelled_collection_runs_inside_a_later_cleanup() {
+        let (engine, collecting) = engine_with_a_stuck_cleanup().await;
+        collecting.abort();
+        assert!(collecting.await.unwrap_err().is_cancelled());
+        {
+            let mut state = engine.finalizers.lock().unwrap();
+            assert!(state.pending.keys().eq(&[2]));
+            // The later cleanup, which is the caller below.
+            state.next_id = 3;
+            state.in_flight.insert(3);
+        }
+        assert!(engine.heap.should_gc());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            engine.drain_finalizers(3, 3, false),
+        )
+        .await
+        .expect("the older cleanup waited for one that cannot go on");
+        assert!(engine.finalizers.lock().unwrap().pending.is_empty());
+        assert!(!engine.heap.should_gc());
     }
 
     /// Test that demonstrates concurrent `call_function` is safe.
@@ -8916,7 +8893,9 @@ mod type_identity_tests {
         let class = thread
             .tlab_mut()
             .alloc(Object::Class(Box::new(bex_vm_types::types::Class {
+                is_panic: false,
                 declared_crossing: baml_type::ClassCrossing::Fields,
+                media: None,
                 path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Foo")),
                 body: bex_vm_types::ClassBody::Fields(Vec::new()),
                 description: None,
@@ -8931,6 +8910,7 @@ mod type_identity_tests {
                 owner: bex_vm_types::types::Owner::anonymous(),
                 telemetry_definition: bex_vm_types::DefinitionCell::default(),
                 redact: false,
+                tags: Vec::new(),
             })));
         let head = bex_vm_types::TypeHead::new(class, tag);
         let original = thread.vm.alloc_type(bex_vm_types::types::TypeValue::new(
@@ -9099,7 +9079,9 @@ mod type_identity_tests {
             source_thread
                 .tlab_mut()
                 .alloc(Object::Class(Box::new(bex_vm_types::types::Class {
+                    is_panic: false,
                     declared_crossing: baml_type::ClassCrossing::Fields,
+                    media: None,
                     path: bex_vm_types::types::LocalName::new(
                         Vec::new(),
                         baml_type::Name::new("Foo"),
@@ -9117,6 +9099,7 @@ mod type_identity_tests {
                     owner: bex_vm_types::types::Owner::anonymous(),
                     telemetry_definition: bex_vm_types::DefinitionCell::default(),
                     redact: false,
+                    tags: Vec::new(),
                 })));
         let original = source_thread
             .vm
@@ -9282,7 +9265,7 @@ mod trace_control_tests {
             // SAFETY: the permit keeps the collector from moving or freeing
             // the object while it is read.
             let bex_vm_types::Object::RustInstance(instance) = (unsafe { ptr.get() }) else {
-                panic!("a trace control is a `@@rust_type` instance")
+                panic!("a trace control is a `rust class` instance")
             };
             assert_eq!(
                 TraceControl::of(&instance.payload).as_ref(),

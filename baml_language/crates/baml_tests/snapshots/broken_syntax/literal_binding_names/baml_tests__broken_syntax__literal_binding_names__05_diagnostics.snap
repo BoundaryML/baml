@@ -1,0 +1,30 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [parse] E0010
+
+  × invalid syntax
+   ╭─[literal_binding_names.baml:5:12]
+ 5 │     if let true = b {
+   ·            ──┬─
+   ·              ╰── a value cannot be a binding's name
+   ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[literal_binding_names.baml:12:9]
+ 12 │     let null = n else {
+    ·         ──┬─
+    ·           ╰── a value cannot be a binding's name
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[literal_binding_names.baml:19:9]
+ 19 │     let false = 1;
+    ·         ──┬──
+    ·           ╰── a value cannot be a binding's name
+    ╰────

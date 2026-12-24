@@ -203,11 +203,3 @@ source: crates/baml_tests/src/generated_tests.rs
  183 │     let h: LiteralHolder<"a"> = LiteralHolder { value: "a" };
      ·                                 ────────────────────────────
      ╰────
-
-  [type] E0002
-
-  × cannot infer type parameter `T`: its arguments give it the conflicting types `Side.Left` and `Side.Right`; write the type argument or annotate the expected type
-     ╭─[bounded_generic_concreteness.baml:193:5]
- 193 │     pair(Side.Left, Side.Right);
-     ·     ───────────────────────────
-     ╰────

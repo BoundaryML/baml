@@ -336,7 +336,7 @@ fn write_formatted_code(path: &Path, code: TokenStream, header: &str) {
 // Test-related structures and functions
 //
 // Projects that compile cleanly are not a tier here: they live in
-// `baml_src/ns_fixtures/` and are covered by the single-compile corpus
+// `baml_src/fixtures/` and are covered by the single-compile corpus
 // snapshot pass in `src/corpus.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Tier {
@@ -562,9 +562,10 @@ fn generate_project_tests(project: &TestProject, manifest_dir: &str) -> TokenStr
     };
 
     quote! {
+        // A test is named after its file, whose folder may start with `_`.
+        #[allow(non_snake_case)]
         mod #module_name {
             use baml_db::*;
-            use std::collections::HashMap;
             use insta::{assert_snapshot, with_settings};
             use std::fmt::Write;
             #[allow(unused_imports)]
@@ -726,7 +727,7 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
                  To fix:\n\
                  1. If intentional, update the .baml files to test a different syntax error\n\
                  2. If the project now has only semantic errors, move it to diagnostic_errors/\n\
-                 3. If the project now compiles cleanly, move it to baml_src/ns_fixtures/",
+                 3. If the project now compiles cleanly, move it to baml_src/fixtures/",
                 #project_name,
                 #tier_name,
                 error_count,
@@ -772,7 +773,7 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
                  \n\
                  To fix:\n\
                  1. If intentional, update the .baml files to test a different semantic error\n\
-                 2. If the project now compiles cleanly, move it to baml_src/ns_fixtures/",
+                 2. If the project now compiles cleanly, move it to baml_src/fixtures/",
                 #project_name,
                 #tier_name,
                 warning_count,
@@ -786,7 +787,6 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
             use baml_compiler_diagnostics::{DiagnosticPhase, RenderConfig, render_diagnostic};
             use baml_compiler2_hir::compiler2_all_files;
             use crate::stdlib_prefix::check_user_files;
-            use std::path::PathBuf;
 
             let mut db = ProjectDatabase::new();
             let _root = db.workspace(std::path::Path::new("."));
@@ -810,13 +810,7 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
             // dominant cost of this suite.
             let diagnostics = check_user_files(&db);
 
-            let mut sources: HashMap<baml_db::FileId, String> = HashMap::new();
-            let mut file_paths: HashMap<baml_db::FileId, PathBuf> = HashMap::new();
-            for source_file in &all_files {
-                let file_id = source_file.file_id(&db);
-                sources.insert(file_id, source_file.text(&db).to_string());
-                file_paths.insert(file_id, source_file.path(&db));
-            }
+            let (sources, file_paths) = crate::utils::sources_to_render(&db, &all_files);
 
             // Diagnostic spans must tightly cover the offending construct, never
             // the leading/trailing whitespace around it (see

@@ -31,7 +31,7 @@ pub use quanta::{CalibrationStatus as CalibrationOutcome, ClockSource as Source}
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 fn next_id() -> NonZeroU64 {
     let raw = NEXT_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .expect("clock identity space exhausted");
     NonZeroU64::new(raw).expect("clock identities start at one")
 }
@@ -472,16 +472,6 @@ impl ClockRuntime {
         let mut state = self.state.lock().expect("clock lifecycle poisoned");
         Self::invalidate_active(&state, TimingStatus::Restored);
         state.calibrated = Calibrated::new(state.mode);
-        Self::start_run_locked(&mut state)
-    }
-
-    /// Deployment-level OS-clock option, also available at construction.
-    /// Changing mode invalidates active timings rather than mixing domains.
-    pub fn set_mode(&self, mode: ClockMode) -> Arc<ClockEpoch> {
-        let mut state = self.state.lock().expect("clock lifecycle poisoned");
-        Self::invalidate_active(&state, TimingStatus::ModeChanged);
-        state.mode = mode;
-        state.calibrated = Calibrated::new(mode);
         Self::start_run_locked(&mut state)
     }
 

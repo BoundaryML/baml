@@ -6,14 +6,13 @@ namespace baml:
   class Array<T> { methods: [filled, generate, length, at, push, pop, remove_at, concat, for_each, filter, filter_map, reverse, sort_by, sort_by_key, slice, join, map, some, every, find, find_index, find_last, find_last_index, includes, index_of, last_index_of, reduce, flat_map, clear, shift, unshift, insert, splice] }
   class Bigint { methods: [abs, isqrt, pow, ilog, to_int, parse, random, _random_byte_count, _random_in_range] }
   class Bool { methods: [random] }
+  type Cleanup
   type Concrete
-  class Float { methods: [is_nan, is_infinite, is_finite, abs, signum, floor, ceil, round, trunc, fract, ifloor, iceil, iround, itrunc, sqrt, pow, log, exp, ln, log2, log10, cbrt, hypot, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, asinh, acosh, atanh, to_radians, to_degrees, parse, random, _unit_from_draw, pi, e, golden_ratio, nan, inf, max_finite, min_finite, epsilon] }
+  class Float { methods: [is_nan, is_infinite, is_finite, abs, signum, floor, ceil, round, trunc, fract, ifloor, iceil, iround, itrunc, sqrt, pow, log, exp, ln, log2, log10, cbrt, hypot, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, asinh, acosh, atanh, to_radians, to_degrees, parse, random, pi, e, golden_ratio, nan, inf, max_finite, min_finite, epsilon] }
   type FloatStats
   type FromJson
-  type FromLlmOutput
-  type Hash
-  class Int { methods: [abs, isqrt, pow, ilog, leading_zeros, leading_ones, trailing_zeros, trailing_ones, count_zeros, count_ones, parse, random, _random_in_range, max_value, min_value] }
-  class Map<K, V> { methods: [length, has, keys, values, set, get, index, delete, get_or_insert, clear] }
+  class Int { methods: [abs, isqrt, pow, ilog, leading_zeros, leading_ones, trailing_zeros, trailing_ones, count_zeros, count_ones, parse, random, max_value, min_value] }
+  class Map<K, V> { methods: [length, has, keys, values, _entries, entries, _entry_at, from_entries, set, get, index, delete, get_or_insert, clear] }
   class Null { methods: [] }
   type Sortable
   class String { methods: [from, length, char_count, is_empty, byte_length, to_lower_case, to_upper_case, trim, trim_start, trim_end, includes, starts_with, ends_with, split, chars, lines, slice, replace, index_of, last_index_of, at, code_point_at, repeat, replace_all, _as_string, _replace_literal, _replace_all_literal, is_numeric, is_alphabetic, is_alphanumeric, is_uppercase, is_lowercase, is_whitespace, is_control, is_graphic, is_ascii, is_ascii_numeric, is_ascii_alphabetic, is_ascii_alphanumeric, is_ascii_uppercase, is_ascii_lowercase, is_ascii_whitespace, is_ascii_control, is_ascii_graphic, is_ascii_hex, to_utf8, from_utf8, to_code_points, from_code_points] }
@@ -21,17 +20,15 @@ namespace baml:
   class TaggedString { methods: [] }
   type ToJson
   type ToString
-  class Uint8Array { methods: [length, at, push, pop, concat, includes, index_of, reverse, slice, zeroes, from_array, to_array, from_hex, to_hex, from_base64, to_base64, _to_string_impl, sort] }
-  function _cleanup_begin<T>
+  class Uint8Array { methods: [length, at, concat, includes, index_of, reverse, slice, zeroes, from_array, to_array, from_hex, to_hex, from_base64, to_base64, _to_string_impl, _eq, sort] }
+  function _cleanup_begin
   function _compare_structural_default
   function _equals_structural_default
+  function _float_to_int
   function _from_json_structural_default<T>
   function _hash_structural_default
   function _is_primitive_array<T>
-  function _median_float
   function _rust_sort<A>
-  function _sum_float
-  function _sum_int
   function _to_json_default<T>
   function _to_string_default<T>
   function _to_string_primitive
@@ -43,14 +40,17 @@ namespace baml.archive:
   function read_file
 namespace baml.crypto:
   type Aead
-  class Aes128GcmSiv { methods: [new] }
-  class Aes256GcmSiv { methods: [new] }
-  class ChaCha20Poly1305 { methods: [new] }
+  class Aes128GcmSiv { methods: [new, _encrypt, _decrypt] }
+  class Aes256GcmSiv { methods: [new, _encrypt, _decrypt] }
+  class ChaCha20Poly1305 { methods: [new, _encrypt, _decrypt] }
   class DecryptionFailure { methods: [] }
   type GenerateKey
   type Hasher
-  class Sha256 { methods: [new] }
-  class XChaCha20Poly1305 { methods: [new] }
+  class HmacSha256 { methods: [new, mac, _update, _finish] }
+  class InvalidKey { methods: [] }
+  class RsaSha256 { methods: [from_pkcs8_pem, sign] }
+  class Sha256 { methods: [new, _update, _finish] }
+  class XChaCha20Poly1305 { methods: [new, _encrypt, _decrypt] }
 namespace baml.csv:
   class Error { methods: [] }
   enum ErrorKind
@@ -76,7 +76,6 @@ namespace baml.csv:
   function _error
   function _reader
   function _to_markdown<T>
-  function _to_markdown_records
   function _try_decode<T>
   function _validate_columns<T>
   function _writer
@@ -121,7 +120,7 @@ namespace baml.errors:
 namespace baml.events:
 namespace baml.fs:
   class DirEntry { methods: [] }
-  class File { methods: [text, bytes, close, seek_from, write] }
+  class File { methods: [text, bytes, _read, _bytes, close, seek_from, _write_some, _flush, write] }
   class Lock { methods: [close] }
   class Metadata { methods: [] }
   class MkdirOptions { methods: [] }
@@ -129,6 +128,7 @@ namespace baml.fs:
   function chmod
   function exists
   function lock
+  function make_temp_dir
   function metadata
   function mkdir
   function open
@@ -163,7 +163,7 @@ namespace baml.glob:
   class ScanOptions { methods: [] }
   function new
 namespace baml.hash:
-  class DefaultHasher { methods: [new] }
+  class DefaultHasher { methods: [new, _write, _finish] }
   type Hasher
 namespace baml.host:
   class Value { methods: [] }
@@ -180,12 +180,16 @@ namespace baml.http:
   class _ServerState { methods: [] }
   class _SseState { methods: [next, close] }
   class _TlsKeys { methods: [] }
+  class _Upgraded { methods: [] }
   function _default_connect_timeout
   function _default_timeout
   function _fetch
+  function _render_url_single
+  function _run_websocket
   function _send
   function _send_sse
   function _timeout_nanos
+  function _url_as_str
   function fetch
   function reject_websocket
   function send
@@ -202,6 +206,7 @@ namespace baml.iter:
   class ArrayIterator<T> { methods: [new] }
   class Chain<T, E, E2> { methods: [] }
   class Done { methods: [] }
+  class Enumerate<T, E> { methods: [] }
   class Filter<T, E, E2> { methods: [] }
   class FilterMap<T, R, E, E2> { methods: [] }
   class FlatMap<T, R, E, E2, E3> { methods: [] }
@@ -209,6 +214,7 @@ namespace baml.iter:
   type Iterable
   type Iterator
   class Map<T, R, E, E2> { methods: [] }
+  class MapIterator<K, V> { methods: [] }
   class Peekable<T, E> { methods: [peek] }
   class Range { methods: [new] }
   class Repeat<T> { methods: [new] }
@@ -217,12 +223,18 @@ namespace baml.iter:
   class StepBy<T, E> { methods: [] }
   class Take<T, E> { methods: [] }
   class TakeWhile<T, E, E2> { methods: [] }
+  class Zip<T, U, E, E2> { methods: [] }
   function flatten<R, E, E3, I>
+  function unzip<A, B, E>
 namespace baml.json:
   class DecodeError { methods: [] }
+  class Fallback { methods: [] }
+  class Flatten { methods: [] }
   enum Naming
+  class OmitNulls { methods: [] }
   class ParseError { methods: [] }
   class PathError { methods: [] }
+  class Rename { methods: [] }
   class SerializationError { methods: [] }
   type json
   function _aliased
@@ -242,15 +254,25 @@ namespace baml.json:
   function stringify
   function to<T>
 namespace baml.media:
-  class Audio { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
-  class Image { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
-  class Pdf { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
-  class Video { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
+  class Audio { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  class Image { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  type Media
+  class Pdf { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  class Video { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  class _Envelope { methods: [] }
+  function _fetch
+  function _file_name
+  function _from_json
+  function _hash
+  function _held_bytes
+  function _same
+  function _to_json
+  function mime_for
 namespace baml.net:
   class Datagram { methods: [] }
-  class TcpListener { methods: [bind, accept, close] }
-  class TcpStream { methods: [connect, _connect, close] }
-  class UdpSocket { methods: [bind, send_to, _send_to, recv_from, _recv_from, close] }
+  class TcpListener { methods: [bind, accept, local_addr, close] }
+  class TcpStream { methods: [connect, _connect, _read, _write_some, close] }
+  class UdpSocket { methods: [bind, local_addr, send_to, _send_to, recv_from, _recv_from, close] }
 namespace baml.ops:
   type Add
   type BitAnd
@@ -267,12 +289,7 @@ namespace baml.ops:
   type ShiftLeft
   type ShiftRight
   type Subtract
-  function __union_add
-  function __union_div
-  function __union_mul
-  function __union_neg
-  function __union_rem
-  function __union_sub
+  function __dispatch_binary
   function equals_equals
 namespace baml.panics:
   class AllocFailure { methods: [] }
@@ -283,13 +300,13 @@ namespace baml.panics:
   class HostContractViolation { methods: [] }
   class HostUnavailable { methods: [] }
   class IndexOutOfBounds { methods: [] }
-  class IntegerOverflow { methods: [] }
   class InvalidFieldAccess { methods: [] }
   class MapKeyNotFound { methods: [] }
   class NegativeBitShift { methods: [] }
   type Panic
   class SdkPanic { methods: [] }
   class StackOverflow { methods: [] }
+  class Todo { methods: [] }
   class Unreachable { methods: [] }
   class UserPanic { methods: [] }
 namespace baml.path:
@@ -299,10 +316,10 @@ namespace baml.path:
   function join
   function parent
 namespace baml.random:
-  class ChaCha20 { methods: [new, _new] }
+  class ChaCha20 { methods: [new, _new, _random, _random_int] }
   type Rng
-  class SystemRandom { methods: [get] }
-  class Xoshiro256PlusPlus { methods: [new, _new] }
+  class SystemRandom { methods: [get, _random, _random_int] }
+  class Xoshiro256PlusPlus { methods: [new, _new, _random, _random_int] }
 namespace baml.regex:
   class Error { methods: [] }
   enum ErrorKind
@@ -317,26 +334,26 @@ namespace baml.regex:
   function _replace_pattern_with<E>
   function escape
   function new
-namespace baml.sap:
-  class _NoYield { methods: [] }
-  class _ParseCache<T> { methods: [_parse_final, _parse_partial] }
-  class _Rejected { methods: [_build] }
-  function _new_parse_cache<T>
-  function _reads_shapes<T>
-  function coerce<T>
-  function parse<T>
-  function parse_type
 namespace baml.spawn:
   class CancelToken { methods: [new, any, cancel, is_cancelled] }
   type Modifier
   class Plan<T, E> { methods: [new, wrap, with] }
   class Root { methods: [new] }
+  class TaskId { methods: [current] }
   function __spawn<T, E>
+  function _task_id_eq
+  function _task_id_hash
+  function _task_id_to_string
 namespace baml.sync:
+  class Channel<T> { methods: [bounded, unbounded, send, try_send, send_timeout, recv, try_recv, recv_timeout, close, is_closed, len, capacity, is_empty, is_full, _try_send_raw, _send_raw, _recv_timeout_raw] }
+  class ChannelClosed { methods: [] }
+  class ChannelEmpty { methods: [] }
+  class ChannelFull { methods: [] }
   class Permit { methods: [release] }
   class Semaphore { methods: [new, capacity, active_count, queued_count, acquire, with, _admit] }
   class Ticket { methods: [] }
   function _admitted
+  function _channel_new<T>
   function _enter
   function _exit
   function _held<K>
@@ -345,16 +362,20 @@ namespace baml.sync:
   function atomic<R, E>
 namespace baml.sys:
   class HostInfo { methods: [] }
+  class OsThread { methods: [new, main, is_current, run] }
   class ProcessExit { methods: [ok] }
   type ProcessInput
   class ProcessOutput { methods: [ok] }
-  class ReadPipe { methods: [close, lines] }
+  class ReadPipe { methods: [close, lines, _read] }
   class ReadPipeLines { methods: [] }
   type Stdio
-  class Subprocess { methods: [pid, wait, kill, close, cleanup] }
-  class WritePipe { methods: [close] }
+  class Subprocess { methods: [pid, wait, kill, close] }
+  class WritePipe { methods: [close, _write_some, _flush] }
   class _ProcessOptions { methods: [] }
   class _SubprocessState { methods: [wait, kill, close] }
+  function _os_thread_eq
+  function _os_thread_hash
+  function _os_thread_spawn
   function _run
   function _shell
   function _sleep
@@ -380,13 +401,25 @@ namespace baml.time:
   type Disambiguation
   class Duration { methods: [abs, from_nanoseconds, from_microseconds, from_milliseconds, from_seconds, from_minutes, from_hours, to_nanoseconds, to_microseconds, to_milliseconds, to_seconds, to_minutes, to_hours] }
   class Instant { methods: [now, elapsed, parse, _to_string_impl, max, min, abs_diff, from_timestamp_nanoseconds, from_timestamp_microseconds, from_timestamp_milliseconds, from_timestamp_seconds, to_timestamp_nanoseconds, to_timestamp_microseconds, to_timestamp_milliseconds, to_timestamp_seconds, epoch] }
-  class PlainDate { methods: [from_components, parse, _to_string_impl, to_plain_datetime, _to_plain_datetime, year, month, day] }
-  class PlainDateTime { methods: [from_components, _from_components, parse, _to_string_impl, to_zoned, max, min, to_plain_date, to_plain_time, year, month, day, hour, minute, second, millisecond] }
-  class PlainTime { methods: [from_components, _from_components, parse, _to_string_impl, to_plain_datetime, hour, minute, second, millisecond] }
+  class PlainDate { methods: [from_components, parse, _to_string_impl, to_plain_datetime, year, month, day] }
+  class PlainDateTime { methods: [from_components, parse, _to_string_impl, to_zoned, max, min, to_plain_date, to_plain_time, year, month, day, hour, minute, second, millisecond] }
+  class PlainTime { methods: [from_components, parse, _to_string_impl, to_plain_datetime, hour, minute, second, millisecond] }
   class TimeZoneOffset { methods: [utc, new, from_timezone, local, from_duration, to_duration, hours, minutes] }
   class UnknownTimezoneError { methods: [] }
   class ZonedDateTime { methods: [now, now_in, from_instant, to_instant, from_components, parse, max, min, with_timezone, timezone, timezone_offset, to_plain, year, month, day, hour, minute, second, millisecond] }
+  function _civil_from_days
+  function _clock_nanos
+  function _days_from_civil
+  function _days_in_month
+  function _format_clock
+  function _format_date
   function _format_zoned
+  function _is_leap_year
+  function _pad2
+  function _pad4
+  function _parse_date_days
+  function _parse_time_nanos
+  function _split_civil_nanos
   function _tz_offset_at
   function _tz_to_instant
   function _wrap_into_day
@@ -398,9 +431,35 @@ namespace baml.toml:
   function item_from_json
   function item_to_json
   function table_from_json
+namespace baml.url:
+  class Domain { methods: [] }
+  class Error { methods: [] }
+  enum ErrorKind
+  type Host
+  class Ipv4 { methods: [] }
+  class Ipv6 { methods: [address] }
+  class Origin { methods: [is_tuple, is_opaque, scheme, host, host_str, port, _to_string, _eq, _hash_key] }
+  class Url { methods: [join, to_file_path, scheme, username, password, host, host_str, domain, port, port_or_known_default, origin, path, path_segments, query, query_pairs, query_param, fragment, cannot_be_a_base, as_str, with_scheme, with_username, with_password, with_host, with_port, with_path, with_query, with_query_pairs, append_query_pair, with_fragment] }
+  function _cmp_ints
+  function _format_ipv6
+  function _hash_ints
+  function _host_to_str
+  function _parse
+  function _parse_for_decode
+  function form_urldecode
+  function form_urlencode
+  function from_file_path
+  function is_valid
+  function parse
+  function parse_host
+  function percent_decode
+  function percent_decode_bytes
+  function percent_encode
+  function try_parse
 namespace baml.ws:
   class CloseEvent { methods: [] }
   class WebSocket { methods: [send, next, close] }
+  function _accept_upgraded
   function _connect
   function connect
 namespace baml.yaml:

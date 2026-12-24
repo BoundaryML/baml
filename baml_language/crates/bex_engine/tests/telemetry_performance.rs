@@ -25,7 +25,7 @@ mod cloud_protocol;
 mod telemetry;
 
 const SOURCE: &str =
-    include_str!("../../baml_tests/baml_src/ns_telemetry_performance/telemetry_performance.baml");
+    include_str!("../../baml_tests/baml_src/telemetry_performance/telemetry_performance.baml");
 const PREFIX: &str = "TELEMETRY_PERF ";
 const WARMUP: usize = 20;
 

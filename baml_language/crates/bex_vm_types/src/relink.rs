@@ -80,8 +80,6 @@ macro_rules! visit_bytecode_index_operands {
             | I::LoadFieldLocal(..)
             | I::LoadVarField(..)
             | I::LoadVarFieldLocal(..)
-            | I::ArrayIterNext { .. }
-            | I::ArrayIterNextLocal { .. }
             | I::StoreFieldLocal(..)
             | I::VirtualLoadField(..)
             | I::VirtualStoreField(..)
@@ -111,9 +109,6 @@ macro_rules! visit_bytecode_index_operands {
             | I::PopJumpIfFalse(..)
             | I::JumpIfFalse(..)
             | I::PopJumpIfTrue(..)
-            | I::JumpIfFalseOrPop(..)
-            | I::JumpIfTrueOrPop(..)
-            | I::JumpIfNotNullOrPop(..)
             | I::BinOp(..)
             | I::CmpOp(..)
             | I::AddInt
@@ -152,11 +147,10 @@ macro_rules! visit_bytecode_index_operands {
             | I::StoreArrayElementLocal
             | I::ContainerLenLocal
             | I::IsNull
-            | I::IsNotNull
+            | I::IntToFloat
             | I::StoreMapElement
             | I::Spawn
             | I::Await
-            | I::AwaitAny
             | I::CallIndirect
             | I::BeginTraceHook(_)
             | I::EndTraceHook
@@ -281,7 +275,9 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
         Object::Interface(interface) => {
             let mut visit = visit;
             if let Some(default) = &mut interface.structural_default {
-                visit(IndexOperand::Object(&mut default.function));
+                for (_, func) in &mut default.methods {
+                    visit(IndexOperand::Object(func));
+                }
             }
             for method in &mut interface.methods {
                 if let Some(default) = &mut method.default {
@@ -289,17 +285,41 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
                 }
             }
         }
-        // A class names each inherent method's pooled function — relocated
+        // A class names each inherent method's pooled function, its optional
+        // `baml.Cleanup` finalizer, and its tag builder thunks — relocated
         // exactly like an interface's default bodies.
         Object::Class(class) => {
             let mut visit = visit;
             for method in class.methods.values_mut() {
                 visit(IndexOperand::Object(&mut method.function));
             }
+            if let Some(cleanup) = &mut class.cleanup {
+                visit(IndexOperand::Object(&mut cleanup.function));
+            }
+            for tag in &mut class.tags {
+                visit(IndexOperand::Object(&mut tag.builder.function));
+            }
+            if let crate::ClassBody::Fields(fields) = &mut class.body {
+                for field in fields {
+                    for tag in &mut field.tags {
+                        visit(IndexOperand::Object(&mut tag.builder.function));
+                    }
+                }
+            }
+        }
+        Object::Enum(enm) => {
+            let mut visit = visit;
+            for tag in &mut enm.tags {
+                visit(IndexOperand::Object(&mut tag.builder.function));
+            }
+            for variant in &mut enm.variants {
+                for tag in &mut variant.tags {
+                    visit(IndexOperand::Object(&mut tag.builder.function));
+                }
+            }
         }
         // Inert at relink time: no cross-function index operands.
-        Object::Enum(..)
-        | Object::TypeAlias(..)
+        Object::TypeAlias(..)
         | Object::Package(..)
         | Object::ImplRule(..)
         | Object::String(..)
@@ -320,6 +340,7 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
         | Object::Map(..)
         | Object::Tuple(..)
         | Object::Float(..)
+        | Object::Int(..)
         | Object::Future(..)
         | Object::RustInstance(..)
         | Object::Tombstone => {}
@@ -393,7 +414,6 @@ pub(crate) mod tests {
             telemetry_registration: crate::FunctionRegistration::default(),
             telemetry_policy_id: crate::TelemetryPolicyId::none(),
             hotswap_redirect: crate::types::HotswapRedirect::default(),
-            compiled_body: None,
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_base::Span::fake(),

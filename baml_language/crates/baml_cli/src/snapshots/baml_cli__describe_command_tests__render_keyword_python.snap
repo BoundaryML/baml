@@ -7,13 +7,13 @@ python — Use BAML from Python via a generated Pydantic v2 SDK.
 Syntax:
   pip install baml_bridge                  # the runtime (Python 3.10+)
   
-  # baml.toml — declare a generator:
-  [generator.app]
-  output_type = "python/pydantic"        # or "python/pydantic/v1"
-  output_dir  = "../app"
+  # baml.toml — declare a bridge:
+  [bridge.app]
+  language = "python/pydantic"           # or "python/pydantic/v1"
+  destination = "../app"
   naming_convention = "language"         # snake_case functions and fields
   
-  baml generate                          # emits the `baml_sdk` package into output_dir
+  baml bridge build                      # emits the `baml_sdk` package into destination
 
 You install `baml_bridge` (the runtime); you import `baml_sdk` (the generated
 code). Functions become top-level Python functions; classes/enums become

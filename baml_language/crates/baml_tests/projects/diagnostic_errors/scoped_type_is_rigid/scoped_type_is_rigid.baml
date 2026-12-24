@@ -3,7 +3,7 @@
 // an ordinary static obligation that an unbounded `T` does not satisfy.
 // Nothing is deferred to a runtime gate. (The bounded form,
 // `let type T extends I = … else { … }`, checks `I` where it binds and then
-// satisfies it: `ns_let_type_bounds`.)
+// satisfies it: `let_type_bounds`.)
 
 interface Named { name string }
 

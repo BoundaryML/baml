@@ -488,7 +488,7 @@ class Person {
 }
 
 function read_name(p: Person) -> string {
-  return p.as<Named>.<[CURSOR]fullname
+  return p.upcast<Named>().<[CURSOR]fullname
 }
 "#,
         );
@@ -522,7 +522,7 @@ class Data {
 }
 
 function pick_text(d: Data) -> string {
-  return d.as<Serializer>.<[CURSOR]encode()
+  return d.upcast<Serializer>().<[CURSOR]encode()
 }
 "#,
         );
@@ -593,7 +593,7 @@ function respond(message: string, e: IoError) -> string {
         // token, so this exercises the CST dot-chain rung.
         let mut builder = CursorTest::builder();
         builder.source(
-            "ns_util/helpers.baml",
+            "util/helpers.baml",
             r#"
 class Widget {
     size int
@@ -632,7 +632,7 @@ function get(url: string) -> string {
 "#,
         );
         let loc = test.goto_definition().expect("stdlib function resolves");
-        let path = loc.file.path(&test.db);
+        let path = test.db.file_location(loc.file);
         assert!(
             path.to_string_lossy().starts_with("<builtin>/"),
             "definition lives in the stdlib sources, got: {}",
@@ -652,9 +652,9 @@ function example() -> int {
 "#,
         );
         let loc = test.goto_definition().expect("operator resolves");
-        let path = loc.file.path(&test.db);
+        let path = test.db.file_location(loc.file);
         assert!(
-            path.to_string_lossy().contains("ns_ops"),
+            path.to_string_lossy().contains("ops/"),
             "the impl method lives in the ops sources, got: {}",
             path.display()
         );

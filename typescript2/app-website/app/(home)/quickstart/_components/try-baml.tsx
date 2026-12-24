@@ -335,12 +335,12 @@ const PROMPT = `Set up BAML in this repo so I can write great agent first code.
 Install the toolchain (pick one for this machine):
 - Homebrew (macOS/Linux): \`brew install baml\`
 - curl (macOS/Linux): \`curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s\`
-- Arch: \`yay -S baml-bin\`
+- Arch (AUR): \`yay -S baml-bin\` or \`paru -S baml-bin\`
 - Windows: \`irm https://pkg.boundaryml.com/install.ps1 | iex\`
 
 Then set up the project:
+- \`baml skill add\`
 - \`baml init\`
-- \`baml agent install\`
 - \`baml run main\`
 
 If this repo already has an app in another language, wire up the bridge so it
@@ -573,8 +573,8 @@ export function TryBaml({ compact = false }: { compact?: boolean } = {}) {
   // bridge included, so it matches what the panel below actually shows.
   const humansText = [
     osOpt.cmd,
+    'baml skill add',
     'baml init',
-    'baml agent install',
     'baml run main',
     ...(compact
       ? []
@@ -587,11 +587,11 @@ export function TryBaml({ compact = false }: { compact?: boolean } = {}) {
   const headText = tab === 'humans' ? humansText : promptText;
 
   const project: Line[] = [
-    { cmd: 'baml init' },
     {
-      cmd: 'baml agent install',
+      cmd: 'baml skill add',
       note: '# sets up skills for Claude Code, Codex, and more',
     },
+    { cmd: 'baml init' },
     { cmd: 'baml run main' },
   ];
 

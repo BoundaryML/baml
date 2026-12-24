@@ -23,10 +23,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: "Delete rust-cache entries on canary"
+      - name: "Delete rust-cache entries on default branch"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
+          TARGET_REF: ${{ github.ref }}
         run: |
           # `gh cache list --key` is a *prefix* match. Swatinem/rust-cache@v2
           # prepends `prefix-key` (default `v0-rust`) to every entry, so
@@ -35,10 +36,10 @@ jobs:
           # the loop silently deletes nothing.
           # TODO(B-1545): Resume purging macos-cargo when cargo-test-macos is re-enabled as its cache writer.
           for sk in linux-cargo linux-wasm windows-cargo; do
-            gh cache list -R "$REPO" --ref refs/heads/canary --key "v0-rust-$sk" \
+            gh cache list -R "$REPO" --ref "$TARGET_REF" --key "v0-rust-$sk" \
               --limit 200 --json id --jq '.[].id' | while read -r id; do
               [ -n "$id" ] || continue
-              echo "Deleting cache id=$id (key prefix v0-rust-$sk)"
+              echo "Deleting cache id=$id (ref=$TARGET_REF, key prefix v0-rust-$sk)"
               gh cache delete -R "$REPO" "$id"
             done
           done

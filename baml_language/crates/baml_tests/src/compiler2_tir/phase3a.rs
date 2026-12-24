@@ -5,7 +5,7 @@
 //! as the gaps get fixed.
 //!
 //! Successful shorthand lookup under pattern binders is exercised by
-//! `baml_src/ns_property_shorthand_binders`; keep diagnostic checks here.
+//! `baml_src/property_shorthand_binders`; keep diagnostic checks here.
 
 use super::support::{make_db, render_tir};
 use crate::engine::TestDbExt;
@@ -21,7 +21,7 @@ fn backtick_llm_function_compiles_to_agent_loop() {
     let file = db.file(
         "test.baml",
         r#"
-client MyClient = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "k");
+const MyClient = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "k");
 
 function Greet(name: string) -> string {
   client: MyClient
@@ -46,7 +46,7 @@ fn llm_companions_name_defaulted_spec_arguments() {
     let file = db.file(
         "test.baml",
         r#"
-client MyClient = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "k");
+const MyClient = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "k");
 
 function Greet(name: string, suffix: string = "!") -> string {
   client: MyClient
@@ -167,11 +167,11 @@ fn new_mode_failures_have_good_diagnostics() {
     let mut db = make_db();
     for (label, client, body, expect_substr) in cases {
         let src = format!(
-            "client C = openai.ResponsesClient.new(model = \"m\", api_key = \"k\");\n\nfunction Greet(name: string) -> string {{\n  {client}\n  {body}\n}}\n"
+            "const C = openai.ResponsesClient.new(model = \"m\", api_key = \"k\");\n\nfunction Greet(name: string) -> string {{\n  {client}\n  {body}\n}}\n"
         );
         // Keep every case in its own namespace so one database can share the
         // stdlib setup without duplicate C/Greet declarations.
-        let file = db.file(format!("ns_new_mode_{label}/test.baml"), &src);
+        let file = db.file(format!("new_mode_{label}/test.baml"), &src);
         let tir = render_tir(&db, file);
         let diags: Vec<&str> = tir
             .lines()
@@ -704,8 +704,8 @@ fn llm_client_override_argument_is_callable_on_function() {
     let file = db.file(
         "test.baml",
         r##"
-client DefaultClient = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "default-key");
-client OverrideClient = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "override-key");
+const DefaultClient = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "default-key");
+const OverrideClient = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "override-key");
 
 function Ask(input: string) -> string {
   client: DefaultClient
@@ -1086,16 +1086,16 @@ fn invalid_binary_op_float_lt_bigint() {
 
 #[test]
 fn bigint_eq_float_permitted() {
-    // `==` is valid for any operand pair, so `bigint == float` type-checks to `bool` with
-    // no diagnostic. The always-false lint (a warning on provably-disjoint operands) lands
-    // with `==` lowering in Phase 3B, where it matches the concrete-equality runtime.
+    // `==` is valid for any operand pair, so `bigint == float` is no error. No value is
+    // both, so the comparison is decided, with a warning.
     let mut db = make_db();
     let file = db.file("test.baml", "function f() -> bool { return 100n == 1.5; }");
     insta::assert_snapshot!(render_tir(&db, file), @"
     function user.f() -> bool throws never {
       { : never
-        return 100n == 1.5 : bool
+        return 100n == 1.5 : false
       }
+      ?? 30..41: `100n` and `1.5` share no value, so this comparison is always false
     }
     ");
 }

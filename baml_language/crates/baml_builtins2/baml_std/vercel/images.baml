@@ -96,7 +96,7 @@ class AiGatewayImageClient {
 
     /// The request-time credential: an explicit value, else the gateway's
     /// conventional variable. (sys_llm had no env default here and required
-    /// `api_key: env.AI_GATEWAY_API_KEY` in every client declaration.)
+    /// `api_key = env.AI_GATEWAY_API_KEY` in every client constructor call.)
     /// A missing credential is a catchable ai.errors.InvalidRequest rather than
     /// a panic, so the caller's `catch_all` can fall back to another client.
     function resolved_api_key(self) -> string {

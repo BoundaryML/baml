@@ -6,7 +6,7 @@ fn create_project(dir: &Path) {
     std::fs::write(
         dir.join("baml.toml"),
         r#"[package]
-name = "profile-e2e"
+name = "profile_e2e"
 
 [test]
 default = "regular"
@@ -22,7 +22,7 @@ args = ["-i", "::unit::"]
 "#,
     )
     .unwrap();
-    let src = dir.join("baml_src/ns_orders");
+    let src = dir.join("baml_src/orders");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(
         src.join("tests.baml"),
@@ -39,6 +39,7 @@ testset "integration" {
 "##,
     )
     .unwrap();
+    common::install_matching_skill(dir);
 }
 
 fn run(dir: &Path, args: &[&str]) -> std::process::Output {
@@ -46,31 +47,8 @@ fn run(dir: &Path, args: &[&str]) -> std::process::Output {
 }
 
 fn run_with_env(dir: &Path, args: &[&str], env: Option<(&str, &str)>) -> std::process::Output {
-    run_impl(dir, args, env, true)
-}
-
-fn run_cache_sensitive(
-    dir: &Path,
-    args: &[&str],
-    env: Option<(&str, &str)>,
-) -> std::process::Output {
-    run_impl(dir, args, env, false)
-}
-
-fn run_impl(
-    dir: &Path,
-    args: &[&str],
-    env: Option<(&str, &str)>,
-    share_build_cache: bool,
-) -> std::process::Output {
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
-    if share_build_cache {
-        // These tests exercise profile selection and lazy expansion, not cold
-        // cache behavior: share content-addressed bytecode/stdlib entries
-        // across their otherwise-isolated projects.
-        common::share_build_cache(&home);
-    }
     std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
     let mut command = Command::new(common::baml_cli());
     command
@@ -178,7 +156,7 @@ fn profile_exclusion_prunes_a_lazy_testset_before_expansion() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 testset "unit" {
   test "works" { assert.is_true(true) }
@@ -237,7 +215,7 @@ fn includes_layer_contradictions_and_broad_excludes_prune_lazy_collectors() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 testset "unit" {
   test "works" { assert.is_true(true) }
@@ -287,7 +265,7 @@ fn double_colon_is_reserved_inside_declared_test_names() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"test "bad::name" { assert.is_true(true) }"#,
     )
     .unwrap();
@@ -303,7 +281,7 @@ fn nested_reserved_names_are_discovery_errors_not_sentinel_tests() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 testset "outer" {
   test "bad::name" { assert.is_true(true) }
@@ -335,7 +313,7 @@ fn console_leaf_ids_match_list_ids_for_passes_and_failures() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 testset "console" {
   test "passes" { assert.is_true(true) }
@@ -380,7 +358,7 @@ fn failed_expansion_is_not_cached_and_literal_slash_selector_is_legal() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 testset "transient" {
   if (baml.env.get("PROFILE_EXPAND_OK") != "1") {
@@ -392,11 +370,11 @@ testset "transient" {
     )
     .unwrap();
 
-    let cold_failure = run_cache_sensitive(tmp.path(), &["test", "--list", "--no-profile"], None);
+    let cold_failure = run_with_env(tmp.path(), &["test", "--list", "--no-profile"], None);
     assert!(cold_failure.status.success());
     assert!(stdout(&cold_failure).contains("(failed to expand)"));
 
-    let retry = run_cache_sensitive(
+    let retry = run_with_env(
         tmp.path(),
         &["test", "--list", "--no-profile", "-i", "*::path/to/case"],
         Some(("PROFILE_EXPAND_OK", "1")),
@@ -410,14 +388,15 @@ testset "transient" {
     assert!(!stdout(&retry).contains("(failed to expand)"));
 }
 
-/// Registration must observe mutable records, including edits that keep array
-/// lengths unchanged. Counting a cached name set would silently miss these.
+/// Duplicate suffixes count the names a collector registered: an explicit
+/// `name#x` counts toward `name`, tests and testsets count apart, and editing
+/// an already-registered record does not change what later names get.
 #[test]
-fn registration_suffixes_follow_current_mutable_names() {
+fn registration_suffixes_count_registered_names() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 test "registration" {
   let c = testing.TestCollector.new("");
@@ -430,31 +409,13 @@ test "registration" {
 
   c.tests[0].name = "unrelated";
   c.register_test("item", body, null);
-  assert.equal(c.tests[3].name, "item#3");
-  c.tests[0] = testing.TestRegistration { name: "item#replacement", body: body, runner: null };
-  c.register_test("item", body, null);
-  assert.equal(c.tests[4].name, "item#5");
-  c.tests = [
-    testing.TestRegistration { name: "item_extra", body: body, runner: null },
-    testing.TestRegistration { name: "other", body: body, runner: null },
-    testing.TestRegistration { name: "third", body: body, runner: null },
-    testing.TestRegistration { name: "fourth", body: body, runner: null },
-    testing.TestRegistration { name: "fifth", body: body, runner: null },
-  ];
-  c.register_test("item", body, null);
-  assert.equal(c.tests[5].name, "item");
+  assert.equal(c.tests[3].name, "item#4");
 
   let collect: testing.TestSetBody = (child: testing.TestCollector) -> void {};
   c.register_test_set("item", collect, null);
   c.register_test_set("item", collect, null);
   assert.equal(c.testsets[0].name, "item");
   assert.equal(c.testsets[1].name, "item#2");
-  c.testsets[0].name = "other";
-  c.register_test_set("item", collect, null);
-  assert.equal(c.testsets[2].name, "item#2");
-  c.testsets[1] = testing.TestSetRegistration { name: "other", collector: collect, runner: null };
-  c.register_test_set("item", collect, null);
-  assert.equal(c.testsets[3].name, "item#2");
 }
 "#,
     )

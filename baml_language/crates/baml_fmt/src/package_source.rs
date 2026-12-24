@@ -2,7 +2,7 @@
 //! formatted and normalized, so the same code is the same bytes, and the
 //! same hash, on every machine and under every checkout style.
 
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
 use baml_db::SourceRoot;
 use unicode_normalization::UnicodeNormalization;
@@ -28,9 +28,6 @@ pub enum PackageSourceError {
     /// only one of them.
     #[error("`{first}` and `{second}` are the same path once case and Unicode form are normalized")]
     PathCollision { first: String, second: String },
-    /// A path that is not Unicode has no portable spelling.
-    #[error("`{path}` is not a Unicode path")]
-    NonUnicodePath { path: String },
 }
 
 /// `root`'s source, formatted and normalized.
@@ -43,57 +40,36 @@ pub enum PackageSourceError {
 ///
 /// # Errors
 ///
-/// [`PackageSourceError`]: two files share a normalized path, or a path is
-/// not Unicode.
+/// [`PackageSourceError`]: two files share a normalized path.
 pub fn package_source(
     db: &dyn salsa::Database,
     root: SourceRoot,
 ) -> Result<PackageSource, PackageSourceError> {
-    let root_path = root.path(db);
     let mut files = BTreeMap::new();
-    let mut written: BTreeMap<String, String> = BTreeMap::new();
+    let mut written: BTreeMap<String, &str> = BTreeMap::new();
     for &file in root.files(db) {
-        let path = file.path(db);
-        let relative = path.strip_prefix(root_path).unwrap_or(&path);
-        let (normalized, spelled) = normalize_path(relative)?;
-        if let Some(first) = written.insert(normalized.clone(), spelled.clone()) {
+        let path = file.path(db).as_str();
+        let normalized = normalize_path(path);
+        if let Some(first) = written.insert(normalized.clone(), path) {
             return Err(PackageSourceError::PathCollision {
-                first,
-                second: spelled,
+                first: first.to_owned(),
+                second: path.to_owned(),
             });
         }
         let text = file.text(db);
-        // The lexer does not read a byte-order mark as whitespace, so a file
-        // that opens with one is formatted without it.
-        let formatted = match text.strip_prefix(BYTE_ORDER_MARK) {
-            None => format_salsa(db, file, FormatOptions::default())
-                .map_or_else(|_| text.clone(), |formatted| formatted.apply_to(text)),
-            Some(unmarked) => crate::format(unmarked, &FormatOptions::default())
-                .unwrap_or_else(|_| unmarked.to_owned()),
-        };
+        let formatted = format_salsa(db, file, FormatOptions::default())
+            .map_or_else(|_| text.clone(), |formatted| formatted.apply_to(text));
         files.insert(normalized, normalize_text(&formatted));
     }
     Ok(PackageSource { files })
 }
 
-/// A package-relative path as it is recorded: components joined with `/`, in
-/// Unicode NFC form, case-folded. Returns it with the path as written, for
-/// diagnostics.
-fn normalize_path(relative: &Path) -> Result<(String, String), PackageSourceError> {
-    let mut components = Vec::new();
-    for component in relative.components() {
-        let component =
-            component
-                .as_os_str()
-                .to_str()
-                .ok_or_else(|| PackageSourceError::NonUnicodePath {
-                    path: relative.to_string_lossy().into_owned(),
-                })?;
-        components.push(component);
-    }
-    let spelled = components.join("/");
-    let folded = caseless::default_case_fold_str(&spelled.nfc().collect::<String>());
-    Ok((folded.nfc().collect(), spelled))
+/// A package-relative path as it is recorded: in Unicode NFC form,
+/// case-folded.
+fn normalize_path(path: &str) -> String {
+    caseless::default_case_fold_str(&path.nfc().collect::<String>())
+        .nfc()
+        .collect()
 }
 
 /// Formatted text as it is recorded: `\n` line breaks and no byte-order mark.
@@ -120,7 +96,8 @@ mod tests {
             .add_source_root(SourceRootSpec::new("<pkg>", SourceRootKind::Workspace))
             .unwrap();
         for (path, text) in files {
-            db.add_or_update_file_in(root, &PathBuf::from("<pkg>").join(path), text);
+            db.add_or_update_file_in(root, &PathBuf::from("<pkg>").join(path), text)
+                .unwrap();
         }
         package_source(&db, root)
     }
@@ -170,11 +147,11 @@ mod tests {
     #[test]
     fn paths_are_relative_slashed_nfc_and_case_folded() {
         // "É" precomposed, and as "E" with a combining acute accent.
-        let composed = package(&[("ns_Caf\u{c9}/Main.baml", FORMATTED)]).unwrap();
-        let decomposed = package(&[("ns_CafE\u{301}/Main.baml", FORMATTED)]).unwrap();
+        let composed = package(&[("Caf\u{c9}/Main.baml", FORMATTED)]).unwrap();
+        let decomposed = package(&[("CafE\u{301}/Main.baml", FORMATTED)]).unwrap();
         assert_eq!(
             composed.files.keys().collect::<Vec<_>>(),
-            ["ns_caf\u{e9}/main.baml"]
+            ["caf\u{e9}/main.baml"]
         );
         assert_eq!(composed, decomposed);
     }

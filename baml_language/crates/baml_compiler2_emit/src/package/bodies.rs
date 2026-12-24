@@ -2,15 +2,20 @@
 //! against the package's resolver — serially, or across workers with each
 //! item's tables remapped into the unit's at the merge.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use baml_base::SourceFile;
-use baml_compiler2_hir::{
-    item_data::{file_functions, is_required_interface_method},
-    loc::FunctionLoc,
-};
+use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
 use baml_compiler2_mir::{
-    MirFunction, MirFunctionBody, MirFunctionKind, RuntimeLowering, lower_function, native_key_for,
+    BcuLookup, BcuModule, BcuResolver, FuncId, InlineCallee, MirFunction, MirFunctionBody,
+    MirFunctionKind, ResolvedFunc, native_key_for,
 };
 use baml_linker_types::{DeclKey, DepSlot, import_operand, import_ordinal};
 use bex_vm_types::{
@@ -21,12 +26,10 @@ use bex_vm_types::{
 
 use super::TypePass;
 use crate::{
-    ClassFieldSnapshot, FnSeed, GenericFunctionInterner, LoweringError, MirCodegenContext,
-    OptLevel, attach_function_metadata, build_line_starts, builtin_emit_function, compile_lambdas,
+    ClassFieldSnapshot, GenericFunctionInterner, MirCodegenContext, OptLevel,
+    attach_function_metadata, build_line_starts, builtin_emit_function, compile_lambdas,
     emit::compile_mir_function,
-    lower_seed_mirs, lowered,
     refs::{ImportTables, LocalTables, Own, PackageRefs},
-    relative_source_path,
 };
 
 /// One package after its code pass: every body compiled into the code
@@ -35,6 +38,8 @@ pub(super) struct BodyPass<'db> {
     pub(super) code: ObjectPool,
     /// The code-bucket offset of every compiled function.
     pub(super) offsets: HashMap<FunctionLoc<'db>, u32>,
+    /// The code-bucket offset of every compiled `FuncKey::TagThunk`.
+    pub(super) tag_thunk_offsets: HashMap<FuncId, u32>,
     pub(super) refs: RefTables,
 }
 
@@ -66,24 +71,24 @@ impl RefTables {
 /// based at `objects_base`, resolving every reference through `refs`.
 #[expect(clippy::too_many_arguments)]
 fn compile_body<'db>(
-    db: &'db dyn baml_compiler2_mir::Db,
+    lookup: &dyn BcuLookup<'db>,
     refs: &mut PackageRefs<'_, 'db>,
     class_fields: &ClassFieldSnapshot<'db>,
     objects: &mut ObjectPool,
     objects_base: usize,
-    mir: &MirFunction<'db>,
-    body: &MirFunctionBody<'db>,
+    callee: &InlineCallee,
+    mir: &MirFunction,
+    body: &MirFunctionBody,
     line_starts: &[u32],
     source_file: &str,
     opt: OptLevel,
 ) -> Function {
-    let empty_capture_types = Vec::new();
     let empty_spawn_capture_indices = HashSet::new();
     let lambda_info = compile_lambdas(
-        db,
+        lookup,
+        callee,
         &mir.lambdas,
         Some(body),
-        &empty_capture_types,
         &empty_spawn_capture_indices,
         line_starts,
         source_file,
@@ -95,21 +100,26 @@ fn compile_body<'db>(
     );
     let lambda_object_indices: Vec<usize> = lambda_info.iter().map(|(idx, _)| *idx).collect();
     let lambda_names: Vec<String> = lambda_info.iter().map(|(_, name)| name.clone()).collect();
+    let type_param_names: &[String] = mir
+        .signature
+        .as_ref()
+        .map_or(&[], |sig| sig.type_param_names.as_slice());
     let ctx = MirCodegenContext {
-        db,
+        lookup,
         refs,
         class_fields,
         objects,
         objects_base,
         lambda_object_indices: &lambda_object_indices,
         lambda_names: &lambda_names,
-        capture_types: &empty_capture_types,
         spawn_capture_indices: &empty_spawn_capture_indices,
+        type_param_names,
     };
     let mut function = compile_mir_function(
         body,
+        &mir.inline_scopes,
         mir.arity,
-        crate::refs::function_identity(db, &mir.identity),
+        crate::refs::function_identity(lookup, callee),
         mir.span,
         line_starts,
         ctx,
@@ -119,86 +129,167 @@ fn compile_body<'db>(
     function
 }
 
-/// Whether a file's functions are stdlib builtins for origin purposes: the
-/// path prefix is the wire-contract spelling of "stdlib stub".
-fn is_builtin_file(db: &dyn crate::Db, file: SourceFile) -> bool {
-    file.path(db).to_string_lossy().starts_with("<builtin>/")
+/// Per-file display metadata cached once per package emit.
+fn file_metadata(
+    db: &dyn crate::Db,
+    files: &[SourceFile],
+) -> HashMap<SourceFile, (String, Arc<[u32]>)> {
+    files
+        .iter()
+        .map(|&file| {
+            let source_file = baml_compiler2_hir::file_package::artifact_source_path(db, file);
+            let line_starts: Arc<[u32]> = build_line_starts(file.text(db)).into();
+            (file, (source_file, line_starts))
+        })
+        .collect()
 }
 
 /// `refs` continues the type pass's resolver: the imports its declarations
 /// interned come first in the unit's tables, then everything the bodies add.
 pub(super) fn emit_bodies<'db>(
     db: &'db dyn crate::Db,
+    resolver: &dyn BcuLookup<'db>,
+    module: &BcuModule,
     class_fields: &ClassFieldSnapshot<'db>,
     types: &TypePass<'db>,
     refs: RefTables,
     opt: OptLevel,
-) -> Result<BodyPass<'db>, LoweringError> {
-    if rayon::current_num_threads() > 1 && db.parallel_db_handle().is_some() {
-        emit_bodies_parallel(db, class_fields, types, refs, opt)
+) -> BodyPass<'db> {
+    let pass = if types.slotted.len() > 1
+        && rayon::current_num_threads() > 1
+        && rayon::current_thread_index().is_none()
+        && db.parallel_db_handle().is_some()
+    {
+        emit_bodies_parallel(db, resolver, module, class_fields, types, refs, opt)
     } else {
-        emit_bodies_serial(db, class_fields, types, refs, opt)
+        emit_bodies_serial(db, resolver, module, class_fields, types, refs, opt)
+    };
+    emit_tag_thunks(db, resolver, module, class_fields, types, pass, opt)
+}
+
+/// Compile every local `FuncKey::TagThunk` into the code bucket after all
+/// slotted functions (shared by both serial and parallel paths so emitted bytes
+/// remain identical).
+fn emit_tag_thunks<'db>(
+    db: &'db dyn crate::Db,
+    resolver: &dyn BcuLookup<'db>,
+    module: &BcuModule,
+    class_fields: &ClassFieldSnapshot<'db>,
+    types: &TypePass<'db>,
+    mut pass: BodyPass<'db>,
+    opt: OptLevel,
+) -> BodyPass<'db> {
+    let base = types.tables.code_base() as usize;
+    let is_stdlib = types.root.kind(db) == baml_base::SourceRootKind::Stdlib;
+    let mut refs = pass.refs.attach(db, types.root, Own::Unit(&types.tables));
+    for (idx, local_func) in module.funcs.locals().iter().enumerate() {
+        if !matches!(local_func.key, baml_bcu::FuncKey::TagThunk { .. }) {
+            continue;
+        }
+        let func_id = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+        let callee = InlineCallee::Func(func_id);
+        let mir = &local_func.body;
+        let MirFunctionKind::Bytecode(body) = &mir.kind else {
+            continue;
+        };
+        let mut compiled = compile_body(
+            resolver,
+            &mut refs,
+            class_fields,
+            &mut pass.code,
+            base,
+            &callee,
+            mir,
+            body,
+            &[],
+            "",
+            opt,
+        );
+        attach_function_metadata(resolver, mir, is_stdlib, &mut refs, &mut compiled);
+        let offset = u32::try_from(pass.code.len()).expect("code bucket fits u32");
+        pass.code.push(Object::Function(Box::new(compiled)));
+        pass.tag_thunk_offsets.insert(func_id, offset);
     }
+    pass.refs = RefTables::of(refs);
+    pass
 }
 
 /// The code pass, serial: the reference implementation.
 fn emit_bodies_serial<'db>(
     db: &'db dyn crate::Db,
+    resolver: &dyn BcuLookup<'db>,
+    module: &BcuModule,
     class_fields: &ClassFieldSnapshot<'db>,
     types: &TypePass<'db>,
     refs: RefTables,
     opt: OptLevel,
-) -> Result<BodyPass<'db>, LoweringError> {
+) -> BodyPass<'db> {
+    let file_meta = file_metadata(db, &types.files);
     let base = types.tables.code_base() as usize;
-    let mut refs = refs.attach(db, types.root, types.scope.own(&types.tables));
+    let mut refs = refs.attach(db, types.root, Own::Unit(&types.tables));
     let mut code = ObjectPool::default();
     let mut offsets = HashMap::new();
-    let lowering = RuntimeLowering::of(db, types.root);
-    for &file in &types.files {
-        let line_starts = build_line_starts(file.text(db));
-        let source_file = relative_source_path(db, file);
-        let builtin = is_builtin_file(db, file);
-        for &function in file_functions(db, file) {
-            // Required interface methods are signature-only items.
-            if is_required_interface_method(db, function) {
-                continue;
-            }
-            let mir = lowered(db, function, lower_function(db, function, opt))?;
-            let mut compiled = match &mir.kind {
-                MirFunctionKind::Bytecode(body) => compile_body(
-                    db,
-                    &mut refs,
-                    class_fields,
-                    &mut code,
-                    base,
-                    mir,
-                    body,
-                    &line_starts,
-                    &source_file,
-                    opt,
-                ),
-                MirFunctionKind::Builtin(kind) => {
-                    match builtin_emit_function(
-                        *kind,
-                        crate::refs::function_identity(db, &mir.identity),
-                        &native_key_for(db, function),
-                        mir.arity,
-                    ) {
-                        Some(function) => function,
-                        // Intrinsics and `__await_any` have no callable body.
-                        None => continue,
-                    }
+    let local_funcs = module.funcs.locals();
+    debug_assert!(
+        local_funcs.len() >= types.slotted.len(),
+        "BcuModule local functions must cover every slotted function"
+    );
+
+    let is_stdlib = types.root.kind(db) == baml_base::SourceRootKind::Stdlib;
+    for (idx, &(function, _)) in types.slotted.iter().enumerate() {
+        let func_id = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+        debug_assert_eq!(
+            resolver.resolve_func(func_id),
+            Some(ResolvedFunc::Function(DeclRef::Source(function))),
+            "BcuModule local func slot {idx} matches package_functions order"
+        );
+        let callee = InlineCallee::Func(func_id);
+        let mir = &local_funcs[idx].body;
+        let (source_file, line_starts) = &file_meta[&function.file(db)];
+        let mut compiled = match &mir.kind {
+            MirFunctionKind::Bytecode(body) => compile_body(
+                resolver,
+                &mut refs,
+                class_fields,
+                &mut code,
+                base,
+                &callee,
+                mir,
+                body,
+                line_starts,
+                source_file,
+                opt,
+            ),
+            MirFunctionKind::Builtin {
+                kind,
+                native_key__vm_only: native_key,
+                ..
+            } => {
+                let native_path = native_key
+                    .as_deref()
+                    .map(Cow::Borrowed)
+                    .unwrap_or_else(|| Cow::Owned(native_key_for(db, function)));
+                match builtin_emit_function(
+                    *kind,
+                    crate::refs::function_identity(resolver, &callee),
+                    &native_path,
+                    mir.arity,
+                ) {
+                    Some(function) => function,
+                    // Intrinsics and `__await_any` have no callable body.
+                    None => continue,
                 }
-            };
-            attach_function_metadata(db, function, &lowering, builtin, &mut refs, &mut compiled);
-            place_function(&types.tables, &mut code, &mut offsets, function, compiled);
-        }
+            }
+        };
+        attach_function_metadata(resolver, mir, is_stdlib, &mut refs, &mut compiled);
+        place_function(&types.tables, &mut code, &mut offsets, function, compiled);
     }
-    Ok(BodyPass {
+    BodyPass {
         code,
         offsets,
+        tag_thunk_offsets: HashMap::new(),
         refs: RefTables::of(refs),
-    })
+    }
 }
 
 /// Pool a compiled function at the next code offset, recording the offset
@@ -230,110 +321,175 @@ struct WorkerItem {
     refs: RefTables,
 }
 
+/// Per-body display metadata passed to parallel workers.
+struct BodySeed {
+    func_id: FuncId,
+    source_file: String,
+    line_starts: Arc<[u32]>,
+}
+
 /// The code pass, parallel: byte-identical to the serial pass.
 ///
-/// Stage A lowers every body to MIR across worker-owned database handles;
-/// Stage B compiles each body on a worker into a fresh fragment pool based
-/// at the code bucket's start, with a fresh resolver whose dependency slots
-/// and import ordinals are numbered by first use WITHIN THE ITEM; Stage C
-/// merges the fragments in the serial pass's order, replaying each item's
-/// dependency table and remapping its ordinals into the unit-wide tables —
-/// first use per item, items in order, is exactly the order the serial pass
-/// interns in — and replaying the generic-value interning the serial pass
-/// performs across bodies.
+/// After `lower_package` has built the package's [`BcuModule`], each worker
+/// thread takes one cloned database handle and one warm [`BcuResolver`] for
+/// its lifetime, pulls body indices dynamically, and compiles each body into a
+/// fresh fragment pool based at the code bucket's start with a fresh resolver
+/// whose dependency slots and import ordinals are numbered by first use WITHIN
+/// THE ITEM. The serial merge then splices the fragments in the serial pass's
+/// order, replaying each item's dependency table and remapping its ordinals
+/// into the unit-wide tables — first use per item, items in order, is exactly
+/// the order the serial pass interns in — and replaying the generic-value
+/// interning the serial pass performs across bodies.
 fn emit_bodies_parallel<'db>(
     db: &'db dyn crate::Db,
+    main_resolver: &dyn BcuLookup<'db>,
+    module: &BcuModule,
     class_fields: &ClassFieldSnapshot<'db>,
     types: &TypePass<'db>,
     refs: RefTables,
     opt: OptLevel,
-) -> Result<BodyPass<'db>, LoweringError> {
-    use rayon::prelude::*;
+) -> BodyPass<'db> {
+    let file_meta = file_metadata(db, &types.files);
+    let local_funcs = module.funcs.locals();
+    debug_assert!(
+        local_funcs.len() >= types.slotted.len(),
+        "BcuModule local functions must cover every slotted function"
+    );
 
-    let mut seeds: Vec<FnSeed> = Vec::new();
-    for &file in &types.files {
-        let line_starts: std::sync::Arc<[u32]> = build_line_starts(file.text(db)).into();
-        let source_file = relative_source_path(db, file);
-        let builtin = is_builtin_file(db, file);
-        for &function in file_functions(db, file) {
-            if is_required_interface_method(db, function) {
-                continue;
-            }
-            seeds.push(FnSeed {
-                file,
-                local_id: function.id(db),
+    let seeds: Vec<BodySeed> = types
+        .slotted
+        .iter()
+        .enumerate()
+        .map(|(idx, &(function, _))| {
+            let (source_file, line_starts) = &file_meta[&function.file(db)];
+            BodySeed {
+                func_id: FuncId::new(u32::try_from(idx).expect("funcs fit u32")),
                 source_file: source_file.clone(),
-                line_starts: line_starts.clone(),
-                is_builtin_file: builtin,
-            });
-        }
-    }
-    let mirs = lower_seed_mirs(db, &seeds, opt)?;
-    let base = types.tables.code_base() as usize;
-    let root = types.root;
-    let scope = types.scope;
-    let tables = &types.tables;
-
-    let handle_seed = std::sync::Mutex::new(db.parallel_db_handle().unwrap_or_else(|| {
-        unreachable!("parallel emit runs only where the database hands out handles")
-    }));
-    let compiled: Vec<Option<WorkerItem>> = seeds
-        .par_iter()
-        .zip(mirs.par_iter())
-        .map_init(
-            || {
-                handle_seed
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .parallel_db_handle()
-                    .unwrap_or_else(|| unreachable!("a database handle clones itself"))
-            },
-            |handle, (seed, mir)| {
-                let db: &dyn crate::Db = &**handle;
-                let MirFunctionKind::Bytecode(body) = &mir.kind else {
-                    // Builtins mint nothing; Stage C constructs them serially.
-                    return None;
-                };
-                let mut refs = PackageRefs::new(db, root, scope.own(tables));
-                let mut fragment = ObjectPool::default();
-                let function = compile_body(
-                    db,
-                    &mut refs,
-                    class_fields,
-                    &mut fragment,
-                    base,
-                    mir,
-                    body,
-                    &seed.line_starts,
-                    &seed.source_file,
-                    opt,
-                );
-                Some(WorkerItem {
-                    function,
-                    fragment,
-                    refs: RefTables::of(refs),
-                })
-            },
-        )
+                line_starts: Arc::clone(line_starts),
+            }
+        })
         .collect();
 
-    let mut refs = refs.attach(db, root, scope.own(tables));
+    let base = types.tables.code_base() as usize;
+    let root = types.root;
+    let tables = &types.tables;
+    if opt >= OptLevel::One {
+        // Pre-warm escape-summary SCC tables (and any stdlib MIR they read) on
+        // the calling thread before entering `rayon::scope`, so parallel emit
+        // workers do not contend on cold package lowering.
+        let _ = baml_compiler2_mir::escape::recursive_functions(db, root, opt);
+        for &pkg in baml_compiler2_hir::package::visible_packages(db, root) {
+            if pkg.kind(db) == baml_base::SourceRootKind::Stdlib {
+                let _ = baml_compiler2_mir::escape::recursive_functions(db, pkg, opt);
+            }
+        }
+    }
+    let num_workers = rayon::current_num_threads().min(seeds.len()).max(1);
+
+    // Clone one database handle per worker on the calling thread (`db` is !Sync).
+    let handles: Vec<Box<dyn crate::Db + Send>> = (0..num_workers)
+        .map(|_| {
+            db.parallel_db_handle().unwrap_or_else(|| {
+                unreachable!("parallel emit runs only where the database hands out handles")
+            })
+        })
+        .collect();
+
+    let mut worker_outputs: Vec<Vec<(usize, Option<WorkerItem>)>> =
+        (0..num_workers).map(|_| Vec::new()).collect();
+    let next_idx = AtomicUsize::new(0);
+
+    rayon::scope(|s| {
+        for (handle, out) in handles.into_iter().zip(worker_outputs.iter_mut()) {
+            let next_idx = &next_idx;
+            let seeds = &seeds;
+            s.spawn(move |_| {
+                let worker_db: &dyn crate::Db = &*handle;
+                salsa::attach_allow_change(worker_db, || {
+                    let resolver =
+                        BcuResolver::new(worker_db, root, module).unwrap_or_else(|err| {
+                            unreachable!("main thread already bound BcuResolver: {err}")
+                        });
+                    loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= seeds.len() {
+                            break;
+                        }
+                        let seed = &seeds[idx];
+                        let mir = &local_funcs[idx].body;
+                        let item = match &mir.kind {
+                            MirFunctionKind::Bytecode(body) => {
+                                let mut refs = PackageRefs::new(worker_db, root, Own::Unit(tables));
+                                let mut fragment = ObjectPool::default();
+                                let callee = InlineCallee::Func(seed.func_id);
+                                let function = compile_body(
+                                    &resolver,
+                                    &mut refs,
+                                    class_fields,
+                                    &mut fragment,
+                                    base,
+                                    &callee,
+                                    mir,
+                                    body,
+                                    &seed.line_starts,
+                                    &seed.source_file,
+                                    opt,
+                                );
+                                Some(WorkerItem {
+                                    function,
+                                    fragment,
+                                    refs: RefTables::of(refs),
+                                })
+                            }
+                            // Builtins mint nothing; the serial merge constructs them.
+                            MirFunctionKind::Builtin { .. } => None,
+                        };
+                        out.push((idx, item));
+                    }
+                });
+            });
+        }
+    });
+
+    let mut compiled: Vec<Option<WorkerItem>> = (0..seeds.len()).map(|_| None).collect();
+    for batch in worker_outputs {
+        for (idx, item) in batch {
+            compiled[idx] = item;
+        }
+    }
+
+    let mut refs = refs.attach(db, root, Own::Unit(tables));
     let mut code = ObjectPool::default();
     let mut offsets = HashMap::new();
     let mut intern = GenericFunctionInterner::default();
-    let lowering = RuntimeLowering::of(db, root);
-    for ((seed, mir), item) in seeds.iter().zip(mirs).zip(compiled) {
-        let function = FunctionLoc::new(db, seed.file, seed.local_id);
+    let is_stdlib = root.kind(db) == baml_base::SourceRootKind::Stdlib;
+    for ((idx, &(function, _)), item) in types.slotted.iter().enumerate().zip(compiled) {
+        let func_id = seeds[idx].func_id;
+        debug_assert_eq!(
+            main_resolver.resolve_func(func_id),
+            Some(ResolvedFunc::Function(DeclRef::Source(function))),
+            "BcuModule local func slot {idx} matches package_functions order"
+        );
+        let mir = &local_funcs[idx].body;
         let mut compiled = match item {
             Some(item) => merge_item(&mut code, base, item, &mut refs, &mut intern),
             None => {
-                let MirFunctionKind::Builtin(kind) = &mir.kind else {
-                    unreachable!("Stage B compiles every bytecode function")
+                let MirFunctionKind::Builtin {
+                    kind,
+                    native_key__vm_only: native_key,
+                    ..
+                } = &mir.kind
+                else {
+                    unreachable!("parallel workers compile every bytecode function")
                 };
+                let native_path = native_key
+                    .as_deref()
+                    .map(Cow::Borrowed)
+                    .unwrap_or_else(|| Cow::Owned(native_key_for(db, function)));
                 match builtin_emit_function(
                     *kind,
-                    crate::refs::function_identity(db, &mir.identity),
-                    &native_key_for(db, function),
+                    crate::refs::function_identity(main_resolver, &InlineCallee::Func(func_id)),
+                    &native_path,
                     mir.arity,
                 ) {
                     Some(function) => function,
@@ -341,21 +497,15 @@ fn emit_bodies_parallel<'db>(
                 }
             }
         };
-        attach_function_metadata(
-            db,
-            function,
-            &lowering,
-            seed.is_builtin_file,
-            &mut refs,
-            &mut compiled,
-        );
+        attach_function_metadata(main_resolver, mir, is_stdlib, &mut refs, &mut compiled);
         place_function(tables, &mut code, &mut offsets, function, compiled);
     }
-    Ok(BodyPass {
+    BodyPass {
         code,
         offsets,
+        tag_thunk_offsets: HashMap::new(),
         refs: RefTables::of(refs),
-    })
+    }
 }
 
 /// Splice one worker's fragment into the unit's code bucket, remapping the
@@ -432,15 +582,12 @@ fn merge_item(
             }
         });
         visit_object_heads_mut(&mut object, &mut remap_head);
+        let index = base + code.len();
         if let Object::GenericFunction(generic) = &object
-            && let Some(existing) = intern.get(generic)
+            && let Some(existing) = intern.get_or_insert(generic, index)
         {
             index_map.push(existing);
             continue;
-        }
-        let index = base + code.len();
-        if let Object::GenericFunction(generic) = &object {
-            intern.insert_if_absent(generic, index);
         }
         appended.push(code.len());
         code.push(object);

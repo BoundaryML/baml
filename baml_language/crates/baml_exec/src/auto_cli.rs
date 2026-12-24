@@ -107,7 +107,7 @@ pub fn parse_cli_value(raw: &str, ty: &RuntimeTy) -> Result<BexExternalValue> {
 
 #[cfg(test)]
 mod tests {
-    use baml_type::{MediaKind, TypeName};
+    use baml_type::TypeName;
 
     use super::*;
 
@@ -268,7 +268,7 @@ mod tests {
     /// `--json-args` pointer as structured types (BEP-027 Open Q #5).
     #[test]
     fn parse_cli_value_media_rejected_with_json_args_hint() {
-        let ty = RuntimeTy::Media(MediaKind::Image);
+        let ty = RuntimeTy::Class(TypeName::from_dotted_path("baml.media.Image"), Box::new([]));
         let err = parse_cli_value("/tmp/cat.png", &ty).unwrap_err();
         let msg = format!("{err}");
         assert!(

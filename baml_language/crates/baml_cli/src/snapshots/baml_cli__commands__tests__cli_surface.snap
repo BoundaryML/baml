@@ -3,7 +3,6 @@ source: crates/baml_cli/src/commands.rs
 expression: surface
 ---
 baml
-  --agent-skill-check <MODE> [default: auto] [global] (hidden)
   --color <WHEN> [global]
   --diagnostic-format <FORMAT> [global]
   --hyperlinks <WHEN> [global]
@@ -14,27 +13,55 @@ baml
   -h, --help [global]
   -q, --quiet [default: false] [global]
 baml new
+  --app [default: false]
   --name <NAME>
   <path>
 baml init
   --name <NAME>
+  --workspace [default: false]
   <path> [default: .]
 baml check
+  --locked [default: false]
+  --native [default: false]
+  --offline [default: false]
+  --rust [default: false]
+  --strict [default: false]
+  --workspace [default: false]
   -F, --features <FEATURES>
+  -p, --package <NAME>
 baml fmt
   --check [default: false]
+  --workspace [default: false]
   -n, --dry-run [default: false]
+  -p, --package <NAME>
   <paths>
 baml test
+  --all [default: false]
+  --fail-fast <MODE>
+  --fail-fast-ratio <FAIL_FAST_RATIO> (hidden)
+  --incremental [default: false] (hidden)
   --list [default: false]
+  --locked [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --max-concurrency <N>
+  --native [default: false]
+  --no-cache [default: false]
+  --no-prioritization [default: false] (hidden)
   --no-profile [default: false]
+  --offline [default: false]
+  --opt <LEVEL>
   --profile <NAME>
+  --recipe <RECIPE>
+  --runtime-lib <PATH> (hidden)
   --shutdown-timeout <DURATION> [default: 15s]
+  --since <REV>
+  --std-lib-dir <DIR> (hidden)
+  --strict [default: false]
   --test-timeout <DURATION> [default: 5m]
+  --workspace [default: false]
   -F, --features <FEATURES>
   -i, --include <INCLUDE>
+  -p, --package <NAME>
   -x, --exclude <EXCLUDE>
 baml run
   --context <SOURCE> [env: BAML_CONTEXT]
@@ -42,46 +69,75 @@ baml run
   --hot [default: false]
   --include-generated [default: false]
   --list [default: false]
+  --locked [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
-  --log-file <LOG_FILE>
+  --native [default: false]
+  --offline [default: false]
+  --recipe <RECIPE>
+  --runtime-lib <PATH> (hidden)
   --shutdown-timeout <DURATION> [default: 15s]
+  --std-lib-dir <DIR> (hidden)
+  --strict [default: false]
+  --wasm [default: false]
   -F, --features <FEATURES>
   -e, --expression <EXPRESSION>
   -f, --function <NAME>
+  -p, --package <NAME>
   <target>
   <target_args>
-baml pack
+baml build
   --embed-telemetry [default: false]
   --file <PATH>
   --host-binary <PATH>
-  --rust [default: false]
-  --rust-build-dir <DIR>
-  --rust-profile <PROFILE> [default: release]
-  --rust-workspace <DIR>
+  --locked [default: false]
+  --native [default: false]
+  --offline [default: false]
+  --recipe <RECIPE>
+  --runtime-lib <PATH> (hidden)
+  --shared [default: false]
+  --std-lib-dir <DIR> (hidden)
+  --strict [default: false]
   --target <TRIPLE>
+  --vm [default: false]
+  --wasm [default: false]
+  --wasm-embed [default: false]
+  --wasm-opt [default: false]
   -F, --features <FEATURES>
   -e, --expression <EXPR> (hidden)
   -f, --function <NAME>
   -o, --output <OUTPUT>
+  -p, --package <NAME>
   <target>
-baml generate
+baml bridge
+baml bridge build
+  --destination <PATH>
   --embed-telemetry [default: false]
+  --language <LANGUAGE>
+  --sdk-import-path <IMPORT_PATH>
   --show-all-skips [default: false]
   -F, --features <FEATURES>
-  -o, --output <PATH>
-baml generate add
+  -p, --package <NAME>
+baml bridge add
+  --destination <PATH>
+  --language <LANGUAGE>
+  --name <NAME>
   --sdk-import-path <IMPORT_PATH>
-  <output_type>
+  -p, --package <NAME>
 baml describe
+  --body [default: false]
   --limit <N>
+  --no-refs [default: false]
   --search [default: false]
+  --workspace [default: false]
   -F, --features <FEATURES>
+  -p, --package <NAME>
   <name>
 baml codequality
   --all [default: false]
   --files [default: false]
   --functions [default: false]
   --metrics <LIST>
+  -p, --package <NAME>
   <paths>
 baml playground
   --file <PATH>
@@ -98,7 +154,8 @@ baml local recordings schema
   <table>
 baml cloud
   --env <ENV> [global]
-  --project <ORG/PROJECT> [global]
+  --org <ORG> [global]
+  --project <PROJECT> [global]
 baml cloud auth
 baml cloud auth login
   --no-open [default: false]
@@ -112,6 +169,63 @@ baml cloud recordings query
   <sql>
 baml cloud recordings schema
   <table>
+baml cloud orgs
+baml cloud orgs list
+baml cloud orgs get
+  <named_org>
+baml cloud orgs create
+  --allow-email-domain-joining [default: false]
+  --handle <HANDLE>
+  <name>
+baml cloud members
+baml cloud members list
+baml cloud members update
+  --role <ROLE>
+  <user>
+baml cloud members delete
+  --revoke-keys [default: false]
+  <user>
+baml cloud invitations
+baml cloud invitations list
+baml cloud invitations create
+  --role <ROLE> [default: member]
+  <email>
+baml cloud invitations delete
+  <id>
+baml cloud projects
+baml cloud projects list
+baml cloud projects get
+  <named_project>
+baml cloud projects create
+  <name>
+baml cloud envs
+baml cloud envs list
+baml cloud envs get
+  <named_env>
+baml cloud envs create
+  --kind <KIND> [default: custom]
+  <name>
+baml cloud envs hosting
+  <named_env>
+baml cloud dashboards
+baml cloud dashboards list
+baml cloud dashboards get
+  <id>
+baml cloud dashboards create
+  --key <KEY>
+  --name <NAME>
+  <file>
+baml cloud dashboards update
+  --file <PATH>
+  --name <NAME>
+  <id>
+baml cloud dashboards delete
+  <id>
+baml cloud dashboards history
+  <id>
+baml cloud usage
+baml cloud usage get
+  --days <N> [default: 30]
 baml query
   --max-rows <N>
   --max-wall <DURATION>
@@ -124,7 +238,9 @@ baml ide install
   --code [default: false]
   --cursor [default: false]
   -d, --output <PATH>
-baml agent
+baml skill
+baml skill add
+baml agent (hidden)
 baml agent install
 baml telemetry
 baml telemetry status
@@ -134,4 +250,14 @@ baml help
   <command>
 baml lsp
   --workspace <PATH>
+baml mir (hidden)
+  --all-packages [default: false]
+  --function <NAME>
+  --opt <OPT> [default: O2]
+  --package <NAME>
+  --stats [default: false]
+  --unjudged [default: false]
+  --verify [default: false]
+  -e, --expression <EXPRESSION>
+  <path>
 baml __flush-telemetry (hidden)

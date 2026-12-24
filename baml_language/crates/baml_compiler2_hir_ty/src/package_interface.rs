@@ -11,6 +11,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use baml_base::{Name, SourceFile};
+// ── Data types (re-exported from `baml_bcu`) ───────────────────────────────
+pub use baml_bcu::{
+    BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEffectSet,
+    ExportedEffects, ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedImplOrigin,
+    ExportedType, ExportedValue, FunctionThrowSets, PackageInterface, ReExport, ThrowFact,
+    throw_set_key,
+};
 use baml_compiler2_ast::BuiltinKind;
 use baml_compiler2_hir::{
     contributions::Definition,
@@ -23,7 +30,7 @@ use baml_compiler2_hir::{
 };
 use baml_type::{
     DeclName, FunctionParamMode, FunctionParamTy, Head, ParamTy, Ty, WireName,
-    wire::{DepSlot, Digest, Locator},
+    wire::{Dependencies, Digest},
 };
 use indexmap::IndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -34,504 +41,6 @@ use crate::{
     lower::qualify_def,
     render::{Spell, Viewpoint},
 };
-
-/// Count of *honest* (non-seeded) `package_interface` derivations for stdlib
-/// packages, since process start. A warm compile that seeds the cached stdlib
-/// interface should leave this at zero; a cold compile bumps it up once per
-/// stdlib package. Exposed for the seeding tests — not part of any compile
-/// result.
-static STDLIB_HONEST_DERIVATIONS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-/// Number of stdlib `package_interface`s derived honestly (from source, not
-/// from a seed) since process start. Zero on a warm run whose stdlib interface
-/// seed served every stdlib package; one per stdlib package on a cold run.
-pub fn stdlib_honest_derivations() -> usize {
-    STDLIB_HONEST_DERIVATIONS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-// ── Data types ─────────────────────────────────────────────────────────────
-
-/// Fully-resolved typed interface for a package.
-/// Consumers never touch dependency `ItemTree` or raw `TypeExpr`.
-///
-/// Serializes with Borsh so the stdlib packages' interfaces can be cached
-/// once per compiler build (B-694 "export data") and seeded back into a fresh
-/// database, skipping the cold re-derivation. Every leaf (`Ty`,
-/// `DeclName`, `Name`, `FunctionParamTy`, `BuiltinKind`,
-/// `FunctionThrowSets`) is Borsh-ready. Export maps preserve deterministic
-/// source declaration order through serialization.
-///
-/// Generic over the head like the types it holds: in the database it is
-/// root-headed (`DeclName`, the default); on the wire — the cache seed, the
-/// precompiled stdlib, a runtime mount's blob — it is slot-headed
-/// (`PackageInterface<WireName>` inside a [`WireInterface`]), every head a
-/// slot of the blob's own dependency table, bound back to roots through the
-/// importing root's edges ([`import_interface`]).
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct PackageInterface<N: Head = DeclName> {
-    /// All exported types: namespace path -> name -> `ExportedType`
-    pub types: IndexMap<Vec<Name>, IndexMap<Name, ExportedType<N>>>,
-    /// All exported free functions: namespace path -> name -> `ExportedFunction`
-    pub functions: IndexMap<Vec<Name>, IndexMap<Name, ExportedFunction<N>>>,
-    /// All exported top-level bindings — global variables and clients:
-    /// namespace path -> name -> `ExportedValue`. A consumer reads one by the
-    /// slot its package's `$init` filled.
-    pub values: IndexMap<Vec<Name>, IndexMap<Name, ExportedValue<N>>>,
-    /// Throw sets for all functions in this package (transitive, fully inferred).
-    pub throw_sets: FunctionThrowSets<N>,
-    /// Complete namespace set, including namespaces whose only declaration is
-    /// an interface. A source-less resolver cannot reconstruct this from HIR.
-    pub namespaces: BTreeSet<Vec<Name>>,
-    /// Every implementation block in this package, normalized to its free,
-    /// location-free matching shape. Mounted consumers use these rows in the
-    /// same impl registry as source-backed blocks.
-    pub impls: Vec<ExportedImpl<N>>,
-    /// Declarations of other packages this package exports under names of
-    /// its own: namespace path -> name -> the defining declaration (Rust's
-    /// `pub use`). An entry is a name only, never a row: a consumer that
-    /// looks the name up reads the defining package's row
-    /// ([`exported_type_row`]), and the declaration's identity is the
-    /// defining pair, so two packages re-exporting one declaration name one
-    /// type. A name is exported once: as a row or as a re-export. Only a
-    /// package that had no compile (a `with_types` view) has entries today.
-    pub reexports: IndexMap<Vec<Name>, IndexMap<Name, ReExport<N>>>,
-}
-
-/// The version every interface this compiler exports is stamped with.
-pub const COMPILER_VERSION: &str = baml_version::CANONICAL_VERSION;
-
-/// A package interface as an artifact carries it: the rows, with every head
-/// addressed by a slot of the blob's own dependency table.
-///
-/// The table is the blob's whole view of the world outside the exporting
-/// package — a [`Locator::Direct`] entry for EVERY direct non-prelude edge,
-/// carrying the digest of the interface the export read, so this blob's
-/// digest is Merkle over its dependencies' (a change anywhere in the closure
-/// that reaches this package's surface changes it); a [`Locator::Prelude`]
-/// entry for each language package a row names; a [`Locator::Transitive`]
-/// entry for each further root a row names, located through an earlier
-/// slot's edge. A reader binds the slots by walking its own edges
-/// ([`import_interface`]); no row is ever resolved by a spelling, so the same
-/// bytes mean the same declarations in every database and under every alias.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct WireInterface {
-    /// What the exporting package's manifest claims it is (BEP-085). Part of
-    /// the payload, so the interface digest covers it: the same rows under
-    /// another name or version are another interface.
-    pub claimed: baml_base::ClaimedIdentity,
-    /// The compiler that exported the interface ([`COMPILER_VERSION`]), in
-    /// the payload for the same reason.
-    pub compiler_version: String,
-    pub dependencies: Vec<Locator>,
-    pub rows: PackageInterface<WireName>,
-}
-
-/// What a re-export names: a type declaration, or a free function.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ReExport<N: Head = DeclName> {
-    Type(N),
-    Function(N),
-}
-
-impl<N: Head> ReExport<N> {
-    fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ReExport<M>, E> {
-        Ok(match self {
-            Self::Type(of) => ReExport::Type(f(of)?),
-            Self::Function(of) => ReExport::Function(f(of)?),
-        })
-    }
-
-    /// The declaration named, whichever kind.
-    pub fn of(&self) -> &N {
-        match self {
-            Self::Type(of) | Self::Function(of) => of,
-        }
-    }
-}
-
-impl<N: Head> PackageInterface<N> {
-    /// This interface with every head replaced by what `f` resolves it to,
-    /// failing on the first head `f` rejects: the one operation that moves an
-    /// interface between the database's root-headed form and the wire's
-    /// name-headed form.
-    pub fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<PackageInterface<M>, E> {
-        Ok(PackageInterface {
-            types: self
-                .types
-                .iter()
-                .map(|(ns, items)| {
-                    Ok((
-                        ns.clone(),
-                        items
-                            .iter()
-                            .map(|(name, ty)| Ok((name.clone(), ty.try_map_heads(f)?)))
-                            .collect::<Result<IndexMap<_, _>, E>>()?,
-                    ))
-                })
-                .collect::<Result<IndexMap<_, _>, E>>()?,
-            functions: self
-                .functions
-                .iter()
-                .map(|(ns, items)| {
-                    Ok((
-                        ns.clone(),
-                        items
-                            .iter()
-                            .map(|(name, function)| Ok((name.clone(), function.try_map_heads(f)?)))
-                            .collect::<Result<IndexMap<_, _>, E>>()?,
-                    ))
-                })
-                .collect::<Result<IndexMap<_, _>, E>>()?,
-            values: self
-                .values
-                .iter()
-                .map(|(ns, items)| {
-                    Ok((
-                        ns.clone(),
-                        items
-                            .iter()
-                            .map(|(name, value)| Ok((name.clone(), value.try_map_heads(f)?)))
-                            .collect::<Result<IndexMap<_, _>, E>>()?,
-                    ))
-                })
-                .collect::<Result<IndexMap<_, _>, E>>()?,
-            throw_sets: self.throw_sets.try_map_heads(f)?,
-            namespaces: self.namespaces.clone(),
-            impls: self
-                .impls
-                .iter()
-                .map(|row| row.try_map_heads(f))
-                .collect::<Result<Vec<_>, E>>()?,
-            reexports: self
-                .reexports
-                .iter()
-                .map(|(ns, items)| {
-                    Ok((
-                        ns.clone(),
-                        items
-                            .iter()
-                            .map(|(name, reexport)| Ok((name.clone(), reexport.try_map_heads(f)?)))
-                            .collect::<Result<IndexMap<_, _>, E>>()?,
-                    ))
-                })
-                .collect::<Result<IndexMap<_, _>, E>>()?,
-        })
-    }
-}
-
-fn try_map_interfaces<N: Head, M: Head, E>(
-    interfaces: &[baml_type::Interface<N>],
-    f: &mut impl FnMut(&N) -> Result<M, E>,
-) -> Result<Vec<baml_type::Interface<M>>, E> {
-    interfaces
-        .iter()
-        .map(|interface| interface.try_map_heads(f))
-        .collect()
-}
-
-fn try_map_bounds<N: Head, M: Head, E>(
-    bounds: &[Vec<baml_type::Interface<N>>],
-    f: &mut impl FnMut(&N) -> Result<M, E>,
-) -> Result<Vec<Vec<baml_type::Interface<M>>>, E> {
-    bounds
-        .iter()
-        .map(|bounds| try_map_interfaces(bounds, f))
-        .collect()
-}
-
-fn try_map_fields<N: Head, M: Head, E>(
-    fields: &[(Name, Ty<N>, ExportedFieldAttrs)],
-    f: &mut impl FnMut(&N) -> Result<M, E>,
-) -> Result<Vec<(Name, Ty<M>, ExportedFieldAttrs)>, E> {
-    fields
-        .iter()
-        .map(|(name, ty, attrs)| Ok((name.clone(), ty.try_map_heads(f)?, attrs.clone())))
-        .collect()
-}
-
-fn try_map_functions<N: Head, M: Head, E>(
-    functions: &[ExportedFunction<N>],
-    f: &mut impl FnMut(&N) -> Result<M, E>,
-) -> Result<Vec<ExportedFunction<M>>, E> {
-    functions
-        .iter()
-        .map(|function| function.try_map_heads(f))
-        .collect()
-}
-
-/// What an exported class holds: its fields, or Rust-owned state in their
-/// place. A class has one or the other, never both.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExportedClassBody<N: Head = DeclName> {
-    /// A plain class: its fields, in declaration order.
-    Fields(Vec<(Name, Ty<N>, ExportedFieldAttrs)>),
-    /// A `@@rust_type` class: its state lives in Rust, of this kind, and only
-    /// its own functions create an instance, so a dependent may not write a
-    /// literal of it.
-    RustType(baml_base::RustPayloadKind),
-}
-
-impl<N: Head> ExportedClassBody<N> {
-    /// The fields, of which a `@@rust_type` class has none.
-    pub fn fields(&self) -> &[(Name, Ty<N>, ExportedFieldAttrs)] {
-        match self {
-            Self::Fields(fields) => fields,
-            Self::RustType(_) => &[],
-        }
-    }
-
-    fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExportedClassBody<M>, E> {
-        Ok(match self {
-            Self::Fields(fields) => ExportedClassBody::Fields(try_map_fields(fields, f)?),
-            Self::RustType(kind) => ExportedClassBody::RustType(*kind),
-        })
-    }
-}
-
-/// A type exported from a package.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExportedType<N: Head = DeclName> {
-    Class {
-        qtn: N,
-        body: ExportedClassBody<N>,
-        methods: Vec<ExportedFunction<N>>,
-        generic_params: Vec<ParamTy>,
-        generic_param_bounds: Vec<Vec<baml_type::Interface<N>>>,
-    },
-    Enum {
-        qtn: N,
-        variants: Vec<Name>,
-    },
-    TypeAlias {
-        qtn: N,
-        resolved: Ty<N>,
-    },
-    Interface {
-        qtn: N,
-        self_param: ParamTy,
-        generic_params: Vec<ParamTy>,
-        param_bounds: Vec<Vec<baml_type::Interface<N>>>,
-        /// Transitive `requires` closure at identity arguments with symbolic
-        /// `Self`; cycle-safe and duplicate-free.
-        requires: Vec<baml_type::Interface<N>>,
-        associated_types: Vec<ExportedAssociatedType<N>>,
-        fields: Vec<(Name, Ty<N>, ExportedFieldAttrs)>,
-        required_methods: Vec<ExportedFunction<N>>,
-        default_methods: Vec<ExportedFunction<N>>,
-    },
-}
-
-impl<N: Head> ExportedType<N> {
-    pub fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExportedType<M>, E> {
-        Ok(match self {
-            Self::Class {
-                qtn,
-                body,
-                methods,
-                generic_params,
-                generic_param_bounds,
-            } => ExportedType::Class {
-                qtn: f(qtn)?,
-                body: body.try_map_heads(f)?,
-                methods: try_map_functions(methods, f)?,
-                generic_params: generic_params.clone(),
-                generic_param_bounds: try_map_bounds(generic_param_bounds, f)?,
-            },
-            Self::Enum { qtn, variants } => ExportedType::Enum {
-                qtn: f(qtn)?,
-                variants: variants.clone(),
-            },
-            Self::TypeAlias { qtn, resolved } => ExportedType::TypeAlias {
-                qtn: f(qtn)?,
-                resolved: resolved.try_map_heads(f)?,
-            },
-            Self::Interface {
-                qtn,
-                self_param,
-                generic_params,
-                param_bounds,
-                requires,
-                associated_types,
-                fields,
-                required_methods,
-                default_methods,
-            } => ExportedType::Interface {
-                qtn: f(qtn)?,
-                self_param: self_param.clone(),
-                generic_params: generic_params.clone(),
-                param_bounds: try_map_bounds(param_bounds, f)?,
-                requires: try_map_interfaces(requires, f)?,
-                associated_types: associated_types
-                    .iter()
-                    .map(|assoc| assoc.try_map_heads(f))
-                    .collect::<Result<Vec<_>, E>>()?,
-                fields: try_map_fields(fields, f)?,
-                required_methods: try_map_functions(required_methods, f)?,
-                default_methods: try_map_functions(default_methods, f)?,
-            },
-        })
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct ExportedFieldAttrs {
-    pub alias: Option<String>,
-    pub description: Option<String>,
-    pub docstring: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct ExportedAssociatedType<N: Head = DeclName> {
-    pub name: Name,
-    pub bound: Option<baml_type::Interface<N>>,
-    pub default: Option<Ty<N>>,
-}
-
-impl<N: Head> ExportedAssociatedType<N> {
-    fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExportedAssociatedType<M>, E> {
-        Ok(ExportedAssociatedType {
-            name: self.name.clone(),
-            bound: self
-                .bound
-                .as_ref()
-                .map(|bound| bound.try_map_heads(f))
-                .transpose()?,
-            default: self
-                .default
-                .as_ref()
-                .map(|default| default.try_map_heads(f))
-                .transpose()?,
-        })
-    }
-}
-
-/// A location-free implementation block. All types are lowered over
-/// `generic_params`; matching binds those rigid parameters exactly as the
-/// source registry binds an `ImplFacts` row.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct ExportedImpl<N: Head = DeclName> {
-    pub interface: baml_type::Interface<N>,
-    pub for_ty_pattern: Ty<N>,
-    pub generic_params: Vec<ParamTy>,
-    pub param_bounds: Vec<Vec<baml_type::Interface<N>>>,
-    pub associated_types: Vec<(Name, Ty<N>)>,
-    pub field_links: Vec<(Name, Name)>,
-    pub origin: ExportedImplOrigin<N>,
-    pub methods: Vec<ExportedFunction<N>>,
-}
-
-impl<N: Head> ExportedImpl<N> {
-    fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExportedImpl<M>, E> {
-        Ok(ExportedImpl {
-            interface: self.interface.try_map_heads(f)?,
-            for_ty_pattern: self.for_ty_pattern.try_map_heads(f)?,
-            generic_params: self.generic_params.clone(),
-            param_bounds: try_map_bounds(&self.param_bounds, f)?,
-            associated_types: self
-                .associated_types
-                .iter()
-                .map(|(name, ty)| Ok((name.clone(), ty.try_map_heads(f)?)))
-                .collect::<Result<Vec<_>, E>>()?,
-            field_links: self.field_links.clone(),
-            origin: match &self.origin {
-                ExportedImplOrigin::InBodyClass { class_qtn } => ExportedImplOrigin::InBodyClass {
-                    class_qtn: f(class_qtn)?,
-                },
-                ExportedImplOrigin::OutOfBody => ExportedImplOrigin::OutOfBody,
-            },
-            methods: try_map_functions(&self.methods, f)?,
-        })
-    }
-}
-
-/// Source provenance is retained only for diagnostics. Resolution and
-/// dispatch deliberately treat both forms identically.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExportedImplOrigin<N: Head = DeclName> {
-    InBodyClass { class_qtn: N },
-    OutOfBody,
-}
-
-/// A top-level binding exported from a package: a global variable or a
-/// client. Only its type crosses the boundary; its value lives in the slot the
-/// exporting package's `$init` fills, which a consumer imports by path.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct ExportedValue<N: Head = DeclName> {
-    pub name: Name,
-    /// The type every reader sees: the annotation, or the initializer's
-    /// widened type.
-    pub ty: Ty<N>,
-}
-
-impl<N: Head> ExportedValue<N> {
-    fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExportedValue<M>, E> {
-        Ok(ExportedValue {
-            name: self.name.clone(),
-            ty: self.ty.try_map_heads(f)?,
-        })
-    }
-}
-
-/// A function exported from a package (free function or method).
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct ExportedFunction<N: Head = DeclName> {
-    pub name: Name,
-    pub params: Vec<FunctionParamTy<N>>,
-    pub return_type: Ty<N>,
-    pub callable_throws: Ty<N>,
-    /// Function-level generic parameters, including any synthetic callback
-    /// effect parameters introduced by bounded signature elaboration.
-    pub generic_params: Vec<ParamTy>,
-    pub generic_param_bounds: Vec<Vec<baml_type::Interface<N>>>,
-    pub builtin_kind: Option<BuiltinKind>,
-    pub target: ExternalCallTarget<N>,
-    pub linkability: ExternalLinkability,
-}
-
-impl<N: Head> ExportedFunction<N> {
-    fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExportedFunction<M>, E> {
-        Ok(ExportedFunction {
-            name: self.name.clone(),
-            params: self
-                .params
-                .iter()
-                .map(|param| param.try_map_heads(f))
-                .collect::<Result<Vec<_>, E>>()?,
-            return_type: self.return_type.try_map_heads(f)?,
-            callable_throws: self.callable_throws.try_map_heads(f)?,
-            generic_params: self.generic_params.clone(),
-            generic_param_bounds: try_map_bounds(&self.generic_param_bounds, f)?,
-            builtin_kind: self.builtin_kind,
-            target: self.target.try_map_heads(f)?,
-            linkability: self.linkability,
-        })
-    }
-}
 
 /// The typed export surface a single file contributes to its package.
 ///
@@ -632,32 +141,6 @@ pub struct PackageResolutionContext<'db> {
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for PackageResolutionContext<'_> {}
 
-// ── PackageInterface lookup helpers ────────────────────────────────────────
-
-impl<N: Head> PackageInterface<N> {
-    /// Look up a type by explicit namespace and item name.
-    ///
-    /// Single hash lookup — no split-loop ambiguity.
-    pub fn lookup_type(&self, namespace: &[Name], item: &Name) -> Option<&ExportedType<N>> {
-        self.types.get(namespace)?.get(item)
-    }
-
-    /// Look up a function by explicit namespace and item name.
-    pub fn lookup_function(&self, namespace: &[Name], item: &Name) -> Option<&ExportedFunction<N>> {
-        self.functions.get(namespace)?.get(item)
-    }
-
-    /// Look up an exported top-level binding by explicit namespace and name.
-    pub fn lookup_value(&self, namespace: &[Name], item: &Name) -> Option<&ExportedValue<N>> {
-        self.values.get(namespace)?.get(item)
-    }
-
-    /// The re-export at `namespace.item`, if the package exports one there.
-    pub fn lookup_reexport(&self, namespace: &[Name], item: &Name) -> Option<&ReExport<N>> {
-        self.reexports.get(namespace)?.get(item)
-    }
-}
-
 /// The type row `root` exports at `namespace.item`: its own row, or — for
 /// a re-export — the defining package's, followed to the end of the chain
 /// (rustc resolves `pub use` to the original `DefId`). The row's own head
@@ -737,26 +220,9 @@ pub fn reexport_paths(
 /// export of the root it is being mounted as. Every spelling is canonical.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportError {
-    /// A dependency-table entry is located through a slot that is not
-    /// earlier than it (or its own).
-    UnorderedLocator { slot: u32, via: u32 },
-    /// A dependency-table entry names an edge the package it is located
-    /// through does not have: the blob assumes a world this root is not in.
-    UnknownDependency { slot: u32, edge: Name },
-    /// A direct entry names a language package: the prelude carries no
-    /// payload to bind against.
-    PreludeAsDependency { edge: Name },
-    /// A prelude entry names a language package this database has not
-    /// installed.
-    PreludeMissing { package: baml_base::LangPackage },
-    /// The interface the blob was compiled against is not the interface the
-    /// package bound to the edge serves or exports here (OCaml's
-    /// "inconsistent assumptions over interface").
-    DependencyMismatch {
-        edge: Name,
-        expected: Digest,
-        found: Digest,
-    },
+    /// The blob's dependency table does not bind against the database's
+    /// packages.
+    Bind(baml_type::wire::BindError),
     /// A row's head names a slot the blob's dependency table does not have.
     SlotOutOfRange { slot: u32, name: Name },
     /// A row claims an identity other than the key it is exported under
@@ -821,35 +287,7 @@ pub enum ImportError {
 impl std::fmt::Display for ImportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnorderedLocator { slot, via } => write!(
-                f,
-                "dependency slot {slot} is located through slot {via}, which is not earlier"
-            ),
-            Self::UnknownDependency { slot, edge } => write!(
-                f,
-                "dependency slot {slot} is located by edge `{edge}`, which the package it is located \
-                 through does not have"
-            ),
-            Self::PreludeAsDependency { edge } => write!(
-                f,
-                "dependency `{edge}` is a language package but the interface records an interface \
-                 digest for it"
-            ),
-            Self::PreludeMissing { package } => write!(
-                f,
-                "the interface depends on the language package `{}`, which is not installed",
-                package.manifest_name()
-            ),
-            Self::DependencyMismatch {
-                edge,
-                expected,
-                found,
-            } => write!(
-                f,
-                "dependency `{edge}` serves interface {} but the interface was compiled against {}",
-                hex(found),
-                hex(expected)
-            ),
+            Self::Bind(error) => write!(f, "{error}"),
             Self::SlotOutOfRange { slot, name } => write!(
                 f,
                 "the interface names `{name}` in dependency slot {slot}, which its dependency table \
@@ -943,9 +381,10 @@ impl std::fmt::Display for ImportError {
 pub fn import_interface(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
-    wire: &WireInterface,
+    wire: &BcuMeta,
 ) -> Result<PackageInterface, ImportError> {
-    let bound = bind_locators(db, root, &wire.dependencies)?;
+    let bound =
+        baml_type::wire::bind(&Roots(db), root, &wire.dependencies).map_err(ImportError::Bind)?;
     let interface = wire.rows.try_map_heads(&mut |name: &WireName| {
         let Some(&declaring) = bound.get(name.slot().0 as usize) else {
             return Err(ImportError::SlotOutOfRange {
@@ -967,81 +406,111 @@ pub fn import_interface(
     Ok(interface)
 }
 
-/// Bind a blob's dependency table from `root`'s edges: slot `k + 1` is entry
-/// `k`'s edge in the edge table of the root bound to its `via` (slot 0 is
-/// `root`); a direct entry binds only a package whose interface digest
-/// ([`interface_digest`]) is the one the blob was compiled against, and a
-/// prelude entry binds only a language package. The one road a wire head
-/// takes into the database: no slot is ever resolved by a spelling.
-fn bind_locators(
-    db: &dyn baml_compiler2_hir::Db,
-    root: baml_base::SourceRoot,
-    locators: &[Locator],
-) -> Result<Vec<baml_base::SourceRoot>, ImportError> {
-    let mut bound = vec![root];
-    for (index, locator) in locators.iter().enumerate() {
-        let slot = DepSlot::of_dependency_index(index);
-        let via = locator.via();
-        let Some(&parent) = bound.get(via.0 as usize) else {
-            return Err(ImportError::UnorderedLocator {
-                slot: slot.0,
-                via: via.0,
-            });
-        };
-        // A prelude entry is bound by identity — the installed language
-        // package, whatever any edge table calls it; the other two locate an
-        // edge in the parent's table.
-        let edge_name = match locator {
-            Locator::Prelude(package) => {
-                let Some(target) = baml_compiler2_hir::package::lang_roots(db).get(*package) else {
-                    return Err(ImportError::PreludeMissing { package: *package });
-                };
-                bound.push(target);
-                continue;
-            }
-            Locator::Direct { edge, .. } | Locator::Transitive { edge, .. } => edge,
-        };
-        let Some(&(_, target)) = edge_table(db, parent)
-            .iter()
-            .find(|(edge, _)| edge == edge_name)
-        else {
-            return Err(ImportError::UnknownDependency {
-                slot: slot.0,
-                edge: edge_name.clone(),
-            });
-        };
-        match locator {
-            Locator::Direct { edge, digest } => {
-                if baml_compiler2_hir::package::lang_roots(db)
-                    .package_of(target)
-                    .is_some()
-                {
-                    return Err(ImportError::PreludeAsDependency { edge: edge.clone() });
-                }
-                let found = interface_digest(db, target);
-                if found != *digest {
-                    return Err(ImportError::DependencyMismatch {
-                        edge: edge.clone(),
-                        expected: *digest,
-                        found,
-                    });
-                }
-            }
-            Locator::Prelude(_) => unreachable!("a prelude entry binds by identity above"),
-            Locator::Transitive { .. } => {}
-        }
-        bound.push(target);
+/// A database's packages, as a dependency table is bound against them.
+pub struct Roots<'db>(pub &'db dyn baml_compiler2_hir::Db);
+
+impl baml_type::wire::PackageGraph for Roots<'_> {
+    type Package = baml_base::SourceRoot;
+
+    fn language(&self, language: baml_base::LangPackage) -> Option<Self::Package> {
+        baml_compiler2_hir::package::lang_roots(self.0).get(language)
     }
-    Ok(bound)
+
+    /// A language package is bound by identity, never through an edge.
+    fn edge(&self, from: Self::Package, edge: &Name) -> Option<Self::Package> {
+        let lang = baml_compiler2_hir::package::lang_roots(self.0);
+        edge_table(self.0, from)
+            .iter()
+            .find_map(|(name, target)| (name == edge).then_some(*target))
+            .filter(|target| lang.package_of(*target).is_none())
+    }
+
+    fn interface(&self, package: Self::Package) -> baml_type::wire::InterfaceCheck {
+        baml_type::wire::InterfaceCheck::Digest(interface_digest(self.0, package))
+    }
 }
 
-/// A digest as diagnostics print it.
-fn hex(digest: &Digest) -> String {
-    use std::fmt::Write as _;
-    digest.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
+/// A dependency table as an artifact of this database stores it
+/// ([`DependencyTable::locators`]): each package by its interface digest,
+/// with the edges its packages pass on.
+pub fn dependencies_of(db: &dyn baml_compiler2_hir::Db, table: &DependencyTable) -> Dependencies {
+    table.locators(
+        db,
+        |root| interface_digest(db, root),
+        |root| passed_on(db, root).clone(),
+    )
+}
+
+/// What `root` passes on to its dependents through its interface: each
+/// edge its interface table holds.
+/// An edge `root` uses only inside itself is not here.
+///
+/// The table of a package served from its interface is the one in the blob.
+/// Its rows are not read, so a blob that has gone stale is the concern of who
+/// uses the package, and not of everyone who can reach it.
+#[salsa::tracked(returns(ref))]
+pub fn passed_on(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> Vec<baml_compiler2_hir::package::PassedOn> {
+    match root.interface(db) {
+        Some(bytes) if root.kind(db) != baml_base::SourceRootKind::Stdlib => {
+            // The database validated the blob when it added the root.
+            let wire = BcuMeta::decode_artifact(bytes).unwrap_or_else(|error| {
+                unreachable!("a served root's interface is a valid artifact: {error}")
+            });
+            edges_of_table(db, root, &wire.dependencies)
+        }
+        Some(_) | None => edges_of_table(db, root, &export_interface_ref(db, root).dependencies),
+    }
+}
+
+/// [`Roots`], for following a table's edges without judging what they lead to:
+/// whether a package is still the interface a table records is for the bind
+/// that uses the package.
+struct Edges<'db>(Roots<'db>);
+
+impl baml_type::wire::PackageGraph for Edges<'_> {
+    type Package = baml_base::SourceRoot;
+
+    fn language(&self, language: baml_base::LangPackage) -> Option<Self::Package> {
+        self.0.language(language)
+    }
+
+    fn edge(&self, from: Self::Package, edge: &Name) -> Option<Self::Package> {
+        self.0.edge(from, edge)
+    }
+
+    fn interface(&self, _package: Self::Package) -> baml_type::wire::InterfaceCheck {
+        baml_type::wire::InterfaceCheck::Unstored
+    }
+}
+
+/// The edges of a table of `root`'s, with every slot as the package it binds.
+pub fn edges_of_table(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+    table: &Dependencies,
+) -> Vec<baml_compiler2_hir::package::PassedOn> {
+    // A table this database built, or took with a root, leads along its edges.
+    let bound = baml_type::wire::bind(&Edges(Roots(db)), root, table);
+    debug_assert!(bound.is_ok(), "a table of this database's binds: {bound:?}");
+    let Ok(bound) = &bound else {
+        return Vec::new();
+    };
+    table
+        .slots()
+        .flat_map(|from| {
+            table
+                .edges_of(from)
+                .iter()
+                .map(move |edge| baml_compiler2_hir::package::PassedOn {
+                    from: bound[from.0 as usize],
+                    edge: edge.name.clone(),
+                    to: bound[edge.to.0 as usize],
+                })
+        })
+        .collect()
 }
 
 /// Every row's claimed identity must be the key it is exported under: a
@@ -1203,7 +672,12 @@ fn validate_row_identities(
                     param_bounds,
                     ..
                 } => (generic_params.len(), param_bounds.len()),
-                ExportedType::Enum { .. } | ExportedType::TypeAlias { .. } => (0, 0),
+                ExportedType::TypeAlias {
+                    generic_params,
+                    generic_param_bounds,
+                    ..
+                } => (generic_params.len(), generic_param_bounds.len()),
+                ExportedType::Enum { .. } => (0, 0),
             };
             if params != bound_lists {
                 return Err(ImportError::UnpairedBounds {
@@ -1407,18 +881,38 @@ fn validate_row_identities(
     Ok(())
 }
 
-/// `root`'s interface as an artifact carries it ([`WireInterface`]): every
+/// `root`'s interface as an artifact carries it ([`BcuMeta`]): every
 /// head a slot of a dependency table built from `root`'s own edges, so an
 /// importer binds each through `root`'s edges and never through a spelling.
-/// The table lists every direct non-prelude edge first, in edge order, then
-/// each further package a row names as it is first met — so the bytes are a
-/// function of `root`'s sources and its edge table alone: the same whether
-/// `root` compiles as a program's root or as a dependency, and under whatever
-/// alias a consumer mounts it.
-pub fn export_interface(
+/// The table lists every direct non-prelude edge and each further package a
+/// row names, in the artifact's deterministic order
+/// ([`BcuMeta::in_deterministic_form`]) — so the bytes are a function of
+/// `root`'s sources and its edge table alone: the same whether `root`
+/// compiles as a program's root or as a dependency, under whatever alias a
+/// consumer mounts it, and in whatever order a session walks its rows.
+/// Memoized reference to `root`'s exported [`BcuMeta`] interface.
+///
+/// Preferred over [`export_interface`] when the caller only needs to borrow
+/// the interface (e.g. `interface_digest`, `compile_program_bcu`), avoiding
+/// duplicate dependency-table assembly and cloning.
+#[salsa::tracked(returns(ref))]
+pub fn export_interface_ref(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
-) -> WireInterface {
+) -> BcuMeta {
+    export(db, root, package_interface(db, root), |dependency| {
+        interface_digest(db, dependency)
+    })
+}
+
+/// `interface`, which is of `root`, for an artifact, with each dependency by
+/// its `digest`.
+fn export(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+    interface: &PackageInterface,
+    digest: impl Fn(baml_base::SourceRoot) -> Digest,
+) -> BcuMeta {
     let mut table = DependencyTable::new(root);
     // Every direct non-prelude edge, in edge order, named by a row or not:
     // the digest of each is what makes this blob's digest cover its closure.
@@ -1427,28 +921,35 @@ pub fn export_interface(
             table.slot(db, dependency);
         }
     }
-    let rows = package_interface(db, root)
+    let rows = interface
         .try_map_heads::<_, std::convert::Infallible>(&mut |decl| {
             Ok(decl.map_key(|declaring| table.slot(db, *declaring)))
         })
         .unwrap_or_else(|never| match never {});
-    let dependencies = table.locators(db, |dependency| interface_digest(db, dependency));
-    WireInterface {
-        claimed: root.claim(db),
+    let dependencies = table.locators(db, digest, |root| passed_on(db, root).clone());
+    BcuMeta {
+        claimed: root.claim(db).identity,
         compiler_version: COMPILER_VERSION.to_owned(),
         dependencies,
         rows,
     }
+    // Slots were issued as the rows were walked. Their final order is the
+    // table's own.
+    .in_deterministic_form()
+}
+
+pub fn export_interface(db: &dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> BcuMeta {
+    export_interface_ref(db, root).clone()
 }
 
 /// The digest of the interface a dependent of `root` compiles against:
-/// SHA-256 over the serialized [`WireInterface`] — the blob's payload when
+/// SHA-256 over the serialized [`BcuMeta`] — the blob's payload when
 /// `root` is served from a mount's artifact; the bytes themselves when it is
 /// served from the precompiled stdlib (raw Borsh, no envelope: the
 /// distinction the database decodes by); else the interface as
 /// [`export_interface`] spells it, which is exactly the payload the emitter
 /// writes into `root`'s package record. Consumer, linker, and grafter
-/// therefore hash the same bytes. A `WireInterface` embeds the digest of
+/// therefore hash the same bytes. A `BcuMeta` embeds the digest of
 /// every direct dependency, so this digest covers `root`'s whole dependency
 /// closure: a change anywhere in it that alters what `root`'s dependents
 /// compile against changes this value, and a change that leaves it alone
@@ -1466,9 +967,103 @@ pub fn interface_digest(db: &dyn baml_compiler2_hir::Db, root: baml_base::Source
                 unreachable!("a served root's interface is a valid artifact: {error}")
             });
     }
-    let bytes = borsh::to_vec(&export_interface(db, root))
-        .unwrap_or_else(|_| unreachable!("a WireInterface serializes"));
-    sha2::Sha256::digest(&bytes).into()
+    export_interface_ref(db, root).payload_digest()
+}
+
+/// What the Rust code of `root` and of its dependents is compiled against: the
+/// names of its symbols contain this digest, so Rust that was compiled against
+/// another interface does not link.
+///
+/// It covers everything that [`interface_digest`] does, for the dependencies
+/// too, except the declarations that only run tests. Rust never sees those, and
+/// each command has others: a dependency has none, and `baml test` adds a
+/// driver. With them, Cargo would compile the same Rust again for each command.
+///
+/// Only for those names. [`interface_digest`] says whether a package is the one
+/// that something was compiled with.
+#[salsa::tracked(returns(clone))]
+pub fn rust_interface_digest(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> Digest {
+    let mut interface = package_interface(db, root).clone();
+    let tests = TestDeclarations::of(db, root);
+    for (namespace, name) in tests.names {
+        // The order of what is left is a part of the digest.
+        if let Some(functions) = interface.functions.get_mut(&namespace) {
+            functions.shift_remove(&name);
+        }
+        if let Some(values) = interface.values.get_mut(&namespace) {
+            values.shift_remove(&name);
+        }
+        let key = throw_set_key(&namespace, &name);
+        interface.throw_sets.direct.remove(&key);
+        interface.throw_sets.transitive.remove(&key);
+    }
+    interface.functions.retain(|_, names| !names.is_empty());
+    interface.values.retain(|_, names| !names.is_empty());
+    // They are in the order of the first file of each namespace, and that file
+    // can have only tests.
+    interface.types.sort_unstable_keys();
+    interface.functions.sort_unstable_keys();
+    interface.values.sort_unstable_keys();
+    interface
+        .namespaces
+        .retain(|namespace| !tests.namespaces.contains(namespace));
+    export(db, root, &interface, |dependency| {
+        rust_interface_digest(db, dependency)
+    })
+    .payload_digest()
+}
+
+/// What a package declares only to run its tests.
+struct TestDeclarations {
+    /// The functions and globals, with their namespaces.
+    names: Vec<(Vec<Name>, Name)>,
+    /// The namespaces with no other declaration.
+    namespaces: BTreeSet<Vec<Name>>,
+}
+
+impl TestDeclarations {
+    fn of(db: &dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> Self {
+        use baml_compiler2_ast::{FunctionOrigin, LetOrigin};
+        use baml_compiler2_hir::item_data::{function_data, let_data};
+        let driver = root.test_driver(db);
+        let mut names = Vec::new();
+        let mut namespaces = BTreeSet::new();
+        let mut others = BTreeSet::new();
+        for &file in root.files(db) {
+            let namespace = file_package::file_package(db, file).namespace_path;
+            let symbols = baml_compiler2_hir::file_symbol_contributions(db, file);
+            let mut has_others = !symbols.types.is_empty();
+            for (name, contribution) in &symbols.values {
+                let is_for_tests = match contribution.definition {
+                    _ if driver == Some(file) => true,
+                    Definition::Function(function) => {
+                        function_data(db, function).metadata.origin
+                            == FunctionOrigin::TestInitializer
+                    }
+                    Definition::Let(binding) => matches!(
+                        let_data(db, binding).origin,
+                        LetOrigin::TestFile | LetOrigin::TestList
+                    ),
+                    _ => false,
+                };
+                if is_for_tests {
+                    names.push((namespace.clone(), name.clone()));
+                } else {
+                    has_others = true;
+                }
+            }
+            if has_others {
+                others.insert(namespace);
+            } else {
+                namespaces.insert(namespace);
+            }
+        }
+        namespaces.retain(|namespace| !others.contains(namespace));
+        Self { names, namespaces }
+    }
 }
 
 /// A file's callable-throws fragment as the incremental cache persists it:
@@ -1496,32 +1091,6 @@ pub fn mounted_type_row<'db>(
     qtn: &DeclName,
 ) -> Option<&'db ExportedType> {
     mounted_interface(db, qtn.root())?.lookup_type(qtn.namespace(), qtn.name())
-}
-
-impl<N: Head> ExportedType<N> {
-    /// Convert to a Ty (for type resolution results).
-    pub fn to_ty(&self) -> Ty<N> {
-        match self {
-            // Declared generics live on the type as `TypeVar` args (an
-            // unspecialized generic class is `Foo<T>`), not on the name.
-            ExportedType::Class {
-                qtn,
-                generic_params,
-                ..
-            } => Ty::Class(
-                qtn.clone(),
-                generic_params
-                    .iter()
-                    .map(|p| Ty::TypeVar(p.clone()))
-                    .collect(),
-            ),
-            ExportedType::Enum { qtn, .. } => Ty::Enum(qtn.clone()),
-            ExportedType::TypeAlias { qtn, .. } => Ty::TypeAlias(qtn.clone()),
-            ExportedType::Interface { qtn, .. } => {
-                Ty::Interface(qtn.clone(), Box::new([]), Box::new([]))
-            }
-        }
-    }
 }
 
 pub(crate) fn plain_bounds(
@@ -1577,12 +1146,12 @@ fn external_target<'db>(
 }
 
 fn exported_field_attrs(
-    attrs: &baml_compiler2_hir::item_tree::ClassFieldAttrs,
+    tags: &crate::tags::StdlibFieldTags,
     docstring: Option<&str>,
 ) -> ExportedFieldAttrs {
     ExportedFieldAttrs {
-        alias: attrs.schema.alias.clone(),
-        description: attrs.schema.description.clone(),
+        alias: tags.alias.clone(),
+        description: tags.description.clone(),
         docstring: docstring.map(str::to_owned),
     }
 }
@@ -1602,7 +1171,7 @@ pub fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty, fuel:
         } => {
             let base_reduced = recurse(base);
             if fuel > 0 && !baml_type_runtime::contains_typevar(&base_reduced) {
-                let facts = crate::facts::Facts::new(db);
+                let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
                 if let ProjectionStep::Reduced(reduced) =
                     facts.project(&base_reduced, interface, member, fuel)
                 {
@@ -1688,15 +1257,21 @@ fn exported_function<'db>(
             )
         })
         .collect();
-    let callable_throws =
-        if baml_compiler2_hir::item_data::is_required_interface_method(db, func_loc) {
-            // Total: an interface contract is written or REJECTED to the
-            // error sentinel (already diagnosed as E0170) - never inferred,
-            // so no body run and no Unknown stand-in.
-            sig.throws.clone()
-        } else {
-            crate::callable::callable_throws(db, func_loc).0
-        };
+    let is_required_iface_method =
+        baml_compiler2_hir::item_data::is_required_interface_method(db, func_loc);
+    let callable_throws = if is_required_iface_method {
+        // Total: an interface contract is written or REJECTED to the
+        // error sentinel (already diagnosed as E0170) - never inferred,
+        // so no body run and no Unknown stand-in.
+        sig.throws.clone()
+    } else {
+        crate::callable::callable_throws(db, func_loc).0
+    };
+    let effects = if is_required_iface_method {
+        ExportedEffects::default()
+    } else {
+        crate::effects::exported_function_effects(db, func_loc)
+    };
     let builtin_kind = match body.as_ref() {
         baml_compiler2_hir::body::FunctionBody::Builtin(kind) => Some(*kind),
         _ => None,
@@ -1718,6 +1293,7 @@ fn exported_function<'db>(
         } else {
             ExternalLinkability::Linkable
         },
+        effects,
     }
 }
 
@@ -1738,15 +1314,22 @@ fn lower_class_export<'db>(
     // The checker's own resolution of the fields (in the class's frame and
     // bounds), so an exported row carries exactly the types the package
     // checked against.
+    let checked_tags = crate::tags::checked_class_tags(db, class_loc);
     let fields = class_data
         .fields
         .iter()
+        .enumerate()
         .zip(crate::lower::resolve_class_fields(db, class_loc))
-        .map(|(field, (name, field_ty, _))| {
+        .map(|((idx, field), (name, field_ty))| {
+            let st = checked_tags
+                .field_tags
+                .get(idx)
+                .map(|tags| crate::tags::stdlib_field_tags(db, tags))
+                .unwrap_or_default();
             (
                 name.clone(),
                 field_ty.clone(),
-                exported_field_attrs(&field.attrs, field.docstring.as_deref()),
+                exported_field_attrs(&st, field.docstring.as_deref()),
             )
         })
         .collect();
@@ -1764,9 +1347,9 @@ fn lower_class_export<'db>(
     }
 
     let qtn = qualify_def(db, Definition::Class(class_loc), name);
-    // A `@@rust_type` class exports no fields: a field written on one is
+    // A `rust class` exports no fields: a field written on one is
     // already an error, and its state lives in Rust.
-    let body = match class_data.attrs.rust_type {
+    let body = match class_data.rust_type {
         Some(kind) => ExportedClassBody::RustType(kind),
         None => ExportedClassBody::Fields(fields),
     };
@@ -1774,11 +1357,12 @@ fn lower_class_export<'db>(
         qtn,
         body,
         methods,
-        generic_params: class_frame,
         generic_param_bounds: plain_bounds(
-            &crate::lower::class_generic_frame(db, class_loc),
+            &class_frame,
             &crate::lower::class_generic_bounds(db, class_loc),
         ),
+        generic_params: class_frame,
+        is_panic: crate::layout::class_is_panic(db, crate::extern_loc::ClassRef::Source(class_loc)),
     }
 }
 
@@ -1804,9 +1388,19 @@ fn lower_alias_export<'db>(
     name: &Name,
 ) -> ExportedType {
     let _ = pkg_items;
+    let generic_params = crate::lower::type_alias_generic_frame(db, ta_loc);
+    let generic_param_bounds = plain_bounds(
+        &generic_params,
+        &crate::lower::type_alias_generic_bounds(db, ta_loc),
+    );
     let resolved = crate::lower::type_alias_value(db, ta_loc);
     let qtn = qualify_def(db, Definition::TypeAlias(ta_loc), name);
-    ExportedType::TypeAlias { qtn, resolved }
+    ExportedType::TypeAlias {
+        qtn,
+        generic_params,
+        generic_param_bounds,
+        resolved,
+    }
 }
 
 /// Lower an interface at its declaration scope. Every row is span-free and
@@ -1923,6 +1517,7 @@ fn lower_interface_export<'db>(
         fields,
         required_methods,
         default_methods,
+        in_class_only: data.in_class_only,
     }
 }
 
@@ -2038,8 +1633,8 @@ pub fn package_interface(
     let is_stdlib = pkg_id.kind(db) == baml_base::SourceRootKind::Stdlib;
 
     // Seed short-circuit (B-694). `seeds.by_package(db)` is a *tracked* read of
-    // the `SeededStdlibInterface` input: databases that seed (the CLI, the LSP)
-    // hold the input from construction (empty until seeded), so this memo records
+    // the `SeededStdlibInterface` input: databases that seed hold the input
+    // from construction (empty until seeded), so this memo records
     // a dependency on the seed map and a later `set_seeded_stdlib_interface`
     // reliably invalidates it. Only stdlib packages are seeded, keyed by their
     // language-fixed names, so a user package never hits the seed and derives
@@ -2056,7 +1651,7 @@ pub fn package_interface(
         // does not decode or is not a faithful export is a compiler bug,
         // never a stale cache: fail loud rather than silently deriving the
         // package from source.
-        let wire = borsh::from_slice::<WireInterface>(bytes).unwrap_or_else(|error| {
+        let wire = borsh::from_slice::<BcuMeta>(bytes).unwrap_or_else(|error| {
             panic!(
                 "seeded interface for stdlib package `{}` does not decode: {error}",
                 name.as_str()
@@ -2080,15 +1675,11 @@ pub fn package_interface(
         let precompiled = is_precompiled_stdlib(db, pkg_id);
         let spelled = crate::render::Viewpoint::canonical(db).display_label(pkg_id);
         let wire = if precompiled {
-            borsh::from_slice::<WireInterface>(bytes).unwrap_or_else(|error| {
+            borsh::from_slice::<BcuMeta>(bytes).unwrap_or_else(|error| {
                 panic!("compiler-built package `{spelled}` has an invalid interface: {error}")
             })
         } else {
-            baml_artifact::decode::<WireInterface>(
-                baml_artifact::ArtifactKind::PackageInterface,
-                bytes,
-            )
-            .unwrap_or_else(|error| {
+            BcuMeta::decode_artifact(bytes).unwrap_or_else(|error| {
                 panic!("mounted package `{spelled}` has an invalid interface artifact: {error}")
             })
         };
@@ -2099,12 +1690,6 @@ pub fn package_interface(
             mark_precompiled_callables_linkable(&mut interface);
         }
         return interface;
-    }
-
-    // Honest derivation. Count stdlib-package derivations so a warm run can
-    // assert zero (the seed served every stdlib package).
-    if is_stdlib {
-        STDLIB_HONEST_DERIVATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     fold_package_interface(db, pkg_id)
@@ -2167,10 +1752,35 @@ fn mark_precompiled_callables_linkable(interface: &mut PackageInterface) {
 /// from an incoherent package is refused where it is mounted
 /// ([`ImportError::DuplicateImpl`]) rather than quietly thinned to a
 /// coherent subset here.
+/// Every resolved impl block in `pkg_id`, sorted in the exact canonical order
+/// used by [`PackageInterface::impls`] (`BcuMeta::rows.impls`).
+///
+/// MIR lowering uses this order so `BcuModule::impl_rules` indices match
+/// `BcuMeta::rows.impls` 1-for-1 across static and dynamically grafted packages.
+pub fn sorted_package_impl_locs(
+    db: &dyn baml_compiler2_hir::Db,
+    pkg_id: baml_base::SourceRoot,
+) -> Vec<baml_compiler2_hir::loc::ImplLoc<'_>> {
+    exported_impl_pairs(db, pkg_id)
+        .into_iter()
+        .map(|(block, _)| block)
+        .collect()
+}
+
 fn exported_impls(
     db: &dyn baml_compiler2_hir::Db,
     pkg_id: baml_base::SourceRoot,
 ) -> Vec<ExportedImpl> {
+    exported_impl_pairs(db, pkg_id)
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect()
+}
+
+fn exported_impl_pairs(
+    db: &dyn baml_compiler2_hir::Db,
+    pkg_id: baml_base::SourceRoot,
+) -> Vec<(baml_compiler2_hir::loc::ImplLoc<'_>, ExportedImpl)> {
     let mut rows = Vec::new();
     for &block in crate::impls::package_impl_locs(db, pkg_id) {
         let Some(facts) = crate::impls::impl_facts(db, block).resolved() else {
@@ -2214,29 +1824,32 @@ fn exported_impls(
             (baml_compiler2_ast::ImplOrigin::InBody, None)
             | (baml_compiler2_ast::ImplOrigin::OutOfBody, _) => ExportedImplOrigin::OutOfBody,
         };
-        rows.push(ExportedImpl {
-            interface: facts.interface.to_plain(),
-            for_ty_pattern: facts.for_ty_pattern.to_plain(),
-            generic_params,
-            param_bounds,
-            associated_types: facts
-                .associated_types
-                .iter()
-                .map(|(name, ty)| (name.clone(), ty.to_plain()))
-                .collect(),
-            field_links: data
-                .field_links
-                .iter()
-                .map(|link| (link.interface_field.clone(), link.class_field.clone()))
-                .collect(),
-            origin,
-            methods,
-        });
+        rows.push((
+            block,
+            ExportedImpl {
+                interface: facts.interface.to_plain(),
+                for_ty_pattern: facts.for_ty_pattern.to_plain(),
+                generic_params,
+                param_bounds,
+                associated_types: facts
+                    .associated_types
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), ty.to_plain()))
+                    .collect(),
+                field_links: data
+                    .field_links
+                    .iter()
+                    .map(|link| (link.interface_field.clone(), link.class_field.clone()))
+                    .collect(),
+                origin,
+                methods,
+            },
+        ));
     }
     // Order by the located form: a root-headed row has no bytes of its own,
     // and a head located by edge path from this package is fixed by the
     // packages' manifests alone — never by what a program calls them.
-    rows.sort_by_cached_key(|row| {
+    rows.sort_by_cached_key(|(_, row)| {
         let located = row
             .try_map_heads::<_, std::convert::Infallible>(&mut |decl| {
                 Ok(baml_compiler2_hir::package::located_head(db, pkg_id, decl))
@@ -2311,78 +1924,6 @@ fn fold_package_interface(
 
 // ── Throw sets (the runtime's per-function throw metadata) ─────────────────
 
-/// One throw fact: a single (leaf) thrown type.
-pub type ThrowFact<N = DeclName> = Ty<N>;
-
-/// Per-package throw sets, keyed by the dotted function key
-/// (`throw_set_key`). Derived from `callable_throws` - the transitive
-/// caller-facing surface - so `direct` and `transitive` coincide here
-/// (TIR's two-tier solver is subsumed by the salsa fixpoint).
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub struct FunctionThrowSets<N: Head = DeclName> {
-    pub direct: BTreeMap<Name, BTreeSet<ThrowFact<N>>>,
-    pub transitive: BTreeMap<Name, BTreeSet<ThrowFact<N>>>,
-}
-
-impl<N: Head> Default for FunctionThrowSets<N> {
-    fn default() -> Self {
-        Self {
-            direct: BTreeMap::new(),
-            transitive: BTreeMap::new(),
-        }
-    }
-}
-
-impl<N: Head> FunctionThrowSets<N> {
-    fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<FunctionThrowSets<M>, E> {
-        Ok(FunctionThrowSets {
-            direct: try_map_throw_sets(&self.direct, f)?,
-            transitive: try_map_throw_sets(&self.transitive, f)?,
-        })
-    }
-}
-
-fn try_map_throw_sets<N: Head, M: Head, E>(
-    sets: &BTreeMap<Name, BTreeSet<ThrowFact<N>>>,
-    f: &mut impl FnMut(&N) -> Result<M, E>,
-) -> Result<BTreeMap<Name, BTreeSet<ThrowFact<M>>>, E> {
-    sets.iter()
-        .map(|(key, facts)| {
-            Ok((
-                key.clone(),
-                facts
-                    .iter()
-                    .map(|fact| fact.try_map_heads(f))
-                    .collect::<Result<BTreeSet<_>, E>>()?,
-            ))
-        })
-        .collect()
-}
-
-impl<N: Head> FunctionThrowSets<N> {
-    pub fn transitive_for(&self, key: &Name) -> Option<&BTreeSet<ThrowFact<N>>> {
-        self.transitive.get(key)
-    }
-}
-
-/// Build the throw-set lookup key for a function given its namespace path
-/// and short name: the short name alone at top level, dotted otherwise.
-pub fn throw_set_key(namespace_path: &[Name], short_name: &Name) -> Name {
-    if namespace_path.is_empty() {
-        short_name.clone()
-    } else {
-        let mut parts: Vec<String> = namespace_path
-            .iter()
-            .map(|n| n.as_str().to_string())
-            .collect();
-        parts.push(short_name.as_str().to_string());
-        Name::new(parts.join("."))
-    }
-}
-
 /// Decompose a throws surface into its leaf facts (union members flattened,
 /// `never` dropped - the empty set IS `never`).
 pub fn flatten_ty_to_facts(ty: &Ty) -> BTreeSet<ThrowFact> {
@@ -2444,13 +1985,23 @@ pub fn runtime_throw_facts(
         &crate::callable::callable_throws(db, func_loc).0,
     )
     .into_iter()
-    // A bare rigid var (a callback's synthetic effect param in
-    // `throws int | E`) has no runtime representation and DROPS from the
-    // runtime set - the SDK recovers the host-error arm through its
-    // untagged decode fallback (TIR's runtime sets never carried the var
-    // either). Tagging it as the top type instead would mis-tag the
-    // thrown value's wire envelope and break that fallback.
-    .filter(|fact| !matches!(fact, Ty::TypeVar(..)))
+    // A bare synthetic effect param (`__effect_param_N`, minted for a
+    // callback's omitted `throws` clause in `throws int | E`) has no runtime
+    // representation and DROPS from the runtime set - the SDK recovers the
+    // host-error arm through its untagged decode fallback (TIR's runtime sets
+    // never carried the var either). Tagging it as the top type instead would
+    // mis-tag the thrown value's wire envelope and break that fallback.
+    // Declared generic type parameters (e.g. `function fail<T>(x: T) -> int
+    // throws T`) are real runtime frame slots and stay in the set so `.bmeta`
+    // (`PackageInterface`) and MIR `RuntimeSignature::throws_type` preserve
+    // `throws T`.
+    .filter(|fact| {
+        !matches!(
+            fact,
+            Ty::TypeVar(param)
+                if !param.is_scoped() && baml_type::is_synthetic_effect_param(param.name())
+        )
+    })
     .collect()
 }
 
@@ -2480,21 +2031,6 @@ pub fn package_resolution_context(
 // ── PackageResolutionContext lookup methods ─────────────────────────────────
 
 impl<'db> PackageResolutionContext<'db> {
-    /// The items of the package `root`, when this package can see it: itself
-    /// or a declared dependency.
-    pub fn items_for_root(
-        &'db self,
-        db: &'db dyn baml_compiler2_hir::Db,
-        root: baml_base::SourceRoot,
-    ) -> Option<&'db PackageItems<'db>> {
-        if root == self.own {
-            return Some(&self.own_items);
-        }
-        (self.dep_interfaces.iter().any(|(_, dep, _)| *dep == root)
-            && !is_served_from_interface(db, root))
-        .then(|| baml_compiler2_hir::package::package_items(db, root))
-    }
-
     /// Resolve a type by path: a bare name in the namespace `ns_context`, or
     /// a fully qualified path (`root.…` in this package, `<edge>.…` in a
     /// dependency), read from the head HIR gives it
@@ -2521,7 +2057,23 @@ impl<'db> PackageResolutionContext<'db> {
                 let exported = dependency
                     .then(|| exported_type_row(db, package, namespace, item))
                     .flatten()?;
-                Some((ResolvedSource::Builtin, exported.to_ty()))
+                let ty = match exported {
+                    ExportedType::Class {
+                        qtn,
+                        generic_params,
+                        ..
+                    } => crate::lower::reject_holes(&crate::lower::class_lowering_ty(
+                        baml_compiler2_hir::package::lang_roots(db),
+                        qtn.clone(),
+                        generic_params
+                            .iter()
+                            .cloned()
+                            .map(baml_type::LoweringTy::TypeVar)
+                            .collect(),
+                    )),
+                    _ => exported.to_ty(),
+                };
+                Some((ResolvedSource::Builtin, ty))
             }
             PathHead::Plain => {
                 let [item] = path else {
@@ -2587,40 +2139,19 @@ impl<'db> PackageResolutionContext<'db> {
 /// non-type arms are unreachable for its results, but a caller that resolved
 /// `def` some other way gets a resolution failure rather than a stand-in type.
 fn def_to_ty<'db>(db: &'db dyn baml_compiler2_hir::Db, def: Definition<'db>) -> Option<Ty> {
-    let name = match def {
-        Definition::Class(loc) => baml_compiler2_hir::item_data::class_data(db, loc)
-            .name
-            .clone(),
-        Definition::Enum(loc) => baml_compiler2_hir::item_data::enum_data(db, loc)
-            .name
-            .clone(),
-        Definition::Interface(loc) => baml_compiler2_hir::item_data::interface_data(db, loc)
-            .name
-            .clone(),
-        Definition::TypeAlias(loc) => baml_compiler2_hir::item_data::type_alias_data(db, loc)
-            .name
-            .clone(),
-        Definition::Function(_) | Definition::Let(_) => return None,
-    };
+    use baml_compiler2_hir::item_data::{enum_data, interface_data, type_alias_data};
+    let qtn = |name: &Name| qualify_def(db, def, name);
     match def {
-        Definition::Class(loc) => {
-            // Declared generics live on the type as `TypeVar` args, matching
-            // `ExportedType::to_ty` so own-package and dependency resolution
-            // produce the same `Ty::Class(qtn, [TypeVar…])` shape.
-            let args = crate::lower::class_generic_frame(db, loc)
-                .iter()
-                .map(|p| Ty::TypeVar(p.clone()))
-                .collect();
-            Some(Ty::Class(qualify_def(db, def, &name), args))
-        }
-        Definition::Interface(_) => Some(Ty::Interface(
-            qualify_def(db, def, &name),
+        // The class at its own generic params, a builtin's carrier bridged
+        // to the builtin, as for a dependency's row in `resolve_type`.
+        Definition::Class(loc) => Some(crate::lower::class_self_ty(db, loc)),
+        Definition::Interface(loc) => Some(Ty::Interface(
+            qtn(&interface_data(db, loc).name),
             Box::new([]),
             Box::new([]),
         )),
-        Definition::Enum(_) => Some(Ty::Enum(qualify_def(db, def, &name))),
-        Definition::TypeAlias(_) => Some(Ty::TypeAlias(qualify_def(db, def, &name))),
-        // The non-type definitions returned above, before `name` was bound.
+        Definition::Enum(loc) => Some(Ty::Enum(qtn(&enum_data(db, loc).name))),
+        Definition::TypeAlias(loc) => Some(Ty::TypeAlias(qtn(&type_alias_data(db, loc).name))),
         Definition::Function(_) | Definition::Let(_) => None,
     }
 }

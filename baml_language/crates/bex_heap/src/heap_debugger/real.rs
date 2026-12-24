@@ -76,10 +76,6 @@ impl HeapDebuggerState {
 }
 
 impl BexHeap {
-    pub fn debug_config(&self) -> &HeapDebuggerConfig {
-        self.debug_state().config()
-    }
-
     pub fn verify_quick(&self) {
         let debug = self.debug_state().config();
         if !debug.enabled {
@@ -279,10 +275,6 @@ impl BexHeap {
                     | bex_vm_types::RustPayload::HttpServer(_)
                     | bex_vm_types::RustPayload::TlsKeys(_)
                     | bex_vm_types::RustPayload::HostValue(_)
-                    | bex_vm_types::RustPayload::Image(_)
-                    | bex_vm_types::RustPayload::Audio(_)
-                    | bex_vm_types::RustPayload::Pdf(_)
-                    | bex_vm_types::RustPayload::Video(_)
                     | bex_vm_types::RustPayload::Prompt(_) => {}
                 }
             }
@@ -301,6 +293,7 @@ impl BexHeap {
             | Object::Uint8Array(_)
             | Object::Type(_)
             | Object::Float(_)
+            | Object::Int(_)
             // `HostClosure` carries no heap references.
             | Object::HostClosure(_)
             | Object::Tombstone => {}

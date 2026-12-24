@@ -58,7 +58,6 @@ pub enum CompletionKind {
     EnumVariant,
     Interface,
     TypeAlias,
-    Client,
     /// A dependency package that roots a qualified path (`baml.http.fetch`).
     Package,
     /// A generic parameter in scope (`T`).

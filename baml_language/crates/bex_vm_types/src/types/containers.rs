@@ -504,10 +504,6 @@ impl Tuple {
     pub fn slot_values(&self) -> impl ExactSizeIterator<Item = Value> + '_ {
         self.slots.iter().copied()
     }
-
-    pub fn ty(&self) -> crate::RealizedTy {
-        crate::RealizedTy::Tuple(self.element_tys.clone())
-    }
 }
 
 /// Heap-mutable array container.
@@ -729,6 +725,12 @@ impl MapData {
         self.entries.iter()
     }
 
+    /// Read one entry in insertion order without copying the map or walking
+    /// earlier entries. The caller holds the map's read guard.
+    pub fn entry_at(&self, index: usize) -> Option<&MapEntry> {
+        self.entries.get_index(index).map(|(_, entry)| entry)
+    }
+
     pub fn keys(&self) -> impl ExactSizeIterator<Item = &Value> {
         self.entries.values().map(|entry| &entry.key)
     }
@@ -944,10 +946,6 @@ impl Map {
     /// Locked convenience: whether the map is empty.
     pub fn is_empty(&self) -> bool {
         self.data.lock().data.is_empty()
-    }
-
-    pub fn epoch(&self) -> u64 {
-        self.lock().epoch()
     }
 
     pub fn snapshot_bucket(&self, hash: u64) -> (u64, Vec<(EntryId, MapEntry)>) {

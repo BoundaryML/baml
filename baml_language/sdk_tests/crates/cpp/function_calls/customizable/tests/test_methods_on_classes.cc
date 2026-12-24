@@ -1,4 +1,4 @@
-// Static + instance method coverage (ns_methods_on_classes.Greeter).
+// Static + instance method coverage (methods_on_classes.Greeter).
 // Port of function_calls/customizable/test_methods_on_classes.py. Python's
 // bindings-exist reflection test is compile-time in C++ (calling them below
 // proves existence) and needs no runtime port.

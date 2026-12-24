@@ -11,10 +11,11 @@ use text_size::TextRange;
 use crate::{
     LoweringDiagnostic,
     ast::{
-        AstSourceMap, BinaryOp, CallArg, CatchArm, CatchArmId, CatchClause, CatchClauseKind, Expr,
-        ExprBody, ExprId, FunctionDefaults, LambdaDef, LambdaKind, LetOrigin, Literal, LoopOrigin,
-        MapExprEntry, MatchArm, MatchArmId, ObjectExprField, Param, PatId, Pattern, Stmt, StmtId,
-        TemplateIfBranch, TemplateSegment, TypeAnnotId, TypeExpr, TypeExprKind,
+        ArrayExprElement, AstSourceMap, BinaryOp, CallArg, CatchArm, CatchArmId, CatchClause,
+        CatchClauseKind, Expr, ExprBody, ExprId, FunctionDefaults, LambdaDef, LambdaKind,
+        LetOrigin, Literal, LoopOrigin, MapExprMember, MatchArm, MatchArmId, ObjectExprField,
+        Param, PatId, Pattern, Stmt, StmtId, TemplateIfBranch, TemplateSegment, TypeAnnotId,
+        TypeExpr, TypeExprKind,
     },
 };
 
@@ -27,18 +28,6 @@ pub struct EnvVarRef {
     pub name: String,
     /// The text range of the entire `env.VAR_NAME` expression in the source.
     pub range: TextRange,
-}
-
-/// Which surface a file-scope binding belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TopLevelLetSurface {
-    /// A global variable written in an ordinary source file.
-    Source,
-    /// One compiler-generated persistent binding of a `Session.eval`
-    /// submission. Sessions use the global representation internally so each
-    /// committed binding can be re-imported by later submissions; their
-    /// generated source never annotates a binding.
-    Session,
 }
 
 /// The type a `const NAME: …` sub-pattern denotes when it is a pure type
@@ -70,46 +59,6 @@ pub(crate) fn ascription_type_expr(
             })
         }
         _ => None,
-    }
-}
-
-/// Context for building the `$init_test` function body.
-///
-/// Wraps a `LoweringContext` so that runner expressions can be lowered
-/// directly into the same arena (no IIFE indirection needed).
-pub(crate) struct InitTestContext {
-    pub(crate) inner: LoweringContext,
-}
-
-impl InitTestContext {
-    pub(crate) fn new() -> Self {
-        Self {
-            inner: LoweringContext::new(),
-        }
-    }
-
-    pub(crate) fn alloc_expr(&mut self, expr: Expr, span: text_size::TextRange) -> ExprId {
-        self.inner.alloc_expr(expr, span)
-    }
-
-    pub(crate) fn alloc_stmt(
-        &mut self,
-        stmt: Stmt,
-        span: text_size::TextRange,
-    ) -> crate::ast::StmtId {
-        self.inner.alloc_stmt(stmt, span)
-    }
-
-    pub(crate) fn finish(
-        self,
-        root_expr: Option<ExprId>,
-    ) -> (
-        ExprBody,
-        AstSourceMap,
-        Vec<LoweringDiagnostic>,
-        Vec<EnvVarRef>,
-    ) {
-        self.inner.finish(root_expr)
     }
 }
 
@@ -147,8 +96,7 @@ impl InitTestContext {
 /// any other element expression must already produce an `ai.Tool`.
 /// The parts of an LLM function's spec body that are read off a syntax tree:
 /// the prompt, the `tools` value and a dynamic `client` expression. The body
-/// itself is built the same way from either tree
-/// ([`synthesize_llm_spec_body`]); each source lowers its pieces into the
+/// itself is built by [`synthesize_llm_spec_body`]; the source lowers its pieces into the
 /// context at the point the body needs them, so the arenas fill in one order.
 pub(crate) trait LlmSpecSource {
     /// The prompt literal's range: the prompt lambda's span.
@@ -265,7 +213,7 @@ pub(crate) fn synthesize_llm_spec_body(
     };
 
     // args: { "p": p, ... }
-    let entries: Vec<MapExprEntry> = param_names
+    let members: Vec<MapExprMember> = param_names
         .iter()
         .map(|name| {
             let key = ctx.alloc_expr(
@@ -273,10 +221,10 @@ pub(crate) fn synthesize_llm_spec_body(
                 span,
             );
             let value = ctx.alloc_expr(Expr::Path(baml_base::Path::bare(name.clone())), span);
-            MapExprEntry::explicit(key, value)
+            MapExprMember::entry(key, value)
         })
         .collect();
-    let args_map = ctx.alloc_expr(Expr::Map { entries }, span);
+    let args_map = ctx.alloc_expr(Expr::Map { members }, span);
 
     // prompt_template: ( __spec_output_format: ai.OutputFormat) -> ai.Prompt { ... }
     //
@@ -492,14 +440,7 @@ pub(crate) fn synthesize_llm_spec_body(
     );
     let of_param = Param {
         name: of_param_name,
-        type_expr: Some(
-            (TypeExprKind::Path {
-                path: baml_base::compiler_path!(ai.OutputFormat),
-                generic_args: vec![],
-                associated_type_bindings: vec![],
-            })
-            .at(span),
-        ),
+        type_expr: Some(TypeExprKind::named(baml_base::compiler_path!(ai.OutputFormat)).at(span)),
         default: None,
         span,
         name_span: span,
@@ -638,6 +579,7 @@ fn synthesize_shorthand_prefixes(ctx: &mut LoweringContext, span: TextRange) -> 
         .map(|(prefix, _)| {
             ctx.alloc_expr(Expr::Literal(Literal::String((*prefix).to_string())), span)
         })
+        .map(ArrayExprElement::Item)
         .collect();
     ctx.alloc_expr(Expr::Array { elements }, span)
 }
@@ -720,12 +662,7 @@ fn synthesize_shorthand_providers(ctx: &mut LoweringContext, span: TextRange) ->
         span,
     );
 
-    let client_ty = (TypeExprKind::Path {
-        path: baml_base::compiler_path!(ai.Client),
-        generic_args: vec![],
-        associated_type_bindings: vec![],
-    })
-    .at(span);
+    let client_ty = TypeExprKind::named(baml_base::compiler_path!(ai.Client)).at(span);
     let return_type = (TypeExprKind::Optional {
         inner: Box::new(client_ty),
     })
@@ -851,7 +788,7 @@ pub(crate) fn synthesize_spec_build_request_body(
 
 /// Synthesize the `@parse` companion body: a network-free parse of an
 /// existing JSON/SAP string into the function's return type,
-/// `baml.sap.parse<Out>(json)`.
+/// `sap.parse<Out>(json)`.
 pub(crate) fn synthesize_spec_parse_body(
     out_type: Option<crate::ast::TypeExpr>,
     span: TextRange,
@@ -860,7 +797,7 @@ pub(crate) fn synthesize_spec_parse_body(
 
     let mut ctx = LoweringContext::new();
     let json_ref = ctx.alloc_expr(Expr::Path(baml_base::Path::bare(Name::new("json"))), span);
-    let callee = ctx.alloc_expr(Expr::Path(baml_base::compiler_path!(baml.sap.parse)), span);
+    let callee = ctx.alloc_expr(Expr::Path(baml_base::compiler_path!(sap.parse)), span);
     let call = ctx.alloc_expr(
         Expr::Call {
             callee,
@@ -1079,14 +1016,7 @@ fn companion_type_args(
         .iter()
         .filter(|_| include_owner)
         .chain(function_names)
-        .map(|name| {
-            TypeExprKind::Path {
-                path: baml_base::Path::bare(name.clone()),
-                generic_args: vec![],
-                associated_type_bindings: vec![],
-            }
-            .at(span)
-        })
+        .map(|name| TypeExprKind::named(baml_base::Path::bare(name.clone())).at(span))
         .collect()
 }
 

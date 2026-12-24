@@ -422,7 +422,7 @@ fn to_source_code_internal(
                 arms: arm_entries.clone(),
             });
             union_registry.push(UnionReg {
-                alias_fqn: Some(alias_fqn.clone()),
+                alias_fqn: Some(alias_fqn),
                 union_binary,
                 arms: arm_entries,
             });
@@ -1698,7 +1698,7 @@ mod tests {
     #[test]
     fn generic_opaque_class_reads_back_its_type_arguments() {
         let mut pool = SymbolPool::new();
-        let n = name("baml", &["sap"], "_ParseCache");
+        let n = name("sap", &[], "_ParseCache");
         let Symbol::Class(mut class) = class_sym_with_methods(
             &n,
             vec![],
@@ -1716,7 +1716,7 @@ mod tests {
         class.generic_params = vec![BaseName::new("T")];
         pool.insert(n, Symbol::Class(class));
         let out = emit_sdk(&pool);
-        let file = &out[&PathBuf::from("baml/sap/_ParseCache.java")];
+        let file = &out[&PathBuf::from("sap/_ParseCache.java")];
 
         assert!(
             file.contains("public final class _ParseCache<T> extends baml_bridge.BamlOpaque {"),

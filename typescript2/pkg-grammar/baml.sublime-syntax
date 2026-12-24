@@ -11,7 +11,6 @@ contexts:
   main:
     - include: comments
     - include: client
-    - include: client-value
     - include: retry-policy
     - include: generator
     - include: template-string
@@ -685,19 +684,6 @@ contexts:
         4: punctuation.definition.type-parameters.end.baml
         5: entity.name.client.baml
       push: client--body
-  client-value--body:
-    - meta_scope: meta.client.baml
-    - match: '(?=;|^\s*(?:client|retry_policy|generator|template_string|class|enum|interface|implements|implement|function|testset|test|type)\b|^\s*(?:let|const)\b)'
-      pop: true
-    - include: comments
-    - include: expression
-  client-value:
-    - match: '^\s*(client)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\s*(=)(?!=)'
-      captures:
-        1: keyword.declaration.client.baml
-        2: entity.name.client.baml
-        3: keyword.operator.assignment.baml
-      push: client-value--body
   code-block--body:
     - meta_scope: meta.block.code.baml
     - match: '\}'
@@ -922,7 +908,7 @@ contexts:
         1: keyword.control.flow.defer.baml
       push: defer-statement--body
   dotted-expression:
-    - match: '\b(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)((?:\s*\.\s*(?!as\b\s*<)\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*)\b'
+    - match: '\b(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)((?:\s*\.\s*(?!upcast\b\s*<(?:[^(){};&+*/!%^~]|\([^(){};]*\))*>\s*\()\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*)\b'
       scope: meta.dotted-expression.baml
       captures:
         1: variable.other.readwrite.baml
@@ -1199,7 +1185,7 @@ contexts:
     - include: function-call-type-arguments
     - include: call-arguments
   function-call-expression:
-    - match: '\b(?:(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\s*(\.)\s*)?((?:\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\s*\.\s*)*)(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b(?=\s*(?:<(?:[^(){};]|\([^(){};]*\))*>\s*)?\()'
+    - match: '(?!\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*?\s*\.\s*upcast\b\s*<(?:[^(){};&+*/!%^~]|\([^(){};]*\))*>\s*\()\b(?:(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\s*(\.)\s*)?((?:\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\s*\.\s*)*)(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b(?=\s*(?:<(?:[^(){};]|\([^(){};]*\))*>\s*)?\()'
       captures:
         1: variable.other.readwrite.baml
         2: punctuation.accessor.baml
@@ -2524,15 +2510,16 @@ contexts:
       scope: keyword.operator.type.baml
   upcast-expression--body:
     - meta_scope: meta.expression.upcast.baml
-    - match: '(?<=>)'
+    - match: '(?<=\))'
       pop: true
     - include: comments
     - include: upcast-type-arguments
+    - include: call-arguments
   upcast-expression:
-    - match: '(\.)\s*(as)\b(?=\s*<)'
+    - match: '(\.)\s*(upcast)\b(?=\s*<(?:[^(){};&+*/!%^~]|\([^(){};]*\))*>\s*\()'
       captures:
         1: punctuation.accessor.baml
-        2: keyword.operator.expression.as.baml
+        2: keyword.operator.expression.upcast.baml
       push: upcast-expression--body
   upcast-type-arguments--body:
     - meta_scope: meta.type-arguments.baml

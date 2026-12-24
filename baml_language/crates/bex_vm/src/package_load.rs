@@ -524,6 +524,7 @@ fn fill_package_slots(
                 })
                 .collect(),
             metadata: pkg.metadata.clone(),
+            build_id: None,
             classes: resolve_members(heap, &pkg.classes),
             enums: resolve_members(heap, &pkg.enums),
             interfaces: resolve_members(heap, &pkg.interfaces),
@@ -538,11 +539,7 @@ fn fill_package_slots(
             init: pkg
                 .init
                 .map(|index| heap.compile_time_ptr(index.into_raw())),
-            test_init: pkg
-                .test_init
-                .map(|index| heap.compile_time_ptr(index.into_raw())),
             diagnostics: Vec::new(),
-            session: None,
         };
         heap.set_compile_time_object(slots.package_slot, Object::Package(Box::new(package)));
         // Every declaration knows its package: the edge a runtime declaration
@@ -672,21 +669,18 @@ pub enum StdlibClass {
     WithMeta,
     /// `reflect.enum.Value`.
     EnumValue,
-    /// `reflect.Meta`.
-    Meta,
     /// `ai.CacheDelimiter`, the value `${cache(args)}` interpolates into a
     /// prompt.
     CacheDelimiter,
 }
 
 impl StdlibClass {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 6] = [
         Self::PromptRole,
         Self::Prompt,
         Self::InterfaceImplementation,
         Self::WithMeta,
         Self::EnumValue,
-        Self::Meta,
         Self::CacheDelimiter,
     ];
 
@@ -699,7 +693,6 @@ impl StdlibClass {
             Self::InterfaceImplementation => crate::lang_items::REFLECT_INTERFACE_IMPLEMENTATION,
             Self::WithMeta => crate::lang_items::REFLECT_WITH_META,
             Self::EnumValue => crate::lang_items::REFLECT_ENUM_VALUE,
-            Self::Meta => crate::lang_items::REFLECT_META,
             Self::CacheDelimiter => crate::lang_items::AI_CACHE_DELIMITER,
         }
     }
@@ -756,14 +749,6 @@ impl StdlibHeads {
             .iter()
             .find(|(k, _)| *k == kind)
             .map(|(_, head)| *head)
-    }
-
-    /// Which media wrapper class `head` is, if any.
-    pub fn media_kind(&self, head: TypeHead) -> Option<ConcreteMediaKind> {
-        self.media
-            .iter()
-            .find(|(_, h)| *h == head)
-            .map(|(kind, _)| *kind)
     }
 
     /// The recursive `baml.json.json` alias, if the program loads it.

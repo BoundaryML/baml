@@ -32,7 +32,10 @@
 //! table's existing snapshot/rollback when a consumer arrives.
 
 use baml_compiler2_ast::ExprId;
-use baml_type::interned::{InferInterface, InferTy, Ty, TyVocabulary};
+use baml_type::{
+    interned::{InferInterface, InferTy, InterfaceVocabulary, Ty, TyVocabulary},
+    normalize::normalize_interned,
+};
 
 use super::InferenceContext;
 
@@ -133,20 +136,7 @@ fn instantiate_interface(
     interface: &baml_type::interned::ClosedInterface,
     instantiation: &rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
 ) -> InferInterface {
-    InferInterface::new(
-        interface.name.clone(),
-        interface
-            .generics
-            .iter()
-            .map(|ty| ty.substitute_bindings(instantiation))
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        interface
-            .associated_types
-            .iter()
-            .map(|(name, ty)| (name.clone(), ty.substitute_bindings(instantiation)))
-            .collect(),
-    )
+    (**interface).substitute_bindings(instantiation)
 }
 
 /// Whether a bound must refuse `head` before consulting any implementation:
@@ -163,7 +153,8 @@ fn is_abstract_head(head: &InferTy) -> bool {
         | InferTy::Unknown
         | InferTy::Never
         | InferTy::Literal(..)
-        | InferTy::EnumVariant(..) => true,
+        | InferTy::EnumVariant(..)
+        | InferTy::FreshEnumVariant(..) => true,
         InferTy::Int
         | InferTy::Bigint
         | InferTy::Float
@@ -171,7 +162,6 @@ fn is_abstract_head(head: &InferTy) -> bool {
         | InferTy::Bool
         | InferTy::Null
         | InferTy::Uint8Array
-        | InferTy::Media(..)
         | InferTy::Class(..)
         | InferTy::Enum(..)
         | InferTy::List(..)
@@ -187,7 +177,10 @@ fn is_abstract_head(head: &InferTy) -> bool {
         InferTy::TypeVar(..) | InferTy::AssociatedTypeProjection { .. } => false,
         // Not decided here: an open variable stalls, an alias head is
         // expanded before this is asked, and an error was reported already.
-        InferTy::InferVar { .. } | InferTy::TypeAlias(..) | InferTy::Error => false,
+        InferTy::InferVar { .. }
+        | InferTy::TypeAlias(..)
+        | InferTy::GenericTypeAlias(..)
+        | InferTy::Error => false,
     }
 }
 
@@ -422,7 +415,7 @@ impl<'db> InferenceContext<'db> {
                 // literal, which `is_abstract_head` refuses. The implements
                 // verdict below judges every literal by its base.
                 let mut bound_subject = super::widen_fresh_literal(&written);
-                let mut ty = widen_literal(&written);
+                let mut ty = written.widen_literal();
                 // One spelling, one verdict (B-1576): resolution can ground a
                 // syntactic union after this obligation registered, and the
                 // canonical form may be a single member. An OPEN union may
@@ -444,14 +437,10 @@ impl<'db> InferenceContext<'db> {
                 }
                 // The bound's subject is judged canonically too: a type is its
                 // value set, so `true | false` written as a type argument is
-                // `bool`, `1 | int` is `int` and `int | never` is `int`, each
-                // one concrete type. Only a union still a union once
-                // canonical, or a literal written alone, is abstract.
-                if let InferTy::Union(..) = bound_subject.kind()
-                    && let Ok(closed) = baml_type::interned::ClosedTy::try_from(&bound_subject)
-                {
-                    bound_subject = self.canonicalize_unions(&closed).into_ty();
-                    bound_subject = self.expand_alias_ty(&bound_subject);
+                // `bool`, `int | never` is `int` and the variant of a
+                // one-variant enum is the enum, each one concrete type.
+                if let Ok(closed) = baml_type::interned::ClosedTy::try_from(&bound_subject) {
+                    bound_subject = normalize_interned(&closed, &self.facts).into_ty();
                 }
                 if purpose == GoalPurpose::Coercion {
                     match ty.kind() {
@@ -507,8 +496,14 @@ impl<'db> InferenceContext<'db> {
                     // inhabits an existential exactly when its type
                     // implements it.
                     let judged = self.canonicalize_unions(&closed).into_ty();
-                    if !self.implements_holds(&judged, &interface) {
-                        self.report_not_implemented(at, subject, &interface, required_for);
+                    let normalized_interface = self.normalize_interface_projections(&interface);
+                    if !self.implements_holds(&judged, &normalized_interface) {
+                        self.report_not_implemented(
+                            at,
+                            subject,
+                            &normalized_interface,
+                            required_for,
+                        );
                     }
                     return Attempt::Done;
                 }
@@ -524,6 +519,9 @@ impl<'db> InferenceContext<'db> {
                 if required_for.len() > crate::impls::BLANKET_IMPL_BOUND_DEPTH as usize {
                     self.report_not_implemented(at, subject, &interface, required_for);
                     return Attempt::Done;
+                }
+                if interface_has_open_projection(&interface) {
+                    return Attempt::Stalled(Stall::Unresolved);
                 }
                 let selection = match ty.kind() {
                     // Nothing filters the candidate set yet: a head still
@@ -640,28 +638,18 @@ impl<'db> InferenceContext<'db> {
             if crate::impls::is_structural_interface(self.db, interface) {
                 return Ok(None);
             }
-            match crate::impls::structural_interface(self.db, &interface.name) {
-                Some(baml_type::StructuralInterface::Hash) => {
-                    if goal.has_infer() || interface_has_infer(interface) {
-                        return Err(Selection::Unresolved);
-                    }
-                    if crate::impls::hash_eligible(self.db, &self.facts, subject, interface) {
-                        return Ok(None);
-                    }
+            if crate::impls::structural_interface(self.db, &interface.name)
+                == Some(baml_type::StructuralInterface::Compare)
+                && matches!(subject.kind(), InferTy::Tuple(_))
+            {
+                if goal.has_infer() || interface_has_infer(interface) {
+                    return Err(Selection::Unresolved);
                 }
-                Some(baml_type::StructuralInterface::Compare)
-                    if matches!(subject.kind(), InferTy::Tuple(_)) =>
+                if crate::impls::derived_tuple_compare(self.db, &self.facts, subject, interface)
+                    == Some(true)
                 {
-                    if goal.has_infer() || interface_has_infer(interface) {
-                        return Err(Selection::Unresolved);
-                    }
-                    if crate::impls::derived_tuple_compare(self.db, &self.facts, subject, interface)
-                        == Some(true)
-                    {
-                        return Ok(None);
-                    }
+                    return Ok(None);
                 }
-                _ => {}
             }
             return Err(Selection::NoCandidate);
         };
@@ -689,7 +677,7 @@ impl<'db> InferenceContext<'db> {
         if subject.has_infer() || subject.has_error() {
             return None;
         }
-        let subject = widen_literal(&self.expand_alias_ty(&subject));
+        let subject = self.expand_alias_ty(&subject).widen_literal();
         let probe = self.probe();
         let goal = InferInterface::new(
             name.clone(),
@@ -831,7 +819,9 @@ impl<'db> InferenceContext<'db> {
             return false;
         }
         for (have, want) in head.generics.iter().zip(&goal.generics) {
-            if self.table.unify(have, want).is_err() {
+            let have = self.normalize_confirmation_pin(have);
+            let want = self.normalize_confirmation_pin(want);
+            if self.table.unify(&have, &want).is_err() {
                 return false;
             }
         }
@@ -850,7 +840,9 @@ impl<'db> InferenceContext<'db> {
                     },
                     |(_, have_pin)| have_pin.clone(),
                 );
-            if self.table.unify(&have_pin, want_pin).is_err() {
+            let have_pin = self.normalize_confirmation_pin(&have_pin);
+            let want_pin = self.normalize_confirmation_pin(want_pin);
+            if self.table.unify(&have_pin, &want_pin).is_err() {
                 return false;
             }
         }
@@ -973,7 +965,9 @@ impl<'db> InferenceContext<'db> {
             return false;
         }
         for (have, want) in head.generics.iter().zip(&goal.generics) {
-            if self.table.unify(have, want).is_err() {
+            let have = self.normalize_confirmation_pin(have);
+            let want = self.normalize_confirmation_pin(want);
+            if self.table.unify(&have, &want).is_err() {
                 return false;
             }
         }
@@ -985,11 +979,40 @@ impl<'db> InferenceContext<'db> {
             else {
                 return false;
             };
-            if self.table.unify(have_pin, want_pin).is_err() {
+            let have_pin = self.normalize_confirmation_pin(have_pin);
+            let want_pin = self.normalize_confirmation_pin(want_pin);
+            if self.table.unify(&have_pin, &want_pin).is_err() {
                 return false;
             }
         }
         true
+    }
+
+    /// Normalize closed associated-type projections across an interface's
+    /// generic arguments and associated-type pins while leaving open inference
+    /// variables intact.
+    fn normalize_interface_projections(&mut self, interface: &InferInterface) -> InferInterface {
+        let generics = interface
+            .generics
+            .iter()
+            .map(|arg| self.normalize_confirmation_pin(arg))
+            .collect();
+        let associated_types = interface
+            .associated_types
+            .iter()
+            .map(|(name, pin)| (name.clone(), self.normalize_confirmation_pin(pin)))
+            .collect();
+        InferInterface::new(interface.name.clone(), generics, associated_types)
+    }
+
+    /// A `requires` head or impl argument can carry closed projections such as
+    /// `Self.Item` or `ConcreteIterator.Item` alongside open inference
+    /// variables (e.g. `(ConcreteIterator.Item, ?U)`). Reduce every closed
+    /// projection subtree node-locally before structural unification while
+    /// leaving open inference variables intact.
+    fn normalize_confirmation_pin(&mut self, pin: &Ty) -> Ty {
+        let pin = self.table.resolve_completely(pin);
+        crate::impls::reduce_closed_projections(&self.facts, &pin, super::PROJECTION_FINALIZE_FUEL)
     }
 
     /// The impl's declared bounds at `instantiation` become NESTED
@@ -1048,7 +1071,9 @@ impl<'db> InferenceContext<'db> {
             .zip(interface.generics.iter())
         {
             let pattern = pattern.substitute_bindings(&instantiation);
-            let requested = crate::impls::unfold_aliases_against(&pattern, requested, &self.facts);
+            let pattern = self.normalize_confirmation_pin(&pattern);
+            let requested = self.normalize_confirmation_pin(requested);
+            let requested = crate::impls::unfold_aliases_against(&pattern, &requested, &self.facts);
             self.table.unify(&requested, &pattern).ok()?;
         }
         for (name, requested) in &interface.associated_types {
@@ -1058,47 +1083,14 @@ impl<'db> InferenceContext<'db> {
                 .find(|(declared, _)| declared == name)
                 .map(|(_, ty)| ty.as_ty().substitute_bindings(&instantiation))
                 .or_else(|| {
-                    let implemented = InferInterface::new(
-                        facts.interface.name.clone(),
-                        facts
-                            .interface
-                            .generics
-                            .iter()
-                            .map(|ty| ty.substitute_bindings(&instantiation))
-                            .collect::<Vec<_>>()
-                            .into_boxed_slice(),
-                        facts
-                            .interface
-                            .associated_types
-                            .iter()
-                            .map(|(pin, ty)| (pin.clone(), ty.substitute_bindings(&instantiation)))
-                            .collect(),
-                    );
+                    let implemented = (*facts.interface).substitute_bindings(&instantiation);
                     crate::impls::realized_assoc_default(self.db, &implemented, goal, name)
                 })?;
-            // Normalize-then-unify (the `sub` entry's discipline): a
-            // GROUND requested pin may be a reducible projection -
-            // `chain`'s `Item = (.. as Iterator).Item` IS `int` - and
-            // structural unification would reject the candidate on
-            // spelling. Var-carrying pins skip reduction (the oracle's
-            // plain conversion erases inference vars) and unify as
-            // variables.
-            let requested = if requested.has_projection()
-                && let Ok(closed) = baml_type::interned::ClosedTy::try_from(requested)
-            {
-                self.reduce_projections(&closed, super::PROJECTION_FINALIZE_FUEL)
-                    .into_ty()
-            } else {
-                requested.clone()
-            };
-            let supplied = if supplied.has_projection()
-                && let Ok(closed) = baml_type::interned::ClosedTy::try_from(&supplied)
-            {
-                self.reduce_projections(&closed, super::PROJECTION_FINALIZE_FUEL)
-                    .into_ty()
-            } else {
-                supplied
-            };
+            // Normalize-then-unify (the `sub` entry's discipline): reduce
+            // every closed projection subtree — even inside partially inferred
+            // pins — before structural unification.
+            let requested = self.normalize_confirmation_pin(requested);
+            let supplied = self.normalize_confirmation_pin(&supplied);
             self.table.unify(&requested, &supplied).ok()?;
         }
         Some(instantiation)
@@ -1181,7 +1173,6 @@ impl<'db> InferenceContext<'db> {
             let roots = if receiver.has_infer() {
                 crate::impls::structural_interface_roots(self.db)
                     .into_iter()
-                    .chain(crate::impls::hash_interface_root(self.db))
                     .chain(
                         matches!(receiver.kind(), InferTy::Tuple(_))
                             .then(|| crate::impls::compare_interface_root(self.db))
@@ -1327,29 +1318,7 @@ impl<'db> InferenceContext<'db> {
     }
 
     fn resolve_interface_ref(&mut self, interface: &InferInterface) -> InferInterface {
-        InferInterface::new(
-            interface.name.clone(),
-            interface
-                .generics
-                .iter()
-                .map(|arg| self.table.resolve_completely(arg))
-                .collect(),
-            interface
-                .associated_types
-                .iter()
-                .map(|(name, ty)| (name.clone(), self.table.resolve_completely(ty)))
-                .collect(),
-        )
-    }
-}
-
-/// A literal type is judged as its base primitive: `1` implements what `int`
-/// does. Only the JUDGMENT widens - a report names the subject as the user
-/// wrote it (`1`), which is why [`InferenceContext::attempt`] keeps both.
-fn widen_literal(ty: &Ty) -> Ty {
-    match ty.kind() {
-        InferTy::Literal(literal, _) => Ty::intern(super::literal_base(literal)),
-        _ => ty.clone(),
+        interface.map_types(|ty| self.table.resolve_completely(ty))
     }
 }
 
@@ -1359,4 +1328,31 @@ fn interface_has_infer(interface: &InferInterface) -> bool {
             .associated_types
             .iter()
             .any(|(_, ty)| ty.has_infer())
+}
+
+/// Whether `ty` contains an `AssociatedTypeProjection` whose own subtree still
+/// carries an unsolved `InferVar`. Candidate selection defers such goals so
+/// the projection's base solves before confirming cross-parameter bounds.
+fn ty_has_open_projection(ty: &Ty) -> bool {
+    if !ty.has_projection() || !ty.has_infer() {
+        return false;
+    }
+    if matches!(ty.kind(), InferTy::AssociatedTypeProjection { .. }) {
+        return true;
+    }
+    let mut found = false;
+    baml_type::interned::for_each_child(ty.kind(), |child| {
+        if !found && ty_has_open_projection(child) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn interface_has_open_projection(interface: &InferInterface) -> bool {
+    interface.generics.iter().any(ty_has_open_projection)
+        || interface
+            .associated_types
+            .iter()
+            .any(|(_, ty)| ty_has_open_projection(ty))
 }

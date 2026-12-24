@@ -850,7 +850,7 @@ function f() -> int {
     }
 
     #[test]
-    fn hash_completion_requires_compatible_equality() {
+    fn hash_completion_follows_universal_equals() {
         let structural = CursorTest::new(
             r#"class Key { id int }
 function f(value: Key) -> void {
@@ -860,11 +860,14 @@ function f(value: Key) -> void {
         );
         assert!(labels(&complete(&structural)).contains(&"hash"));
 
+        // `hash` is part of universal `baml.ops.Equals`, so classes with an
+        // explicit `implements baml.ops.Equals` block also offer `hash`.
         let custom_equals = CursorTest::new(
             r#"class Key {
     id int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.id == other.id }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.id.hash(state) }
     }
 }
 function f(value: Key) -> void {
@@ -873,7 +876,8 @@ function f(value: Key) -> void {
 "#,
         );
         let items = complete(&custom_equals);
-        assert!(!labels(&items).contains(&"hash"));
+        assert!(labels(&items).contains(&"hash"));
+        assert!(labels(&items).contains(&"eq"));
         assert!(labels(&items).contains(&"to_string"));
     }
 
@@ -1026,23 +1030,22 @@ function f() -> int {
     /// `reflect.Type`'s class name IS the builtin's canonical spelling
     /// (`TYPE_SYSTEM.md`), not a stand-in for one, so the carrier rule must
     /// not reach it — there is nothing else to write.
-    /// `baml.media` declares nothing BUT carriers — `Image`, `Audio`,
-    /// `Video`, `Pdf` are the classes `image`, `audio`, `video`, `pdf`
-    /// denote — so hiding carriers empties that qualifier entirely. That is
-    /// the rule working, not failing: the alias is what source writes, and
-    /// it is offered in every position where a reader can write one, so
-    /// nothing is stranded behind the empty list.
+    /// `image`, `audio`, `video` and `pdf` name the ordinary classes
+    /// `baml.media.Image` and the rest, so both spellings are offered.
     #[test]
-    fn a_namespace_of_nothing_but_carriers_offers_nothing() {
+    fn media_classes_are_offered_under_their_path_and_their_alias() {
         const ALIASES: [&str; 4] = ["image", "audio", "video", "pdf"];
 
         let carrier_path =
             CursorTest::new("function f() -> int {\n    let a = baml.media.<[CURSOR]\n    0\n}\n");
         let under_media = complete(&carrier_path);
-        assert!(
-            labels(&under_media).is_empty(),
-            "every name under `baml.media` is reached by its alias instead"
-        );
+        let offered = labels(&under_media);
+        for class in ["Image", "Audio", "Video", "Pdf"] {
+            assert!(
+                offered.contains(&class),
+                "`{class}` is a class: {offered:?}"
+            );
+        }
 
         for source in [
             // A type position...
@@ -1351,15 +1354,15 @@ function f() -> int throws <[CURSOR]
         let items = complete(&test);
         let labels = labels(&items);
         for name in [
-            "alias",
-            "description",
-            "skip",
-            "stream.done",
-            "stream.must_exist",
-            "json.rename",
-            "json.flatten",
-            "json.fallback",
-            "trace.redact",
+            "sap.Alias",
+            "sap.Description",
+            "sap.Skip",
+            "sap.stream.Done",
+            "sap.stream.MustExist",
+            "baml.json.Rename",
+            "baml.json.Flatten",
+            "baml.json.Fallback",
+            "trace.Redact",
         ] {
             assert!(labels.contains(&name), "missing `{name}`: {labels:?}");
         }
@@ -1373,26 +1376,31 @@ function f() -> int throws <[CURSOR]
     #[test]
     fn an_attribute_position_offers_only_what_has_meaning_there() {
         // The menu is the schema table filtered to the position: the
-        // streaming attributes belong to class fields and classes, `skip` to
+        // streaming tags belong to class fields and classes, `sap.Skip` to
         // members, and an interface, its fields, and a function take none.
         let cases: [(&str, &[&str]); 6] = [
             (
                 "enum E {\n    A @<[CURSOR]\n}\n",
-                &["alias", "description", "json.rename", "skip"],
+                &[
+                    "baml.json.Rename",
+                    "sap.Alias",
+                    "sap.Description",
+                    "sap.Skip",
+                ],
             ),
             (
                 "class C {\n    x: int\n    @@<[CURSOR]\n}\n",
                 &[
-                    "alias",
-                    "description",
-                    "json.omit_nulls",
-                    "stream.done",
-                    "trace.redact",
+                    "baml.json.OmitNulls",
+                    "sap.Alias",
+                    "sap.Description",
+                    "sap.stream.Done",
+                    "trace.Redact",
                 ],
             ),
             (
                 "enum E {\n    A\n    @@<[CURSOR]\n}\n",
-                &["alias", "description"],
+                &["sap.Alias", "sap.Description"],
             ),
             ("interface I {\n    x: int @<[CURSOR]\n}\n", &[]),
             ("interface I {\n    @@<[CURSOR]\n}\n", &[]),
@@ -1409,16 +1417,16 @@ function f() -> int throws <[CURSOR]
 
     #[test]
     fn a_dotted_attribute_fragment_replaces_the_whole_name() {
-        // `@stream.⎸` is ONE dotted attribute name: accepting `stream.done`
-        // must replace `stream.` too, not splice `stream.stream.done`.
-        let test = CursorTest::new("class C {\n    x: int @stream.<[CURSOR]\n}\n");
+        // `@sap.stream.⎸` is ONE dotted attribute name: accepting `sap.stream.Done`
+        // must replace `sap.stream.` too, not splice `sap.stream.sap.stream.Done`.
+        let test = CursorTest::new("class C {\n    x: int @sap.stream.<[CURSOR]\n}\n");
         let items = complete(&test);
         let done = items
             .iter()
-            .find(|item| item.label == "stream.done")
+            .find(|item| item.label == "sap.stream.Done")
             .unwrap_or_else(|| unreachable!("the dotted names are offered"));
         let text = test.cursor.file.text(&test.db);
-        assert_eq!(&text[done.source_range], "stream.");
+        assert_eq!(&text[done.source_range], "sap.stream.");
     }
 
     #[test]

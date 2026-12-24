@@ -2,7 +2,7 @@
 source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
-class Config  (root.llm.Config)  ns_llm/models.baml:2-5
+class Config  (root.llm.Config)  llm/models.baml:2-5
 
 class Config {
     model: string,
@@ -10,6 +10,6 @@ class Config {
 }
 
 implementations (1):
-  implement<T> Concrete for T  <builtin>/baml/core.baml:33
+  implement<T> Concrete for T  <builtin>/baml/core.baml:37
 
 references (0):

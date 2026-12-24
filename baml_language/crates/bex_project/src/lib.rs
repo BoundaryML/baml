@@ -20,10 +20,10 @@ pub use bex_engine::HostCapture;
 #[cfg(target_arch = "wasm32")]
 pub use bex_engine::configure_workerd_runtime;
 pub use bex_engine::{
-    BexEngine, CANCELLED_PANIC_CLASS, EngineError, FunctionCallContext, FunctionCallContextBuilder,
-    InheritedInvocationState, InvocationCapture, UnhandledSpawnError, UnhandledSpawnErrorHandler,
-    is_cancelled_engine_error,
-    logger::{TraceLogDrainReport, TraceLogMetadata, TraceLogger},
+    BexCallArg, BexEngine, CANCELLED_PANIC_CLASS, EngineError, FunctionCallContext,
+    FunctionCallContextBuilder, InheritedInvocationState, InvocationCapture, UnhandledSpawnError,
+    UnhandledSpawnErrorHandler, is_cancelled_engine_error,
+    logger::{LogLevel, TraceLogDrainReport, TraceLogMetadata, TraceLogger},
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use bex_engine::{
@@ -47,6 +47,7 @@ pub use sys_types::{CallId, CancellationToken};
 use thiserror::Error;
 
 mod bex;
+pub mod build;
 mod fs;
 pub mod hotswap_fingerprint;
 mod precompiled_stdlib;
@@ -240,24 +241,32 @@ pub fn prepare(
         .map_err(|error| RuntimeError::InvalidArgument {
             name: format!("baml.toml: {error}"),
         })?
-        .map(|manifest| baml_db::manifest::claimed_identity(&manifest))
+        .map(|manifest| baml_db::manifest::package_claim(&manifest))
         .unwrap_or_default();
     let mut db = baml_db::ProjectDatabase::new();
     db.ensure_stdlib_sources();
     let root = db
         .add_source_root(baml_db::SourceRootSpec::new(
-            root_path.as_str(),
+            // A virtual filesystem spells its own root as nothing, and the
+            // files in it from `/`.
+            match root_path.as_str() {
+                "" => "/",
+                path => path,
+            },
             baml_base::SourceRootKind::Workspace,
         ))
         .unwrap_or_else(|e| unreachable!("fresh database accepts one workspace root: {e}"));
-    db.set_claimed_identity(root, claim);
+    db.set_package_claim(root, claim);
     db.add_or_update_files_in(
         root,
         files
             .iter()
             .filter(|(path, _)| !is_manifest(path))
             .map(|(path, text)| (path.as_path(), text.as_str())),
-    );
+    )
+    .map_err(|error| RuntimeError::InvalidArgument {
+        name: error.to_string(),
+    })?;
 
     let diagnostics = baml_db::ProjectDiagnostics::collect(&db);
     let world = baml_db::CheckedWorld::check(&diagnostics, root).map_err(|refused| {
@@ -268,7 +277,7 @@ pub fn prepare(
             .collect();
         let file_paths = source_files
             .iter()
-            .map(|file| (file.file_id(&db), file.path(&db)))
+            .map(|file| (file.file_id(&db), db.file_location(*file).to_path_buf()))
             .collect();
         RuntimeError::Compilation {
             message: baml_compiler_diagnostics::render::render_diagnostics(
@@ -461,7 +470,7 @@ mod bytecode_artifact_tests {
         let files = HashMap::from([(
             FsPath::from_str("/p/a.baml".to_string()),
             r#"
-client StartupClient = openai.ResponsesClient.new(model = fail_startup());
+const StartupClient = openai.ResponsesClient.new(model = fail_startup());
 
 function fail_startup() -> string {
     baml.sys.panic("package initializer failed")
@@ -488,6 +497,36 @@ function fail_startup() -> string {
             new_from_bytecode(&bytecode, sys_ops::SysOps::native()),
             Err(RuntimeError::Engine(EngineError::InitFailed(_)))
         ));
+    }
+
+    #[test]
+    fn a_source_is_named_within_its_root_or_refused() {
+        let prepare_at = |path: &str| {
+            prepare(
+                vfs::VfsPath::new(vfs::MemoryFS::new())
+                    .join("project")
+                    .unwrap(),
+                sys_ops::SysOps::native(),
+                HashMap::from([(
+                    FsPath::from_str(path.to_owned()),
+                    "function main() -> int { 7 }".to_owned(),
+                )]),
+            )
+        };
+        let program = |path: &str| {
+            let prepared = prepare_at(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+            baml_artifact::encode(baml_artifact::ArtifactKind::Program, &prepared.program).unwrap()
+        };
+        // One file of one package, however the host names it.
+        let named = program("main.baml");
+        assert_eq!(program("./main.baml"), named);
+        assert_eq!(program("/project/main.baml"), named);
+        for path in ["/elsewhere/main.baml", "../main.baml"] {
+            assert!(
+                matches!(prepare_at(path), Err(RuntimeError::InvalidArgument { .. })),
+                "{path}"
+            );
+        }
     }
 
     #[test]

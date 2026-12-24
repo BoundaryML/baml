@@ -4,10 +4,8 @@
 //! Extracts, for every function a file defines, its direct throw facts
 //! (declared `throws` clause, else syntactic `throw` sites typed without
 //! body inference), its same-package call edges, and whether a declared
-//! clause firewalls propagation. The bytecode cache persists this output
-//! verbatim per file and seeds it back on warm compiles; the solver half
-//! that consumed it lives on only as the cache's change-detection input
-//! (`callable_throws` is the runtime throws surface now).
+//! clause firewalls propagation (`callable_throws` is the runtime throws
+//! surface now).
 
 use std::collections::BTreeSet;
 
@@ -39,15 +37,13 @@ pub struct FileThrowFacts(pub Vec<FunctionThrowFacts>);
 /// granularity and (b) seeded from a previous compile: when the database
 /// carries [`baml_compiler2_hir::inputs::SeededThrowFacts`] for this file, the seeds are
 /// returned verbatim and the body is never walked. Facts are a pure
-/// function of file content + name resolution; the bytecode cache only
-/// seeds files whose content is unchanged and whose resolution-relevant
-/// dependencies didn't change signature.
+/// function of file content + name resolution.
 #[salsa::tracked(returns(ref))]
 pub fn file_throw_facts(
     db: &dyn baml_compiler2_hir::Db,
     file: baml_base::SourceFile,
 ) -> FileThrowFacts {
-    // `seeds.by_path(db)` is a *tracked* read of the `SeededThrowFacts` input:
+    // `seeds.by_file(db)` is a *tracked* read of the `SeededThrowFacts` input:
     // databases that seed (e.g. `ProjectDatabase`) hold the input from
     // construction (empty until seeded), so this memo records a dependency on
     // the seed map and a later `set_seeded_throw_facts` reliably invalidates it.
@@ -57,7 +53,7 @@ pub fn file_throw_facts(
     // root. A seed whose path leaves that root's edges is not this compile's
     // fact and is re-derived honestly below.
     if let Some(seeds) = db.seeded_throw_facts()
-        && let Some(facts) = seeds.by_path(db).get(&file.path(db).display().to_string())
+        && let Some(facts) = seeds.by_file(db).get(&file)
         && let Some(facts) = resolve_seeded_facts(db, pkg_info.root, facts)
     {
         return FileThrowFacts(facts);
@@ -511,8 +507,7 @@ fn expr_to_path(expr_id: baml_compiler2_ast::ExprId, body: &ExprBody) -> Option<
 /// `package_interface::flatten_ty_to_facts` (which preserves the surface as
 /// written for the caller-facing `callable_throws` sets), the extraction
 /// facts widen literal members to their primitives and drop `void` alongside
-/// `never` — the shape TIR's solver seeded its nodes with, which the
-/// bytecode cache's persisted fact format still assumes.
+/// `never` — the shape TIR's solver seeded its nodes with.
 pub fn flatten_declared_ty_to_facts(ty: &Ty) -> BTreeSet<ThrowFact> {
     let mut out = BTreeSet::new();
     collect_widened_leaf_types(ty, &mut out);

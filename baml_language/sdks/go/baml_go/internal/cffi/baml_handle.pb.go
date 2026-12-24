@@ -67,7 +67,7 @@ const (
 	BamlHandleType_ADT_FUNCTION_SPEC BamlHandleType = 17
 	// A live instance the engine alone builds: an instance of a `@@rust_type`
 	// class, a standard-library capability whose fields are the runtime's
-	// internals (reflect.Package, reflect.Session, reflect.CompileArtifact), or
+	// internals (reflect.Package, reflect.CompileArtifact), or
 	// a runtime-created class or enum value. Its `ty` names the class with its
 	// type arguments, and a host may pick a compiled class's wrapper by it; a
 	// runtime declaration's name is display text no generated typemap resolves.

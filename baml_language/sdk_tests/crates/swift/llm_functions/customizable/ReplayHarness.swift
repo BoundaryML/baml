@@ -1,6 +1,6 @@
 // Keyless SSE replay — port of python_pydantic2's `replay_harness.py`.
 //
-// The replay server is itself BAML (ns_replay fixture): we call the
+// The replay server is itself BAML (replay fixture): we call the
 // generated `replay_serve_detached`, which binds 127.0.0.1:0, spawns
 // the serving loop engine-side, and returns the address immediately —
 // no host thread or addr-file dance needed (Python predates the

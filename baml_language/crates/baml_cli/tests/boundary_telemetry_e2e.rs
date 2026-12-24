@@ -62,12 +62,10 @@ fn assert_api_key_rejection(output: &std::process::Output, endpoint: &str, query
   Query failed."#
     } else if output.status.success() {
         r#"    • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Cloud telemetry disabled. Program execution continues."#
     } else {
         r#"    • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#
     };
@@ -102,7 +100,6 @@ fn assert_ingest_forbidden(output: &std::process::Output, endpoint: &str) {
   To continue, choose one:
     • Use a credential with ingestion permission for the selected project and environment.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Cloud telemetry disabled. Program execution continues."#
         )
@@ -110,7 +107,6 @@ fn assert_ingest_forbidden(output: &std::process::Output, endpoint: &str) {
 }
 
 fn run(project: &Path, boundary_url: &str, telemetry: &str, expected_success: bool) {
-    common::share_build_cache(&project.join("home"));
     let output = Command::new(common::baml_cli())
         .args(["run", "main"])
         .current_dir(project)
@@ -177,17 +173,36 @@ fn baml_run_uploads_from_boundary_env() {
                 .respond_with(ResponseTemplate::new(200))
                 .mount(&server)
                 .await;
+            let source_url = format!("{}/build-source", server.uri());
+            Mock::given(method("POST"))
+                .and(path_regex(r"^/publisher/v1/builds$"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "status": "upload_required",
+                    "presigned_put_url": source_url,
+                    "expires_at_unix_ms": u64::MAX,
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("PUT"))
+                .and(path_regex(r"^/build-source$"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
 
             run(temp.path(), &boundary_url, "medium", true);
             let requests = server.received_requests().await.unwrap();
             let mut prepares = 0;
             let mut recordings = Vec::new();
+            let mut builds = Vec::new();
+            let mut sources = Vec::new();
             for request in &requests {
                 if request.method == "POST" {
                     assert_eq!(request.headers["authorization"], format!("Bearer {KEY}"));
                     let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
                     assert_eq!(body["target"], serde_json::json!({"project": "acme/app"}));
-                    if request.url.path().ends_with("/uploads:prepare") {
+                    if request.url.path().ends_with("/v1/builds") {
+                        builds.push(body);
+                    } else if request.url.path().ends_with("/uploads:prepare") {
                         prepares += 1;
                         let prepare: PrepareUploadsRequest = cloud_protocol::prepare(request);
                         assert_eq!(
@@ -201,6 +216,10 @@ fn baml_run_uploads_from_boundary_env() {
                     } else {
                         assert!(request.url.path().ends_with("/heartbeat"));
                     }
+                } else if request.url.path() == "/build-source" {
+                    assert_eq!(request.method, "PUT");
+                    assert!(!request.headers.contains_key("authorization"));
+                    sources.push(request.body.clone());
                 } else {
                     assert_eq!(request.method, "PUT");
                     assert!(!request.headers.contains_key("authorization"));
@@ -215,6 +234,89 @@ fn baml_run_uploads_from_boundary_env() {
             }
             assert!(prepares > 0, "CLI must prepare cloud uploads");
             assert!(!recordings.is_empty(), "CLI must upload a recording");
+
+            // The run registers its build (BEP-088) and uploads the source
+            // the build's hash was taken over.
+            let [registration] = builds.as_slice() else {
+                panic!("one build registers: {builds:?}");
+            };
+            let [source] = sources.as_slice() else {
+                panic!("one source uploads: {} did", sources.len());
+            };
+            let build = &registration["build"];
+            assert_eq!(build["origin"], "run");
+            assert_eq!(
+                build["compilation_unit_hash"],
+                registration["package"]["compilation_unit_hash"]
+            );
+            assert_eq!(registration["package"]["name"], "pack_e2e");
+            assert!(
+                registration["program"]["static_packages"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&build["compilation_unit_hash"])
+            );
+            {
+                use sha2::Digest as _;
+                assert_eq!(
+                    registration["source"],
+                    serde_json::json!({
+                        "sha256": hex::encode(sha2::Sha256::digest(source)),
+                        "byte_length": source.len(),
+                    })
+                );
+            }
+            let files: std::collections::BTreeMap<String, String> =
+                serde_json::from_slice(source).unwrap();
+            assert_eq!(
+                files.keys().collect::<Vec<_>>(),
+                ["baml_src/main.baml"],
+                "the package's sources, by normalized path"
+            );
+            assert!(files["baml_src/main.baml"].contains("function main() -> int"));
+            assert_eq!(
+                build["source_hash"],
+                hex::encode(
+                    bex_vm_types::identity::package_source_hash(
+                        files
+                            .iter()
+                            .map(|(path, text)| (path.as_str(), text.as_bytes()))
+                    )
+                    .0
+                )
+            );
+
+            // The recording names the program and the build in its header.
+            // BCS gives the build to the spans of the functions whose package
+            // the build produced.
+            let unit = hex::decode(build["compilation_unit_hash"].as_str().unwrap()).unwrap();
+            let build_id = hex::decode(build["build_id"].as_str().unwrap()).unwrap();
+            let mut built_functions = 0;
+            for recording in &recordings {
+                let header = recording.header.as_ref().unwrap();
+                assert_eq!(
+                    header.program_id.as_deref().map(hex::encode).as_deref(),
+                    registration["program"]["program_id"].as_str()
+                );
+                let named = header.build.as_ref().expect("the header names the build");
+                assert_eq!(named.build_id, build_id);
+                assert_eq!(named.compilation_unit_hash, unit);
+                assert_eq!(header.os.as_deref(), Some(std::env::consts::OS));
+                assert_eq!(header.arch.as_deref(), Some(std::env::consts::ARCH));
+                for function in &recording.definitions.as_ref().unwrap().functions {
+                    let Some(
+                        btel_recorder::proto::function_definition::Resolution::Metadata(metadata),
+                    ) = &function.resolution
+                    else {
+                        continue;
+                    };
+                    if metadata.compilation_unit_hash.as_deref() == Some(unit.as_slice()) {
+                        built_functions += 1;
+                    }
+                }
+            }
+            assert!(built_functions > 0, "a function of the built package ran");
+
             for recording in &recordings {
                 let header = recording.header.as_ref().unwrap();
                 assert_eq!(header.host.as_deref(), Some("baml"));
@@ -245,7 +347,6 @@ fn baml_run_uploads_from_boundary_env() {
   To continue, choose one:
     • Fix BOUNDARY_API_URL or boundary.api_url in baml.toml.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#);
             assert!(server.received_requests().await.unwrap().is_empty());
@@ -258,7 +359,6 @@ fn execute_case(
     credential: &str,
     args: &[&str],
 ) -> std::process::Output {
-    common::share_build_cache(&project.join("home"));
     Command::new(common::baml_cli())
         .args(args)
         .current_dir(project)
@@ -315,7 +415,6 @@ async fn telemetry_off_prevents_cloud_requests_for_run_and_test() {
         .unwrap(),
     )
     .unwrap();
-    common::share_build_cache(&home);
     for credential in [None, Some(KEY)] {
         for level in ["off", "0", "false", "no"] {
             for args in [&["run", "main"][..], &["test"][..]] {
@@ -704,7 +803,6 @@ async fn initial_telemetry_rejection_preserves_the_public_api_message() {
   To continue, choose one:
     • Use a credential with ingestion permission for the selected project and environment.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Cloud telemetry disabled. Program execution continues."#
         )
@@ -844,7 +942,7 @@ async fn standalone_binary_reports_initial_refusal_after_a_fast_main() {
     let temp = fixture("function main() -> int { 7 }\n");
     std::fs::write(
         temp.path().join("baml.toml"),
-        "[package]\nname = \"pack_e2e\"\n[pack]\non_initial_telemetry_failure = \"abort\"\n",
+        "[package]\nname = \"pack_e2e\"\n[telemetry.build]\non_initial_telemetry_failure = \"abort\"\n",
     )
     .unwrap();
     let binary = temp.path().join("packed");
@@ -852,7 +950,7 @@ async fn standalone_binary_reports_initial_refusal_after_a_fast_main() {
         temp.path(),
         "http://127.0.0.1:1",
         KEY,
-        &["pack", "main", "-o", binary.to_str().unwrap()],
+        &["build", "--vm", "main", "-o", binary.to_str().unwrap()],
     );
     assert!(packed.status.success(), "{packed:?}");
     let server = MockServer::start().await;
@@ -882,14 +980,14 @@ fn invalid_boundary_url_cancels_with_or_without_credentials_unless_local_is_sele
     for manifest_url in [false, true] {
         for key in [None, Some(KEY), Some("local")] {
             let manifest = if manifest_url {
-                "[package]\nname = \"invalid-url-test\"\n[boundary]\napi_url = \"not a URL\"\n"
+                "[package]\nname = \"invalid_url_test\"\n[boundary]\napi_url = \"not a URL\"\n"
             } else {
-                "[package]\nname = \"invalid-url-test\"\n"
+                "[package]\nname = \"invalid_url_test\"\n"
             };
             std::fs::write(temp.path().join("baml.toml"), manifest).unwrap();
             let mut command = Command::new(common::baml_cli());
             command
-                .args(["--agent-skill-check", "off", "run", "main"])
+                .args(["run", "main"])
                 .current_dir(temp.path())
                 .env("BAML_TELEMETRY", "medium")
                 .env("BAML_HOME", common::shared_baml_home())
@@ -919,7 +1017,6 @@ fn invalid_boundary_url_cancels_with_or_without_credentials_unless_local_is_sele
   To continue, choose one:
     • Fix BOUNDARY_API_URL or boundary.api_url in baml.toml.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#
                 );
@@ -948,8 +1045,7 @@ fn corrupt_saved_login_errors_for_query_and_execution_but_explicit_local_recordi
         (
             ["run", "main"],
             "Execution cancelled.",
-            r#"    • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off."#,
+            "    • Record locally: rerun with BOUNDARY_API_KEY=local.",
         ),
         (
             ["query", "SELECT 7"],
@@ -958,7 +1054,6 @@ fn corrupt_saved_login_errors_for_query_and_execution_but_explicit_local_recordi
         ),
     ] {
         let output = Command::new(common::baml_cli())
-            .args(["--agent-skill-check", "off"])
             .args(args)
             .current_dir(temp.path())
             .env("BAML_HOME", &home)
@@ -990,7 +1085,7 @@ fn corrupt_saved_login_errors_for_query_and_execution_but_explicit_local_recordi
 
     for (variable, value) in [("BOUNDARY_API_KEY", "local"), ("BAML_TELEMETRY", "off")] {
         let output = Command::new(common::baml_cli())
-            .args(["--agent-skill-check", "off", "run", "main"])
+            .args(["run", "main"])
             .current_dir(temp.path())
             .env("BAML_HOME", &home)
             .env("BAML_CLI_ALLOW_DIRECT", "1")
@@ -1015,7 +1110,6 @@ async fn telemetry_off_ignores_unused_boundary_configuration() {
         "function main() -> int { 7 }\ntestset \"smoke\" { test \"ok\" { assert.is_true(true) } }\n",
     );
     let home = temp.path().join("home");
-    common::share_build_cache(&home);
     for boundary in [
         "project = 42\napi_url = false",
         "project = \"fixture/app\"\napi_url = \"not a URL\"",
@@ -1050,4 +1144,391 @@ async fn telemetry_off_ignores_unused_boundary_configuration() {
         }
     }
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+/// A BCS that takes every recording upload, heartbeat and build, and asks
+/// for each build's source at `/build-source`.
+async fn serve_builds(server: &MockServer) {
+    let base = server.uri();
+    Mock::given(method("POST"))
+        .and(path_regex(r"^/v1/recordings/[^/]+/uploads:prepare$"))
+        .respond_with({
+            let base = base.clone();
+            move |request: &Request| {
+                ResponseTemplate::new(200).set_body_json(cloud_protocol::response(
+                    request,
+                    &base,
+                    &[],
+                ))
+            }
+        })
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(r"^/v1/recordings/[^/]+/heartbeat$"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(r"^/v1/builds$"))
+        .respond_with(move |request: &Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            if !bcs_takes_registration(&body) {
+                return ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                    "error": "malformed build registration",
+                }));
+            }
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": "upload_required",
+                "presigned_put_url": format!("{base}/build-source"),
+                "expires_at_unix_ms": u64::MAX,
+            }))
+        })
+        .mount(server)
+        .await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(server)
+        .await;
+}
+
+/// Whether BCS's `POST /v1/builds` takes `body`. BCS's `shared/api` types
+/// deny unknown fields, so a key outside them fails the whole registration.
+fn bcs_takes_registration(body: &serde_json::Value) -> bool {
+    fn keys_within(value: &serde_json::Value, allowed: &[&str]) -> bool {
+        match value {
+            serde_json::Value::Null => true,
+            serde_json::Value::Object(object) => {
+                object.keys().all(|key| allowed.contains(&key.as_str()))
+            }
+            _ => false,
+        }
+    }
+    keys_within(body, &["target", "build", "package", "program", "source"])
+        && keys_within(
+            &body["build"],
+            &[
+                "build_id",
+                "timestamp_ns",
+                "origin",
+                "git",
+                "source_hash",
+                "compilation_unit_hash",
+            ],
+        )
+        && keys_within(
+            &body["build"]["git"],
+            &["remote", "hash", "dirty", "branch", "package_path"],
+        )
+        && keys_within(
+            &body["package"],
+            &[
+                "compilation_unit_hash",
+                "package_interface",
+                "dependencies",
+                "name",
+                "version",
+                "compiler_version",
+            ],
+        )
+        && keys_within(&body["program"], &["program_id", "static_packages"])
+        && keys_within(&body["source"], &["sha256", "byte_length"])
+}
+
+/// A package compiled at run time is a build of its own (BEP-088), beside
+/// the program's, and `upload_source = false` keeps the text of both from
+/// Boundary while the builds still register.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runtime_compile_registers_a_dynamic_build_and_opting_out_withholds_source() {
+    use sha2::Digest as _;
+
+    let temp = fixture(
+        r#"function main() -> int throws unknown {
+  let leaf = reflect.Package.compile({"lib.baml": "function leaf() -> int { 1 }"})
+  7
+}
+"#,
+    );
+    let server = MockServer::start().await;
+    let base = server.uri();
+    serve_builds(&server).await;
+
+    // What the run registered, by origin, and the sources it uploaded.
+    let run = || async {
+        let before = server.received_requests().await.unwrap().len();
+        let output = execute_case(temp.path(), &base, KEY, &["run", "main"]);
+        assert!(output.status.success(), "{output:?}");
+        let requests = server.received_requests().await.unwrap().split_off(before);
+        let mut builds: Vec<serde_json::Value> = requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/builds")
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect();
+        builds.sort_by_key(|build| build["build"]["origin"].as_str().unwrap().to_owned());
+        let sources: Vec<Vec<u8>> = requests
+            .iter()
+            .filter(|request| request.url.path() == "/build-source")
+            .map(|request| request.body.clone())
+            .collect();
+        (builds, sources)
+    };
+
+    let (builds, sources) = run().await;
+    let [dynamic, program] = builds.as_slice() else {
+        panic!("the program's build and the compiled package's: {builds:?}");
+    };
+    assert_eq!(program["build"]["origin"], "run");
+    assert_eq!(dynamic["build"]["origin"], "dynamic");
+    assert_eq!(dynamic["program"], serde_json::json!(null));
+    assert_eq!(dynamic["build"]["git"], serde_json::json!(null));
+    assert_ne!(dynamic["build"]["build_id"], program["build"]["build_id"]);
+    assert_ne!(
+        dynamic["package"]["compilation_unit_hash"],
+        program["package"]["compilation_unit_hash"]
+    );
+    assert_eq!(sources.len(), 2);
+    let compiled = sources
+        .iter()
+        .find(|source| {
+            dynamic["source"]["sha256"] == hex::encode(sha2::Sha256::digest(source)).as_str()
+        })
+        .expect("the compiled package's source uploads");
+    let files: std::collections::BTreeMap<String, String> =
+        serde_json::from_slice(compiled).unwrap();
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["lib.baml"]);
+    assert!(files["lib.baml"].contains("function leaf() -> int"));
+
+    std::fs::write(
+        temp.path().join("baml.toml"),
+        "[package]\nname = \"pack_e2e\"\n[boundary]\nupload_source = false\n",
+    )
+    .unwrap();
+    let (builds, sources) = run().await;
+    assert_eq!(
+        builds
+            .iter()
+            .map(|build| (build["build"]["origin"].as_str().unwrap(), &build["source"]))
+            .collect::<Vec<_>>(),
+        [
+            ("dynamic", &serde_json::json!(null)),
+            ("run", &serde_json::json!(null))
+        ]
+    );
+    assert!(sources.is_empty(), "no source leaves an opted-out project");
+}
+
+/// A span of a package compiled at run time reaches its source: its
+/// function's definition names the package's build, which the recording's
+/// header does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runtime_compiled_function_names_its_build() {
+    use btel_recorder::proto::function_definition::Resolution;
+
+    let temp = fixture(
+        r#"type Nested = () -> int throws unknown
+
+function main() -> int throws unknown {
+  let outer = reflect.Package.compile({"outer.baml": `
+function nested() -> int throws unknown {
+  let inner = reflect.Package.compile({"inner.baml": "function leaf() -> int { 1 }"})
+  let leaf = inner.get_function<() -> int>("root.leaf")
+  leaf()
+}
+`})
+  let nested = outer.get_function<Nested>("root.nested")
+  nested()
+}
+"#,
+    );
+    let server = MockServer::start().await;
+    let base = server.uri();
+    serve_builds(&server).await;
+    let output = execute_case(temp.path(), &base, KEY, &["run", "main"]);
+    assert!(output.status.success(), "{output:?}");
+
+    let requests = server.received_requests().await.unwrap();
+    let builds: Vec<serde_json::Value> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/builds")
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    let build_of = |file: &str| {
+        builds
+            .iter()
+            .find(|build| {
+                requests.iter().any(|request| {
+                    request.url.path() == "/build-source"
+                        && build["source"]["sha256"]
+                            == hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&request.body))
+                                .as_str()
+                        && serde_json::from_slice::<serde_json::Value>(&request.body).unwrap()[file]
+                            .is_string()
+                })
+            })
+            .unwrap_or_else(|| panic!("the build of {file} registers: {builds:?}"))
+    };
+    let program = builds
+        .iter()
+        .find(|build| build["build"]["origin"] == "run")
+        .expect("the program's build registers");
+    let (outer, inner) = (build_of("outer.baml"), build_of("inner.baml"));
+    assert_eq!(builds.len(), 3, "{builds:?}");
+
+    let recordings: Vec<btel_recorder::proto::RecordingFile> = requests
+        .iter()
+        .filter(|request| request.method == "PUT" && request.url.path() != "/build-source")
+        .filter_map(|request| {
+            UploadEnvelope::decode(request.body.as_slice())
+                .unwrap()
+                .recording_file
+        })
+        .map(|bytes| btel_recorder::proto::RecordingFile::decode(bytes.as_slice()).unwrap())
+        .collect();
+    let definitions: Vec<_> = recordings
+        .iter()
+        .filter_map(|recording| recording.definitions.as_ref())
+        .flat_map(|definitions| &definitions.functions)
+        .filter_map(|function| match &function.resolution {
+            Some(Resolution::Metadata(metadata)) => Some(metadata),
+            _ => None,
+        })
+        .collect();
+    let defined = |fqn: &str| {
+        definitions
+            .iter()
+            .find(|metadata| metadata.fqn == fqn)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{fqn} is defined: {:?}",
+                    definitions.iter().map(|m| &m.fqn).collect::<Vec<_>>()
+                )
+            })
+    };
+    let hex_of = |value: &serde_json::Value| hex::decode(value.as_str().unwrap()).unwrap();
+    for (fqn, build) in [("user.nested", outer), ("user.leaf", inner)] {
+        let metadata = defined(fqn);
+        assert_eq!(
+            metadata.build_id,
+            Some(hex_of(&build["build"]["build_id"])),
+            "{fqn}"
+        );
+        assert_eq!(
+            metadata.compilation_unit_hash,
+            Some(hex_of(&build["package"]["compilation_unit_hash"])),
+            "{fqn}"
+        );
+    }
+    // The program's own function leaves its build to the header.
+    let main = defined("user.main");
+    assert_eq!(main.build_id, None);
+    assert!(recordings.iter().any(|recording| {
+        let header = recording.header.as_ref().unwrap();
+        header.format_minor == btel_core::recording::minor::FUNCTION_BUILD
+            && header.build.as_ref().map(|build| &build.build_id)
+                == Some(&hex_of(&program["build"]["build_id"]))
+    }));
+}
+
+/// A function of a package compiled at run time that no span observes is
+/// still defined before a record names it: the log it emits and the frames
+/// of an error raised through it resolve to its metadata and its build.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unobserved_runtime_compiled_function_is_defined_before_its_log_and_error_name_it() {
+    use btel_recorder::proto::{function_definition::Resolution, span_event::Event};
+
+    let temp = fixture(
+        r#"type Speak = () -> int throws never
+type Fail = () -> int throws string
+
+function main() -> int throws unknown {
+  let compiled = reflect.Package.compile({"speak.baml": `
+function speak() -> int {
+  log.info("hi")
+  1
+}
+
+function fail() -> int throws string {
+  throw "boom"
+}
+`})
+  let speak = compiled.get_function<Speak>("root.speak")
+  let fail = compiled.get_function<Fail>("root.fail")
+  let caught = fail($trace = trace.hidden()) catch (e) {
+    _ => 2
+  }
+  speak($trace = trace.hidden()) + caught
+}
+"#,
+    );
+    let server = MockServer::start().await;
+    serve_builds(&server).await;
+    let output = execute_case(temp.path(), &server.uri(), KEY, &["run", "main"]);
+    assert!(output.status.success(), "{output:?}");
+
+    let requests = server.received_requests().await.unwrap();
+    let dynamic = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/builds")
+        .map(|request| serde_json::from_slice::<serde_json::Value>(&request.body).unwrap())
+        .find(|build| build["build"]["origin"] == "dynamic")
+        .expect("the compiled package registers a build");
+    let dynamic_build = hex::decode(dynamic["build"]["build_id"].as_str().unwrap()).unwrap();
+    let recordings: Vec<btel_recorder::proto::RecordingFile> = requests
+        .iter()
+        .filter(|request| request.method == "PUT" && request.url.path() != "/build-source")
+        .filter_map(|request| {
+            UploadEnvelope::decode(request.body.as_slice())
+                .unwrap()
+                .recording_file
+        })
+        .map(|bytes| btel_recorder::proto::RecordingFile::decode(bytes.as_slice()).unwrap())
+        .collect();
+    let metadata_of = |id: u64| {
+        recordings
+            .iter()
+            .filter_map(|recording| recording.definitions.as_ref())
+            .flat_map(|definitions| &definitions.functions)
+            .filter(|function| function.function_id == id)
+            .find_map(|function| match &function.resolution {
+                Some(Resolution::Metadata(metadata)) => Some(metadata.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("function {id} is defined"))
+    };
+
+    let logs: Vec<u64> = recordings
+        .iter()
+        .filter_map(|recording| recording.spans.as_ref())
+        .flat_map(|spans| &spans.sections)
+        .flat_map(|section| &section.events)
+        .filter_map(|event| match &event.event {
+            Some(Event::Log(log)) => Some(log.function_id),
+            _ => None,
+        })
+        .collect();
+    let [log] = logs[..] else {
+        panic!("one log: {logs:?}")
+    };
+    let speak = metadata_of(log);
+    assert_eq!(speak.fqn, "user.speak");
+    assert_eq!(speak.build_id.as_deref(), Some(dynamic_build.as_slice()));
+
+    let raised: Vec<u64> = recordings
+        .iter()
+        .filter_map(|recording| recording.errors.as_ref())
+        .flat_map(|errors| &errors.raises)
+        .flat_map(|raise| {
+            raise
+                .function_id
+                .into_iter()
+                .chain(raise.frames.iter().filter_map(|frame| frame.function_id))
+        })
+        .collect();
+    assert!(!raised.is_empty(), "the throw records its raise");
+    let fail = raised
+        .iter()
+        .map(|id| metadata_of(*id))
+        .find(|metadata| metadata.fqn == "user.fail")
+        .expect("the raise names user.fail");
+    assert_eq!(fail.build_id.as_deref(), Some(dynamic_build.as_slice()));
 }

@@ -591,9 +591,6 @@ func (value Image) Url() (*string, error) { return value.media.access(mediaKindI
 
 // Name is the base name of the file the content was read from, if any.
 func (value Image) Name() (*string, error) { return value.media.access(mediaKindImage, mediaName) }
-func (value Image) Base64() (string, error) {
-	return requiredMediaString(value.media.access(mediaKindImage, mediaBase64))
-}
 func (value Image) MimeType() (*string, error) {
 	return value.media.access(mediaKindImage, mediaMIMEType)
 }
@@ -601,9 +598,6 @@ func (value Audio) Url() (*string, error) { return value.media.access(mediaKindA
 
 // Name is the base name of the file the content was read from, if any.
 func (value Audio) Name() (*string, error) { return value.media.access(mediaKindAudio, mediaName) }
-func (value Audio) Base64() (string, error) {
-	return requiredMediaString(value.media.access(mediaKindAudio, mediaBase64))
-}
 func (value Audio) MimeType() (*string, error) {
 	return value.media.access(mediaKindAudio, mediaMIMEType)
 }
@@ -611,30 +605,14 @@ func (value Video) Url() (*string, error) { return value.media.access(mediaKindV
 
 // Name is the base name of the file the content was read from, if any.
 func (value Video) Name() (*string, error) { return value.media.access(mediaKindVideo, mediaName) }
-func (value Video) Base64() (string, error) {
-	return requiredMediaString(value.media.access(mediaKindVideo, mediaBase64))
-}
 func (value Video) MimeType() (*string, error) {
 	return value.media.access(mediaKindVideo, mediaMIMEType)
 }
 func (value Pdf) Url() (*string, error) { return value.media.access(mediaKindPDF, mediaURL) }
 
 // Name is the base name of the file the content was read from, if any.
-func (value Pdf) Name() (*string, error) { return value.media.access(mediaKindPDF, mediaName) }
-func (value Pdf) Base64() (string, error) {
-	return requiredMediaString(value.media.access(mediaKindPDF, mediaBase64))
-}
+func (value Pdf) Name() (*string, error)     { return value.media.access(mediaKindPDF, mediaName) }
 func (value Pdf) MimeType() (*string, error) { return value.media.access(mediaKindPDF, mediaMIMEType) }
-
-func requiredMediaString(value *string, err error) (string, error) {
-	if err != nil {
-		return "", err
-	}
-	if value == nil {
-		return "", nil
-	}
-	return *value, nil
-}
 
 func decodeMedia(value Value, kind mediaKind) (mediaValue, error) {
 	unwrapped, err := value.unwrapUnionVariants()

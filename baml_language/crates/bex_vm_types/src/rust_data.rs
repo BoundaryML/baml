@@ -1,6 +1,6 @@
 //! Rust values held on the BAML heap.
 //!
-//! A `@@rust_type` class whose kind has no payload variant of its own holds a
+//! A `rust class` whose kind has no payload variant of its own holds a
 //! [`RustPayload::Foreign`](crate::RustPayload::Foreign): an `Arc` to a Rust
 //! value the VM cannot look inside. The collector treats it
 //! as a leaf, so the only thing it needs from the value is how much memory it

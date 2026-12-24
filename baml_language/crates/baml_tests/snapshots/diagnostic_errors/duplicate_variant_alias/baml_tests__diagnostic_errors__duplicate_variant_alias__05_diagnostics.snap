@@ -2,41 +2,34 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
-  [hir] E0149
+  [type] E0149
 
   × duplicate serialized key `x` in enum
     ╭─[duplicate_variant_alias.baml:11:3]
- 10 │   A @alias("x")
-    ·   ┬
-    ·   ╰── key `x` first serialized here
- 11 │   B @alias("x")
-    ·   ┬
-    ·   ╰── also serialized as `x` here
+ 11 │   B @sap.Alias("x")
+    ·   ─
     ╰────
 
-  [hir] E0149
+  [type] E0149
 
   × duplicate serialized key `Shared` in enum
     ╭─[duplicate_variant_alias.baml:17:3]
- 16 │   Shared
-    ·   ───┬──
-    ·      ╰── key `Shared` first serialized here
- 17 │   B @alias("Shared")
-    ·   ┬
-    ·   ╰── also serialized as `Shared` here
+ 17 │   B @sap.Alias("Shared")
+    ·   ─
     ╰────
 
-  [hir] E0149
+  [type] E0149
 
   × duplicate serialized key `Shared` in enum
     ╭─[duplicate_variant_alias.baml:23:3]
- 22 │   First @alias("Shared")
-    ·   ──┬──
-    ·     ╰── key `Shared` first serialized here
- 23 │   Second @alias("Shared")
-    ·   ───┬──
-    ·      ╰── also serialized as `Shared` here
+ 23 │   Second @sap.Alias("Shared")
+    ·   ──────
+    ╰────
+
+  [type] E0149
+
+  × duplicate serialized key `Shared` in enum
+    ╭─[duplicate_variant_alias.baml:24:3]
  24 │   Shared
-    ·   ───┬──
-    ·      ╰── also serialized as `Shared` here
+    ·   ──────
     ╰────

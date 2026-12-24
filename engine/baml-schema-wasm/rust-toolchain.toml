@@ -1,7 +1,0 @@
-[toolchain]
-# Keep wasm-bindgen-cli aligned with the engine workspace's wasm-bindgen pin.
-# Using the same version as engine/rust-toolchain.toml to avoid rustup component conflicts in CI
-channel = "1.98.0"
-components = []
-targets = [ "wasm32-unknown-unknown" ]
-profile = "minimal"

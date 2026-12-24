@@ -35,7 +35,7 @@ export function FounderNote({
         <div className="mt-5 flex flex-wrap gap-3">
           <Button href={EMAIL_ME}>{FOUNDER_EMAIL}</Button>
           <Button href={SIGNUP} variant="secondary">
-            Get on a call
+            Request early access
           </Button>
           <Button href={LINKS.discord} variant="secondary">
             Ask on Discord

@@ -36,6 +36,8 @@ pub struct InterfaceData<'db> {
     /// shape (type refs in the interface's shared store). Derived, never
     /// authored; deleted with TIR at the S16 cutover.
     pub required_methods: Vec<InterfaceMethodSigData>,
+    /// True when this interface carries `//baml:in_class_only`.
+    pub in_class_only: bool,
     pub docstring: Option<String>,
 }
 
@@ -90,24 +92,7 @@ pub struct InterfaceMethodSigSourceMap {
     pub param_spans: Vec<TextRange>,
 }
 
-/// Semantic data for one interface. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn interface_data<'db>(
-    db: &'db dyn crate::Db,
-    interface: InterfaceLoc<'db>,
-) -> InterfaceData<'db> {
-    lower(db, interface).0
-}
-
-/// Spans for one interface. Kept separate from [`interface_data`] so that a
-/// whitespace-only edit invalidates this but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn interface_source_map<'db>(
-    db: &'db dyn crate::Db,
-    interface: InterfaceLoc<'db>,
-) -> InterfaceSourceMap {
-    lower(db, interface).1
-}
+firewall_queries!("one interface": InterfaceLoc => interface_data -> InterfaceData<'db>, interface_source_map -> InterfaceSourceMap);
 
 /// Type refs are allocated in a fixed order (bounds, requires, fields,
 /// associated types, then required methods) so that ids are a pure function of
@@ -212,6 +197,7 @@ fn lower<'db>(
                 .map(|&method| FunctionLoc::new(db, file, method))
                 .collect(),
             required_methods,
+            in_class_only: data.in_class_only,
             docstring: data.docstring.clone(),
         },
         InterfaceSourceMap {

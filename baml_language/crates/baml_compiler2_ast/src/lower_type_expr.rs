@@ -49,15 +49,6 @@ pub(crate) fn lower_from_type_name_with_generic_args(
                 P::Bool => TypeExprKind::Bool,
                 P::Null => TypeExprKind::Null,
                 P::Uint8Array => TypeExprKind::Uint8Array,
-                P::Image | P::Audio | P::Video | P::Pdf => TypeExprKind::Media {
-                    kind: match primitive {
-                        P::Image => baml_base::MediaKind::Image,
-                        P::Audio => baml_base::MediaKind::Audio,
-                        P::Video => baml_base::MediaKind::Video,
-                        P::Pdf => baml_base::MediaKind::Pdf,
-                        _ => unreachable!("media primitive"),
-                    },
-                },
             },
             AliasTarget::Never => TypeExprKind::Never,
             // `void` is the unit type's second spelling: it denotes `null` in
@@ -73,8 +64,10 @@ pub(crate) fn lower_from_type_name_with_generic_args(
                     value: Box::new(value),
                 }
             }
-            AliasTarget::Json => {
-                let definition = alias.definition.expect("json has an alias declaration");
+            // `json` names its alias and `image` its class, each by the
+            // declaration's path in the language package.
+            AliasTarget::Json | AliasTarget::Media(_) => {
+                let definition = alias.definition.expect("json and media have declarations");
                 TypeExprKind::Path {
                     path: definition.source_path(),
                     generic_args,
@@ -159,53 +152,12 @@ pub(crate) fn check_wildcard_type(
             // Neutralize: a hole must never survive into TIR type checking.
             type_expr.kind = TypeExprKind::Error;
         }
-        TypeExprKind::Optional { inner, .. } | TypeExprKind::List { inner, .. } => {
-            check_wildcard_type(inner, context, span, diags);
-        }
-        TypeExprKind::Map { key, value, .. } => {
-            check_wildcard_type(key, context, span, diags);
-            check_wildcard_type(value, context, span, diags);
-        }
-        TypeExprKind::Union { variants, .. } => {
-            for v in variants {
-                check_wildcard_type(v, context, span, diags);
+        // A tuple's elements are not checked.
+        TypeExprKind::Tuple { .. } => {}
+        kind => {
+            for child in kind.children_mut() {
+                check_wildcard_type(child, context, span, diags);
             }
         }
-        TypeExprKind::Path {
-            generic_args,
-            associated_type_bindings,
-            ..
-        } => {
-            for arg in generic_args {
-                check_wildcard_type(arg, context, span, diags);
-            }
-            for binding in associated_type_bindings {
-                check_wildcard_type(&mut binding.ty, context, span, diags);
-            }
-        }
-        TypeExprKind::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            for p in params {
-                check_wildcard_type(&mut p.ty, context, span, diags);
-            }
-            check_wildcard_type(ret, context, span, diags);
-            if let Some(throws) = throws {
-                check_wildcard_type(throws, context, span, diags);
-            }
-        }
-        TypeExprKind::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            check_wildcard_type(base, context, span, diags);
-            if let Some(iface) = interface {
-                check_wildcard_type(iface, context, span, diags);
-            }
-        }
-        // Primitives and other leaves cannot contain a wildcard.
-        _ => {}
     }
 }

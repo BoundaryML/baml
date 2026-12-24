@@ -146,7 +146,9 @@ function canonical_directory(path: string) -> string {
     resolved.replace_all("\\", "/")
 }
 
-function closest_manifest(start: string? = null) -> string? {
+// The files that can set this project's toolchain, the one that counts first:
+// the closest baml.toml, then the baml.workspace.toml its workspace starts at.
+function project_manifests(start: string? = null) -> string[] {
     let dir = canonical_directory(start ?? baml.sys.current_dir());
     let boundary = match (home()) {
         let directory: string => {
@@ -158,10 +160,17 @@ function closest_manifest(start: string? = null) -> string? {
         },
         null => null,
     };
+    let found: string[] = [];
     while (true) {
-        let path = `${dir}/baml.toml`;
-        if (baml.fs.exists(path)) {
-            return path;
+        let package = `${dir}/baml.toml`;
+        if (found.length() == 0 && baml.fs.exists(package)) {
+            found.push(package);
+        }
+        // A package above a workspace is not part of it.
+        let workspace = `${dir}/baml.workspace.toml`;
+        if (baml.fs.exists(workspace)) {
+            found.push(workspace);
+            return found;
         }
         let next = parent(dir);
         let at_home = match (boundary) {
@@ -169,7 +178,7 @@ function closest_manifest(start: string? = null) -> string? {
             null => false,
         };
         if (dir == next || at_home) {
-            return null;
+            return found;
         }
         dir = next;
     }
@@ -308,10 +317,10 @@ class ProjectShape {
     package: PackageShape?,
     dependencies: map<string, DependencyShape>?,
     scripts: map<string, string | string[]>?,
-    generators: map<string, GeneratorShape>? @alias("generator"),
-    test_settings: TestShape? @alias("test"),
-    pack: PackShape?,
-    bridge: PackShape?,
+    bridges: map<string, BridgeShape>? @sap.Alias("bridge"),
+    test_settings: TestShape? @sap.Alias("test"),
+    build: BuildShape?,
+    telemetry: TelemetryShape?,
     boundary: BoundaryShape?,
 }
 
@@ -322,13 +331,15 @@ class PackageShape {
 }
 
 class DependencyShape {
-    path: string,
+    path: string?,
+    workspace: bool?,
 }
 
-class GeneratorShape {
-    output_type: string?,
+class BridgeShape {
+    language: string?,
+    recipe: string?,
     naming_convention: string?,
-    output_dir: string?,
+    destination: string?,
     sdk_import_path: string?,
     package_name: string?,
     max_typed_union_arity: int?,
@@ -343,11 +354,17 @@ class TestProfileShape {
     args: string[]?,
 }
 
-class PackShape {
-    build: ArtifactBuildShape?,
+class BuildShape {
+    gc: map<string, baml.json.json>?,
+    env_var_names: map<string, string>?,
 }
 
-class ArtifactBuildShape {
+class TelemetryShape {
+    build: ArtifactTelemetryShape?,
+    bridge: ArtifactTelemetryShape?,
+}
+
+class ArtifactTelemetryShape {
     embed_telemetry_api_key_from_env_var: string?,
     embed_telemetry_env: string?,
 }

@@ -1,6 +1,46 @@
 ---
 source: crates/baml_tests/src/generated_tests.rs
 ---
+=== http/types.baml ===
+SourceFile@76..125
+  items: ClassDef@76..125
+    kw: Class "class" @76..81
+    name: Name@82..90
+      token: Word "Response" @82..90
+    l: LBrace "{" @91..92
+    members: Field@97..107
+      name: Name@97..103
+        token: Word "status" @97..103
+      ty: PathType@104..107
+        head: Name@104..107
+          token: Word "int" @104..107
+    members: Field@112..123
+      name: Name@112..116
+        token: Word "body" @112..116
+      ty: PathType@117..123
+        head: Name@117..123
+          token: Word "string" @117..123
+    r: RBrace "}" @124..125
+=== llm/types.baml ===
+SourceFile@76..125
+  items: ClassDef@76..125
+    kw: Class "class" @76..81
+    name: Name@82..90
+      token: Word "Response" @82..90
+    l: LBrace "{" @91..92
+    members: Field@97..108
+      name: Name@97..101
+        token: Word "text" @97..101
+      ty: PathType@102..108
+        head: Name@102..108
+          token: Word "string" @102..108
+    members: Field@113..123
+      name: Name@113..119
+        token: Word "tokens" @113..119
+      ty: PathType@120..123
+        head: Name@120..123
+          token: Word "int" @120..123
+    r: RBrace "}" @124..125
 === main.baml ===
 SourceFile@179..728
   items: FunctionDef@179..276
@@ -151,43 +191,3 @@ SourceFile@179..728
           r: RBrace "}" @725..726
       r: RBrace "}" @727..728
 error @640..646: expected return type (->), found throws
-=== ns_http/types.baml ===
-SourceFile@76..125
-  items: ClassDef@76..125
-    kw: Class "class" @76..81
-    name: Name@82..90
-      token: Word "Response" @82..90
-    l: LBrace "{" @91..92
-    members: Field@97..107
-      name: Name@97..103
-        token: Word "status" @97..103
-      ty: PathType@104..107
-        head: Name@104..107
-          token: Word "int" @104..107
-    members: Field@112..123
-      name: Name@112..116
-        token: Word "body" @112..116
-      ty: PathType@117..123
-        head: Name@117..123
-          token: Word "string" @117..123
-    r: RBrace "}" @124..125
-=== ns_llm/types.baml ===
-SourceFile@76..125
-  items: ClassDef@76..125
-    kw: Class "class" @76..81
-    name: Name@82..90
-      token: Word "Response" @82..90
-    l: LBrace "{" @91..92
-    members: Field@97..108
-      name: Name@97..101
-        token: Word "text" @97..101
-      ty: PathType@102..108
-        head: Name@102..108
-          token: Word "string" @102..108
-    members: Field@113..123
-      name: Name@113..119
-        token: Word "tokens" @113..119
-      ty: PathType@120..123
-        head: Name@120..123
-          token: Word "int" @120..123
-    r: RBrace "}" @124..125

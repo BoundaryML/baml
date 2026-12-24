@@ -163,11 +163,11 @@ def write_consumer(root: Path, module_version: str) -> None:
     (root / "baml_src").mkdir(parents=True)
     (root / "baml.toml").write_text(
         """[package]
-name = "go-release-smoke"
+name = "go_release_smoke"
 
-[generator.go_client]
-output_type = "go"
-output_dir = "."
+[bridge.go_client]
+language = "go"
+destination = "."
 naming_convention = "language"
 sdk_import_path = "example.com/baml-go-release-smoke/baml_sdk"
 """,
@@ -294,7 +294,7 @@ def main() -> None:
     )
 
     run([str(cli), "--version"], cwd=consumer, env=env)
-    run([str(cli), "generate", "--project-dir", "."], cwd=consumer, env=env)
+    run([str(cli), "bridge", "build", "--project-dir", "."], cwd=consumer, env=env)
     if "replace " in (consumer / "go.mod").read_text(encoding="utf-8"):
         fail("external consumer unexpectedly contains a Go replace directive")
     run(

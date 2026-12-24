@@ -64,11 +64,11 @@ testset "CLI delegation" {
             stderr = "pipe",
         );
         defer { child.kill(); child.close(); }
-        let out = spawn { (child.stdout ?? baml.sys.panic("missing stdout pipe")).as<baml.io.Read>.bytes() };
-        let err = spawn { (child.stderr ?? baml.sys.panic("missing stderr pipe")).as<baml.io.Read>.bytes() };
+        let out = spawn { (child.stdout ?? baml.sys.panic("missing stdout pipe")).upcast<baml.io.Read>().bytes() };
+        let err = spawn { (child.stderr ?? baml.sys.panic("missing stderr pipe")).upcast<baml.io.Read>().bytes() };
         let input = payload.to_utf8().concat(uint8array.from_hex("00ff80fe0a"));
         let stdin = child.stdin ?? baml.sys.panic("missing stdin pipe");
-        stdin.as<baml.io.Write>.write(input);
+        stdin.upcast<baml.io.Write>().write(input);
         stdin.close();
         root.harness.require(child.wait(timeout = baml.time.Duration.from_seconds(15)).ok(), "duplex child failed");
         root.harness.require(
@@ -166,7 +166,8 @@ testset "CLI delegation" {
             let result = fixture.manage(candidate, args);
             root.harness.require(
                 result.stdout.to_string().includes("toolchain")
-                    && result.stdout.to_string().includes("self update"),
+                    && result.stdout.to_string().includes("self update")
+                    && result.stdout.to_string().includes("self-update"),
                 "root help omitted wrapper commands",
             );
             root.harness.require(
@@ -187,6 +188,8 @@ testset "CLI delegation" {
                 ["help", "toolchain", "status"],
                 ["toolchain", "status", "--help"],
                 ["toolchain", "help", "status"],
+                ["help", "self-update"],
+                ["self-update", "--help"],
                 ["help", "self", "update"],
                 ["self", "update", "--help"],
             ]

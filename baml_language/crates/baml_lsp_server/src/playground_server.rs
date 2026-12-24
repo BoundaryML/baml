@@ -529,7 +529,7 @@ fn drain_logs_and_broadcast(
     for encoded in report.logs {
         let event = LogEventRecord {
             call: encoded.call,
-            level: encoded.metadata.level.clone(),
+            level: Some(encoded.metadata.level.as_str().to_owned()),
             source: encoded.metadata.source.clone(),
             timestamp_ms: encoded.metadata.timestamp_ms,
             message_preview: encoded.metadata.message_preview.clone(),
@@ -578,7 +578,7 @@ fn drain_logs_and_broadcast(
 
         if let Some(patch) = run_store.ingest_log_value_ref(
             encoded.boundary_id,
-            encoded.metadata.level,
+            Some(encoded.metadata.level.as_str().to_owned()),
             encoded
                 .metadata
                 .message_preview
@@ -829,7 +829,7 @@ fn build_router(
 
 fn history_project_root_for_project(project: &str) -> PathBuf {
     let fs_path = bex_project::FsPath::from_str(project.to_string());
-    bex_events::history::path::resolve_project_root(fs_path.as_path())
+    bex_events::history::path::history_home(fs_path.as_path())
 }
 
 // ---------------------------------------------------------------------------
@@ -1320,7 +1320,7 @@ fn apply_disk_text(owner: &baml_lsp::OwnerHandle, path: PathBuf, text: String) {
         }
         let applied = state.apply(vec![baml_lsp::SourceMutation::SetDisk { path, text }]);
         for (mutation, error) in &applied.rejected {
-            tracing::debug!(?mutation, %error, "disk watcher change not applied");
+            tracing::debug!(%mutation, %error, "disk watcher change not applied");
         }
     })));
 }
@@ -3045,7 +3045,7 @@ mod tests {
                 trace_heap.copy_value_from_bex_heap(&heap, permit.proof(), Value::int(42));
             (
                 bex_project::TraceLogMetadata {
-                    level: Some("info".to_string()),
+                    level: bex_project::LogLevel::Info,
                     event_name: None,
                     source: None,
                     timestamp_ms: 21,

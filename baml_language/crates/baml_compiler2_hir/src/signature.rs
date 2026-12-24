@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use baml_base::Name;
-use baml_compiler2_ast::{FunctionDefaults, FunctionTypeParam, TypeExpr, TypeExprKind};
+use baml_compiler2_ast::{FunctionBodyDef, FunctionDefaults, TypeExpr, TypeExprKind};
 use rustc_hash::FxHashSet;
 use text_size::TextRange;
 
@@ -187,15 +187,6 @@ fn function_signature_with_source_map<'db>(
     (sig, source_map)
 }
 
-fn type_expr_for_effect_param(name: Name) -> TypeExpr {
-    TypeExprKind::Path {
-        path: baml_base::Path::bare(name),
-        generic_args: Vec::new(),
-        associated_type_bindings: Vec::new(),
-    }
-    .at(TextRange::default())
-}
-
 fn fresh_effect_param_name(used_names: &mut FxHashSet<Name>) -> Name {
     let mut index = 0usize;
     loop {
@@ -207,20 +198,9 @@ fn fresh_effect_param_name(used_names: &mut FxHashSet<Name>) -> Name {
     }
 }
 
-fn elaborate_immediate_callback_param(
-    params: Vec<FunctionTypeParam>,
-    ret: TypeExpr,
-    effect_param: Name,
-) -> TypeExpr {
-    TypeExprKind::Function {
-        params,
-        ret: Box::new(ret),
-        throws: Some(Box::new(type_expr_for_effect_param(effect_param))),
-    }
-    .at(TextRange::default())
-}
-
-/// Open one parameter's callback root to a synthetic effect param.
+/// Give one parameter's callback root the error type that `omitted_throws`
+/// makes, if it has no `throws`. In a BAML function that is a synthetic effect
+/// param.
 ///
 /// The callback root is the parameter type itself, or the function type
 /// reached from it through optionality only — `((v: int) -> int)?`, and the
@@ -237,21 +217,21 @@ fn elaborate_immediate_callback_param(
 /// `throws` there stays an E0151.
 fn elaborate_callback_param_root(
     ty: TypeExpr,
-    used_names: &mut FxHashSet<Name>,
-    synthetic_effect_params: &mut Vec<Name>,
+    omitted_throws: &mut dyn FnMut() -> TypeExprKind,
 ) -> TypeExpr {
     match ty.kind {
         TypeExprKind::Function {
             params,
             ret,
             throws: None,
-        } => {
-            let effect_param = fresh_effect_param_name(used_names);
-            synthetic_effect_params.push(effect_param.clone());
-            elaborate_immediate_callback_param(params, *ret, effect_param)
+        } => TypeExprKind::Function {
+            params,
+            ret,
+            throws: Some(Box::new(omitted_throws().at(TextRange::default()))),
         }
+        .at(TextRange::default()),
         TypeExprKind::Optional { inner } => {
-            let inner = elaborate_callback_param_root(*inner, used_names, synthetic_effect_params);
+            let inner = elaborate_callback_param_root(*inner, omitted_throws);
             TypeExprKind::Optional {
                 inner: Box::new(inner),
             }
@@ -271,98 +251,13 @@ fn elaborate_callback_param_root(
                 .into_iter()
                 .map(|variant| match variant.kind {
                     TypeExprKind::Null => variant,
-                    _ => {
-                        elaborate_callback_param_root(variant, used_names, synthetic_effect_params)
-                    }
+                    _ => elaborate_callback_param_root(variant, omitted_throws),
                 })
                 .collect();
             TypeExprKind::Union { variants }.at(ty.span)
         }
         other => other.at(ty.span),
     }
-}
-
-pub fn elaborate_function_signature_parts(
-    name: Name,
-    user_generic_params: Vec<Name>,
-    reserved_effect_param_names: &[Name],
-    params: Vec<SignatureParam>,
-    return_type: Option<SignatureTypeExpr>,
-    throws: Option<SignatureTypeExpr>,
-) -> ElaboratedFunctionSignature {
-    let mut used_names: FxHashSet<Name> = user_generic_params.iter().cloned().collect();
-    used_names.extend(reserved_effect_param_names.iter().cloned());
-
-    let mut synthetic_effect_params = Vec::new();
-    let params = params
-        .into_iter()
-        .map(|param| {
-            let elaborated = elaborate_callback_param_root(
-                param.ty.into_type_expr(),
-                &mut used_names,
-                &mut synthetic_effect_params,
-            );
-            SignatureParam {
-                name: param.name,
-                ty: SignatureTypeExpr::new(elaborated),
-                has_default: param.has_default,
-            }
-        })
-        .collect();
-
-    ElaboratedFunctionSignature {
-        name,
-        user_generic_params,
-        synthetic_effect_params,
-        params,
-        return_type,
-        throws,
-    }
-}
-
-fn elaborated_function_signature_with_source_map<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> (Arc<ElaboratedFunctionSignature>, SignatureSourceMap) {
-    let file = function.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let func_data = &item_tree[function.id(db)];
-
-    let params: Vec<_> = func_data.params.iter().map(signature_param).collect();
-
-    let return_type = func_data.return_type.clone().map(SignatureTypeExpr::new);
-    let throws = func_data.throws.clone().map(SignatureTypeExpr::new);
-    let reserved_effect_param_names: Vec<Name> = item_tree
-        .enclosing_type_generic_params(function.id(db))
-        .iter()
-        .map(|param| param.name.clone())
-        .collect();
-    let signature = Arc::new(elaborate_function_signature_parts(
-        func_data.name.clone(),
-        func_data
-            .generic_params
-            .iter()
-            .map(|param| param.name.clone())
-            .collect(),
-        &reserved_effect_param_names,
-        params,
-        return_type,
-        throws,
-    ));
-
-    let source_map = SignatureSourceMap {
-        param_spans: func_data.params.iter().map(|p| p.span).collect(),
-        param_name_spans: func_data.params.iter().map(|p| p.name_span).collect(),
-        param_type_spans: func_data
-            .params
-            .iter()
-            .map(|p| p.type_expr.as_ref().map(|te| te.span))
-            .collect(),
-        return_type_span: func_data.return_type.as_ref().map(|te| te.span),
-        throws_type_span: func_data.throws.as_ref().map(|te| te.span),
-    };
-
-    (signature, source_map)
 }
 
 /// Salsa query: semantic function signature.
@@ -420,19 +315,56 @@ pub fn elaborated_function_signature<'db>(
     db: &'db dyn crate::Db,
     function: FunctionLoc<'db>,
 ) -> Arc<ElaboratedFunctionSignature> {
-    let (signature, _) = elaborated_function_signature_with_source_map(db, function);
-    signature
-}
+    let file = function.file(db);
+    let item_tree = crate::file_item_tree(db, file);
+    let func_data = &item_tree[function.id(db)];
 
-/// Salsa query: source map for the elaborated callable signature.
-///
-/// The elaboration rewrites types but does not change source spans, so this is
-/// intentionally parallel to `function_signature_source_map`.
-#[salsa::tracked(returns(clone))]
-pub fn elaborated_function_signature_source_map<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> SignatureSourceMap {
-    let (_, source_map) = elaborated_function_signature_with_source_map(db, function);
-    source_map
+    let user_generic_params: Vec<Name> = func_data
+        .generic_params
+        .iter()
+        .map(|param| param.name.clone())
+        .collect();
+    let mut used_names: FxHashSet<Name> = user_generic_params.iter().cloned().collect();
+    used_names.extend(
+        item_tree
+            .enclosing_type_generic_params(function.id(db))
+            .iter()
+            .map(|param| param.name.clone()),
+    );
+
+    let mut synthetic_effect_params = Vec::new();
+    // The compiler cannot see whether Rust code calls the callback and what it
+    // does with an error, so there it stands for `throws never`.
+    let is_native = matches!(func_data.body, Some(FunctionBodyDef::Builtin(_)));
+    let mut omitted_throws = || {
+        if is_native {
+            return TypeExprKind::Never;
+        }
+        let effect_param = fresh_effect_param_name(&mut used_names);
+        synthetic_effect_params.push(effect_param.clone());
+        TypeExprKind::named(baml_base::Path::bare(effect_param))
+    };
+    let params = func_data
+        .params
+        .iter()
+        .map(|p| {
+            let param = signature_param(p);
+            SignatureParam {
+                ty: SignatureTypeExpr::new(elaborate_callback_param_root(
+                    param.ty.into_type_expr(),
+                    &mut omitted_throws,
+                )),
+                ..param
+            }
+        })
+        .collect();
+
+    Arc::new(ElaboratedFunctionSignature {
+        name: func_data.name.clone(),
+        user_generic_params,
+        synthetic_effect_params,
+        params,
+        return_type: func_data.return_type.clone().map(SignatureTypeExpr::new),
+        throws: func_data.throws.clone().map(SignatureTypeExpr::new),
+    })
 }

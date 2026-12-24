@@ -59,7 +59,7 @@
 use baml_base::{LangPackage, SourceFile};
 use baml_compiler2_ast::{
     Expr, ExprId, Stmt,
-    ast::{AstSourceMap, ExprBody, FunctionOrigin},
+    ast::{ArrayExprElement, AstSourceMap, ExprBody, FunctionOrigin},
 };
 use baml_compiler2_hir::{
     body::FunctionBody,
@@ -180,8 +180,7 @@ pub fn file_annotations(
 
     // Global variables: an unannotated global's type, as an unannotated local
     // `let` gets one, and the hints inside its initializer — a body like a
-    // function's. A `client` declaration's type is its constructor's, so it
-    // gets the initializer's hints only.
+    // function's.
     for &let_loc in item_data::file_lets(db, file) {
         let body = baml_compiler2_hir::body::let_body(db, let_loc);
         let baml_compiler2_hir::body::LetBody::Expr(expr_body) = body.as_ref() else {
@@ -427,7 +426,16 @@ fn initializer_makes_type_obvious(body: &ExprBody, expr: ExprId) -> bool {
     match &body.exprs[expr] {
         Expr::Object { .. } | Expr::Literal(_) | Expr::ByteStringLiteral(_) | Expr::Null => true,
         Expr::Unary { .. } => primitive_literal_kind(body, expr).is_some(),
-        Expr::Array { elements } => array_elements_make_type_obvious(body, elements),
+        // A spread's element type is its operand's, which the literal does
+        // not show: the hint stays.
+        Expr::Array { elements } => elements
+            .iter()
+            .map(|element| match element {
+                ArrayExprElement::Item(item) => Some(*item),
+                ArrayExprElement::Spread(_) => None,
+            })
+            .collect::<Option<Vec<ExprId>>>()
+            .is_some_and(|items| array_elements_make_type_obvious(body, &items)),
         _ => false,
     }
 }
@@ -634,7 +642,12 @@ fn is_synthetic_registration(body: &ExprBody, callee: ExprId) -> bool {
     };
     matches!(
         name,
-        "register_test" | "register_test_set" | "register_test_at" | "register_test_set_at"
+        "register_test"
+            | "register_test_set"
+            | "_register_test"
+            | "_register_test_set"
+            | "register_test_at"
+            | "register_test_set_at"
     )
 }
 
@@ -1079,7 +1092,7 @@ function demo(analysis_dir: string) -> int {
     fn user_assert_namespace_keeps_parameter_hints() {
         let mut builder = ProjectTest::builder();
         builder.source(
-            "ns_assert/functions.baml",
+            "assert/functions.baml",
             r#"
 function equal(actual: int, expected: int) -> bool { actual == expected }
 function is_true(condition: bool) -> bool { condition }

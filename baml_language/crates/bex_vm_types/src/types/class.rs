@@ -54,6 +54,9 @@ pub struct ClassField {
     /// reflection reads back the definitions it carried, not just its shape.
     #[borsh(skip)]
     pub runtime_type: Option<TypeValue>,
+
+    /// Compile-time typed tags attached to this field, in declaration order.
+    pub tags: Vec<TagEntry>,
 }
 
 /// What a class's instances are made of.
@@ -63,7 +66,7 @@ pub enum ClassBody {
     /// with one slot per field, read through
     /// [`InstanceRef`](crate::InstanceRef).
     Fields(Vec<ClassField>),
-    /// `@@rust_type("Kind")`: an instance is a
+    /// A `rust class`, of the kind its qualified path maps to: an instance is a
     /// [`RustInstance`](super::RustInstance) holding the kind's payload, which
     /// only the runtime builds.
     RustType(baml_base::RustPayloadKind),
@@ -72,7 +75,7 @@ pub enum ClassBody {
 /// Why an instance of a class cannot be built from field values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unbuildable {
-    /// A `@@rust_type` class: its state is Rust's, which only the runtime
+    /// A `rust class`: its state is Rust's, which only the runtime
     /// builds.
     RustType(baml_base::RustPayloadKind),
     /// A class with fields whose values are the runtime's own (a
@@ -91,7 +94,7 @@ pub struct Class {
     pub path: super::LocalName,
 
     /// What the class's instances are made of: BAML fields, or the Rust
-    /// state of a `@@rust_type` class.
+    /// state of a `rust class`.
     pub body: ClassBody,
 
     /// Class-level description for LLM prompt schema rendering.
@@ -112,10 +115,18 @@ pub struct Class {
     /// instance of the class.
     pub redact: bool,
 
+    /// True iff the class declares an in-body `implements baml.panics.Panic {}`.
+    pub is_panic: bool,
+
     /// How the compiler decided an instance crosses the host boundary; a
     /// class built through `reflect` is `Fields`. Read through
     /// [`Self::crossing`], which every crossing in either direction asks.
     pub declared_crossing: baml_type::ClassCrossing,
+
+    /// Set when the class implements `baml.media.Media`, so an instance is
+    /// media to prompts, JSON and recordings: the kind of a `baml.media`
+    /// class, `Generic` for any other.
+    pub media: Option<baml_type::MediaKind>,
 
     /// This class's head identity: assigned by the linker (`CLASS_BASE +` the
     /// class's object index in the image) or, for a runtime-created class,
@@ -124,12 +135,13 @@ pub struct Class {
     /// the identity a `TypeHead` referring to this class compares by.
     pub type_tag: baml_type::typetag::TypeTag,
 
-    /// The class's finalizer (BEP-042), as its position in [`methods`](Self::methods),
-    /// or `None` for a class without one. The checker decides which method is
-    /// the finalizer; emit records where it placed that method. The position
-    /// is validated against the table at load (`Program::validate`), so reading
-    /// it needs no name and cannot miss.
-    pub cleanup: Option<usize>,
+    /// The class's `baml.Cleanup.cleanup` finalizer (BEP-042 / BEP-093), or
+    /// `None` for a class that does not implement `baml.Cleanup`. Stored
+    /// separately from inherent [`methods`](Self::methods) because `cleanup` is
+    /// an interface-impl body; validated against the pool at load
+    /// (`Program::validate`), relocated by `relink::visit_object_operands`, and
+    /// bound to a heap pointer alongside `methods`.
+    pub cleanup: Option<ClassMethodDef>,
 
     /// Number of generic params the class itself declares (`GenericBox<T>` ⇒ 1,
     /// non-generic ⇒ 0). A method's `display_type_params` are De Bruijn-ordered
@@ -155,10 +167,22 @@ pub struct Class {
     /// binds one without a rendered spelling.
     pub methods: IndexMap<baml_type::Name, ClassMethodDef>,
 
+    /// Compile-time typed tags attached to this class, in declaration order.
+    pub tags: Vec<TagEntry>,
+
     /// The definition telemetry recorded for this class, made by the first
     /// recorded capture that names it and dropped with the class.
     #[borsh(skip)]
     pub telemetry_definition: btel_types::DefinitionCell,
+}
+
+/// One compile-time typed tag attached to a class, field, enum, or variant.
+#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
+pub struct TagEntry {
+    /// The tag class declaration head (bound to its `Object::Class` pointer at load).
+    pub tag_class: crate::TypeHead,
+    /// Zero-arg pure tag builder thunk function object and bound heap pointer.
+    pub builder: ClassMethodDef,
 }
 
 /// One inherent method of a [`Class`]: the pooled function on the wire, bound
@@ -205,7 +229,7 @@ impl Class {
     }
 
     /// The fields the class declares, for describing it (reflection,
-    /// telemetry, display): none for a `@@rust_type` class. Code that builds
+    /// telemetry, display): none for a `rust class`. Code that builds
     /// an instance asks [`Self::buildable_fields`] instead, which refuses one.
     pub fn declared_fields(&self) -> &[ClassField] {
         match &self.body {
@@ -223,7 +247,7 @@ impl Class {
         match &self.body {
             ClassBody::Fields(fields) => fields,
             ClassBody::RustType(kind) => panic!(
-                "`{}` is a `@@rust_type(\"{}\")` class, which has no `Instance`s",
+                "`{}` is a `rust class` of kind `{}`, which has no `Instance`s",
                 self.path,
                 kind.spelling().unwrap_or("Foreign"),
             ),
@@ -239,13 +263,12 @@ impl Class {
         self.owner.name_of(&self.path)
     }
 
-    /// This class's finalizer, if it declares one: the method at the recorded
-    /// position of its method table. The class is the identity here — nothing
-    /// renders a name to find the function.
+    /// This class's `baml.Cleanup.cleanup` finalizer, if it implements
+    /// `baml.Cleanup`. The class is the identity here — nothing renders a name
+    /// to find the function.
     #[must_use]
     pub fn cleanup(&self) -> Option<HeapPtr> {
-        self.cleanup
-            .map(|position| self.methods[position].function_ptr)
+        self.cleanup.as_ref().map(|method| method.function_ptr)
     }
 }
 

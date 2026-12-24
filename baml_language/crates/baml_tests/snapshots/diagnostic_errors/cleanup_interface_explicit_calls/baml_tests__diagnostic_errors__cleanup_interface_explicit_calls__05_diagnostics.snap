@@ -1,0 +1,147 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:20:55]
+ 20 │         function cleanup(self) -> void throws never { self.cleanup(); }
+    ·                                                       ────────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:30:35]
+ 30 │ function f_direct(r: R) -> void { r.cleanup(); }
+    ·                                   ─────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:31:38]
+ 31 │ function f_optional(r: R?) -> void { r?.cleanup(); }
+    ·                                      ──────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:32:42]
+ 32 │ function f_defer(r: R) -> void { defer { r.cleanup(); } }
+    ·                                          ─────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:33:57]
+ 33 │ function f_bound_val(r: R) -> () -> void throws never { r.cleanup }
+    ·                                                         ─────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:34:69]
+ 34 │ function f_nested_bound_val(h: Holder) -> () -> void throws never { h.r.cleanup }
+    ·                                                                     ───────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:35:38]
+ 35 │ function f_ufcs_call(r: R) -> void { R.cleanup(r); }
+    ·                                      ─────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:36:53]
+ 36 │ function f_ufcs_val() -> (R) -> void throws never { R.cleanup }
+    ·                                                     ─────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:37:39]
+ 37 │ function f_iface_call(r: R) -> void { baml.Cleanup.cleanup(r); }
+    ·                                       ────────────────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:38:54]
+ 38 │ function f_iface_val() -> (R) -> void throws never { baml.Cleanup.cleanup }
+    ·                                                      ────────────────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:39:38]
+ 39 │ function f_qual_call(r: R) -> void { (R as baml.Cleanup).cleanup(r); }
+    ·                                      ───────────────────────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:40:53]
+ 40 │ function f_qual_val() -> (R) -> void throws never { (R as baml.Cleanup).cleanup }
+    ·                                                     ───────────────────────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:41:78]
+ 41 │ function f_generic_call<T extends baml.Cleanup>(x: T) -> void throws never { x.cleanup(); }
+    ·                                                                              ─────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:42:83]
+ 42 │ function f_generic_val<T extends baml.Cleanup>(x: T) -> () -> void throws never { x.cleanup }
+    ·                                                                                   ─────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:43:61]
+ 43 │ function f_dyn_call(x: baml.Cleanup) -> void throws never { x.cleanup(); }
+    ·                                                             ─────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:44:66]
+ 44 │ function f_dyn_val(x: baml.Cleanup) -> () -> void throws never { x.cleanup }
+    ·                                                                  ─────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:47:5]
+ 47 │     (Both as baml.Cleanup).cleanup(b);
+    ·     ──────────────────────────────
+    ╰────
+
+  [type] E0195
+
+  × cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector
+    ╭─[cleanup_interface_explicit_calls.baml:51:5]
+ 51 │     b.cleanup();
+    ·     ─────────
+    ╰────

@@ -22,24 +22,28 @@ use baml_compiler2_hir::{
         MethodOwner, class_data, enum_data, function_data, interface_data, let_data, method_owner,
     },
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
-    package::{DependencyTable, edge_spelling},
+    package::{DependencyTable, edge_spelling, located_head, owns_no_slot},
 };
 use baml_compiler2_hir_ty::{
     callable::ExternalCallTarget,
-    extern_loc::{ClassRef, EnumRef, ExternFunctionLoc, ExternRowAddr, FunctionRef, InterfaceRef},
+    extern_loc::{
+        ClassRef, EnumRef, ExternFunctionLoc, ExternRowAddr, FunctionRef, ImplIdentity,
+        InterfaceRef, impl_identity,
+    },
+    impls::{ResolvedImplFacts, impl_facts},
     layout,
     lower::qualify_def,
-    package_interface::interface_digest,
 };
-use baml_compiler2_mir::RuntimeLowering;
-use baml_linker_types::{DeclKey, ImportEntry, Locator, import_operand};
+use baml_compiler2_mir::{
+    BcuLookup, InlineCallee, ResolvedFunc, RuntimeLowering, SyntheticKind, TypeDefId,
+    bound_sort_key_decl, tir2_to_template,
+};
+use baml_linker_types::{DeclKey, ImportEntry, import_operand};
 use baml_type::DeclName;
 use bex_vm_types::{
-    BodyKey, DeclPath, FnPath, GlobalIndex, ImplBodyKey, InterfaceKey, ObjectIndex, TypeHead,
-    bytecode::SwitchKey, types::LocalName,
+    BodyKey, DeclPath, FnPath, GlobalIndex, ImplBodyCoherence, ImplBodyKey, InterfaceKey,
+    ObjectIndex, SpelledBound, TypeHead, bytecode::SwitchKey, types::LocalName,
 };
-
-use crate::items::{impl_rule_target, owns_no_slot};
 
 // ── Declaration coordinates ──────────────────────────────────────────────────
 
@@ -50,8 +54,9 @@ pub(crate) fn unit_tag(operand: u32) -> baml_type::typetag::TypeTag {
     TypeHead::unresolved_operand(ObjectIndex::from_raw(operand as usize)).tag()
 }
 
-/// A declaration's item path within its package.
-pub(crate) fn item_path(head: &DeclName) -> LocalName {
+/// A declaration's item path within its package: what every export path is
+/// built from.
+pub fn item_path(head: &DeclName) -> LocalName {
     LocalName {
         namespace: head.namespace().clone(),
         name: head.name().clone(),
@@ -125,87 +130,213 @@ pub fn function_path<'db>(
         }),
         Some(MethodOwner::Impl(block)) => {
             let body_root = file_package(db, block.file(db)).root;
-            let lowering = RuntimeLowering::of(db, body_root);
-            // A block that cannot be baked is a diagnosed program, which
-            // never reaches emit.
-            let target = impl_rule_target(db, block, &lowering)
-                .unwrap_or_else(|| unreachable!("an accepted `implements` block bakes to a rule"));
-            let interface = interface_head(db, target.interface);
-            DeclPath::InterfaceBody(BodyKey::ImplMethod(Box::new(ImplBodyKey {
-                // Located from the body's package by edge path: the interface
-                // may be one a dependency re-exports, whose own package no
-                // edge of the body's names directly.
-                interface: InterfaceKey {
-                    package: edge_spelling(db, body_root, interface.root()),
-                    path: item_path(&interface),
-                },
-                coherence: target.coherence_key(db, body_root),
-                method: name,
-            })))
+            // The facts are unresolved only for a header the checker
+            // rejected, a diagnosed program, which never reaches emit.
+            let facts = impl_facts(db, block)
+                .resolved()
+                .unwrap_or_else(|| unreachable!("an accepted `implements` block has facts"));
+            let identity = impl_identity(&ResolvedImplFacts::Source { block, facts });
+            impl_body_path(db, body_root, &identity, name)
         }
     }
+}
+
+/// The path of the body `method` that the `implements` block `identity` of
+/// `package` provides: the one derivation, which the package that exports
+/// the body ([`function_path`]) and every package that imports it (from the
+/// row its interface serves) both call, so the two cannot spell one body
+/// differently. Everything it reads is in the block's coherence identity,
+/// which is in the package's interface digest; every head is located from
+/// the body's own package by edge path, so it is the same in every database
+/// the package is compiled or served in (a tie between equally short edge
+/// paths is broken by edge name, [`baml_compiler2_hir::package::edge_path`]).
+///
+/// The path is part of the package format: a unit compiled by one release
+/// imports a body exported by another. A change to this function's output
+/// is a format change and needs a bump of the artifact `FORMAT_VERSION`.
+pub fn impl_body_path(
+    db: &dyn baml_compiler2_mir::Db,
+    package: SourceRoot,
+    identity: &ImplIdentity,
+    method: Name,
+) -> DeclPath {
+    struct DeclBound {
+        interface: DeclName,
+        args: Vec<baml_type::TyTemplate<DeclName>>,
+        assoc: Vec<(Name, baml_type::TyTemplate<DeclName>)>,
+    }
+    let resolved = RuntimeLowering::of(db, package);
+    let frame = identity.frame();
+    let template = |ty: &baml_type::Ty| tir2_to_template(ty, &resolved, &frame);
+    let mut locate = |decl: &DeclName| located_head(db, package, decl);
+    let generic_param_bounds = identity
+        .bounds
+        .iter()
+        .map(|bounds| {
+            let mut bounds: Vec<DeclBound> = bounds
+                .iter()
+                .map(|bound| {
+                    let bound = bound.to_plain();
+                    DeclBound {
+                        interface: bound.name.clone(),
+                        args: bound.generics.iter().map(template).collect(),
+                        assoc: bound
+                            .associated_types
+                            .iter()
+                            .map(|(name, ty)| (name.clone(), template(ty)))
+                            .collect(),
+                    }
+                })
+                .collect();
+            bounds.sort_by_cached_key(|b| {
+                bound_sort_key_decl(db, package, &b.interface, &b.args, &b.assoc)
+            });
+            bounds
+                .iter()
+                .map(|b| SpelledBound {
+                    interface: locate(&b.interface),
+                    args: b
+                        .args
+                        .iter()
+                        .map(|arg| arg.map_heads(&mut locate))
+                        .collect(),
+                    assoc: b
+                        .assoc
+                        .iter()
+                        .map(|(name, ty)| (name.clone(), ty.map_heads(&mut locate)))
+                        .collect(),
+                })
+                .collect()
+        })
+        .collect();
+    DeclPath::InterfaceBody(BodyKey::ImplMethod(Box::new(ImplBodyKey {
+        // Located from the body's package by edge path: the interface may be
+        // one a dependency re-exports, whose own package no edge of the
+        // body's names directly.
+        interface: InterfaceKey {
+            package: edge_spelling(db, package, identity.interface.root()),
+            path: item_path(&identity.interface),
+        },
+        coherence: ImplBodyCoherence {
+            for_ty_pattern: template(&identity.for_ty_pattern.to_plain()).map_heads(&mut locate),
+            interface_args: identity
+                .interface_args
+                .iter()
+                .map(|arg| template(&arg.to_plain()).map_heads(&mut locate))
+                .collect(),
+            generic_param_bounds,
+        },
+        method,
+    })))
 }
 
 /// The runtime identity of a MIR function ([`bex_vm_types::types::FunctionIdentity`]):
 /// a declared function's path in its package or its body key, a synthetic's
 /// parent and ordinal. What a pooled `Function` carries instead of a name.
 pub fn function_identity<'db>(
-    db: &'db dyn baml_compiler2_mir::Db,
-    identity: &baml_compiler2_mir::MirFunctionId<'db>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    callee: &InlineCallee,
 ) -> bex_vm_types::types::FunctionIdentity {
-    use baml_compiler2_hir::item_data::let_data;
-    use baml_compiler2_mir::{FunctionOwner, MirFunctionId, SyntheticKind};
     use bex_vm_types::types::{FunctionIdentity, SyntheticParent};
 
-    match identity {
-        MirFunctionId::Declared(function) => match function_path(db, *function) {
-            DeclPath::Function(path) => FunctionIdentity::Declared(path),
-            DeclPath::InterfaceBody(body) => FunctionIdentity::InterfaceBody(body),
-            other @ (DeclPath::Class(_)
-            | DeclPath::Enum(_)
-            | DeclPath::Interface(_)
-            | DeclPath::TypeAlias(_)
-            | DeclPath::Let(_)) => {
-                unreachable!("a function's path is a function or a body, not {other:?}")
+    let db = lookup.db();
+    match callee {
+        InlineCallee::Func(func_id) => match lookup.resolve_func(*func_id) {
+            Some(ResolvedFunc::Function(DeclRef::Source(function))) => {
+                match function_path(db, function) {
+                    DeclPath::Function(path) => FunctionIdentity::Declared(path),
+                    DeclPath::InterfaceBody(body) => FunctionIdentity::InterfaceBody(body),
+                    other @ (DeclPath::Class(_)
+                    | DeclPath::Enum(_)
+                    | DeclPath::Interface(_)
+                    | DeclPath::TypeAlias(_)
+                    | DeclPath::Let(_)) => {
+                        unreachable!("a function's path is a function or a body, not {other:?}")
+                    }
+                }
             }
+            Some(ResolvedFunc::Function(DeclRef::External(row))) => {
+                match extern_function_coords(db, row).1 {
+                    DeclPath::Function(path) => FunctionIdentity::Declared(path),
+                    DeclPath::InterfaceBody(body) => FunctionIdentity::InterfaceBody(body),
+                    other @ (DeclPath::Class(_)
+                    | DeclPath::Enum(_)
+                    | DeclPath::Interface(_)
+                    | DeclPath::TypeAlias(_)
+                    | DeclPath::Let(_)) => {
+                        unreachable!("a function's path is a function or a body, not {other:?}")
+                    }
+                }
+            }
+            Some(ResolvedFunc::GlobalInit(DeclRef::Source(binding))) => {
+                FunctionIdentity::InitLet(item_path(&qualify_def(
+                    db,
+                    Definition::Let(binding),
+                    &let_data(db, binding).name,
+                )))
+            }
+            Some(ResolvedFunc::GlobalInit(DeclRef::External(ext))) => {
+                FunctionIdentity::InitLet(item_path(ext.head(db)))
+            }
+            Some(ResolvedFunc::PackageInit(_) | ResolvedFunc::TestInit(_)) => {
+                FunctionIdentity::Init
+            }
+            Some(ResolvedFunc::TagThunk {
+                owner,
+                member,
+                index,
+                ..
+            }) => {
+                let owner_name = lookup.resolve_head(&owner);
+                let name = match member {
+                    Some(m) => format!("{}.$member_{m}.$tag_{index}", owner_name.name()),
+                    None => format!("{}.$tag_{index}", owner_name.name()),
+                };
+                FunctionIdentity::Declared(bex_vm_types::FnPath::Free(
+                    bex_vm_types::types::LocalName::new(
+                        owner_name.namespace().clone(),
+                        baml_base::Name::new(name),
+                    ),
+                ))
+            }
+            None => unreachable!("unresolved FuncId({})", func_id.raw()),
         },
-        MirFunctionId::Synthetic {
+        InlineCallee::Synthetic {
             parent,
             kind,
             ordinal,
         } => {
             let parent = match parent.as_ref() {
-                FunctionOwner::Function(function) => SyntheticParent::Function(function_identity(
-                    db,
-                    &MirFunctionId::Declared(*function),
-                )),
-                FunctionOwner::Let(binding) => SyntheticParent::Let(item_path(&qualify_def(
-                    db,
-                    Definition::Let(*binding),
-                    &let_data(db, *binding).name,
-                ))),
-                FunctionOwner::Synthetic(owner) => {
-                    SyntheticParent::Function(function_identity(db, owner))
+                InlineCallee::Func(func_id) => match lookup.resolve_func(*func_id) {
+                    Some(ResolvedFunc::GlobalInit(DeclRef::Source(binding))) => {
+                        SyntheticParent::Let(item_path(&qualify_def(
+                            db,
+                            Definition::Let(binding),
+                            &let_data(db, binding).name,
+                        )))
+                    }
+                    Some(ResolvedFunc::GlobalInit(DeclRef::External(ext))) => {
+                        SyntheticParent::Let(item_path(ext.head(db)))
+                    }
+                    _ => SyntheticParent::Function(function_identity(lookup, parent)),
+                },
+                InlineCallee::Synthetic { .. } => {
+                    SyntheticParent::Function(function_identity(lookup, parent))
                 }
             };
             let kind = match kind {
                 SyntheticKind::Lambda => bex_vm_types::types::SyntheticKind::Lambda,
                 SyntheticKind::Tagged => bex_vm_types::types::SyntheticKind::Tagged,
             };
-            FunctionIdentity::synthetic(
-                parent,
-                kind,
-                u32::try_from(*ordinal).expect("synthetic ordinals fit u32"),
-            )
+            FunctionIdentity::synthetic(parent, kind, *ordinal)
         }
     }
 }
 
 /// The root that declares a served callable row and the path the row is
-/// exported under. An impl-provided row has no path: such a body is reached
-/// rule-relatively, never by a direct call across packages.
-fn extern_function_coords<'db>(
-    db: &'db dyn crate::Db,
+/// exported under.
+pub fn extern_function_coords<'db>(
+    db: &'db dyn baml_compiler2_mir::Db,
     row: ExternFunctionLoc<'db>,
 ) -> (SourceRoot, DeclPath) {
     match row.addr(db) {
@@ -229,23 +360,18 @@ fn extern_function_coords<'db>(
                 }),
             ),
         },
-        ExternRowAddr::ImplProvided { .. } => {
-            unreachable!("an impl-provided row is dispatched, never called directly")
-        }
+        ExternRowAddr::ImplProvided {
+            package,
+            identity,
+            method,
+        } => (
+            *package,
+            impl_body_path(db, *package, identity, method.clone()),
+        ),
     }
 }
 
 // ── Interned tables ──────────────────────────────────────────────────────────
-
-/// A unit's or tail's dependency table as the unit carries it
-/// ([`DependencyTable::locators`]): each direct entry fingerprinted with the
-/// digest of the interface its owner compiled against ([`interface_digest`]),
-/// the value the linker checks the bound package's record against; a
-/// prelude entry and a transitive entry carry none — the toolchain pairing
-/// covers the prelude, the parent's digest covers a transitive root.
-pub(crate) fn dependency_locators(db: &dyn crate::Db, deps: &DependencyTable) -> Vec<Locator> {
-    deps.locators(db, |root| interface_digest(db, root))
-}
 
 /// One index space's import table, interned on first use.
 #[derive(Default)]
@@ -373,10 +499,6 @@ impl<'db> LocalTables<'db> {
 pub(crate) enum Own<'w, 'db> {
     /// A package's unit: every declaration of the package is a local.
     Unit(&'w LocalTables<'db>),
-    /// A session submission's unit: the submission's declarations are
-    /// locals, and the package's others — earlier submissions, live in the
-    /// session package — are imports at `SELF`.
-    Session(&'w LocalTables<'db>),
     Tail,
 }
 
@@ -392,6 +514,9 @@ pub(crate) struct PackageRefs<'w, 'db> {
     /// Declaration → the unit-convention head it anchored to: a memo keyed
     /// by identity.
     heads: HashMap<DeclName, TypeHead>,
+    /// A global → the slot its initializer was placed at: filled by the
+    /// tail, whose `$init` calls them.
+    pub(crate) initializers: HashMap<LetLoc<'db>, GlobalIndex>,
 }
 
 impl<'w, 'db> PackageRefs<'w, 'db> {
@@ -420,6 +545,7 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
             deps,
             imports,
             heads: HashMap::new(),
+            initializers: HashMap::new(),
         }
     }
 
@@ -457,11 +583,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
                         .unwrap_or_else(|| {
                             unreachable!("the package's own {path} was not pooled")
                         });
-                }
-                Own::Session(tables) => {
-                    if let Some(k) = local(tables) {
-                        return ObjectIndex::from_raw(k as usize);
-                    }
                 }
                 Own::Tail => {}
             }
@@ -543,11 +664,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
                             });
                             return Some(GlobalIndex::from_raw(slot as usize));
                         }
-                        Own::Session(tables) => {
-                            if let Some(slot) = tables.function_slot(function) {
-                                return Some(GlobalIndex::from_raw(slot as usize));
-                            }
-                        }
                         Own::Tail => {}
                     }
                 }
@@ -617,11 +733,6 @@ impl<'db> PackageRefs<'_, 'db> {
                         .unwrap_or_else(|| unreachable!("a `let` of this package was not slotted"));
                     return GlobalIndex::from_raw(slot as usize);
                 }
-                Own::Session(tables) => {
-                    if let Some(slot) = tables.let_slot(binding) {
-                        return GlobalIndex::from_raw(slot as usize);
-                    }
-                }
                 Own::Tail => {}
             }
         }
@@ -655,21 +766,21 @@ impl<'db> PackageRefs<'_, 'db> {
 
     pub(crate) fn anchor_template(
         &mut self,
-        ty: &baml_compiler2_mir::TyTemplate,
+        ty: &baml_type::TyTemplate<DeclName>,
     ) -> bex_vm_types::TyTemplate {
         ty.map_heads(&mut |decl: &DeclName| self.head(decl))
     }
 
     pub(crate) fn anchor_runtime_ty(
         &mut self,
-        ty: &baml_compiler2_mir::RuntimeTy,
+        ty: &baml_type::RuntimeTy<DeclName>,
     ) -> bex_vm_types::RuntimeTy {
         ty.map_heads(&mut |decl: &DeclName| self.head(decl))
     }
 
     pub(crate) fn anchor_realized(
         &mut self,
-        ty: &baml_compiler2_mir::RealizedTy,
+        ty: &baml_type::RealizedTy<DeclName>,
     ) -> bex_vm_types::RealizedTy {
         ty.map_heads(&mut |decl: &DeclName| self.head(decl))
     }
@@ -679,5 +790,32 @@ impl<'db> PackageRefs<'_, 'db> {
         interface: &baml_type::RuntimeInterface<DeclName>,
     ) -> bex_vm_types::RuntimeInterface {
         interface.map_heads(&mut |decl: &DeclName| self.head(decl))
+    }
+
+    pub(crate) fn head_id(
+        &mut self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        id: TypeDefId,
+    ) -> TypeHead {
+        let decl = lookup
+            .resolve_type_def(id)
+            .unwrap_or_else(|| unreachable!("unresolved TypeDefId({})", id.raw()));
+        self.head(&decl)
+    }
+
+    pub(crate) fn anchor_mir_template(
+        &mut self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        ty: &baml_compiler2_mir::TyTemplate,
+    ) -> bex_vm_types::TyTemplate {
+        ty.map_heads(&mut |id: &TypeDefId| self.head_id(lookup, *id))
+    }
+
+    pub(crate) fn anchor_mir_realized(
+        &mut self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        ty: &baml_compiler2_mir::RealizedTy,
+    ) -> bex_vm_types::RealizedTy {
+        ty.map_heads(&mut |id: &TypeDefId| self.head_id(lookup, *id))
     }
 }

@@ -1,4 +1,4 @@
-//! Static + instance method coverage (ns_methods_on_classes.Greeter).
+//! Static + instance method coverage (methods_on_classes.Greeter).
 //!
 //! `raises_test.DocLoader` pins the *shape* of method bindings, but its
 //! bodies always throw, so they are never invoked. `Greeter` has non-throwing

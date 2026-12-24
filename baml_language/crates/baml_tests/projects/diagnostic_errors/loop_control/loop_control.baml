@@ -4,7 +4,7 @@
 // iteration is an exit edge. These are the shapes that must stay errors (and
 // the dead-code warnings a loop that never ends produces); the types the
 // accepted shapes get are in the type fixture `loop_exit_edges`, and their
-// run-time behavior in the corpus namespace `ns_loop_narrowing`.
+// run-time behavior in the corpus namespace `loop_narrowing`.
 
 class Tag {}
 

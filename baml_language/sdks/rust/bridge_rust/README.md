@@ -22,7 +22,7 @@ through that re-export, as `baml_sdk::baml_bridge::Error`, so they always
 match the bridge the SDK was built with.
 
  See the BAML documentation for getting started:
-<https://docs.boundaryml.com>.
+<https://developer.boundaryml.com>.
 
 ## Building generated structs
 

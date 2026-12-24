@@ -143,12 +143,88 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// `ProgramPackage` carries the package's `metadata` (BEP-085).
 ///
 /// Version 32: an interface's exported class row holds a body that is either
-/// the class's fields or the `@@rust_type` kind of the Rust-owned state in
+/// the class's fields or the `rust class` kind of the Rust-owned state in
 /// their place, so a dependent refuses a literal of such a class.
 ///
 /// Version 33: the packed dispatch envelope carries the heap collection
 /// policy (`[pack.gc]`) and the variables that may override it.
-pub const FORMAT_VERSION: u32 = 33;
+///
+/// Version 34: a `ProgramPackage` carries the record of the build that
+/// produced it, and the artifact telemetry policy `omit_source` (BEP-088).
+///
+/// Version 35: the packed dispatch envelope carries the variable its `log.*`
+/// filter is read from.
+///
+/// Version 36: `Bytecode` carries `inline_frames` and `inline_table`, the
+/// calls the optimizer inlined into a function and the PCs each one covers,
+/// which a stack trace expands back into frames.
+///
+/// Version 37: `int` is 64-bit and its arithmetic wraps. An int constant may
+/// lie outside the inline range of a runtime `Value`, folded constants and
+/// compiled bodies change meaning, and `Rng.random_int` draws all 64 bits.
+///
+/// Version 38: a package has no `$init_test` and its tail no test part
+/// (`InitTail` lost three fields, `ProgramPackage` its `test_init`, and
+/// `FunctionIdentity` its `InitTest`). A file's tests are a `testing.TestFile`
+/// global the package's `$init` writes.
+///
+/// Version 39: the build record a `ProgramPackage` carries names the build
+/// that compiled it at run time (BEP-088).
+///
+/// Version 40: a `Class` carries `media`, whether it implements
+/// `baml.media.Media`, and compiler and runtime types have no media variant
+/// (tag 7 is reserved): media is the `baml.media` classes. `RustPayloadKind`
+/// loses its four media kinds, and the kinds after them move up.
+///
+/// Version 41: `reflect.Session` is gone. The generated `SysOp` enum, which a
+/// pooled function's kind stores, loses `ReflectSessionCompile`, so the tags
+/// after it move up.
+///
+/// Version 42: the instruction and opcode sets changed. `ArrayIterNext`,
+/// `ArrayIterNextLocal`, `JumpIfFalseOrPop`, `JumpIfTrueOrPop`,
+/// `JumpIfNotNullOrPop` and `IsNotNull` are gone and `IntToFloat` is new, so
+/// every opcode declared after them moved: `for` over an array runs the
+/// iterator protocol, `&&`, `||` and `??` are plain branches, and an operator
+/// on two primitives is the specialized instruction its kind names (the
+/// `baml.ops` bitwise drivers are gone). No function written in Rust has a
+/// defaulted parameter: a direct call records no argument layout, and a
+/// defaulted parameter is read through a local of its own.
+///
+/// Version 43: the build record a `ProgramPackage` carries no longer names
+/// the build that compiled it at run time.
+///
+/// Version 44 (BEP-093): `Class` carries `is_panic: bool` and stores its
+/// `baml.Cleanup` finalizer directly as `cleanup: Option<ClassMethodDef>`
+/// rather than an index into inherent `methods`; `InterfaceDef` carries
+/// `in_class_only: bool`.
+///
+/// Version 45: `baml.io.println`, `baml.io.eprintln`, and `baml.fs.write` are
+/// implemented in pure BAML instead of IO `rust function`, removing those
+/// variants from the generated `SysOp` enum and shifting later tags.
+/// Version 46: `BcuModule` carries `well_known_types: Vec<(WellKnownType, TypeDefId)>`
+/// populated from `baml_builtins2` so native/linker consumers identify stdlib
+/// panic, error, JSON, and ordering types by BCU identity rather than names.
+/// Version 47: `PureHeapOp::ArrayAt` (`heap.array_at`) added to `baml_bcu` for
+/// atomic `baml.Array.at`, shifting subsequent `PureHeapOp` Borsh discriminants.
+/// Version 48: `IndexKind::Tuple` is gone from `baml_bcu`: MIR reads a tuple
+/// slot as `Place::Field`. `baml.Map._entries` returns `(K[], V[])`.
+/// Version 49: `Locator::Transitive { digest }` is purely content-addressed by
+/// the transitive dependency's `.bmeta` payload digest (dropping route `via`
+/// and `edge`) so `.bmeta` and `.bcu` bind and unify diamond dependencies by
+/// content hash.
+/// Version 50: `baml.panics.Todo` renumbers the `WellKnownType`s after it.
+/// Version 51: a dependency table is `Dependencies { own, entries }` and an
+/// entry is `Locator::Package { digest, edges }`. Each slot, the artifact's
+/// own included, lists the edges it was followed out by, sorted by name; a
+/// package is found by an edge to its slot and checked by the digest.
+/// `Direct` and `Transitive` are gone, and the digest is no longer how a
+/// package is found, so two packages with one interface are two entries.
+/// Version 52: the version a package claims moves from `BcuMeta` to
+/// `BcuModule`, so a release with the same interface keeps its `.bmeta`.
+/// Version 53: `WellKnownType::OsThread` and `baml.sys.OsThread` heap ops
+/// (`OsThreadIsCurrent`, `OsThreadEq`, `OsThreadHash`, `OsThreadSpawn`,
+/// `OsThreadMain`) added to `baml_bcu`.
+pub const FORMAT_VERSION: u32 = 53;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.
@@ -205,6 +281,8 @@ pub enum ArtifactKind {
     /// (`baml_sdkgen_types::ProgramDescriptor`). Never written to an
     /// artifact header; it only names the payload in embedded-decode errors.
     ProgramDescriptor,
+    /// A package's compiled MIR module (`.bcu`, `baml_bcu::BcuModule`).
+    BcuModule,
 }
 
 impl ArtifactKind {
@@ -214,6 +292,7 @@ impl ArtifactKind {
             Self::PackageInterface => "package interface",
             Self::PackedProgram => "packed program",
             Self::ProgramDescriptor => "program descriptor",
+            Self::BcuModule => "compilation unit",
         }
     }
 
@@ -222,7 +301,7 @@ impl ArtifactKind {
             Self::Program | Self::ProgramDescriptor => {
                 "regenerate baml_sdk and rebuild the bridge from the same commit"
             }
-            Self::PackageInterface => {
+            Self::PackageInterface | Self::BcuModule => {
                 "recompile the package and runtime with the same BAML toolchain"
             }
             Self::PackedProgram => "re-run baml pack with the matching BAML toolchain",
@@ -706,6 +785,21 @@ mod tests {
         assert!(matches!(
             decode::<String>(ArtifactKind::PackageInterface, b"not an artifact"),
             Err(Error::Truncated { .. })
+        ));
+    }
+
+    #[test]
+    fn bcu_module_round_trips_and_rejects_wrong_kind() {
+        let artifact = encode(ArtifactKind::BcuModule, &"module-payload").unwrap();
+        let decoded: String = decode(ArtifactKind::BcuModule, &artifact).unwrap();
+        assert_eq!(decoded, "module-payload");
+
+        assert!(matches!(
+            decode::<String>(ArtifactKind::PackageInterface, &artifact),
+            Err(Error::WrongKind {
+                expected: ArtifactKind::PackageInterface,
+                actual: ArtifactKind::BcuModule,
+            })
         ));
     }
 }

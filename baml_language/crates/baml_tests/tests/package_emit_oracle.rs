@@ -47,7 +47,7 @@ function pick(s: Side) -> int {
 }
 "#;
 
-const CLIENT_BAML: &str = r#"client TestClient = openai.ResponsesClient.new(
+const CLIENT_BAML: &str = r#"const TestClient = openai.ResponsesClient.new(
   model = "unused",
   api_key = "unused",
 );
@@ -511,18 +511,12 @@ fn fingerprint_world(library: &str) -> (ProjectDatabase, baml_db::SourceRoot) {
 /// The consumer's fingerprint of `app`: the digest its unit's direct entry
 /// for `app` records.
 fn app_fingerprint(consumer: &baml_linker_types::EmittedPackage) -> [u8; 32] {
-    consumer
-        .unit
-        .dependencies
+    let table = &consumer.unit.dependencies;
+    table
+        .own
         .iter()
-        .find_map(|locator| match locator {
-            baml_linker_types::Locator::Direct { edge, digest } if edge.as_str() == "app" => {
-                Some(*digest)
-            }
-            baml_linker_types::Locator::Direct { .. }
-            | baml_linker_types::Locator::Prelude(_)
-            | baml_linker_types::Locator::Transitive { .. } => None,
-        })
+        .find(|edge| edge.name.as_str() == "app")
+        .and_then(|edge| table.get(edge.to)?.digest())
         .expect("the consumer reaches `app` directly, fingerprinted")
 }
 

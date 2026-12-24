@@ -12,32 +12,32 @@ pub(super) struct Example {
 
 pub(super) const HIR: &[Example] = &[
     Example {
-        path: "ns_fixtures/ns_namespaces_nested/main.baml",
+        path: "fixtures/namespaces_nested/main.baml",
         functions: &[],
         reason: "Cross-namespace name resolution and item expansion.",
     },
     Example {
-        path: "ns_fixtures/ns_llm_spec_mode/main.baml",
+        path: "fixtures/llm_spec_mode/main.baml",
         functions: &[],
         reason: "LLM spec and tool companion desugaring.",
     },
     Example {
-        path: "ns_fixtures/ns_testset_dynamic/main.baml",
+        path: "fixtures/testset_dynamic/main.baml",
         functions: &[],
         reason: "Dynamic testset registry expansion.",
     },
     Example {
-        path: "ns_fixtures/ns_optional_function_parameters/main.baml",
+        path: "fixtures/optional_function_parameters/main.baml",
         functions: &[],
         reason: "Default-argument parameter lowering.",
     },
     Example {
-        path: "ns_fixtures/ns_method_explicit_type_args/method_explicit_type_args.baml",
+        path: "fixtures/method_explicit_type_args/method_explicit_type_args.baml",
         functions: &[],
         reason: "Explicit generic method arguments.",
     },
     Example {
-        path: "ns_fixtures/ns_numeric_literal_method_call/numeric_literal_method_call.baml",
+        path: "fixtures/numeric_literal_method_call/numeric_literal_method_call.baml",
         functions: &[],
         reason: "Numeric literal receivers remain values, not malformed member bases.",
     },
@@ -45,7 +45,7 @@ pub(super) const HIR: &[Example] = &[
 
 pub(super) const MIR: &[Example] = &[
     Example {
-        path: "ns_fixtures/ns_short_circuit_locals/short_circuit_locals.baml",
+        path: "fixtures/short_circuit_locals/short_circuit_locals.baml",
         functions: &[
             "chained_and",
             "coalesced_lengths_compared_apart",
@@ -55,27 +55,27 @@ pub(super) const MIR: &[Example] = &[
         reason: "Short-circuit joins and loop-carried locals.",
     },
     Example {
-        path: "ns_fixtures/ns_lambda_basic/lambda_basic.baml",
+        path: "fixtures/lambda_basic/lambda_basic.baml",
         functions: &["test_capture", "test_nested"],
         reason: "Captured values and nested lambda lowering.",
     },
     Example {
-        path: "ns_fixtures/ns_catch_throw/catch_throw.baml",
+        path: "fixtures/catch_throw/catch_throw.baml",
         functions: &["SingleCatchWildcard", "CatchWithFallback"],
         reason: "Catch handlers and chained error dispatch.",
     },
     Example {
-        path: "ns_fixtures/ns_json_to_from_string_generic_forwarding/json_to_from_string_generic_forwarding.baml",
+        path: "fixtures/json_to_from_string_generic_forwarding/json_to_from_string_generic_forwarding.baml",
         functions: &["fetch_as"],
         reason: "Forwarded runtime type argument remains TypeArgRef(0).",
     },
     Example {
-        path: "ns_fixtures/ns_json_to_from_string_concrete/json_to_from_string_concrete.baml",
+        path: "fixtures/json_to_from_string_concrete/json_to_from_string_concrete.baml",
         functions: &["serialize_user", "deserialize_user"],
         reason: "Concrete type load for decoding, no type argument for encoding.",
     },
     Example {
-        path: "ns_fixtures/ns_patterns_new/patterns_new.baml",
+        path: "fixtures/patterns_new/patterns_new.baml",
         functions: &[
             "or_with_repeated_typed_binding",
             "chain_narrow_then_wildcard",
@@ -83,12 +83,12 @@ pub(super) const MIR: &[Example] = &[
         reason: "Or-pattern bindings and narrowed match fallthrough.",
     },
     Example {
-        path: "ns_fixtures/ns_parser_statements/while_loop.baml",
+        path: "fixtures/parser_statements/while_loop.baml",
         functions: &["simple_while_loop"],
         reason: "Loop backedge and mutable local lowering.",
     },
     Example {
-        path: "ns_fixtures/ns_llm_quoted_prompt/main.baml",
+        path: "fixtures/llm_quoted_prompt/main.baml",
         functions: &["QuotedPrompt", "BacktickPrompt"],
         reason: "Both prompt syntaxes emit real executable bodies.",
     },
@@ -96,7 +96,7 @@ pub(super) const MIR: &[Example] = &[
 
 pub(super) const BYTECODE: &[Example] = &[
     Example {
-        path: "ns_fixtures/ns_function_call/function_call.baml",
+        path: "fixtures/function_call/function_call.baml",
         functions: &[
             "user.fixtures.function_call.Bar",
             "user.fixtures.function_call.Foo",
@@ -105,7 +105,7 @@ pub(super) const BYTECODE: &[Example] = &[
         reason: "Direct calls, arithmetic and method dispatch.",
     },
     Example {
-        path: "ns_fixtures/ns_short_circuit_locals/short_circuit_locals.baml",
+        path: "fixtures/short_circuit_locals/short_circuit_locals.baml",
         functions: &[
             "user.fixtures.short_circuit_locals.chained_and",
             "user.fixtures.short_circuit_locals.coalesced_lengths_compared_apart",
@@ -117,7 +117,7 @@ pub(super) const BYTECODE: &[Example] = &[
         reason: "The predecessor-coverage regressions and a use forwarded past a second carried value: stack-carried values versus local slots.",
     },
     Example {
-        path: "ns_fixtures/ns_lambda_basic/lambda_basic.baml",
+        path: "fixtures/lambda_basic/lambda_basic.baml",
         functions: &[
             "user.fixtures.lambda_basic.test_capture",
             "user.fixtures.lambda_basic.test_nested",
@@ -125,7 +125,7 @@ pub(super) const BYTECODE: &[Example] = &[
         reason: "Closure construction, capture and indirect calls.",
     },
     Example {
-        path: "ns_lambda_owners/lambda_owners.baml",
+        path: "lambda_owners/lambda_owners.baml",
         functions: &[
             "user.lambda_owners.Retry.scaled",
             "user.lambda_owners.Runner.twice",
@@ -136,7 +136,7 @@ pub(super) const BYTECODE: &[Example] = &[
         reason: "A lambda's owner segment is the owner's identity tail for every method kind: inherent, interface default, in-body impl, out-of-body impl, generic impl. A provided body spells its target and interface from its own package — by the owner's label, the one the name is prefixed with — so impl- and interface-owned owners stay qualified across impl blocks.",
     },
     Example {
-        path: "ns_fixtures/ns_patterns_new/patterns_new.baml",
+        path: "fixtures/patterns_new/patterns_new.baml",
         functions: &[
             "user.fixtures.patterns_new.or_with_repeated_typed_binding",
             "user.fixtures.patterns_new.chain_narrow_then_wildcard",
@@ -144,7 +144,7 @@ pub(super) const BYTECODE: &[Example] = &[
         reason: "Runtime discrimination and branch targets.",
     },
     Example {
-        path: "ns_fixtures/ns_catch_throw/catch_throw.baml",
+        path: "fixtures/catch_throw/catch_throw.baml",
         functions: &[
             "user.fixtures.catch_throw.SingleCatchWildcard",
             "user.fixtures.catch_throw.CatchWithFallback",
@@ -152,27 +152,27 @@ pub(super) const BYTECODE: &[Example] = &[
         reason: "Exception dispatch and handler bytecode.",
     },
     Example {
-        path: "ns_fixtures/ns_json_to_from_string_generic_forwarding/json_to_from_string_generic_forwarding.baml",
+        path: "fixtures/json_to_from_string_generic_forwarding/json_to_from_string_generic_forwarding.baml",
         functions: &["user.fixtures.json_to_from_string_generic_forwarding.fetch_as"],
         reason: "Runtime type arguments passed through a generic call.",
     },
     Example {
-        path: "ns_fixtures/ns_host_callable_call/main.baml",
+        path: "fixtures/host_callable_call/main.baml",
         functions: &["user.fixtures.host_callable_call.call_with_callback"],
         reason: "Host callbacks use CallIndirect without a synthesized wrapper.",
     },
     Example {
-        path: "ns_spawn_semantics/spawn_semantics.baml",
+        path: "spawn_semantics/spawn_semantics.baml",
         functions: &["user.spawn_semantics.multiple_awaits_on_same_future_return_cached_value_fn"],
         reason: "Spawn and repeated awaits on one future.",
     },
     Example {
-        path: "ns_fixtures/ns_json_parse_stringify_intrinsics/json_parse_stringify_intrinsics.baml",
+        path: "fixtures/json_parse_stringify_intrinsics/json_parse_stringify_intrinsics.baml",
         functions: &["user.fixtures.json_parse_stringify_intrinsics.parse_and_roundtrip"],
         reason: "JSON intrinsic call lowering.",
     },
     Example {
-        path: "ns_tuples/emit.baml",
+        path: "tuples/emit.baml",
         functions: &[
             "user.tuples.tpe_carried_calls",
             "user.tuples.tpe_carried_prefix",
@@ -186,62 +186,62 @@ pub(super) const BYTECODE: &[Example] = &[
 
 pub(super) const FORMATTER: &[Example] = &[
     Example {
-        path: "ns_fixtures/ns_top_level_header_comment/repro.baml",
+        path: "fixtures/top_level_header_comment/repro.baml",
         functions: &[],
         reason: "A function-level `//#` title stays above its function.",
     },
     Example {
-        path: "ns_fixtures/ns_parser_expressions/precedence.baml",
+        path: "fixtures/parser_expressions/precedence.baml",
         functions: &[],
         reason: "Expression precedence and parentheses.",
     },
     Example {
-        path: "ns_fixtures/ns_parser_statements/if_statements.baml",
+        path: "fixtures/parser_statements/if_statements.baml",
         functions: &[],
         reason: "Conditional block layout.",
     },
     Example {
-        path: "ns_fixtures/ns_parser_statements/for_loops.baml",
+        path: "fixtures/parser_statements/for_loops.baml",
         functions: &[],
         reason: "Loop formatting.",
     },
     Example {
-        path: "ns_fixtures/ns_backtick_dedent/main.baml",
+        path: "fixtures/backtick_dedent/main.baml",
         functions: &[],
         reason: "Multiline prompt dedenting.",
     },
     Example {
-        path: "ns_fixtures/ns_backtick_strings/main.baml",
+        path: "fixtures/backtick_strings/main.baml",
         functions: &[],
         reason: "Backtick interpolation and escapes.",
     },
     Example {
-        path: "ns_fixtures/ns_comment_in_type/comment_in_type.baml",
+        path: "fixtures/comment_in_type/comment_in_type.baml",
         functions: &[],
         reason: "Comments inside types.",
     },
     Example {
-        path: "ns_fixtures/ns_type_annotation/type_positions.baml",
+        path: "fixtures/type_annotation/type_positions.baml",
         functions: &[],
         reason: "Type annotations in declaration positions.",
     },
     Example {
-        path: "ns_fixtures/ns_lambda_fat_arrow/lambda_fat_arrow.baml",
+        path: "fixtures/lambda_fat_arrow/lambda_fat_arrow.baml",
         functions: &[],
         reason: "Lambda syntax normalization.",
     },
     Example {
-        path: "ns_fixtures/ns_patterns_new/patterns_new.baml",
+        path: "fixtures/patterns_new/patterns_new.baml",
         functions: &[],
         reason: "Match patterns and guards.",
     },
     Example {
-        path: "ns_fixtures/ns_testset_nested/main.baml",
+        path: "fixtures/testset_nested/main.baml",
         functions: &[],
         reason: "Nested test syntax.",
     },
     Example {
-        path: "ns_fixtures/ns_method_explicit_type_args/method_explicit_type_args.baml",
+        path: "fixtures/method_explicit_type_args/method_explicit_type_args.baml",
         functions: &[],
         reason: "Generic method arguments.",
     },

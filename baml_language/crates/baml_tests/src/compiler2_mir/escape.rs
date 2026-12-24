@@ -5,7 +5,9 @@
 //! backend drops the lock, so most cases pin down a way an object leaves.
 
 use baml_compiler2_hir::item_data::{file_functions, function_data};
-use baml_compiler2_mir::{MirFunctionKind, OptLevel, escape, lower_function};
+use baml_compiler2_mir::{
+    BcuLookup, BcuResolver, MirFunctionKind, OptLevel, escape, func_id_for_function, lower_package,
+};
 use baml_db::testing::assert_no_diagnostic_errors;
 
 use super::make_db;
@@ -61,10 +63,13 @@ function consume(it: baml.iter.Iterator<Item = int, Error = never>) -> int {
 
 /// `(local name, thread-local)` for each named local of `function`, in
 /// declaration order. A shadowed name reports its first declaration.
+///
+/// Lowered at `OptLevel::One`: at `Two` an instance that stays in its
+/// function is replaced by locals, which leaves no object to classify.
 fn classify(source: &str, function: &str) -> Vec<(String, bool)> {
     let mut db = make_db();
     let file = db.file("test.baml", source);
-    classify_file(&db, file, function)
+    classify_file_at_opt(&db, file, function, OptLevel::One)
 }
 
 fn classify_file(
@@ -82,17 +87,21 @@ fn classify_file_at_opt(
     opt: OptLevel,
 ) -> Vec<(String, bool)> {
     assert_no_diagnostic_errors(db);
+    let root = file.source_root(db);
     let loc = *file_functions(db, file)
         .iter()
         .find(|&&loc| function_data(db, loc).name.as_str() == function)
         .unwrap_or_else(|| panic!("no function `{function}`"));
-    let mir = lower_function(db, loc, opt)
+    let module = lower_package(db, root, opt)
         .as_ref()
         .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
+    let resolver = BcuResolver::new(db, root, module).expect("resolver binds");
+    let func_id = func_id_for_function(db, root, loc).expect("function has FuncId");
+    let mir = &module.funcs.get_local(func_id).unwrap().body;
     let MirFunctionKind::Bytecode(body) = &mir.kind else {
         panic!("`{function}` must lower to bytecode")
     };
-    let facts = escape::analyze(db, file.source_root(db), body, mir.arity, opt);
+    let facts = escape::analyze(&resolver, body, mir.arity, opt);
     let mut seen = std::collections::HashSet::new();
     body.locals
         .iter()
@@ -116,17 +125,23 @@ fn needs(source: &str, function: &str) -> (Vec<(String, u64)>, Vec<Vec<u64>>) {
     let mut db = make_db();
     let file = db.file("test.baml", source);
     assert_no_diagnostic_errors(&db);
+    let root = file.source_root(&db);
     let loc = *file_functions(&db, file)
         .iter()
         .find(|&&loc| function_data(&db, loc).name.as_str() == function)
         .unwrap_or_else(|| panic!("no function `{function}`"));
-    let mir = lower_function(&db, loc, OptLevel::Two)
+    // At `One`, where a call to a small function is still a call: what a
+    // caller proves about its arguments is the subject here.
+    let module = lower_package(&db, root, OptLevel::One)
         .as_ref()
         .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
+    let resolver = BcuResolver::new(&db, root, module).expect("resolver binds");
+    let func_id = func_id_for_function(&db, root, loc).expect("function has FuncId");
+    let mir = &module.funcs.get_local(func_id).unwrap().body;
     let MirFunctionKind::Bytecode(body) = &mir.kind else {
         panic!("`{function}` must lower to bytecode")
     };
-    let facts = escape::analyze(&db, file.source_root(&db), body, mir.arity, OptLevel::Two);
+    let facts = escape::analyze(&resolver, body, mir.arity, OptLevel::One);
     let mut seen = std::collections::HashSet::new();
     let locals = body
         .locals
@@ -205,13 +220,28 @@ fn fresh_array_built_and_read_is_thread_local() {
 function main() -> int {
   let xs = [1, 2];
   xs.push(3);
-  let total = 0;
-  for (let x in xs) { total += x; }
-  total + xs[0] + xs.length()
+  xs[0] + xs.length()
 }
 "#,
         "main",
         &[("xs", true)],
+    );
+}
+
+/// A `for` loop passes the array to `iter`, whose iterator holds it.
+#[test]
+fn iterated_array_is_shared() {
+    assert_locality(
+        r#"
+function main() -> int {
+  let xs = [1, 2];
+  let total = 0;
+  for (let x in xs) { total += x; }
+  total
+}
+"#,
+        "main",
+        &[("xs", false)],
     );
 }
 
@@ -645,40 +675,37 @@ fn escape_coverage() {
 
     impl Tally {
         fn collect<'db>(
-            db: &'db baml_db::ProjectDatabase,
+            lookup: &dyn BcuLookup<'db>,
             loc: Option<FunctionLoc<'db>>,
-            root: baml_base::SourceRoot,
-            mir: &MirFunction<'db>,
+            mir: &MirFunction,
             name: String,
             out: &mut Vec<Body<'db>>,
         ) {
             if let MirFunctionKind::Bytecode(body) = &mir.kind {
-                let facts = escape::analyze(db, root, body, mir.arity, OptLevel::Two);
+                let facts = escape::analyze(lookup, body, mir.arity, OptLevel::Two);
                 let calls = body
                     .blocks
                     .iter()
                     .filter_map(|block| match &block.terminator {
                         Some(Terminator::Call {
                             has_trace: false,
-                            argument_layout,
                             callee:
                                 Operand::Constant(
-                                    Constant::Function(DeclRef::Source(callee))
-                                    | Constant::GenericFunction {
-                                        func: DeclRef::Source(callee),
-                                        ..
-                                    },
+                                    Constant::Function(func_id)
+                                    | Constant::GenericFunction { func: func_id, .. },
                                 ),
                             args,
                             ntypeargs,
                             ..
-                        }) if argument_layout
-                            .as_ref()
-                            .is_none_or(|layout| layout.0.iter().all(Option::is_none)) =>
-                        {
+                        }) => {
+                            let Some(DeclRef::Source(callee)) =
+                                lookup.resolve_function_ref(*func_id)
+                            else {
+                                return None;
+                            };
                             let values = args.get(*ntypeargs..).unwrap_or_default();
                             Some((
-                                *callee,
+                                callee,
                                 values.iter().map(|arg| facts.operand_needs(arg)).collect(),
                             ))
                         }
@@ -688,15 +715,14 @@ fn escape_coverage() {
                 out.push(Body {
                     loc,
                     name: name.clone(),
-                    accesses: escape::coverage(db, root, body, mir.arity, OptLevel::Two),
+                    accesses: escape::coverage(lookup, body, mir.arity, OptLevel::Two),
                     calls,
                 });
             }
             for (index, lambda) in mir.lambdas.iter().enumerate() {
                 Self::collect(
-                    db,
+                    lookup,
                     None,
-                    root,
                     lambda,
                     format!("{name}::<lambda {index}>"),
                     out,
@@ -712,11 +738,21 @@ fn escape_coverage() {
         ) {
             let mut bodies = Vec::new();
             for &file in files {
+                let root = file.source_root(db);
+                let Ok(module) = lower_package(db, root, OptLevel::Two) else {
+                    continue;
+                };
+                let Ok(resolver) = BcuResolver::new(db, root, module) else {
+                    continue;
+                };
                 for &loc in file_functions(db, file) {
-                    if let Ok(mir) = lower_function(db, loc, OptLevel::Two) {
+                    let Some(func_id) = func_id_for_function(db, root, loc) else {
+                        continue;
+                    };
+                    if let Some(local_func) = module.funcs.get_local(func_id) {
                         let name =
                             baml_compiler2_mir::function_display_name(db, DeclRef::Source(loc));
-                        Self::collect(db, Some(loc), file.source_root(db), mir, name, &mut bodies);
+                        Self::collect(&resolver, Some(loc), &local_func.body, name, &mut bodies);
                     }
                 }
             }
@@ -919,15 +955,6 @@ fn escape_coverage() {
         );
     }
 
-    let mut db = make_db();
-    let probes: Vec<_> = baml_files(&manifest.join("rust_diff/baml_src"))
-        .iter()
-        .map(|(name, text)| db.file(name, text))
-        .collect();
-    let mut tally = Tally::default();
-    tally.files(&db, &probes, "rust_differential");
-    tally.print("rust_differential probes");
-
     // Discover tracked programs, avoiding build products and other worktrees.
     let repo = manifest.join("../../..");
     let listing = std::process::Command::new("git")
@@ -989,6 +1016,7 @@ fn escape_coverage() {
     }
     examples.print("repository examples and baml wrapper");
 
+    let db = make_db();
     let roots = baml_compiler2_hir::package::lang_roots(&db);
     let mut tally = Tally::default();
     for package in baml_base::LangPackage::ALL {
@@ -1041,7 +1069,7 @@ function main() -> int {
 }
 
 #[test]
-fn map_keys_and_values_copy_the_entries() {
+fn collected_map_keys_and_values_share_the_entries() {
     assert_locality(
         &format!(
             r#"
@@ -1049,14 +1077,66 @@ fn map_keys_and_values_copy_the_entries() {
 function main() -> int {{
   let xs = [1];
   let m = {{"a": xs}};
-  let ks = m.keys();
-  let vs = m.values();
+  let ks = m.keys().collect();
+  let vs = m.values().collect();
   keep(vs[0]) + ks.length()
 }}
 "#
         ),
         "main",
-        &[("xs", false), ("m", true), ("ks", true), ("vs", true)],
+        // Iterator dispatch can conservatively share its source and cursor;
+        // the child's sharing must survive collection through either adapter.
+        &[("xs", false)],
+    );
+}
+
+#[test]
+fn map_entry_tuple_slots_alias_values_read_through_get() {
+    assert_locality(
+        r#"
+function main() -> int {
+    let xs = [1];
+    let m: map<string, int[]> = {};
+    m.set("a", xs);
+    let pairs = m.entries().collect();
+    let extracted = pairs[0].1;
+    let worker = spawn { extracted.push(3); };
+    let from_get: int[] = m.get("a") else { return 0; };
+    from_get.push(2);
+    await worker;
+    xs.length()
+}
+"#,
+        "main",
+        &[("xs", false), ("extracted", false), ("from_get", false)],
+    );
+}
+
+#[test]
+fn native_map_entry_pair_preserves_child_aliases() {
+    assert_locality(
+        r#"
+function main() -> int {
+    let xs = [1];
+    let m: map<string, int[]> = {};
+    m.set("a", xs);
+    let pair: (string, int[]) = m._entry_at(0) else { return 0; };
+    let extracted = pair.1;
+    let worker = spawn { extracted.push(3); };
+    let from_get: int[] = m.get("a") else { return 0; };
+    from_get.push(2);
+    await worker;
+    xs.length()
+}
+"#,
+        "main",
+        &[
+            ("xs", false),
+            ("m", true),
+            ("pair", true),
+            ("extracted", false),
+            ("from_get", false),
+        ],
     );
 }
 
@@ -1191,9 +1271,7 @@ function build(n: int) -> int {
   let xs: int[] = [];
   let i = 0;
   while (i < n) { xs.push(i); i += 1; }
-  let total = 0;
-  for (let x in xs) { total += x; }
-  total + xs[0] + xs.length()
+  xs[0] + xs.length()
 }
 function walk(xs: int[]) -> int {
   let total = 0;
@@ -1214,19 +1292,16 @@ function walk(xs: int[]) -> int {
     };
     let build = body("build");
     for local in [
-        "call_local baml.Array.push",
+        "load_const baml.Array.push",
         "load_array_element_local",
         "container_len_local",
-        "array_iter_next_local",
     ] {
         assert!(build.contains(local), "`build` lacks {local}:\n{build}");
     }
     let walk = body("walk");
-    assert!(walk.contains("array_iter_next "), "{walk}");
-    assert!(
-        !walk.contains("_local"),
-        "a parameter's array keeps its locks:\n{walk}"
-    );
+    // A lock-free instruction's name ends in `_local`.
+    let lock_free = walk.split_whitespace().any(|word| word.ends_with("_local"));
+    assert!(!lock_free, "a parameter's array keeps its locks:\n{walk}");
 }
 
 #[test]
@@ -1238,7 +1313,7 @@ function build(n: int) -> int {
   m.set("a", n);
   m["b"] = n;
   let c = m.get_or_insert("c", 1);
-  let total = m["a"] + c + m.length() + m.keys().length();
+  let total = m["a"] + c + m.length();
   if (m.has("b")) { m.delete("b"); }
   total + (m.get("a") ?? 0)
 }
@@ -1259,13 +1334,12 @@ function share(m: map<string, int>) -> int {
     };
     let build = body("build");
     for local in [
-        "call_local baml.Map.set\n",
-        "call_local baml.Map.get_or_insert\n",
-        "call_local baml.Map.index\n",
-        "call_local baml.Map.keys\n",
-        "call_local baml.Map.has\n",
-        "call_local baml.Map.delete\n",
-        "call_local baml.Map.get\n",
+        "load_const baml.Map.set\n",
+        "load_const baml.Map.get_or_insert\n",
+        "load_const baml.Map.index\n",
+        "load_const baml.Map.has\n",
+        "load_const baml.Map.delete\n",
+        "load_const baml.Map.get\n",
         "container_len_local\n",
     ] {
         assert!(build.contains(local), "`build` lacks {local}:\n{build}");
@@ -1284,11 +1358,11 @@ fn bytecode_takes_relaxed_field_paths_for_thread_local_instances() {
 class Counter {
   n: int
 }
-function build(k: int) -> int {
+function build(k: int) -> Counter {
   let c = Counter { n: 0 };
   let i = 0;
   while (i < k) { c.n = c.n + i; i += 1; }
-  c.n
+  c
 }
 function bump(c: Counter) -> int {
   c.n = c.n + 1;
@@ -1322,18 +1396,34 @@ function bump(c: Counter) -> int {
 
 #[test]
 fn builtin_effects_match_native_signatures() {
-    use escape::{EFFECTS, Returns};
-    let (builtins, _, _) = baml_builtins2_codegen::extract_native_builtins_for("baml").unwrap();
-    for (path, effect) in EFFECTS {
-        let builtin = builtins
-            .iter()
-            .find(|b| b.path == *path)
+    use baml_bcu::mir::HeapEscapeReturn;
+    use baml_compiler2_hir::{
+        package::{lang_roots, package_functions},
+        signature::function_signature,
+    };
+
+    let db = make_db();
+    let baml_root = lang_roots(&db)
+        .get(baml_base::LangPackage::Baml)
+        .expect("baml stdlib root installed");
+    let mut stdlib_arities: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for &loc in package_functions(&db, baml_root) {
+        let key = baml_compiler2_mir::native_key_for(&db, loc);
+        let sig = function_signature(&db, loc);
+        stdlib_arities.insert(key, sig.params.len());
+    }
+
+    for (path, effect) in escape::effects() {
+        let arity = stdlib_arities
+            .get(*path)
+            .copied()
             .unwrap_or_else(|| panic!("missing {path}"));
-        assert_eq!(1 + builtin.params.len(), effect.arity, "{path}");
-        for &index in effect.keeps {
+        assert_eq!(arity, effect.arity, "{path}");
+        for &index in effect.effect.keeps {
             assert!(index < effect.arity, "{path}: keeps {index}");
         }
-        if let Returns::Fresh(indices) = effect.returns {
+        if let HeapEscapeReturn::Fresh(indices) = effect.effect.returns {
             for &index in indices {
                 assert!(index < effect.arity, "{path}: Fresh {index}");
             }
@@ -1368,7 +1458,6 @@ function main() -> int {
         "store_array_element_local",
         "container_len_local",
         "call_local",
-        "array_iter_next",
     ] {
         assert!(
             !bytecode.contains(opcode),
@@ -1409,44 +1498,6 @@ function main() -> int {
         "main",
         &[("item", false), ("items", true)],
     );
-}
-
-#[test]
-fn observed_array_iterator_keeps_its_object() {
-    let source = r#"
-function observe(it: baml.iter.Iterator<Item = int, Error = never>) -> void {
-  it.next();
-}
-function observed(xs: int[]) -> int {
-  let it = xs.iter();
-  observe(it);
-  let total = 0;
-  for (let x in it) { total += x; }
-  total
-}
-"#;
-    let mut db = make_db();
-    let file = db.file("test.baml", source);
-    assert_no_diagnostic_errors(&db);
-    let loc = *file_functions(&db, file)
-        .iter()
-        .find(|&&loc| function_data(&db, loc).name.as_str() == "observed")
-        .unwrap();
-    let mir = lower_function(&db, loc, OptLevel::Two).as_ref().unwrap();
-    let MirFunctionKind::Bytecode(body) = &mir.kind else {
-        panic!("expected bytecode")
-    };
-    assert!(
-        escape::array_walks(&db, body, mir.arity)
-            .iter()
-            .all(|walk| !walk)
-    );
-    let bytecode = crate::engine::display_user_functions(&crate::engine::compile_source_with_opt(
-        source,
-        OptLevel::Two,
-    ));
-    assert!(!bytecode.contains("array_iter_next"), "{bytecode}");
-    assert!(bytecode.contains("virtual_call"), "{bytecode}");
 }
 
 #[test]
@@ -1571,7 +1622,9 @@ fn fields_of_a_finalized_instance_are_shared() {
         r#"
 class Resource {
     log: int[],
-    function cleanup(self) -> void throws never { self.log.push(0); }
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never { self.log.push(0); }
+    }
 }
 class Plain {
     log: int[],
@@ -1602,7 +1655,9 @@ fn fields_of_a_finalized_instance_built_in_a_callee_are_shared() {
         r#"
 class Resource {
     log: int[],
-    function cleanup(self) -> void throws never { self.log.push(0); }
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never { self.log.push(0); }
+    }
 }
 function abandon(log: int[]) -> void throws never {
     let resource = Resource { log };

@@ -62,9 +62,9 @@ function f() -> int {
 }
 
 #[test]
-fn hover_on_a_client_declaration_names_it_a_client() {
+fn hover_on_a_global_with_a_client_value() {
     let test = CursorTest::new(
-        r#"client Model = openai.ChatClient.new(model = "gpt-4o-mini");
+        r#"const Model = openai.ChatClient.new(model = "gpt-4o-mini");
 
 function f() -> string {
     Mo<[CURSOR]del.model
@@ -72,7 +72,7 @@ function f() -> string {
 "#,
     );
     assert!(
-        hover(&test).to_hover_block().starts_with("client Model: "),
+        hover(&test).to_hover_block().starts_with("const Model: "),
         "{}",
         hover(&test).to_hover_block()
     );
@@ -88,7 +88,7 @@ fn goto_definition_follows_a_namespace_qualified_global() {
 }
 "#,
     );
-    builder.source("ns_settings/settings.baml", "const TIMEOUT = 30;\n");
+    builder.source("settings/settings.baml", "const TIMEOUT = 30;\n");
     let test = builder.build();
     let location = definition_at(&test.db, test.cursor.file, test.cursor.offset)
         .expect("a qualified global navigates to its declaration");
@@ -116,7 +116,7 @@ function parameter(LIMIT: int) -> int {
 }
 "#,
     );
-    builder.source("ns_child/child.baml", "const DOUBLE = root.LIMIT * 2;\n");
+    builder.source("child/child.baml", "const DOUBLE = root.LIMIT * 2;\n");
     let test = builder.build();
     let found = usages(&test);
     assert_eq!(
@@ -140,7 +140,7 @@ fn references_to_a_child_namespace_global_include_its_qualified_reads() {
 "#,
     );
     builder.source(
-        "ns_settings/settings.baml",
+        "settings/settings.baml",
         "const TIME<[CURSOR]OUT = 30;\nconst BUDGET = TIMEOUT * 3;\n",
     );
     let test = builder.build();
@@ -294,7 +294,7 @@ function f() -> int {
 "#;
     let mut builder = CursorTest::builder();
     builder.source("main.baml", &format!("{main}<[CURSOR]"));
-    builder.source("ns_settings/settings.baml", "const TIMEOUT = 30;\n");
+    builder.source("settings/settings.baml", "const TIMEOUT = 30;\n");
     let test = builder.build();
     let tokens = semantic_tokens(&test.db, test.cursor.file);
     let class_at = |needle: &str, nth: usize| {

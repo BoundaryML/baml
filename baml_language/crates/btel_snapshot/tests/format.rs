@@ -1,7 +1,7 @@
 //! Frozen v3 decoding compatibility and current writer round trips.
 use std::{fmt::Write as _, sync::Arc};
 
-use baml_type::{DeclarationName, RealizedTy, TypeName, typetag::TypeTag};
+use baml_type::{DeclarationName, RecordedTy, TypeName, typetag::TypeTag};
 use btel_snapshot::{
     BlobScratch, Description, Leaves, Limit, Limits, ShapePolicy, Shaper, Snapshot,
     SnapshotObject as O, SnapshotPool, SnapshotRoot, SnapshotValue as V,
@@ -20,7 +20,7 @@ fn graph(pool: &SnapshotPool, arguments: bool) -> Snapshot {
     let name = DeclarationName::Declared(TypeName::local("Golden".into()));
     let declaration = b.declaration(&name, TypeTag::from_i64(42), true, None);
     let declaration = b.leaves().object(declaration).unwrap();
-    let ty = b.leaves().ty(RealizedTy::Int);
+    let ty = b.leaves().ty(RecordedTy::Int);
     let text = b.leaves().string(&"value".into()).unwrap();
     let label = b.leaves().label(&"value".into()).unwrap();
     let field = |_: &mut Leaves<'_>, ()| ("field".into(), V::Int(7));
@@ -28,7 +28,7 @@ fn graph(pool: &SnapshotPool, arguments: bool) -> Snapshot {
     let map = b.map(ty, ty, std::iter::once(()), |leaves, ()| {
         (leaves.string_value(&"field".into()), V::Int(7))
     });
-    let instance = b.instance(declaration, [RealizedTy::Int], std::iter::once(()), field);
+    let instance = b.instance(declaration, [RecordedTy::Int], std::iter::once(()), field);
     let mut objects = vec![declaration];
     for object in [
         // Five bytes that a limit kept out of the capture.
@@ -146,7 +146,7 @@ fn print_current_encodings() {
 /// the root of their blob and once inside it.
 fn cut_graph(pool: &SnapshotPool) -> Snapshot {
     let mut b = pool.try_acquire().unwrap();
-    let ty = b.leaves().ty(RealizedTy::Int);
+    let ty = b.leaves().ty(RecordedTy::Int);
     let text = b.leaves().string_value(&"t".repeat(40).as_str().into());
     let note = b.leaves().string_value(&"n".repeat(40).as_str().into());
     let bytes = b.bytes(&[9; 40]);
@@ -228,7 +228,7 @@ fn media_graph(pool: &SnapshotPool) -> Snapshot {
     use baml_type::ConcreteMediaKind;
     use btel_snapshot::MediaSource;
     let mut b = pool.try_acquire().unwrap();
-    let ty = b.leaves().ty(RealizedTy::Unknown);
+    let ty = b.leaves().ty(RecordedTy::Unknown);
     let mime = b.leaves().label(&"image/png".into()).unwrap();
     let url = b
         .leaves()

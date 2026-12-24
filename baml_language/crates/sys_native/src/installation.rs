@@ -392,6 +392,27 @@ pub(crate) fn fs_canonicalize(native: &NativeSysOps, path: &str) -> SysOpOutput<
     blocking(move || path_string(std::fs::canonicalize(path).map_err(error)?))
 }
 /// Durably replace a file, tolerating transient Windows sharing conflicts.
+/// The directory is kept rather than removed on drop: the caller owns it.
+pub(crate) fn fs_make_temp_dir(_: &NativeSysOps, prefix: String) -> SysOpOutput<String> {
+    if prefix.contains(std::path::is_separator) {
+        return SysOpOutput::err(VmBamlError::InvalidArgument {
+            message: format!("Temporary directory prefix '{prefix}' contains a path separator"),
+        });
+    }
+    blocking(move || {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(&prefix);
+        // tempfile creates directories with the umask's permissions; Windows
+        // temp directories are already per-user.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir().map_err(error)?.keep();
+        path_string(dir)
+    })
+}
 pub(crate) fn fs_write_atomic(
     native: &NativeSysOps,
     path: &str,

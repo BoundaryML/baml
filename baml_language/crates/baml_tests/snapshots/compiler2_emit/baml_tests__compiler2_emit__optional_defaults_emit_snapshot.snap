@@ -2,21 +2,24 @@
 source: crates/baml_tests/src/compiler2_emit/mod.rs
 ---
 function add(base: int, amount: int) -> int {
-    load_var amount
+    load_var _2
     load_const <omitted>
     cmp_op ==
-    pop_jump_if_false L0
-    add_local_small 2 1 2
+    pop_jump_if_true L0
+    load_var _2
+    store_var amount
+    jump L1
 
   L0:
-    load_var2 1 2
+    add_local_small 3 1 2
+
+  L1:
+    load_var2 1 3
     add_int
     return
 }
 
 function main() -> int {
-    load_const 5
-    load_const <omitted>
-    call user.add
+    load_const 12
     return
 }

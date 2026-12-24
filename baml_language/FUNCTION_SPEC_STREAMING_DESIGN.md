@@ -699,7 +699,7 @@ then replayed mixed files surgically using the slices below.
 
 | Slice | Principal paths | Notes |
 |---|---|---|
-| Optional enum fix | `crates/baml_compiler2_mir/src/lower.rs`, `crates/baml_tests/baml_src/ns_match_types/` | Small independent patch |
+| Optional enum fix | `crates/baml_compiler2_mir/src/lower.rs`, `crates/baml_tests/baml_src/match_types/` | Small independent patch |
 | RuntimeValue typetag | `crates/bex_external_types/`, `crates/bex_engine/src/conversion.rs`, bridge handle table/proto/adapters, SDK codecs/wrappers | Keep focused kind/handle logic and tests |
 | FunctionSpec capability | `crates/baml_builtins2/baml_std/ai/spec.baml`, conversion/handle kind, SDK wrappers/codecs | Keep methods; remove operation dispatch |
 | Prompt/media portability | inbound/outbound value proto, bridge encode/decode, SDK prompt/media wrappers and tests | Regenerate protocol artifacts once |

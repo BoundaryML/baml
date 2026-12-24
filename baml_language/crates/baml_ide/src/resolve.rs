@@ -170,11 +170,13 @@ pub fn symbol_at(
         return Some(target);
     }
 
-    // BUG: a token inside a qualified path (`Dog` in `root.Dog`,
-    // `Response` in `baml.http.Response`) is read here as the bare name
-    // first, so it lands on a same-named item of the reader's namespace
-    // when there is one; `qualified_item_at` should decide whenever the
-    // token has a path around it. `find_item_usages` shares the defect.
+    // Resolve qualified dotted paths (`sap.Description`, `baml.http.Response`)
+    // before falling back to bare-name lookup, so a same-named item in the
+    // reader's namespace never shadows a qualified reference.
+    if let Some(target) = qualified_item_at(db, file, offset, &token) {
+        return Some(target);
+    }
+
     match resolve_name_at(db, file, offset, &name) {
         ResolvedName::Item(def) | ResolvedName::Builtin(def) => {
             Some(SymbolTarget::Item(DeclRef::Source(def)))
@@ -182,8 +184,7 @@ pub fn symbol_at(
         // A local that `local_at` did not find has no recoverable binding
         // identity; member resolution cannot apply to a scope name either.
         ResolvedName::Local { .. } => None,
-        ResolvedName::Unknown => member_at(db, file, offset, name_text)
-            .or_else(|| qualified_item_at(db, file, offset, &token)),
+        ResolvedName::Unknown => member_at(db, file, offset, name_text),
     }
 }
 
@@ -262,7 +263,7 @@ fn member_position_at(
     let index = baml_compiler2_hir::file_semantic_index(db, file);
 
     // Desugared expressions (a template's `string.from` concat, an llm
-    // function's `baml.sap.parse` companion body) carry spans ALIASING the
+    // function's `sap.parse` companion body) carry spans ALIASING the
     // source they were synthesized from — template prose, prompt text. A
     // span may claim only when the source at that span actually spells the
     // member's name; anything else is an alias, not an access.
@@ -570,7 +571,7 @@ pub(crate) fn tuple_slots(
             baml_type::Ty::Tuple(elements) => return Some(elements.into_vec()),
             baml_type::Ty::TypeAlias(ref name) => {
                 let alias = baml_compiler2_hir_ty::layout::alias_ref_of(db, name)?;
-                ty = baml_compiler2_hir_ty::layout::alias_value(db, alias).clone();
+                ty = baml_compiler2_hir_ty::layout::alias_value(db, alias);
             }
             _ => return None,
         }
@@ -595,7 +596,7 @@ pub fn tuple_access_at(
                 let Some(alias) = baml_compiler2_hir_ty::layout::alias_ref_of(db, name) else {
                     return false;
                 };
-                ty = baml_compiler2_hir_ty::layout::alias_value(db, alias).clone();
+                ty = baml_compiler2_hir_ty::layout::alias_value(db, alias);
             } else {
                 return ty.is_null() || ty.is_nullable_union();
             }
@@ -684,11 +685,13 @@ pub fn type_qualifier_at<'db>(
     // A lowercase alias is the SOURCE spelling of a companion class; the
     // language's own table says which (`PrimitiveType::builtin_class_path`).
     if let [only] = segments
-        && let Some(baml_type::BuiltinTypeName::Primitive(primitive)) =
-            baml_type::BuiltinTypeName::from_alias(only.as_str())
+        && let Some(
+            builtin @ (baml_type::BuiltinTypeName::Primitive(_)
+            | baml_type::BuiltinTypeName::Media(_)),
+        ) = baml_type::BuiltinTypeName::from_alias(only.as_str())
     {
-        let path: Vec<Name> = primitive
-            .builtin_class_path()
+        let path: Vec<Name> = builtin
+            .builtin_definition_path()?
             .iter()
             .map(Name::new)
             .collect();
@@ -789,7 +792,10 @@ pub fn object_literal_at<'db>(
             let Some(baml_type::Ty::Class(qtn, ..)) = inference.type_of_expr.get(&expr_id) else {
                 continue;
             };
-            let facts = baml_compiler2_hir_ty::facts::Facts::new(db);
+            let facts = baml_compiler2_hir_ty::facts::Facts::judging(
+                db,
+                std::collections::HashMap::default(),
+            );
             let Some(Definition::Class(class)) = facts.definition_of(qtn) else {
                 continue;
             };

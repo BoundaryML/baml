@@ -2,13 +2,13 @@
 source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
-class Baz  (root.foo.bar.Baz)  ns_foo/ns_bar/types.baml:2-4
+class Baz  (root.foo.bar.Baz)  foo/bar/types.baml:2-4
 
 class Baz {
     field: int,
 }
 
 implementations (1):
-  implement<T> Concrete for T  <builtin>/baml/core.baml:33
+  implement<T> Concrete for T  <builtin>/baml/core.baml:37
 
 references (0):

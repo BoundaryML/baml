@@ -4,7 +4,7 @@ use std::{path::Path, sync::Arc};
 use bex_engine::{BexEngine, EngineError, TelemetryRecording};
 use sys_native::SysOpsExt;
 
-/// Use the CLI's resolved project root, including on bytecode-cache hits.
+/// Use the CLI's resolved project root.
 /// Engine telemetry-off mode ignores the destination without creating files.
 pub(crate) fn create_engine(
     program: bex_vm_types::Program,
@@ -63,12 +63,14 @@ pub(crate) fn create_engine_with_context(
         boundary.api_url.as_deref(),
     )
     .unwrap_or_else(|| {
+        // At the top of the workspace, for every package in it.
         TelemetryRecording::local_files(
-            project_root,
+            crate::project_load::baml_home(project_root),
             btel_settings::publisher::RecordingConfig::default(),
         )
     })
     .with_host("baml")
+    .with_source_upload(boundary.upload_source)
     .with_sources(sources);
     let recording = match build {
         Some(build) => recording.with_build(build),
@@ -96,6 +98,7 @@ pub(crate) fn session_sources(
     let root = session.root();
     session
         .resolved
+        .package
         .files
         .iter()
         .map(|(path, content)| {

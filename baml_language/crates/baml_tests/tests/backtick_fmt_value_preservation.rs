@@ -70,7 +70,7 @@ fn formatting_preserves_backtick_values() {
         // attribute argument
         (
             Reindented,
-            "class Foo {\n    bar string @description(`\n        some desc\n        more\n    `)\n}\n",
+            "class Foo {\n    bar string @sap.Description(`\n        some desc\n        more\n    `)\n}\n",
         ),
         // expression position, over-indented
         (

@@ -38,7 +38,7 @@ const PREC = {
   MUL: 12, //      * / %
   UNARY: 13, //    ! - ~ await
   CALL: 14, //     f(x)  x[i]
-  MEMBER: 15, //   a.b  a?.b  a.as<T>
+  MEMBER: 15, //   a.b  a?.b  a.upcast<T>()
 };
 
 // Matches the lexer's Word token: hyphens allowed inside, `$`-joined segments,
@@ -115,6 +115,10 @@ module.exports = grammar({
     // of `if`, match block, test body, ...). GLR forks; the constructor wins
     // via dynamic precedence only when both parses complete.
     [$.constructor_expression, $._expression],
+    // `x.upcast <` — the type arguments of an upcast vs. a comparison of a
+    // member named `upcast`. GLR forks; the member reading has the lower
+    // dynamic precedence, so it wins only when the upcast does not complete.
+    [$.upcast_expression, $.upcast_identifier],
     // `(x` — lambda parameter list vs. parenthesized expression.
     [$.parameter, $._expression],
     [$.function_type_parameters, $.lambda_parameters],
@@ -199,7 +203,6 @@ module.exports = grammar({
         $.implements_for_declaration,
         $.function_declaration,
         $.client_declaration,
-        $.client_value_declaration,
         $.generator_declaration,
         $.retry_policy_declaration,
         $.template_string_declaration,
@@ -428,20 +431,6 @@ module.exports = grammar({
       ),
 
     client_type: ($) => seq('<', field('kind', $.identifier), '>'),
-
-    // `client Fast = openai.ResponsesClient.new(model = "gpt-6-luna");`
-    // binds a client value. The config-block form above is legacy; the real
-    // parser still accepts it so it can point at the migration.
-    client_value_declaration: ($) =>
-      prec.right(
-        seq(
-          'client',
-          field('name', $.identifier),
-          '=',
-          field('value', $._expression),
-          optional(';'),
-        ),
-      ),
 
     generator_declaration: ($) =>
       seq(
@@ -888,9 +877,19 @@ module.exports = grammar({
         seq(
           field('object', $._expression),
           field('operator', choice('.', '?.')),
-          field('property', alias($.identifier, $.property_identifier)),
+          field(
+            'property',
+            alias(
+              choice($.identifier, $.upcast_identifier),
+              $.property_identifier,
+            ),
+          ),
         ),
       ),
+
+    // `upcast` is contextual: `x.upcast` and `x.upcast()` name a member, and
+    // only `.upcast<T>()` is an upcast.
+    upcast_identifier: (_) => prec.dynamic(-1, prec(PREC.MEMBER, 'upcast')),
 
     // `t.0`, `t?.1`; `t.0.1` nests, with each slot its own index token.
     tuple_field_expression: ($) =>
@@ -903,17 +902,20 @@ module.exports = grammar({
         ),
       ),
 
-    // `expr.as<Iface>` — explicit interface upcast (BEP-044).
+    // `expr.upcast<Iface>()` — explicit interface upcast (BEP-044). Written
+    // like a call; the parentheses are part of the expression and hold nothing.
     upcast_expression: ($) =>
       prec(
         PREC.MEMBER,
         seq(
           field('object', $._expression),
           '.',
-          'as',
+          'upcast',
           '<',
           field('type', $._type),
           '>',
+          '(',
+          ')',
         ),
       ),
 
@@ -1029,8 +1031,10 @@ module.exports = grammar({
     array_expression: ($) =>
       seq('[', commaSep(choice($._expression, $.spread_element)), ']'),
 
-    // `{ "a": 1, "b": [2] }` — JSON-ish map literal (keys are strings).
-    map_expression: ($) => seq('{', commaSep1($.map_entry), '}'),
+    // `{ "a": 1, "b": [2] }` — JSON-ish map literal (keys are strings). A
+    // `...m` member copies another map's entries in: `{ ...m, "a": 1 }`.
+    map_expression: ($) =>
+      seq('{', commaSep1(choice($.map_entry, $.spread_element)), '}'),
 
     map_entry: ($) =>
       seq(field('key', $.string), ':', field('value', $._expression)),

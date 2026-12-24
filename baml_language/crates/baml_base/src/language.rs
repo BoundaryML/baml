@@ -6,24 +6,45 @@
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
-/// The argument shape accepted by a built-in schema attribute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchemaAttributeArguments {
-    None,
-    String {
-        placeholder: &'static str,
-    },
-    /// No argument, or one string from a closed list. The lowering checks
-    /// membership, so a carrier only ever stores a listed choice.
-    OptionalChoice {
-        choices: &'static [&'static str],
-        placeholder: &'static str,
-    },
+/// A `//rust:` directive on a rust function: how its Rust method is bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+pub enum RustDirective {
+    /// `//rust:async`: the Rust method is async and may suspend the task.
+    Async,
+    /// `//rust:allow_object_writes`: the Rust method can create and change BAML
+    /// objects, which it gets as rooted handles.
+    ObjectWrites,
 }
 
-/// The kind of Rust-owned state a `@@rust_type` class keeps, one per runtime
-/// payload variant. Bare `@@rust_type` is [`Self::Foreign`]; every other kind
-/// is named by its spelling: `@@rust_type("OrderedSet")`.
+impl RustDirective {
+    const fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+}
+
+/// The set of [`RustDirective`]s written on a rust function.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+pub struct RustDirectives(u8);
+
+impl RustDirectives {
+    /// No directives.
+    pub const NONE: Self = Self(0);
+
+    /// This set with `directive` in it.
+    #[must_use]
+    pub const fn with(self, directive: RustDirective) -> Self {
+        Self(self.0 | directive.bit())
+    }
+
+    /// Whether `directive` was written.
+    pub const fn has(self, directive: RustDirective) -> bool {
+        self.0 & directive.bit() != 0
+    }
+}
+
+/// The kind of Rust-owned state a `rust class` keeps, one per runtime payload
+/// variant. A class's kind is looked up by its path ([`Self::of_class`]); a
+/// rust class with no kind of its own is [`Self::Foreign`].
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, BorshSerialize, BorshDeserialize,
 )]
@@ -86,14 +107,6 @@ pub enum RustPayloadKind {
     TlsKeys,
     /// A `baml.host.Value`: a host's own value, held by its reference.
     HostValue,
-    /// A `baml.media.Image`'s content.
-    Image,
-    /// A `baml.media.Audio`'s content.
-    Audio,
-    /// A `baml.media.Pdf`'s content.
-    Pdf,
-    /// A `baml.media.Video`'s content.
-    Video,
     /// An `ai.Prompt`: a rendered, provider-neutral prompt.
     Prompt,
     /// An `ai.OutputFormat`: an output type's schema, ready to render.
@@ -109,7 +122,7 @@ pub enum RustPayloadKind {
 
 impl RustPayloadKind {
     /// Every kind, in declaration order.
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 39] = [
         Self::Foreign,
         Self::DefaultHasher,
         Self::Sha256,
@@ -144,10 +157,6 @@ impl RustPayloadKind {
         Self::HttpServer,
         Self::TlsKeys,
         Self::HostValue,
-        Self::Image,
-        Self::Audio,
-        Self::Pdf,
-        Self::Video,
         Self::Prompt,
         Self::OutputFormat,
         Self::Lock,
@@ -155,55 +164,8 @@ impl RustPayloadKind {
         Self::Ticket,
     ];
 
-    /// The spellings `@@rust_type("…")` accepts, in [`Self::ALL`] order.
-    pub const SPELLINGS: &'static [&'static str] = &[
-        "DefaultHasher",
-        "Sha256",
-        "Aes256GcmSiv",
-        "Aes128GcmSiv",
-        "ChaCha20Poly1305",
-        "XChaCha20Poly1305",
-        "Regex",
-        "CsvRecord",
-        "Semaphore",
-        "CancelToken",
-        "SpanId",
-        "TraceOptions",
-        "ReservedSpan",
-        "File",
-        "Glob",
-        "TcpStream",
-        "TcpListener",
-        "UdpSocket",
-        "Xoshiro256PlusPlus",
-        "ChaCha20",
-        "InterfaceWitness",
-        "CsvReader",
-        "CsvWriter",
-        "ClassBuilder",
-        "ChildProcess",
-        "ReadPipe",
-        "WritePipe",
-        "WebSocket",
-        "HttpBody",
-        "SseStream",
-        "HttpServer",
-        "TlsKeys",
-        "HostValue",
-        "Image",
-        "Audio",
-        "Pdf",
-        "Video",
-        "Prompt",
-        "OutputFormat",
-        "Lock",
-        "Permit",
-        "Ticket",
-    ];
-
-    /// How this kind is named in `@@rust_type("…")`, or `None` for the kind
-    /// bare `@@rust_type` means. The spelling is also the name of the kind's
-    /// payload type and runtime variant.
+    /// The name of the kind's payload type and runtime variant, or `None` for
+    /// [`Self::Foreign`].
     pub fn spelling(self) -> Option<&'static str> {
         match self {
             Self::Foreign => None,
@@ -240,10 +202,6 @@ impl RustPayloadKind {
             Self::HttpServer => Some("HttpServer"),
             Self::TlsKeys => Some("TlsKeys"),
             Self::HostValue => Some("HostValue"),
-            Self::Image => Some("Image"),
-            Self::Audio => Some("Audio"),
-            Self::Pdf => Some("Pdf"),
-            Self::Video => Some("Video"),
             Self::Prompt => Some("Prompt"),
             Self::OutputFormat => Some("OutputFormat"),
             Self::Lock => Some("Lock"),
@@ -252,11 +210,59 @@ impl RustPayloadKind {
         }
     }
 
-    /// The kind `@@rust_type("spelling")` names.
-    pub fn from_spelling(spelling: &str) -> Option<Self> {
+    /// The path of the standard-library `rust class` whose state is of this
+    /// kind, or `None` for [`Self::Foreign`], which many classes share.
+    pub fn class_path(self) -> Option<&'static str> {
+        match self {
+            Self::Foreign => None,
+            Self::DefaultHasher => Some("baml.hash.DefaultHasher"),
+            Self::Sha256 => Some("baml.crypto.Sha256"),
+            Self::Aes256GcmSiv => Some("baml.crypto.Aes256GcmSiv"),
+            Self::Aes128GcmSiv => Some("baml.crypto.Aes128GcmSiv"),
+            Self::ChaCha20Poly1305 => Some("baml.crypto.ChaCha20Poly1305"),
+            Self::XChaCha20Poly1305 => Some("baml.crypto.XChaCha20Poly1305"),
+            Self::Regex => Some("baml.regex.Regex"),
+            Self::CsvRecord => Some("baml.csv.Record"),
+            Self::Semaphore => Some("baml.sync.Semaphore"),
+            Self::CancelToken => Some("baml.spawn.CancelToken"),
+            Self::SpanId => Some("trace.SpanId"),
+            Self::TraceOptions => Some("trace.Options"),
+            Self::ReservedSpan => Some("trace.ReservedSpan"),
+            Self::File => Some("baml.fs.File"),
+            Self::Glob => Some("baml.glob.Glob"),
+            Self::TcpStream => Some("baml.net.TcpStream"),
+            Self::TcpListener => Some("baml.net.TcpListener"),
+            Self::UdpSocket => Some("baml.net.UdpSocket"),
+            Self::Xoshiro256PlusPlus => Some("baml.random.Xoshiro256PlusPlus"),
+            Self::ChaCha20 => Some("baml.random.ChaCha20"),
+            Self::InterfaceWitness => Some("reflect.interface.Implementation"),
+            Self::CsvReader => Some("baml.csv._ReaderState"),
+            Self::CsvWriter => Some("baml.csv._WriterState"),
+            Self::ClassBuilder => Some("reflect.class._BuilderState"),
+            Self::ChildProcess => Some("baml.sys._SubprocessState"),
+            Self::ReadPipe => Some("baml.sys.ReadPipe"),
+            Self::WritePipe => Some("baml.sys.WritePipe"),
+            Self::WebSocket => Some("baml.ws.WebSocket"),
+            Self::HttpBody => Some("baml.http._ResponseBody"),
+            Self::SseStream => Some("baml.http._SseState"),
+            Self::HttpServer => Some("baml.http._ServerState"),
+            Self::TlsKeys => Some("baml.http._TlsKeys"),
+            Self::HostValue => Some("baml.host.Value"),
+            Self::Prompt => Some("ai.Prompt"),
+            Self::OutputFormat => Some("ai.OutputFormat"),
+            Self::Lock => Some("baml.fs.Lock"),
+            Self::Permit => Some("baml.sync.Permit"),
+            Self::Ticket => Some("baml.sync.Ticket"),
+        }
+    }
+
+    /// The kind of the `rust class` at `path` (`baml.regex.Regex`):
+    /// [`Self::Foreign`] for a class with no kind of its own.
+    pub fn of_class(path: &str) -> Self {
         Self::ALL
             .into_iter()
-            .find(|kind| kind.spelling() == Some(spelling))
+            .find(|kind| kind.class_path() == Some(path))
+            .unwrap_or(Self::Foreign)
     }
 }
 
@@ -304,240 +310,22 @@ impl AttributePosition {
     }
 }
 
-/// Semantic metadata for a built-in schema attribute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SchemaAttributeSpec {
-    pub name: &'static str,
-    pub arguments: SchemaAttributeArguments,
-    pub repeatable: bool,
-    /// Written only in the standard library: a user file is refused, and the
-    /// menus and diagnostics shown to a user never list it.
-    pub builtin_only: bool,
-    /// The positions the attribute has meaning at. Anywhere else it is an
-    /// error: an attribute the compiler knows but does not read at a position
-    /// would otherwise be accepted and silently ignored.
-    pub positions: &'static [AttributePosition],
-}
-
-impl SchemaAttributeSpec {
-    /// Render the attribute without its contextual `@`/`@@` prefix.
-    pub fn signature(self) -> String {
-        match self.arguments {
-            SchemaAttributeArguments::None => self.name.to_string(),
-            SchemaAttributeArguments::String { placeholder }
-            | SchemaAttributeArguments::OptionalChoice { placeholder, .. } => {
-                format!(r#"{}("{placeholder}")"#, self.name)
-            }
-        }
-    }
-
-    pub fn allows(self, position: AttributePosition) -> bool {
-        self.positions.contains(&position)
-    }
-}
-
-// No schema attribute has meaning on an interface or its fields (a contract,
-// not a concrete data type: nothing is ever parsed or rendered *as* one) or on
-// a function. Those positions exist so that writing one there is an error
-// rather than an accepted no-op.
-const DATA_MEMBERS_AND_BLOCKS: &[AttributePosition] = &[
-    AttributePosition::ClassField,
-    AttributePosition::EnumVariant,
-    AttributePosition::Class,
-    AttributePosition::Enum,
-];
-
-const DATA_MEMBERS: &[AttributePosition] = &[
-    AttributePosition::ClassField,
-    AttributePosition::EnumVariant,
-];
-
-pub const SCHEMA_ATTRIBUTE_SPECS: &[SchemaAttributeSpec] = &[
-    SchemaAttributeSpec {
-        name: "description",
-        arguments: SchemaAttributeArguments::String {
-            placeholder: "text",
-        },
-        repeatable: false,
-        builtin_only: false,
-        positions: DATA_MEMBERS_AND_BLOCKS,
-    },
-    SchemaAttributeSpec {
-        name: "alias",
-        arguments: SchemaAttributeArguments::String {
-            placeholder: "name",
-        },
-        repeatable: false,
-        builtin_only: false,
-        positions: DATA_MEMBERS_AND_BLOCKS,
-    },
-    SchemaAttributeSpec {
-        name: "skip",
-        arguments: SchemaAttributeArguments::None,
-        repeatable: false,
-        builtin_only: false,
-        positions: DATA_MEMBERS,
-    },
-    // BEP-075: the streaming attributes are declaration attributes. A field's
-    // `@stream.done` holds the field at its default until its value is
-    // complete; a class's `@@stream.done` holds the whole object.
-    SchemaAttributeSpec {
-        name: "stream.done",
-        arguments: SchemaAttributeArguments::None,
-        repeatable: false,
-        builtin_only: false,
-        positions: &[AttributePosition::ClassField, AttributePosition::Class],
-    },
-    // The field has no default, so its class has no partial parse until the
-    // field is present.
-    SchemaAttributeSpec {
-        name: "stream.must_exist",
-        arguments: SchemaAttributeArguments::None,
-        repeatable: false,
-        builtin_only: false,
-        positions: &[AttributePosition::ClassField],
-    },
-    // The JSON key of a field or variant, in `baml.json` and generated SDK
-    // serialization. `@alias` stays the name a model is shown.
-    SchemaAttributeSpec {
-        name: "json.rename",
-        arguments: SchemaAttributeArguments::String { placeholder: "key" },
-        repeatable: false,
-        builtin_only: false,
-        positions: DATA_MEMBERS,
-    },
-    // A `map<string, json>` field that holds every key no other field took,
-    // and writes them next to the other fields.
-    SchemaAttributeSpec {
-        name: "json.flatten",
-        arguments: SchemaAttributeArguments::None,
-        repeatable: false,
-        builtin_only: false,
-        positions: &[AttributePosition::ClassField],
-    },
-    // A `map<string, json>` field that makes its class the member of a union
-    // that takes any object no other member's literals match. It holds the
-    // whole object, and is all the class writes.
-    SchemaAttributeSpec {
-        name: "json.fallback",
-        arguments: SchemaAttributeArguments::None,
-        repeatable: false,
-        builtin_only: false,
-        positions: &[AttributePosition::ClassField],
-    },
-    // The class's optional fields holding `null` are left out when it is
-    // written. A `json` field keeps its `null`, which is a value there.
-    SchemaAttributeSpec {
-        name: "json.omit_nulls",
-        arguments: SchemaAttributeArguments::None,
-        repeatable: false,
-        builtin_only: false,
-        positions: &[AttributePosition::Class],
-    },
-    // Telemetry records a redaction marker in place of the value: a field's
-    // `@trace.redact` withholds that field, a class's `@@trace.redact` every
-    // instance of the class whole.
-    SchemaAttributeSpec {
-        name: "trace.redact",
-        arguments: SchemaAttributeArguments::None,
-        repeatable: false,
-        builtin_only: false,
-        positions: &[AttributePosition::ClassField, AttributePosition::Class],
-    },
-    // The one attribute here that is about the language rather than the
-    // schema: the class keeps its state in Rust, of the kind named.
-    SchemaAttributeSpec {
-        name: "rust_type",
-        arguments: SchemaAttributeArguments::OptionalChoice {
-            choices: RustPayloadKind::SPELLINGS,
-            placeholder: "Kind",
-        },
-        repeatable: false,
-        builtin_only: true,
-        positions: &[AttributePosition::Class],
-    },
-];
-
-pub fn schema_attribute_spec(name: &str) -> Option<&'static SchemaAttributeSpec> {
-    SCHEMA_ATTRIBUTE_SPECS.iter().find(|spec| spec.name == name)
-}
-
-/// The schema attributes that have meaning at `position`, in table order.
-pub fn schema_attribute_specs_at(
-    position: AttributePosition,
-) -> impl Iterator<Item = &'static SchemaAttributeSpec> {
-    SCHEMA_ATTRIBUTE_SPECS
-        .iter()
-        .filter(move |spec| spec.allows(position))
-}
-
-/// The attributes a user may write at `position`: those with meaning there
-/// that are not builtin-only. What a completion menu offers and what an
-/// unknown-attribute diagnostic suggests.
-pub fn user_attribute_specs_at(
-    position: AttributePosition,
-) -> impl Iterator<Item = &'static SchemaAttributeSpec> {
-    schema_attribute_specs_at(position).filter(|spec| !spec.builtin_only)
-}
-
-/// Presentation-neutral identity and signature for a well-known client
-/// configuration key. Provider-specific validation remains owned by the
-/// client-options/type schema.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClientConfigKeySpec {
-    pub name: &'static str,
-    pub signature: &'static str,
-}
-
-pub const CLIENT_CONFIG_KEY_SPECS: &[ClientConfigKeySpec] = &[
-    ClientConfigKeySpec {
-        name: "provider",
-        signature: "provider <name>",
-    },
-    ClientConfigKeySpec {
-        name: "options",
-        signature: "options { ... }",
-    },
-    ClientConfigKeySpec {
-        name: "model",
-        signature: "model <name>",
-    },
-    ClientConfigKeySpec {
-        name: "http",
-        signature: "http { ... }",
-    },
-    ClientConfigKeySpec {
-        name: "request_timeout_ms",
-        signature: "request_timeout_ms <milliseconds>",
-    },
-    ClientConfigKeySpec {
-        name: "retry_policy",
-        signature: "retry_policy <name>",
-    },
-];
-
-pub fn client_config_key_spec(name: &str) -> Option<&'static ClientConfigKeySpec> {
-    CLIENT_CONFIG_KEY_SPECS
-        .iter()
-        .find(|spec| spec.name == name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn rust_payload_spellings_are_the_kinds_spellings_in_order() {
-        let spelled: Vec<&str> = RustPayloadKind::ALL
-            .into_iter()
-            .filter_map(RustPayloadKind::spelling)
-            .collect();
-        assert_eq!(spelled, RustPayloadKind::SPELLINGS);
+    fn rust_payload_kinds_round_trip_through_their_class_paths() {
         for kind in RustPayloadKind::ALL {
-            if let Some(spelling) = kind.spelling() {
-                assert_eq!(RustPayloadKind::from_spelling(spelling), Some(kind));
+            match kind.class_path() {
+                Some(path) => assert_eq!(RustPayloadKind::of_class(path), kind),
+                None => assert_eq!(kind, RustPayloadKind::Foreign),
             }
         }
+        assert_eq!(
+            RustPayloadKind::of_class("sap._ParseCache"),
+            RustPayloadKind::Foreign
+        );
     }
 
     /// Lock the Borsh wire format: compiled artifacts store a kind by its tag,
@@ -580,15 +368,11 @@ mod tests {
                 RustPayloadKind::HttpServer => 31,
                 RustPayloadKind::TlsKeys => 32,
                 RustPayloadKind::HostValue => 33,
-                RustPayloadKind::Image => 34,
-                RustPayloadKind::Audio => 35,
-                RustPayloadKind::Pdf => 36,
-                RustPayloadKind::Video => 37,
-                RustPayloadKind::Prompt => 38,
-                RustPayloadKind::OutputFormat => 39,
-                RustPayloadKind::Lock => 40,
-                RustPayloadKind::Permit => 41,
-                RustPayloadKind::Ticket => 42,
+                RustPayloadKind::Prompt => 34,
+                RustPayloadKind::OutputFormat => 35,
+                RustPayloadKind::Lock => 36,
+                RustPayloadKind::Permit => 37,
+                RustPayloadKind::Ticket => 38,
             }
         }
         for (index, kind) in RustPayloadKind::ALL.into_iter().enumerate() {
@@ -599,86 +383,5 @@ mod tests {
                 "{kind:?} is out of order in `ALL`"
             );
         }
-    }
-
-    #[test]
-    fn schema_attribute_lookup_and_signatures() {
-        assert_eq!(
-            schema_attribute_spec("alias").map(|spec| spec.signature()),
-            Some(r#"alias("name")"#.to_string())
-        );
-        assert_eq!(
-            schema_attribute_spec("skip").map(|spec| spec.signature()),
-            Some("skip".to_string())
-        );
-        assert_eq!(
-            schema_attribute_spec("stream.done").map(|spec| spec.signature()),
-            Some("stream.done".to_string())
-        );
-        assert!(schema_attribute_spec("stream.with_state").is_none());
-    }
-
-    #[test]
-    fn schema_attribute_positions() {
-        let names_at = |position| {
-            schema_attribute_specs_at(position)
-                .map(|spec| spec.name)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            names_at(AttributePosition::ClassField),
-            [
-                "description",
-                "alias",
-                "skip",
-                "stream.done",
-                "stream.must_exist",
-                "json.rename",
-                "json.flatten",
-                "json.fallback",
-                "trace.redact"
-            ]
-        );
-        assert_eq!(
-            names_at(AttributePosition::EnumVariant),
-            ["description", "alias", "skip", "json.rename"]
-        );
-        assert_eq!(
-            names_at(AttributePosition::Class),
-            [
-                "description",
-                "alias",
-                "stream.done",
-                "json.omit_nulls",
-                "trace.redact",
-                "rust_type"
-            ]
-        );
-        // A user is never offered what a user cannot write.
-        assert_eq!(
-            user_attribute_specs_at(AttributePosition::Class)
-                .map(|spec| spec.name)
-                .collect::<Vec<_>>(),
-            [
-                "description",
-                "alias",
-                "stream.done",
-                "json.omit_nulls",
-                "trace.redact"
-            ]
-        );
-        assert_eq!(names_at(AttributePosition::Enum), ["description", "alias"]);
-        assert!(names_at(AttributePosition::Interface).is_empty());
-        assert!(names_at(AttributePosition::Function).is_empty());
-        assert!(names_at(AttributePosition::InterfaceField).is_empty());
-    }
-
-    #[test]
-    fn client_config_key_lookup() {
-        assert_eq!(
-            client_config_key_spec("request_timeout_ms").map(|spec| spec.signature),
-            Some("request_timeout_ms <milliseconds>")
-        );
-        assert!(client_config_key_spec("temperature").is_none());
     }
 }

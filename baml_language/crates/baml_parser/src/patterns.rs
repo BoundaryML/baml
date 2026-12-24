@@ -12,7 +12,7 @@ use baml_syntax::{
     },
     token::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, punct,
-        sets::{LetIntroducer, NameToken, StringToken},
+        sets::{LetIntroducer, LiteralExprToken, NameToken, StringToken},
     },
     tree::{AnyNodeId, Id, Missing, SepItem},
 };
@@ -203,6 +203,9 @@ fn introduced(
     }
     let destructures = p.cur.at_ident()
         && destructure_brace(p.cur).is_some_and(|open| brace_allowed(p.cur, open, r));
+    if p.cur.at_set(LiteralExprToken::KINDS) {
+        p.error_here("a value cannot be a binding's name");
+    }
     let Some(head) = p.cur.eat_set::<NameToken>(Ident::KINDS) else {
         return Err(p.missing("identifier after 'let'"));
     };

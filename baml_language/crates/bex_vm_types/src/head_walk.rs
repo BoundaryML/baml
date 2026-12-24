@@ -67,19 +67,37 @@ macro_rules! walk_object_heads {
         /// Call `f` on every head `object` reaches.
         pub fn $name(object: &$($mut)? Object, f: &mut impl FnMut(&$($mut)? TypeHead)) {
             match object {
-                Object::Class(class) => match &$($mut)? class.body {
-                    crate::ClassBody::Fields(fields) => {
-                        for field in fields {
-                            field.field_type.$visit(f);
-                            field.field_template.$visit(f);
-                            if let Some(exact) = &$($mut)? field.runtime_type {
-                                exact.ty.$visit(f);
+                Object::Class(class) => {
+                    for tag in &$($mut)? class.tags {
+                        f(&$($mut)? tag.tag_class);
+                    }
+                    match &$($mut)? class.body {
+                        crate::ClassBody::Fields(fields) => {
+                            for field in fields {
+                                field.field_type.$visit(f);
+                                field.field_template.$visit(f);
+                                if let Some(exact) = &$($mut)? field.runtime_type {
+                                    exact.ty.$visit(f);
+                                }
+                                for tag in &$($mut)? field.tags {
+                                    f(&$($mut)? tag.tag_class);
+                                }
                             }
                         }
+                        // A kind names no type.
+                        crate::ClassBody::RustType(_) => {}
                     }
-                    // A kind names no type.
-                    crate::ClassBody::RustType(_) => {}
-                },
+                }
+                Object::Enum(enm) => {
+                    for tag in &$($mut)? enm.tags {
+                        f(&$($mut)? tag.tag_class);
+                    }
+                    for variant in &$($mut)? enm.variants {
+                        for tag in &$($mut)? variant.tags {
+                            f(&$($mut)? tag.tag_class);
+                        }
+                    }
+                }
                 Object::Interface(iface) => {
                     for (_, bounds) in &$($mut)? iface.args {
                         for bound in bounds {
@@ -182,10 +200,6 @@ macro_rules! walk_object_heads {
                         | crate::RustPayload::HttpServer(_)
                         | crate::RustPayload::TlsKeys(_)
                         | crate::RustPayload::HostValue(_)
-                        | crate::RustPayload::Image(_)
-                        | crate::RustPayload::Audio(_)
-                        | crate::RustPayload::Pdf(_)
-                        | crate::RustPayload::Video(_)
                         | crate::RustPayload::Prompt(_) => {}
                     }
                 }
@@ -222,10 +236,9 @@ macro_rules! walk_object_heads {
                         ty.$visit(f);
                     }
                 }
-                // Carry no head. `Package` and `Enum` reference declarations by
-                // pointer, and the rest are plain values.
+                // Carry no head. `Package` references declarations by pointer,
+                // and the rest are plain values.
                 Object::Package(_)
-                | Object::Enum(_)
                 | Object::Variant(_)
                 | Object::Cell(_)
                 | Object::String(_)
@@ -233,7 +246,8 @@ macro_rules! walk_object_heads {
                 | Object::Uint8Array(_)
                 | Object::Tombstone
                 | Object::Instance
-                | Object::Float(_) => {}
+                | Object::Float(_)
+                | Object::Int(_) => {}
                 #[cfg(feature = "heap_debug")]
                 Object::Sentinel(_) => {}
             }

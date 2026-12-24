@@ -19,7 +19,7 @@
 /// `ai.wire.resolve_credential` collapses the union to `string?`.
 type Credential = string | baml.env.Ref;
 
-/// What a `client:` position accepts. Defined in `ai/ns_clients/clients.baml`
+/// What a `client:` position accepts. Defined in `ai/clients/clients.baml`
 /// next to `ai.clients.resolve`, which consumes it; re-exported here so the
 /// package-root name `ai.Selector` reads alongside `ai.Client`.
 type Selector = root.clients.Selector;
@@ -81,15 +81,28 @@ class PromptMessage {
 /// prompt into messages and media remains structural until a provider lowers
 /// it to its wire format.
 class Prompt {
+    _messages: PromptMessage[],
+
     /// Render the prompt as readable text. Message roles are emitted as headers.
     function text(self) -> string throws never {
-        $rust_function
+        let blocks: string[] = [];
+        for (let msg in self._messages) {
+            if (msg.role == "") {
+                blocks.push(msg.content);
+            } else {
+                blocks.push("[" + msg.role + "]\n" + msg.content);
+            }
+        }
+        blocks.join("\n\n")
     }
 
     /// Return the ordered chat messages used by provider request builders.
-    //baml:mut_vm
     function messages(self) -> PromptMessage[] throws never {
-        $rust_function
+        let out: PromptMessage[] = [];
+        for (let msg in self._messages) {
+            out.push(root.internal._clone_prompt_message(msg));
+        }
+        out
     }
 
     implements baml.ToString {
@@ -97,8 +110,6 @@ class Prompt {
             self.text()
         }
     }
-
-    @@rust_type("Prompt")
 }
 
 /// Standalone tagged prompt constructor. The returned closure renders a
@@ -156,7 +167,7 @@ class FunctionSpec<Out> {
 
     /// Parses an existing model reply using this spec's realized output type.
     function parse(self, json: string) -> Out {
-        baml.sap.parse<Out>(json)
+        sap.parse<Out>(json)
     }
 
     /// Builds the provider HTTP request shape for this spec without invoking
@@ -200,9 +211,4 @@ class FunctionSpec<Out> {
     function requested_model(self) -> string {
         self.default_client.requested_model()
     }
-
-    // NOTE: `client` is a keyword, so the default client is read as the
-    // `default_client` field rather than a `client()` getter. Holding an
-    // eager value is safe because client construction is pure — credentials
-    // resolve from the environment at request time, never in `new()`.
 }

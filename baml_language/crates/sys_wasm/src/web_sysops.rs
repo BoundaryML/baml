@@ -243,6 +243,7 @@ impl io::IoClassHttpServer for WebHttp {
         _state: io::owned::http::ServerState,
         _handler: Handle,
         _websocket: Handle,
+        _run_websocket: Handle,
         _tls_keys: Option<io::owned::http::TlsKeys>,
         _allow_tls1_2: bool,
         _tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,
@@ -371,6 +372,18 @@ impl IoNamespaceFs for WebFs {
             message: "Native installation operations are not supported by this host".into(),
         })
     }
+    fn make_temp_dir(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _prefix: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".into(),
+            message: "Native installation operations are not supported by this host".into(),
+        })
+    }
     fn lock(
         &self,
         _heap: &Arc<BexHeap>,
@@ -459,16 +472,6 @@ impl IoNamespaceFs for WebFs {
         )
     }
 
-    fn write(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _path: String,
-        _content: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        host_unavailable("filesystem")
-    }
     fn write_bytes(
         &self,
         _h: &Arc<BexHeap>,

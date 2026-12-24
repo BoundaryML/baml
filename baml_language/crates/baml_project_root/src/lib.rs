@@ -6,6 +6,9 @@ use std::{
 };
 
 pub const BAML_TOML: &str = "baml.toml";
+/// Marks the top of a workspace.
+pub const BAML_WORKSPACE_TOML: &str = "baml.workspace.toml";
+/// The folder of a project that its BAML files are in. It is part of no name.
 pub const BAML_SRC_DIR: &str = "baml_src";
 
 /// Resolve the path that project discovery should start from.
@@ -43,15 +46,21 @@ pub fn find_baml_project_root(start: &Path) -> Option<PathBuf> {
     )
 }
 
-/// Return the directory that should be walked for BAML source files once
-/// `project_root` has been resolved.
+/// The folder where baml keeps what it writes for the project at `start`, such
+/// as `.baml/`: the top of the workspace it is in, or else the project's own
+/// folder.
+pub fn find_baml_home(start: &Path) -> Option<PathBuf> {
+    project_search_dir(start)
+        .ancestors()
+        .find(|dir| dir.join(BAML_WORKSPACE_TOML).is_file())
+        .map(Path::to_path_buf)
+        .or_else(|| find_baml_project_root(start))
+}
+
+/// The directory the BAML files of the project at `project_root` are in. No
+/// `.baml` file outside it belongs to the project.
 pub fn project_source_root(project_root: &Path) -> PathBuf {
-    let baml_src = project_root.join(BAML_SRC_DIR);
-    if baml_src.is_dir() {
-        baml_src
-    } else {
-        project_root.to_path_buf()
-    }
+    project_root.join(BAML_SRC_DIR)
 }
 
 /// Shared project-root selection rule for callers that use non-`std::path`
@@ -137,17 +146,6 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
 
         assert_eq!(find_baml_project_root(&nested), Some(tmp.clone()));
-
-        let _ = fs::remove_dir_all(tmp);
-    }
-
-    #[test]
-    fn project_source_root_prefers_baml_src_child() {
-        let tmp = temp_dir("project_source_root_prefers_baml_src_child");
-        let src = tmp.join(BAML_SRC_DIR);
-        fs::create_dir(&src).unwrap();
-
-        assert_eq!(project_source_root(&tmp), src);
 
         let _ = fs::remove_dir_all(tmp);
     }

@@ -132,7 +132,7 @@ fn to_source_code_with_optional_metadata(
             Symbol::Class(class) => {
                 if !ctx.supported_classes.contains(&fqn) {
                     skips.push(diagnostics::Skip {
-                        fqn: fqn.clone(),
+                        fqn,
                         kind: "class",
                         reason: diagnostics::class_skip_reason(class, &ctx),
                         is_user: key.package().as_str() == "user",
@@ -143,7 +143,7 @@ fn to_source_code_with_optional_metadata(
                         Ok(rendered) => Some(rendered),
                         Err(reason) => {
                             skips.push(diagnostics::Skip {
-                                fqn: fqn.clone(),
+                                fqn,
                                 kind: "class",
                                 reason,
                                 is_user: key.package().as_str() == "user",
@@ -159,7 +159,7 @@ fn to_source_code_with_optional_metadata(
                     render_alias(alias, key, &ctx)
                 } else {
                     skips.push(diagnostics::Skip {
-                        fqn: fqn.clone(),
+                        fqn,
                         kind: "type alias",
                         reason: diagnostics::alias_skip_reason(alias, &ctx),
                         is_user: key.package().as_str() == "user",
@@ -567,10 +567,31 @@ fn render_supported_class(
         ClassCrossing::Opaque => Ok(render_opaque_class(class, key, &methods)),
         ClassCrossing::Fields => Ok(render_class(class, key, &fields, &methods, None)),
         ClassCrossing::Media(kind) => {
-            // A media class is the media type itself on the wire. It declares
-            // no fields; the struct stores the engine's handle to its media.
-            debug_assert!(fields.is_empty(), "a media class stores only its media");
+            // A media class is the media type itself on the wire: the struct
+            // stores the engine's handle to its media, whatever fields the
+            // BAML class declares.
             let data = media_handle_field();
+            // `url()`, `name()` and `mime_type()` read the host's handle, as
+            // every SDK's media accessors do.
+            for (method, accessor, doc) in [
+                (
+                    "url",
+                    "url",
+                    "The URL this value refers to, if it was built from one.",
+                ),
+                (
+                    "name",
+                    "name",
+                    "The base name of the file the content was read from, if any.",
+                ),
+                ("mime_type", "mimeType", "The MIME type, if set."),
+            ] {
+                for (suffix, effects) in [("_sync", "throws"), ("", "async throws")] {
+                    methods.push(format!(
+                        "/// {doc}\npublic func {method}{suffix}(baml: Baml.BamlOptions = .init()) {effects} -> Swift.String? {{\n\ttry BamlMedia.{accessor}(of: _data)\n}}\n"
+                    ));
+                }
+            }
             Ok(render_class(
                 class,
                 key,

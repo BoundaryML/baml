@@ -5,7 +5,7 @@
 //! formatted, and its `test` blocks pass.
 //!
 //! Each block is a standalone program, like a rustdoc doctest: it is placed
-//! in a namespace of its own (`ns_line_<n>/`), so blocks never see each
+//! in a namespace of its own (`line_<n>/`), so blocks never see each
 //! other's declarations. The file is padded so that its line numbers are the
 //! block's line numbers in `SKILL.md`, which makes every diagnostic and test
 //! failure point straight at the skill.
@@ -42,7 +42,7 @@ struct Example {
 impl Example {
     /// Workspace-relative path; the directory gives the block its namespace.
     fn rel_path(&self) -> PathBuf {
-        PathBuf::from(format!("ns_line_{}/example.baml", self.line))
+        PathBuf::from(format!("line_{}/example.baml", self.line))
     }
 
     /// The code, preceded by blank lines so its line numbers match `SKILL.md`.
@@ -172,7 +172,7 @@ fn examples_compile_without_diagnostics() {
             let path = if example_files.contains_key(&file_id) {
                 skill.path.clone()
             } else {
-                file.path(&db)
+                db.file_location(file).to_path_buf()
             };
             paths.insert(file_id, path);
         }
@@ -216,19 +216,19 @@ fn example_tests_pass() {
     let mut failures = Vec::new();
     for skill in skills() {
         let project = materialize(&skill);
+        common::install_matching_skill(project.path());
         let output = Command::new(common::baml_cli())
             .arg("test")
             .arg("--project-dir")
             .arg(project.path())
-            .args(["--agent-skill-check", "off", "--color", "never"])
+            .args(["--color", "never"])
             .env("BAML_CLI_ALLOW_DIRECT", "1")
             .env("BAML_HOME", common::shared_baml_home())
-            .env("BAML_TELEMETRY", "off")
             .output()
             .expect("spawn baml-cli test");
         if !output.status.success() {
             failures.push(format!(
-                "{}: `baml test` over its examples failed (paths are ns_line_<n>/example.baml, \
+                "{}: `baml test` over its examples failed (paths are line_<n>/example.baml, \
                  line numbers are SKILL.md's):\n{}{}",
                 skill.path.display(),
                 String::from_utf8_lossy(&output.stdout),

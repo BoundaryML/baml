@@ -41,11 +41,11 @@ pub fn declaration_fingerprints<'a>(
     fingerprints
 }
 
-/// `a.b.` for a file under `ns_a/ns_b/`, empty at the package root: the
-/// compiler's own derivation, so a file named `ns_x.baml` is no namespace.
+/// `a.b.` for a file under `a/b/`, empty at the package root: the
+/// compiler's own derivation.
 fn namespace_of(path: &str) -> String {
     let mut prefix = String::new();
-    for name in baml_compiler2_hir::file_package::namespace_path(std::path::Path::new(path)) {
+    for name in baml_base::namespace::namespace_path(std::path::Path::new(path)) {
         prefix.push_str(name.as_str());
         prefix.push('.');
     }
@@ -204,7 +204,6 @@ impl File<'_> {
             AnyItem::Enum(id) => named(tree.get(id).name.ok(), "enum", fingerprints),
             AnyItem::Interface(id) => named(tree.get(id).name.ok(), "interface", fingerprints),
             AnyItem::TypeAlias(id) => named(tree.get(id).name.ok(), "type", fingerprints),
-            AnyItem::ClientValue(id) => named(Some(tree.get(id).name), "client", fingerprints),
             // A top-level `let` or `const`. Its key is `const` either way,
             // which is how a patch names a `let` it must initialize.
             AnyItem::Let(id) => {
@@ -418,8 +417,8 @@ function f() -> string { `x y` }
                 "class Foo {{ n int }}\nimplement root.Show for Foo {{ function show(self) -> string {{ \"{body}\" }} }}\n"
             )
         };
-        let before = fingerprints(&[("main.baml", &root("a")), ("ns_a/a.baml", &nested("b"))]);
-        let after = fingerprints(&[("main.baml", &root("b")), ("ns_a/a.baml", &nested("a"))]);
+        let before = fingerprints(&[("main.baml", &root("a")), ("a/a.baml", &nested("b"))]);
+        let after = fingerprints(&[("main.baml", &root("b")), ("a/a.baml", &nested("a"))]);
         let key = "implmethod Show for Foo.show";
         assert_ne!(before[key], after[key]);
     }
@@ -430,8 +429,8 @@ function f() -> string { `x y` }
         let root = "interface Show { function show(self) -> string; }\nclass Foo { n int }\nimplement Show for Foo { function show(self) -> string { \"root\" } }\n";
         let nested = "class Foo { n int }\nimplement root.Show for Foo { function show(self) -> string { \"nested\" } }\n";
         assert_eq!(
-            fingerprints(&[("ns_a.baml", root), ("ns_a/a.baml", nested)]),
-            fingerprints(&[("ns_a/a.baml", nested), ("ns_a.baml", root)]),
+            fingerprints(&[("a.baml", root), ("a/a.baml", nested)]),
+            fingerprints(&[("a/a.baml", nested), ("a.baml", root)]),
         );
     }
 

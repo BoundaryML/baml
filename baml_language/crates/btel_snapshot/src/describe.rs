@@ -9,8 +9,8 @@
 use std::{iter::Map, slice};
 
 use baml_type::{
-    DeclarationName, Freshness, FunctionParamMode, Literal, MediaKind, Package, RealizedTy,
-    TyTemplate,
+    DeclarationName, Freshness, FunctionParamMode, Literal, MediaKind, Package, RecordedTemplate,
+    RecordedTy,
 };
 use btel_core::cas::{
     self, DefinitionRef,
@@ -84,8 +84,8 @@ fn literal(literal: &Literal) -> encode::Literal<'_, Vec<u8>> {
 
 // A value's type.
 
-type ValueType = RealizedTy<TypeIdentity>;
-type ValueParam = baml_type::RealizedFunctionParamTy<TypeIdentity>;
+type ValueType = RecordedTy<TypeIdentity>;
+type ValueParam = baml_type::RecordedFunctionParamTy<TypeIdentity>;
 
 /// A value's type, as `btel-core` asks to have it described.
 #[derive(Clone, Copy)]
@@ -118,7 +118,7 @@ impl<'a> Describe<'a> for Value<'a> {
     type Params = Map<slice::Iter<'a, ValueParam>, fn(&'a ValueParam) -> Param<'a, Value<'a>>>;
 
     fn kind(self) -> Kind<'a, Self> {
-        use RealizedTy as T;
+        use RecordedTy as T;
         match self.0 {
             T::Int => Kind::Int,
             T::Bigint => Kind::Bigint,
@@ -188,18 +188,20 @@ impl Placement<'_> {
     }
 }
 
-type FieldTemplate<'a> = TyTemplate<Head<'a>>;
-type FieldParam<'a> = baml_type::TyTemplateFunctionParamTy<Head<'a>>;
+type FieldTemplate<'h> = RecordedTemplate<Head<'h>>;
+type FieldParam<'h> = baml_type::RecordedTemplateFunctionParamTy<Head<'h>>;
 
-/// A field type, with where its member references point.
+/// A field type, with where its member references point. `'h` is how long
+/// the declarations its heads name are borrowed for: a type is invariant in
+/// its head, so that lifetime cannot be shortened to the borrow of the type.
 #[derive(Clone, Copy)]
-pub(crate) struct Placed<'a> {
-    pub(crate) ty: &'a FieldTemplate<'a>,
+pub(crate) struct Placed<'a, 'h> {
+    pub(crate) ty: &'a FieldTemplate<'h>,
     pub(crate) at: Placement<'a>,
 }
 
 /// What a field type names: another member by its position, or a declaration by name.
-fn field_head<'a>(head: &'a Head<'a>, at: Placement<'_>) -> FieldHead<'a, Segments<'a>> {
+fn field_head<'a>(head: &'a Head<'_>, at: Placement<'_>) -> FieldHead<'a, Segments<'a>> {
     match head {
         Head::Member(member) => FieldHead::Member(at.position(*member)),
         Head::Defined(declared, definition) => {
@@ -215,9 +217,9 @@ pub(crate) struct Each<'a, T> {
     at: Placement<'a>,
 }
 
-impl<'a> Iterator for Each<'a, FieldTemplate<'a>> {
-    type Item = Placed<'a>;
-    fn next(&mut self) -> Option<Placed<'a>> {
+impl<'a, 'h> Iterator for Each<'a, FieldTemplate<'h>> {
+    type Item = Placed<'a, 'h>;
+    fn next(&mut self) -> Option<Placed<'a, 'h>> {
         let at = self.at;
         self.items.next().map(|ty| Placed { ty, at })
     }
@@ -225,10 +227,10 @@ impl<'a> Iterator for Each<'a, FieldTemplate<'a>> {
         self.items.size_hint()
     }
 }
-impl<'a> ExactSizeIterator for Each<'a, FieldTemplate<'a>> {}
+impl ExactSizeIterator for Each<'_, FieldTemplate<'_>> {}
 
-impl<'a> Iterator for Each<'a, (baml_type::Name, FieldTemplate<'a>)> {
-    type Item = (&'a str, Placed<'a>);
+impl<'a, 'h> Iterator for Each<'a, (baml_type::Name, FieldTemplate<'h>)> {
+    type Item = (&'a str, Placed<'a, 'h>);
     fn next(&mut self) -> Option<Self::Item> {
         let at = self.at;
         self.items
@@ -239,10 +241,10 @@ impl<'a> Iterator for Each<'a, (baml_type::Name, FieldTemplate<'a>)> {
         self.items.size_hint()
     }
 }
-impl<'a> ExactSizeIterator for Each<'a, (baml_type::Name, FieldTemplate<'a>)> {}
+impl ExactSizeIterator for Each<'_, (baml_type::Name, FieldTemplate<'_>)> {}
 
-impl<'a> Iterator for Each<'a, FieldParam<'a>> {
-    type Item = Param<'a, Placed<'a>>;
+impl<'a, 'h> Iterator for Each<'a, FieldParam<'h>> {
+    type Item = Param<'a, Placed<'a, 'h>>;
     fn next(&mut self) -> Option<Self::Item> {
         let at = self.at;
         self.items.next().map(|param| Param {
@@ -255,21 +257,21 @@ impl<'a> Iterator for Each<'a, FieldParam<'a>> {
         self.items.size_hint()
     }
 }
-impl<'a> ExactSizeIterator for Each<'a, FieldParam<'a>> {}
+impl ExactSizeIterator for Each<'_, FieldParam<'_>> {}
 
-impl<'a> Placed<'a> {
+impl<'a, 'h> Placed<'a, 'h> {
     fn each<T>(self, items: &'a [T]) -> Each<'a, T> {
         Each {
             items: items.iter(),
             at: self.at,
         }
     }
-    fn at(self, ty: &'a FieldTemplate<'a>) -> Self {
+    fn at(self, ty: &'a FieldTemplate<'h>) -> Self {
         Self { ty, at: self.at }
     }
     fn interface(
         self,
-        interface: &'a baml_type::TyTemplateInterface<Head<'a>>,
+        interface: &'a baml_type::RecordedTemplateInterface<Head<'h>>,
     ) -> Interface<'a, Self> {
         Interface {
             head: field_head(&interface.name, self.at),
@@ -279,16 +281,16 @@ impl<'a> Placed<'a> {
     }
 }
 
-impl<'a> Describe<'a> for Placed<'a> {
+impl<'a, 'h> Describe<'a> for Placed<'a, 'h> {
     type Head = FieldHead<'a, Segments<'a>>;
     type Bigint = Vec<u8>;
-    type Types = Each<'a, FieldTemplate<'a>>;
-    type Bindings = Each<'a, (baml_type::Name, FieldTemplate<'a>)>;
-    type Params = Each<'a, FieldParam<'a>>;
+    type Types = Each<'a, FieldTemplate<'h>>;
+    type Bindings = Each<'a, (baml_type::Name, FieldTemplate<'h>)>;
+    type Params = Each<'a, FieldParam<'h>>;
 
     fn kind(self) -> Kind<'a, Self> {
-        use TyTemplate as T;
-        let head = |head: &'a Head<'a>| field_head(head, self.at);
+        use RecordedTemplate as T;
+        let head = |head: &'a Head<'h>| field_head(head, self.at);
         match self.ty {
             T::Int => Kind::Int,
             T::Bigint => Kind::Bigint,

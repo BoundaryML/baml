@@ -15,14 +15,10 @@ pub enum PrimitiveType {
     Bool,
     Null,
     Uint8Array,
-    Image,
-    Audio,
-    Video,
-    Pdf,
 }
 
 impl PrimitiveType {
-    pub const ALL: [PrimitiveType; 11] = [
+    pub const ALL: [PrimitiveType; 7] = [
         PrimitiveType::Int,
         PrimitiveType::Bigint,
         PrimitiveType::Float,
@@ -30,16 +26,10 @@ impl PrimitiveType {
         PrimitiveType::Null,
         PrimitiveType::String,
         PrimitiveType::Uint8Array,
-        PrimitiveType::Image,
-        PrimitiveType::Audio,
-        PrimitiveType::Video,
-        PrimitiveType::Pdf,
     ];
 
     /// Map primitives with builtin companion classes to their class path in the `baml` package.
     ///
-    /// Media primitives (`image`, `audio`, `video`, `pdf`) have corresponding
-    /// classes in `baml_builtins2/baml_std/baml/ns_media/media.baml`, and
     /// `uint8array` has its class in `baml_builtins2/baml_std/baml/uint8array.baml`.
     pub fn builtin_class_path(&self) -> &'static [baml_base::Name] {
         crate::compiler_aliases::by_target(crate::compiler_aliases::AliasTarget::Primitive(*self))
@@ -101,6 +91,8 @@ impl fmt::Display for PrimitiveType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BuiltinTypeName {
     Primitive(PrimitiveType),
+    /// `image`, `audio`, `video`, `pdf`: the `baml.media` classes.
+    Media(crate::MediaKind),
     Json,
     Void,
     Never,
@@ -112,12 +104,19 @@ impl BuiltinTypeName {
     /// [`from_alias`](Self::from_alias), so what completion offers is what
     /// the resolver accepts.
     pub fn all() -> impl Iterator<Item = Self> {
-        PrimitiveType::ALL.into_iter().map(Self::Primitive).chain([
-            Self::Json,
-            Self::Void,
-            Self::Never,
-            Self::Unknown,
-        ])
+        PrimitiveType::ALL
+            .into_iter()
+            .map(Self::Primitive)
+            .chain(
+                [
+                    crate::MediaKind::Image,
+                    crate::MediaKind::Audio,
+                    crate::MediaKind::Video,
+                    crate::MediaKind::Pdf,
+                ]
+                .map(Self::Media),
+            )
+            .chain([Self::Json, Self::Void, Self::Never, Self::Unknown])
     }
 
     pub fn from_alias(alias: &str) -> Option<Self> {
@@ -142,6 +141,7 @@ impl BuiltinTypeName {
         use crate::compiler_aliases::AliasTarget;
         match self {
             Self::Primitive(primitive) => AliasTarget::Primitive(primitive),
+            Self::Media(kind) => AliasTarget::Media(kind),
             Self::Json => AliasTarget::Json,
             Self::Void => AliasTarget::Void,
             Self::Never => AliasTarget::Never,
@@ -153,6 +153,7 @@ impl BuiltinTypeName {
         use crate::compiler_aliases::AliasTarget;
         Some(match target {
             AliasTarget::Primitive(primitive) => Self::Primitive(primitive),
+            AliasTarget::Media(kind) => Self::Media(kind),
             AliasTarget::Json => Self::Json,
             AliasTarget::Void => Self::Void,
             AliasTarget::Never => Self::Never,

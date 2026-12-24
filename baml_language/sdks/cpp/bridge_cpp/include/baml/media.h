@@ -209,19 +209,6 @@ class basic_media {
                : std::nullopt;
   }
 
-  std::optional<std::string> base64() const {
-    switch (value_.value_case()) {
-      case detail::pb::BamlValueMedia::kBase64:
-        return value_.base64();
-      case detail::pb::BamlValueMedia::kFileContent:
-        return value_.file_content().base64();
-      case detail::pb::BamlValueMedia::kUrl:
-      case detail::pb::BamlValueMedia::VALUE_NOT_SET:
-        return std::nullopt;
-    }
-    return std::nullopt;
-  }
-
   // The base name of the file the content was read from, if any.
   std::optional<std::string> name() const {
     return value_.value_case() == detail::pb::BamlValueMedia::kFileContent

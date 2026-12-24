@@ -204,8 +204,8 @@ fn a_virtual_call_dispatching_past_its_arguments_is_refused() {
 
 #[test]
 fn an_init_order_that_is_not_the_init_packages_is_refused() {
-    let mut program = program();
-    // The root declares no `let`, so it has no `$init` to order.
+    // Keep this fixture free of globals and test registrars so the root has no `$init`.
+    let mut program = baml_tests::stdlib_prefix::compile_source("function main() -> int { 1 }");
     let root = program.root;
     assert!(program.packages[root as usize].init.is_none());
     program.init_order.push(root);

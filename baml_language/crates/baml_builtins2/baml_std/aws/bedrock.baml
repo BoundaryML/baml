@@ -2,9 +2,9 @@
 /// API (`POST /model/{modelId}/converse`).
 ///
 /// The wire format, the URL and the response parse are pure BAML
-/// (`aws.internal`, ns_internal/bedrock.baml); only the SigV4 signature is
+/// (`aws.internal`, internal/bedrock.baml); only the SigV4 signature is
 /// Rust, because the stdlib has no HMAC-SHA256 (`aws.internal.sign_request`,
-/// ns_internal/auth.baml).
+/// internal/auth.baml).
 ///
 /// Credentials and region are NEVER read at construction time. `new()` is pure,
 /// so declaring a client is always safe; the AWS provider chain (environment,
@@ -51,7 +51,7 @@ class BedrockClient {
     /// tolerated. Setting it bypasses region resolution for the URL.
     ///
     /// A literal string, or `env.NAME` (a late-bound `baml.env.Ref` read at
-    /// request time) so a `client Name = ...` declaration — evaluated during
+    /// request time) so a `const Name = ...` binding — evaluated during
     /// `$init`, which cannot run io sysops — stays pure while a deployment
     /// still points the client somewhere else.
     endpoint_url: ai.Credential?,

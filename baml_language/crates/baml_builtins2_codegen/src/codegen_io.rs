@@ -1,11 +1,12 @@
-//! Code generation for IO (`$rust_io_function`) builtins.
+//! Code generation for IO (IO `rust function`) builtins.
 //!
 //! Generates:
 //! - `SysOp` enum with `path()`, `allowed_error_categories()`,
 //!   `allowed_panic_categories()`, `Display`, and `sys_op_for_path()`
 //! - Resource traits (`{Kind}Resource`, in `bex_vm_types`): the operations of
-//!   a `@@rust_type("Kind")` class, which each platform implements on its own
-//!   handle, and the choice enums their signatures state
+//!   `rust class`, which each platform implements on its own handle, and the
+//!   choice enums their signatures state. A class's kind is the one its
+//!   qualified path maps to through `RustPayloadKind::of_class`.
 //! - View structs (`view::{ns}::{ClassName}<'a>`) wrapping `BexClass<'a>`
 //! - Owned structs (`owned::{ns}::{ClassName}`) with `AsBexExternalValue`; a
 //!   tagged class's owned form is its payload
@@ -22,7 +23,7 @@ use quote::{format_ident, quote};
 
 use crate::{
     rust_ident::{rust_class_type_ident, rust_field_ident},
-    types::{BamlType, BuiltinPipeline, IoCallers, NativeBuiltin, NativeClassDef, Receiver},
+    types::{BamlType, BuiltinPipeline, NativeBuiltin, NativeClassDef, Receiver},
 };
 
 // ============================================================================
@@ -109,7 +110,7 @@ fn io_namespace_name(builtin: &NativeBuiltin) -> &str {
 /// generated names (`IoNamespaceFs`, `__dispatch_fs`, `IoClassFsFile`, …) and
 /// the `class_ns_map`-keyed lookups into the tree are unchanged. Any other
 /// package is package-qualified (`ai` + `internal` → `ai_internal` →
-/// `IoNamespaceAiInternal`), so two packages' `ns_internal` folders can never
+/// `IoNamespaceAiInternal`), so two packages' `internal` folders can never
 /// collide.
 fn io_ns_key(package: &str, namespace: &str) -> String {
     if package == "baml" {
@@ -291,8 +292,8 @@ fn owned_rust_type(
             }
         }
         BamlType::Uint8Array => quote! { Vec<u8> },
-        BamlType::Generic(_)
-        | BamlType::Media(_)
+        BamlType::Tuple(_)
+        | BamlType::Generic(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
         | BamlType::StringLiteral(_) => {
@@ -545,9 +546,9 @@ fn runtime_ty_tokens(ty: &BamlType) -> TokenStream {
             let inner = runtime_ty_tokens(inner);
             quote! { baml_type::RealizedTy::optional(#inner) }
         }
-        BamlType::Media(kind) => {
-            let kind = media_kind_tokens(kind);
-            quote! { baml_type::RealizedTy::Media(#kind) }
+        BamlType::Tuple(slots) => {
+            let slots = slots.iter().map(runtime_ty_tokens);
+            quote! { baml_type::RealizedTy::Tuple(vec![#(#slots),*].into_boxed_slice()) }
         }
         // `Named` is lossy: the type parser discards a class's generic
         // arguments (`Box<int>` → `Named("Box")`) and also funnels the types it
@@ -563,18 +564,6 @@ fn runtime_ty_tokens(ty: &BamlType) -> TokenStream {
         | BamlType::Generic(_) => {
             quote! { baml_type::RealizedTy::unknown() }
         }
-    }
-}
-
-/// The `baml_base::MediaKind` token for a `Media(name)` BAML type. Unknown names
-/// degrade to the catch-all `Generic` media kind (never an erased type).
-fn media_kind_tokens(name: &str) -> TokenStream {
-    match name {
-        "Image" => quote! { baml_base::MediaKind::Image },
-        "Audio" => quote! { baml_base::MediaKind::Audio },
-        "Video" => quote! { baml_base::MediaKind::Video },
-        "Pdf" => quote! { baml_base::MediaKind::Pdf },
-        _ => quote! { baml_base::MediaKind::Generic },
     }
 }
 
@@ -669,8 +658,8 @@ fn clean_rust_type(
             }
         }
         BamlType::Uint8Array => quote! { Vec<u8> },
-        BamlType::Generic(_)
-        | BamlType::Media(_)
+        BamlType::Tuple(_)
+        | BamlType::Generic(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
         | BamlType::StringLiteral(_) => {
@@ -847,29 +836,18 @@ pub fn generate_sys_op_enum(io_builtins: &[NativeBuiltin]) -> String {
             // contracts still emit a precise category list. (The `throws`
             // clause stays non-empty either way, so the builtin remains
             // `is_fallible`.)
-            match &b.throws {
-                Some(cats) => {
-                    let has_generic_throw = cats.iter().any(|t| b.generics.iter().any(|g| g == t));
-                    if has_generic_throw {
-                        quote! { SysOp::#variant => &[] }
-                    } else {
-                        let cats: Vec<_> = cats
-                            .iter()
-                            .map(|t| {
-                                format_ident!(
-                                    "{}",
-                                    t.rsplit('.').next().expect("throw type has a name")
-                                )
-                            })
-                            .collect();
-                        if cats.is_empty() {
-                            quote! { SysOp::#variant => &[] }
-                        } else {
-                            quote! { SysOp::#variant => &[#(SysOpErrorCategory::#cats),*] }
-                        }
-                    }
-                }
-                None => quote! { SysOp::#variant => &[] },
+            let cats = &b.throws;
+            let has_generic_throw = cats.iter().any(|t| b.generics.iter().any(|g| g == t));
+            if has_generic_throw || cats.is_empty() {
+                quote! { SysOp::#variant => &[] }
+            } else {
+                let cats: Vec<_> = cats
+                    .iter()
+                    .map(|t| {
+                        format_ident!("{}", t.rsplit('.').next().expect("throw type has a name"))
+                    })
+                    .collect();
+                quote! { SysOp::#variant => &[#(SysOpErrorCategory::#cats),*] }
             }
         })
         .collect();
@@ -954,7 +932,7 @@ pub fn generate_sys_op_enum(io_builtins: &[NativeBuiltin]) -> String {
 // ============================================================================
 
 /// The kind of resource `builtin` operates on: `Some` for a method of a
-/// `@@rust_type` class called on an instance. Such an operation is a method
+/// `rust class` called on an instance. Such an operation is a method
 /// of its kind's resource trait, which each platform implements on its own
 /// handle, rather than an entry in the platform's sys-op table.
 fn resource_kind(builtin: &NativeBuiltin) -> Option<baml_base::RustPayloadKind> {
@@ -965,7 +943,7 @@ fn resource_kind(builtin: &NativeBuiltin) -> Option<baml_base::RustPayloadKind> 
     let kind = receiver.rust_type?;
     assert!(
         kind != baml_base::RustPayloadKind::Foreign,
-        "`{}` is a sys-op on a `@@rust_type` class with no kind; a resource names its \
+        "`{}` is a sys-op on a `rust class` with no kind; a resource names its \
          kind, and its kind names the trait its operations belong to",
         builtin.path
     );
@@ -1023,7 +1001,7 @@ fn resource_choice_variant(choice: &str) -> syn::Ident {
 
 /// Every IO class whose instance only the runtime builds whole, by its bare
 /// name (the key the rest of the IO codegen looks classes up by): a class
-/// tagged `@@rust_type`, and a class with fields one of which holds such a
+/// tagged `rust class`, and a class with fields one of which holds such a
 /// class. Neither has an external form; a sys-op hands
 /// one back as an [`OpValue`](sys_types::OpValue) tree.
 fn runtime_built_io_classes<'a>(
@@ -1053,7 +1031,7 @@ fn runtime_built_io_classes<'a>(
     }
 }
 
-/// Whether `cd` is tagged `@@rust_type`, with a kind of its own or bare: an
+/// Whether `cd` is tagged `rust class`, with a kind of its own or bare: an
 /// instance is its state, which only the runtime builds an instance around.
 fn is_tagged(cd: &NativeClassDef) -> bool {
     match cd.body {
@@ -1062,8 +1040,9 @@ fn is_tagged(cd: &NativeClassDef) -> bool {
     }
 }
 
-/// The kind of a class tagged `@@rust_type("Kind")`; `None` for a plain
-/// class, or one tagged bare (whose payload has no variant of its own).
+/// The kind of a `rust class`, looked up by its qualified path; `None` for a
+/// plain class, or a `rust class` whose path names no kind (a `Foreign`
+/// payload, which has no variant of its own).
 fn tagged_kind(cd: &NativeClassDef) -> Option<baml_base::RustPayloadKind> {
     match cd.body {
         crate::types::NativeClassBody::RustType(kind)
@@ -1099,10 +1078,9 @@ fn mentions_runtime_built_ty(
         | BamlType::String
         | BamlType::Uint8Array
         | BamlType::Generic(_)
-        | BamlType::Media(_)
         | BamlType::Enum(_)
         | BamlType::StringLiteral(_) => false,
-        BamlType::Union(members) => members
+        BamlType::Union(members) | BamlType::Tuple(members) => members
             .iter()
             .any(|member| mentions_runtime_built_ty(member, runtime_built)),
     }
@@ -1237,9 +1215,9 @@ impl<'a> ResourceVocab<'a> {
                 quote! { #ident }
             }
             BamlType::StringLiteral(_)
+            | BamlType::Tuple(_)
             | BamlType::Map(..)
-            | BamlType::Generic(_)
-            | BamlType::Media(_) => panic!(
+            | BamlType::Generic(_) => panic!(
                 "`{path}`: a resource operation cannot state `{ty:?}` yet; give the type a \
                  resource-trait form"
             ),
@@ -1356,7 +1334,7 @@ impl<'a> ResourceVocab<'a> {
             BamlType::Optional(inner) | BamlType::List(inner) => {
                 self.plain_classes_of(inner, scope, out);
             }
-            BamlType::Union(members) => {
+            BamlType::Union(members) | BamlType::Tuple(members) => {
                 for member in members {
                     self.plain_classes_of(member, scope, out);
                 }
@@ -1381,7 +1359,6 @@ impl<'a> ResourceVocab<'a> {
             | BamlType::StringLiteral(_)
             | BamlType::Map(..)
             | BamlType::Generic(_)
-            | BamlType::Media(_)
             | BamlType::Enum(_) => {}
         }
     }
@@ -1429,10 +1406,10 @@ fn union_variant(ty: &BamlType, path: &str) -> syn::Ident {
         BamlType::Enum(enm) => resource_enum_ident(enm),
         BamlType::Named(name) => rust_class_type_ident(name),
         BamlType::Bigint
+        | BamlType::Tuple(_)
         | BamlType::Map(..)
         | BamlType::Optional(_)
         | BamlType::Generic(_)
-        | BamlType::Media(_)
         | BamlType::Union(_) => panic!("`{path}`: a resource union member `{ty:?}` has no variant"),
     }
 }
@@ -1527,7 +1504,7 @@ pub fn generate_resource_traits(
         let trait_ident = resource_trait_ident(kind);
         let class = receiver_class_path(ops[0]);
         let trait_doc = format!(
-            " The operations of a `{class}` (`@@rust_type(\"{}\")`), which each platform \
+            " The operations of a `{class}` (a `rust class` of kind `{}`), which each platform \
              implements on its own handle.",
             resource_spelling(kind)
         );
@@ -1712,9 +1689,9 @@ fn plain_value(ty: &BamlType) -> bool {
         | BamlType::String
         | BamlType::Uint8Array => true,
         BamlType::Optional(inner) | BamlType::List(inner) => plain_value(inner),
-        BamlType::Map(..)
+        BamlType::Tuple(_)
+        | BamlType::Map(..)
         | BamlType::Generic(_)
-        | BamlType::Media(_)
         | BamlType::Named(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
@@ -1939,11 +1916,11 @@ fn emit_view_struct(
 
 /// Compute the set of class names that cannot derive `Default`.
 ///
-/// A class is non-defaultable if it is tagged `@@rust_type`, directly holds a
+/// A class is non-defaultable if it is tagged `rust class`, directly holds a
 /// `type` field, or has a field that transitively references a
 /// non-defaultable class.
 ///
-/// Both a fully-qualified name (for example `baml.sap._ParseCache`) and its
+/// Both a fully-qualified name (for example `sap._ParseCache`) and its
 /// short name are stored, because field type references may use
 /// either form depending on whether the path was single- or multi-segment.
 fn compute_non_defaultable_classes(
@@ -2063,7 +2040,7 @@ fn emit_owned_module(
             #(#ns_modules)*
         }
 
-        /// Every class the runtime builds: a `@@rust_type` class, and a
+        /// Every class the runtime builds: a `rust class`, and a
         /// class holding one. A value of one of these comes back to the
         /// runtime in its own form (an `OpValue`), never as a handle.
         pub const RUNTIME_BUILT_CLASSES: &[baml_base::LangItem] = &[#(#runtime_built_items),*];
@@ -2490,7 +2467,7 @@ fn emit_class_traits(
 /// This must stay in lockstep with the compiler's
 /// `synthetic_type_arg_count_for_sys_op`, which counts a function's own
 /// `generic_params` — so a *static* method on a generic class receives no type
-/// args at all today. See `baml.sap._new_parse_cache` for why such a
+/// args at all today. See `sap._new_parse_cache` for why such a
 /// constructor has to be a free function for now.
 ///
 /// For free functions (no receiver), every generic is function-level, so this
@@ -2860,8 +2837,8 @@ fn tagged_arg_expr(
     let state = |name: &str| {
         let kind = tagged_kind(runtime_built[name]).unwrap_or_else(|| {
             panic!(
-                "`{path}`: an operation cannot take `{name}`, a bare `@@rust_type` class or a \
-                 class holding a `@@rust_type` instance, yet"
+                "`{path}`: an operation cannot take `{name}`, a bare `rust class` or a \
+                 class holding a `rust class` instance, yet"
             )
         });
         let spelling = format_ident!("{}", resource_spelling(kind));
@@ -3431,7 +3408,7 @@ fn emit_into_result_call(
     }
     assert!(
         !mentions_runtime_built_ty(return_type, runtime_built),
-        "a sys-op result holds a `@@rust_type` instance below its top level: `{return_type:?}`"
+        "a sys-op result holds a `rust class` instance below its top level: `{return_type:?}`"
     );
     if let BamlType::List(inner) = return_type {
         if let BamlType::Named(name) = inner.as_ref() {
@@ -3868,7 +3845,7 @@ fn handle_type_name(ns: &str, class: &str) -> syn::Ident {
 
 /// Generate the `RuntimeIo` trait, handle types, `RuntimeIoError`, and `NoopRuntimeIo`.
 ///
-/// This is included in `sys_types` so that `sys_ops` and `sys_auth` can use it.
+/// This is included in `sys_types` so that `sys_ops` and other runtime crates can use it.
 pub fn generate_runtime_io(
     io_builtins: &[NativeBuiltin],
     class_defs: &[NativeClassDef],
@@ -3938,34 +3915,25 @@ enum HostReach {
     /// A method of its kind's resource trait, called on the payload a
     /// `RuntimeIo` result holds.
     Resource(baml_base::RustPayloadKind),
-    /// Only the running engine calls it (`//baml:runtime_only`): it takes the
-    /// state of a `@@rust_type` class as an argument, and `RuntimeIo`
-    /// arguments are external values, which runtime-owned state has none of.
+    /// Only the running engine calls it: it takes the state of a rust class
+    /// as an argument, and `RuntimeIo` arguments are external values, which
+    /// runtime-owned state has none of.
     RuntimeOnly,
 }
 
 /// Where a host reaches `builtin`. Panics for a builtin no host can reach:
 /// one whose signature names a class only the runtime builds somewhere
-/// `RuntimeIo` has no form for. Panics, too, unless `//baml:runtime_only`
-/// marks exactly the builtins that take runtime-owned state, so a new one is
-/// never dropped from `RuntimeIo` unannounced.
+/// `RuntimeIo` has no form for.
 fn host_reach(
     builtin: &NativeBuiltin,
     runtime_built: &BTreeMap<String, &NativeClassDef>,
 ) -> HostReach {
-    let callers = match builtin.pipeline {
-        BuiltinPipeline::Io(callers) => callers,
-        BuiltinPipeline::Vm => panic!(
-            "`{}` is a `$rust_function`, which runs inside the VM and no host reaches",
-            builtin.path
-        ),
-    };
+    assert!(
+        builtin.pipeline == BuiltinPipeline::Io,
+        "`{}` runs inside the VM, and no host reaches it",
+        builtin.path
+    );
     if let Some(kind) = resource_kind(builtin) {
-        assert!(
-            callers == IoCallers::Hosts,
-            "`{}` is marked `//baml:runtime_only`, but is an operation of a resource trait",
-            builtin.path
-        );
         return HostReach::Resource(kind);
     }
     if let Some(receiver) = &builtin.receiver
@@ -4004,19 +3972,10 @@ fn host_reach(
             builtin.path
         );
     }
-    match (takes_state, callers) {
-        (true, IoCallers::RuntimeOnly) => HostReach::RuntimeOnly,
-        (false, IoCallers::Hosts) => HostReach::RuntimeIo,
-        (true, IoCallers::Hosts) => panic!(
-            "`{}` takes state only the runtime builds as an argument, so no `RuntimeIo` method \
-             can stand for it; mark it `//baml:runtime_only` if only the running engine calls it",
-            builtin.path
-        ),
-        (false, IoCallers::RuntimeOnly) => panic!(
-            "`{}` is marked `//baml:runtime_only`, but takes no state only the runtime builds; \
-             `RuntimeIo` can stand for it",
-            builtin.path
-        ),
+    if takes_state {
+        HostReach::RuntimeOnly
+    } else {
+        HostReach::RuntimeIo
     }
 }
 
@@ -4026,7 +3985,7 @@ struct HostSurface<'a> {
     runtime_io: Vec<&'a NativeBuiltin>,
     /// The resource kinds whose traits hold the rest of the operations.
     resource_kinds: BTreeSet<baml_base::RustPayloadKind>,
-    /// The `//baml:runtime_only` builtins, which no host reaches.
+    /// The builtins that take runtime-owned state, which no host reaches.
     runtime_only: Vec<&'a NativeBuiltin>,
 }
 
@@ -4063,7 +4022,7 @@ fn runtime_io_docs(surface: &HostSurface<'_>) -> TokenStream {
         " The IO builtins, typed and without the VM's plumbing.".to_owned(),
         String::new(),
         format!(
-            " The operations of a `@@rust_type` class's instance are methods of its resource \
+            " The operations of a `rust class`'s instance are methods of its resource \
              trait ({}), called on the payload a result holds.",
             resource_traits.join(", ")
         ),
@@ -4093,7 +4052,7 @@ fn runtime_built_result<'a>(
     }
 }
 
-/// Emit handle structs for classes that have `$rust_io_function` methods.
+/// Emit handle structs for classes that have IO `rust function` methods.
 fn emit_runtime_io_handles(
     tree: &BTreeMap<String, IoNamespaceNode>,
     _io_class_defs: &[&NativeClassDef],
@@ -4872,12 +4831,16 @@ mod tests {
         });
     }
 
-    /// A builtin taking a resource as an ordinary argument is no method of
-    /// `RuntimeIo`; codegen stops rather than drop it unannounced.
     #[test]
-    #[should_panic(expected = "mark it `//baml:runtime_only`")]
-    fn runtime_io_refuses_unmarked_runtime_state() {
-        reach_of(|fetch| with_param(fetch, crate::types::BamlType::Named("File".into())));
+    #[should_panic(expected = "nested in its result")]
+    fn runtime_io_refuses_runtime_state_in_a_tuple_result() {
+        reach_of(|mut fetch| {
+            fetch.return_type = crate::types::BamlType::Tuple(vec![
+                crate::types::BamlType::String,
+                crate::types::BamlType::Named("Response".into()),
+            ]);
+            fetch
+        });
     }
 
     #[test]
@@ -4889,21 +4852,10 @@ mod tests {
             .into_iter()
             .find(|builtin| builtin.path == "baml.http._fetch")
             .unwrap();
-        let mut edited = with_param(fetch, crate::types::BamlType::Named("File".into()));
-        edited.pipeline = crate::types::BuiltinPipeline::Io(crate::types::IoCallers::RuntimeOnly);
+        let edited = with_param(fetch, crate::types::BamlType::Named("File".into()));
         assert!(matches!(
             super::host_reach(&edited, &runtime_built),
             super::HostReach::RuntimeOnly
         ));
-    }
-
-    #[test]
-    #[should_panic(expected = "`RuntimeIo` can stand for it")]
-    fn runtime_only_refuses_a_builtin_runtime_io_stands_for() {
-        reach_of(|mut fetch| {
-            fetch.pipeline =
-                crate::types::BuiltinPipeline::Io(crate::types::IoCallers::RuntimeOnly);
-            fetch
-        });
     }
 }

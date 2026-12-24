@@ -1,27 +1,23 @@
-//! Items: a `SourceFile` → the `Item`s the rowan lowering (`lower_cst`)
-//! produces, read off typed fields. The desugarings — LLM companions, the
-//! `cleanup` guard, the `implements … for` fold, the `$init_test` registrar —
-//! are shared with the rowan path and run on the lowered declarations; only
-//! what reads a tree lives here.
+//! Items: a `SourceFile` → its `Item`s, read off typed fields. The
+//! desugarings — LLM companions, the `implements … for` fold, the
+//! `$init_test` registrar — live in `lower_cst` and run on the lowered
+//! declarations; only what reads a tree lives here.
 //!
-//! Spans are the rowan lowering's: an item starts at its keyword (its `///`
-//! lines and directives, trivia to rowan, come before that), and a member
-//! ends before the `,`/`;` it owns. Members lower in source order, each as
-//! it is met (the rowan lowering went kind by kind, which only the order of
-//! diagnostics and environment references saw).
+//! An item starts at its keyword (its `///` lines and directives come before
+//! that), and a member ends before the `,`/`;` it owns. Members lower in
+//! source order, each as it is met.
 
 use std::path::Path;
 
-use baml_base::Name;
+use baml_base::{Name, Path as BamlPath};
 use baml_syntax::{
     nodes::{
-        AnyAttrArg, AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyImplMember,
+        AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyImplMember,
         AnyInterfaceMember, AnyItem, AnyLlmField, AnyPattern, AnyStringLike, AnyTemplatePart,
-        AnyType, AssocTypeDecl, AssocTypeDef, AttrArgs, Attribute, BacktickString, Block,
-        BlockAttr, ClassDef, ClientValueDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree,
-        FunctionDef, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, LetItem, LlmBody, MethodSig, RemovedItem, StringLit, TestDef,
-        TypeAliasDef, WithClause,
+        AnyType, ArgList, AssocTypeDecl, AssocTypeDef, Attribute, BacktickString, Block, BlockAttr,
+        ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree, FunctionDef,
+        GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
+        LetItem, LlmBody, MethodSig, RemovedItem, StringLit, TestDef, TypeAliasDef, WithClause,
     },
     token::{TokenIdx, TokenKind},
     tree::{Id, List, Missing},
@@ -35,55 +31,75 @@ use crate::{
         self, AssociatedTypeBindingDef, AssociatedTypeDef, BuiltinKind, DeclarativeMeta, Expr,
         ExprId, FieldDef, FunctionBodyDef, FunctionDefaults, FunctionMetadata, FunctionOrigin,
         GenericParam, ImplOrigin, ImplementsForDef, Item, LetDef, LetOrigin, LlmBodyDef,
-        LlmPromptSpans, MethodSigDef, Param, Pattern, RawAttribute, RawAttributeArg,
-        TemplateSegment, TraceHookDirective, TypeExpr, TypeExprKind, VariantDef,
+        LlmPromptSpans, MethodSigDef, Param, Pattern, TagAttr, TagExprs, TemplateSegment,
+        TraceHookDirective, TypeExpr, TypeExprKind, VariantDef,
     },
-    cleanup_guard::maybe_inject_cleanup_guard,
     companions::expand_companions,
     lower_cst::{
         ClassMethodContext, TestRegistration, append_spec_client_param, append_spec_on_event_param,
         check_missing_type, classify_client_string, reject_reserved_llm_params,
-        reject_unquoted_client_shorthand, synthesize_init_test_function,
+        reject_unquoted_client_shorthand, synthesize_init_test_function, synthesize_test_file_let,
         warn_quoted_prompt_interpolation,
     },
     lower_expr_body::{
-        InitTestContext, LlmClient, LlmSpecSource, LoweringContext, TopLevelLetSurface,
-        ascription_type_expr, strip_string_delimiters, synthesize_llm_spec_body,
-        synthesize_spec_agent_run_body,
+        LlmClient, LlmSpecSource, LoweringContext, ascription_type_expr, strip_string_delimiters,
+        synthesize_llm_spec_body, synthesize_spec_agent_run_body,
     },
     lower_type_expr::{check_throws_wildcard, check_wildcard_type},
 };
 
+/// Whether the file declares a top-level `test` or `testset` that lowering
+/// registers: one with a name and a body. A block still being typed has
+/// neither registration nor a registrar global to name.
+pub fn has_top_level_tests(tree: &FileTree) -> bool {
+    let v = View::new(tree);
+    v.tree
+        .list(v.node(v.tree.root()).items)
+        .iter()
+        .any(|item| match item {
+            AnyItem::Test(id) => {
+                let def = v.node(*id);
+                def.name.ok().is_some() && def.body.ok().is_some()
+            }
+            _ => false,
+        })
+}
+
+/// All interface dispatch methods (used as the conservative default for
+/// non-stdlib `//rust:allow_object_writes` + `//rust:async` functions that omit `//baml:dispatches`).
+static ALL_DISPATCH_METHODS: std::sync::LazyLock<ast::DispatchMethods> =
+    std::sync::LazyLock::new(|| {
+        ast::DispatchMethods::parse(&ast::DispatchMethods::NAMES.join(" "))
+            .expect("DispatchMethods::NAMES are all valid")
+    });
+
 /// Lower a source file's items. `file_path` names the `$init_test_<path>`
 /// registrar and, with `test_owner` absent, the tests' owner.
+///
+/// Defaults to non-stdlib rules (`is_stdlib = false`). Use
+/// [`lower_file_with_stdlib`] when lowering stdlib files that enforce explicit
+/// `//baml:effects` and `//baml:dispatches` directives.
 pub fn lower_file(
     tree: &FileTree,
     file_path: Option<&Path>,
     test_owner: Option<&str>,
 ) -> (Vec<Item>, Vec<LoweringDiagnostic>, Vec<EnvVarRef>) {
-    lower_file_on(tree, file_path, test_owner, TopLevelLetSurface::Source)
+    lower_file_with_stdlib(tree, file_path, test_owner, false)
 }
 
-/// [`lower_file`] for a `Session.eval` submission, whose file-scope bindings
-/// are the session's persistent ones.
-pub fn lower_session_file(
+/// Lower a source file's items, applying stdlib-strict directive checks when
+/// `is_stdlib` is `true` and conservative defaults for user `rust function`s
+/// when `is_stdlib` is `false`.
+pub fn lower_file_with_stdlib(
     tree: &FileTree,
     file_path: Option<&Path>,
     test_owner: Option<&str>,
-) -> (Vec<Item>, Vec<LoweringDiagnostic>, Vec<EnvVarRef>) {
-    lower_file_on(tree, file_path, test_owner, TopLevelLetSurface::Session)
-}
-
-fn lower_file_on(
-    tree: &FileTree,
-    file_path: Option<&Path>,
-    test_owner: Option<&str>,
-    surface: TopLevelLetSurface,
+    is_stdlib: bool,
 ) -> (Vec<Item>, Vec<LoweringDiagnostic>, Vec<EnvVarRef>) {
     let v = View::new(tree);
     let mut items = Items {
         v,
-        surface,
+        is_stdlib,
         diags: Vec::new(),
         env_var_refs: Vec::new(),
     };
@@ -116,7 +132,6 @@ fn lower_file_on(
             AnyItem::TypeBinding(id) => items.diags.push(LoweringDiagnostic::TopLevelLetType {
                 span: v.range_of(id),
             }),
-            AnyItem::ClientValue(id) => out.push(Item::Let(items.client_value(id))),
             AnyItem::Test(id) => registrations.extend(items.test_registration(id)),
             AnyItem::Removed(id) => items.removed_item(id),
             AnyItem::Bogus(_) => {}
@@ -130,15 +145,66 @@ fn lower_file_on(
             &mut items.diags,
             &mut items.env_var_refs,
         );
+        let test_file = synthesize_test_file_let(
+            &init_fn,
+            file_path,
+            &mut items.diags,
+            &mut items.env_var_refs,
+        );
         out.push(Item::Function(init_fn));
+        out.push(Item::Let(test_file));
     }
     (out, items.diags, items.env_var_refs)
+}
+
+/// A top-level `test`/`testset` declaration that registers: the declarations
+/// the file's `$init_test_<key>` registrar registers, in registration order,
+/// so the `i`-th is the one whose site key is
+/// [`crate::lower_cst::test_site_key`]`(key, i)`. One with no name or no body
+/// (both parse errors) registers nothing and is left out, as in [`lower_file`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestDecl {
+    /// The whole declaration, keyword to closing brace.
+    pub range: TextRange,
+    /// The name expression.
+    pub name_range: TextRange,
+    /// The `with` runner clause, if any.
+    pub runner_range: Option<TextRange>,
+    /// The body block.
+    pub body_range: TextRange,
+    /// A `testset` rather than a `test`.
+    pub is_set: bool,
+}
+
+/// The registering top-level `test`/`testset` declarations of `tree`, in
+/// registration order (see [`TestDecl`]).
+pub fn test_decls(tree: &FileTree) -> Vec<TestDecl> {
+    let v = View::new(tree);
+    v.tree
+        .list(v.node(v.tree.root()).items)
+        .iter()
+        .filter_map(|&item| {
+            let AnyItem::Test(id) = item else {
+                return None;
+            };
+            let def = *v.node(id);
+            let name = def.name.ok()?;
+            let body = def.body.ok()?;
+            Some(TestDecl {
+                range: v.range_of(id),
+                name_range: v.range_any(&name),
+                runner_range: def.with.map(|with| v.range_of(with)),
+                body_range: v.range_of(body),
+                is_set: v.tree.tokens().kind(def.kw.idx) == TokenKind::Testset,
+            })
+        })
+        .collect()
 }
 
 /// The file being lowered and what the lowering collects.
 struct Items<'t> {
     v: View<'t>,
-    surface: TopLevelLetSurface,
+    is_stdlib: bool,
     diags: Vec<LoweringDiagnostic>,
     env_var_refs: Vec<EnvVarRef>,
 }
@@ -149,7 +215,7 @@ fn span_from(start: TextRange, end: TextRange) -> TextRange {
 }
 
 impl<'t> Items<'t> {
-    /// The span the rowan lowering gave a member: from its first own token
+    /// A member's span: from its first own token
     /// (`start`) to the end of its last part before the separator it owns.
     fn member_span(&self, start: TextRange, node: TextRange, sep: Option<TokenIdx>) -> TextRange {
         let end = match sep.and_then(|sep| self.v.tree.tokens().prev_significant(sep)) {
@@ -217,26 +283,103 @@ impl<'t> Items<'t> {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    /// The native-binding directives among a function's docs.
-    fn native_directives(&self, docs: List<AnyDoc>) -> ast::NativeDirectives {
-        let mut directives = ast::NativeDirectives::NONE;
+    /// A `rust function` or `builtin function` declared in `block`, which
+    /// takes only functions with bodies, reported. A method there that is
+    /// implemented in Rust has a body that calls a rust function.
+    fn reject_bodiless_member(&mut self, id: Id<FunctionDef>, block: &'static str) {
+        let Some(modifier) = self.v.node(id).modifier else {
+            return;
+        };
+        self.diags
+            .push(LoweringDiagnostic::BodilessFunctionInBlock {
+                keyword: if self.v.tree.tokens().kind(modifier.idx) == TokenKind::Builtin {
+                    "builtin"
+                } else {
+                    "rust"
+                },
+                block,
+                span: self.v.token_range(modifier.idx),
+            });
+    }
+
+    /// The `//rust:` directives among a function's docs.
+    fn rust_directives(&self, docs: List<AnyDoc>) -> ast::RustDirectives {
+        let mut directives = ast::RustDirectives::NONE;
         for doc in self.v.tree.list(docs) {
             let AnyDoc::Directive(id) = doc else { continue };
             let directive = match self.v.node(*id).kind {
-                DirectiveKind::MutSelf => ast::NativeDirective::MutSelf,
-                DirectiveKind::Vm => ast::NativeDirective::Vm,
-                DirectiveKind::MutVm => ast::NativeDirective::MutVm,
-                DirectiveKind::MayYield => ast::NativeDirective::MayYield,
-                DirectiveKind::Fallible => ast::NativeDirective::Fallible,
-                DirectiveKind::LocalTwin => ast::NativeDirective::LocalTwin,
-                DirectiveKind::RuntimeOnly => ast::NativeDirective::RuntimeOnly,
+                DirectiveKind::RustAsync => ast::RustDirective::Async,
+                DirectiveKind::RustObjectWrites => ast::RustDirective::ObjectWrites,
                 DirectiveKind::TaggedString
                 | DirectiveKind::TracePassthrough
-                | DirectiveKind::Trace => continue,
+                | DirectiveKind::InClassOnly
+                | DirectiveKind::TrustMeBro
+                | DirectiveKind::TrustMeBroSuspend
+                | DirectiveKind::Trace
+                | DirectiveKind::Effects(_)
+                | DirectiveKind::Dispatches(_) => continue,
             };
             directives = directives.with(directive);
         }
+        // The standard library has async functions that never touch an object.
+        if directives.has(ast::RustDirective::Async) && !self.is_stdlib {
+            directives = directives.with(ast::RustDirective::ObjectWrites);
+        }
         directives
+    }
+
+    /// The tags of the declaration's `//baml:effects` directive, if any.
+    fn effect_tags(&self, docs: List<AnyDoc>) -> Option<ast::EffectTags> {
+        self.v.tree.list(docs).iter().find_map(|doc| match doc {
+            AnyDoc::Directive(id) => match self.v.node(*id).kind {
+                DirectiveKind::Effects(tags) => Some(tags),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// The methods of the declaration's `//baml:dispatches` directive, if any.
+    fn dispatch_methods(&self, docs: List<AnyDoc>) -> Option<ast::DispatchMethods> {
+        self.v.tree.list(docs).iter().find_map(|doc| match doc {
+            AnyDoc::Directive(id) => match self.v.node(*id).kind {
+                DirectiveKind::Dispatches(methods) => Some(methods),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// How many `//baml:effects` and `//baml:dispatches` directives the
+    /// declaration has; the readers above take only the first of each.
+    fn payload_directive_counts(&self, docs: List<AnyDoc>) -> [(&'static str, usize); 2] {
+        let mut counts = [("effects", 0), ("dispatches", 0)];
+        for doc in self.v.tree.list(docs) {
+            if let AnyDoc::Directive(id) = doc {
+                match self.v.node(*id).kind {
+                    DirectiveKind::Effects(_) => counts[0].1 += 1,
+                    DirectiveKind::Dispatches(_) => counts[1].1 += 1,
+                    _ => {}
+                }
+            }
+        }
+        counts
+    }
+
+    /// Each `//rust:` directive among the docs of a function that is not a
+    /// rust function, reported: it applies only to a rust function.
+    fn reject_rust_directives(&mut self, docs: List<AnyDoc>) {
+        for doc in self.v.tree.list(docs) {
+            let AnyDoc::Directive(id) = doc else { continue };
+            let directive = *self.v.node(*id);
+            if directive.kind.is_rust() {
+                self.diags
+                    .push(LoweringDiagnostic::RustDirectiveWithoutRustFunction {
+                        directive: self.v.text(directive.token.idx).trim_end().to_string(),
+                        span: self.v.range_of(*id),
+                    });
+            }
+        }
     }
 
     /// Whether a `//baml:<kind>` directive is among the declaration's docs.
@@ -272,60 +415,53 @@ impl<'t> Items<'t> {
 
     /// One `@@` attribute; none when its name is missing (reported by the
     /// parser).
-    fn block_attribute(&self, id: Id<BlockAttr>) -> Option<RawAttribute> {
+    fn block_attribute(&self, id: Id<BlockAttr>, tag_ctx: &mut LoweringContext) -> Option<TagAttr> {
         let attr = *self.v.node(id);
-        Some(self.raw_attribute(attr.path.ok()?, attr.args, self.v.range_of(id)))
+        Some(self.tag_attr(attr.path.ok()?, attr.args, self.v.range_of(id), tag_ctx))
     }
 
     /// The `@` attributes of a member.
-    fn member_attributes(&self, attrs: List<Id<Attribute>>) -> Vec<RawAttribute> {
+    fn member_attributes(
+        &self,
+        attrs: List<Id<Attribute>>,
+        tag_ctx: &mut LoweringContext,
+    ) -> Vec<TagAttr> {
         self.v
             .tree
             .list(attrs)
             .iter()
             .filter_map(|&id| {
                 let attr = *self.v.node(id);
-                Some(self.raw_attribute(attr.path.ok()?, attr.args, self.v.range_of(id)))
+                Some(self.tag_attr(attr.path.ok()?, attr.args, self.v.range_of(id), tag_ctx))
             })
             .collect()
     }
 
-    fn raw_attribute(
+    fn tag_attr(
         &self,
-        path: Id<baml_syntax::nodes::DottedName>,
-        args: Option<Id<AttrArgs>>,
+        path_id: Id<baml_syntax::nodes::DottedName>,
+        args: Option<Id<ArgList>>,
         span: TextRange,
-    ) -> RawAttribute {
-        let path = *self.v.node(path);
-        let name = types::dotted_text(self.v, path.head, path.segments);
-        // An argument is kept as its source text.
-        let args = args
-            .map(|args| {
-                self.v
-                    .tree
-                    .list(self.v.node(args).args)
-                    .iter()
-                    .map(|arg| {
-                        let span = self.v.range_any(&arg.item);
-                        let text = match arg.item {
-                            AnyAttrArg::Unquoted(name) => self.v.text(self.v.node(name).token.idx),
-                            AnyAttrArg::String(_)
-                            | AnyAttrArg::Backtick(_)
-                            | AnyAttrArg::Jinja(_)
-                            | AnyAttrArg::Bogus(_) => &self.v.tree.text()[span],
-                        };
-                        RawAttributeArg {
-                            key: None,
-                            value: text.trim().to_string(),
-                            span,
-                        }
-                    })
-                    .collect()
-            })
+        tag_ctx: &mut LoweringContext,
+    ) -> TagAttr {
+        let path_span = self.v.range_of(path_id);
+        let dotted = *self.v.node(path_id);
+        let mut segments = Vec::new();
+        segments.push(self.v.name(dotted.head));
+        for seg in self.v.tree.list(dotted.segments) {
+            if let Ok(name) = seg.name {
+                segments.push(self.v.name(name));
+            }
+        }
+        let path = BamlPath::new(segments);
+        let (args, label_spans) = args
+            .map(|args| body::call_args(tag_ctx, self.v, args))
             .unwrap_or_default();
-        RawAttribute {
-            name: Name::new(&name),
+        TagAttr {
+            path,
+            path_span,
             args,
+            label_spans,
             span,
         }
     }
@@ -409,7 +545,8 @@ impl<'t> Items<'t> {
     ) -> Option<ast::FunctionDef> {
         let v = self.v;
         let func = *v.node(id);
-        let span = span_from(v.token_range(func.kw.idx), v.range_of(id));
+        let head = func.modifier.map_or(func.kw.idx, |modifier| modifier.idx);
+        let span = span_from(v.token_range(head), v.range_of(id));
         let Ok(name_id) = func.name else {
             // The parser reported the missing name.
             return None;
@@ -442,8 +579,53 @@ impl<'t> Items<'t> {
                 expr.with_span(te_span)
             });
 
-        let (body, declarative_meta) = match func.body {
-            Ok(AnyFunctionBody::Llm(llm)) => self.llm_function(
+        let modifier = func
+            .modifier
+            .map(|modifier| match v.tree.tokens().kind(modifier.idx) {
+                TokenKind::Builtin => FunctionModifier::Builtin,
+                _ => FunctionModifier::Rust,
+            });
+        let directives = match modifier {
+            Some(FunctionModifier::Rust) => self.rust_directives(func.docs),
+            Some(FunctionModifier::Builtin) | None => {
+                self.reject_rust_directives(func.docs);
+                ast::RustDirectives::NONE
+            }
+        };
+        if let (Some(modifier), Some(throws)) = (modifier, &throws)
+            && throws_is_open(throws)
+        {
+            self.diags
+                .push(LoweringDiagnostic::OpenThrowsOnBodilessFunction {
+                    keyword: modifier.keyword(),
+                    span: throws.span,
+                });
+        }
+
+        let (body, declarative_meta) = match (func.body, modifier) {
+            (None, Some(FunctionModifier::Rust)) => (
+                Some(FunctionBodyDef::Builtin(
+                    if directives.has(ast::RustDirective::Async)
+                        && !directives.has(ast::RustDirective::ObjectWrites)
+                    {
+                        BuiltinKind::Io
+                    } else {
+                        BuiltinKind::Vm
+                    },
+                )),
+                None,
+            ),
+            (None, Some(FunctionModifier::Builtin)) => {
+                (Some(FunctionBodyDef::Builtin(BuiltinKind::Intrinsic)), None)
+            }
+            (Some(_), Some(modifier)) => {
+                self.diags.push(LoweringDiagnostic::BodyOnBodilessFunction {
+                    keyword: modifier.keyword(),
+                    span,
+                });
+                (None, None)
+            }
+            (Some(Ok(AnyFunctionBody::Llm(llm))), None) => self.llm_function(
                 llm,
                 &name,
                 &generic_params,
@@ -452,23 +634,73 @@ impl<'t> Items<'t> {
                 return_type.clone(),
                 class_method,
             ),
-            Ok(AnyFunctionBody::Expr(block)) => match builtin_kind(v, block) {
-                Some(kind) => (Some(FunctionBodyDef::Builtin(kind)), None),
-                None => {
-                    let (expr_body, source_map, diags, env) = body::lower_body(v.tree, block);
-                    self.diags.extend(diags);
-                    self.env_var_refs.extend(env);
-                    (Some(FunctionBodyDef::Expr(expr_body, source_map)), None)
-                }
-            },
-            Ok(AnyFunctionBody::Bogus(_)) | Err(_) => (None, None),
+            (Some(Ok(AnyFunctionBody::Expr(block))), None) => {
+                let (expr_body, source_map, diags, env) = body::lower_body(v.tree, block);
+                self.diags.extend(diags);
+                self.env_var_refs.extend(env);
+                (Some(FunctionBodyDef::Expr(expr_body, source_map)), None)
+            }
+            (Some(Ok(AnyFunctionBody::Bogus(_)) | Err(_)) | None, None) => (None, None),
         };
 
-        let attributes = Vec::new();
+        let (rust_crate, rust_crate_span) = func
+            .rust_crate
+            .map(|id| {
+                (
+                    Name::new(strip_string_delimiters(v.text(v.node(id).token.idx))),
+                    v.range_of(id),
+                )
+            })
+            .unzip();
         let docstring = self.docstring(func.docs);
         let header_title = self.header_title(func.docs);
         let is_tagged_template_tag = self.has_directive(func.docs, DirectiveKind::TaggedString);
-        let directives = self.native_directives(func.docs);
+        let trust_me_bro = if self.has_directive(func.docs, DirectiveKind::TrustMeBroSuspend) {
+            Some(ast::TrustMeBroKind::Suspend)
+        } else if self.has_directive(func.docs, DirectiveKind::TrustMeBro) {
+            Some(ast::TrustMeBroKind::Sync)
+        } else {
+            None
+        };
+        let effects = self.effect_tags(func.docs);
+        let mut dispatches = self.dispatch_methods(func.docs);
+        for (directive, count) in self.payload_directive_counts(func.docs) {
+            if count > 1 {
+                self.diags.push(LoweringDiagnostic::DuplicateDirective {
+                    directive,
+                    span: name_span,
+                });
+            }
+        }
+        // A native that can call back into BAML code (`//rust:allow_object_writes` + `//rust:async`)
+        // says what it calls back for; `//baml:trust_me_bro` inline-MIR wrappers may
+        // also declare `//baml:dispatches`; no other function has anything to say.
+        // Non-stdlib `rust function`s default conservatively to all dispatch methods
+        // when `//baml:dispatches` is omitted.
+        let may_yield = directives.has(ast::RustDirective::ObjectWrites)
+            && directives.has(ast::RustDirective::Async);
+        if may_yield && dispatches.is_none() {
+            if self.is_stdlib {
+                self.diags
+                    .push(LoweringDiagnostic::MayYieldWithoutDispatches {
+                        span: name_span,
+                        may_yield: true,
+                    });
+            } else {
+                dispatches = Some(*ALL_DISPATCH_METHODS);
+            }
+        } else if !may_yield && trust_me_bro.is_none() && dispatches.is_some() {
+            self.diags
+                .push(LoweringDiagnostic::MayYieldWithoutDispatches {
+                    span: name_span,
+                    may_yield: false,
+                });
+        }
+        if effects.is_none() && matches!(body, Some(FunctionBodyDef::Builtin(ast::BuiltinKind::Io)))
+        {
+            self.diags
+                .push(LoweringDiagnostic::IoBuiltinWithoutEffects { span: name_span });
+        }
         let trace_hook = self.trace_hook(func.docs);
         let explicit_trace_passthrough =
             self.has_directive(func.docs, DirectiveKind::TracePassthrough);
@@ -487,11 +719,15 @@ impl<'t> Items<'t> {
                 explicit_trace_passthrough,
                 ..FunctionMetadata::user_facing(FunctionOrigin::UserDefined)
             },
-            attributes,
             docstring,
             header_title,
             is_tagged_template_tag,
+            trust_me_bro,
             directives,
+            effects,
+            dispatches,
+            rust_crate,
+            rust_crate_span,
             trace_hook,
             span,
             name_span,
@@ -670,7 +906,7 @@ impl<'t> Items<'t> {
         (body, Some(DeclarativeMeta::Llm(llm_body_def)))
     }
 
-    /// The `client:` value as the name the rowan lowering recorded: a bare
+    /// The `client:` value as a recorded name: a bare
     /// identifier or a quoted string; nothing for an expression.
     fn client_name(&self, value: AnyExpr) -> Option<Name> {
         match value {
@@ -775,10 +1011,8 @@ impl<'t> Items<'t> {
             name,
             generic_params,
             params,
-            defaults: FunctionDefaults::empty(),
             return_type,
             throws,
-            attributes: Vec::new(),
             docstring: self.docstring(sig.docs),
             span,
             name_span,
@@ -792,7 +1026,8 @@ impl<'t> Items<'t> {
     fn class(&mut self, id: Id<ClassDef>) -> Option<(ast::ClassDef, Vec<ImplementsForDef>)> {
         let v = self.v;
         let class = *v.node(id);
-        let span = span_from(v.token_range(class.kw.idx), v.range_of(id));
+        let head = class.rust.map_or(class.kw.idx, |rust| rust.idx);
+        let span = span_from(v.token_range(head), v.range_of(id));
         let Ok(name_id) = class.name else {
             // The parser reported the missing name.
             return None;
@@ -808,12 +1043,14 @@ impl<'t> Items<'t> {
         let mut methods = Vec::new();
         let mut implements = Vec::new();
         let mut attributes = Vec::new();
+        let mut tag_ctx = LoweringContext::new();
         for &member in v.tree.list(class.members) {
             match member {
                 AnyClassMember::Field(id) => fields.push(self.field(
                     id,
                     |field_name| format!("field `{class_name}.{field_name}`"),
                     "a class field type",
+                    &mut tag_ctx,
                 )),
                 AnyClassMember::Method(id) => {
                     let Some(func) = self.function(
@@ -833,23 +1070,42 @@ impl<'t> Items<'t> {
                 AnyClassMember::Implements(id) => {
                     implements.extend(self.implements_block(id, &generic_params, &self_type));
                 }
-                AnyClassMember::BlockAttr(id) => attributes.extend(self.block_attribute(id)),
+                AnyClassMember::BlockAttr(id) => {
+                    attributes.extend(self.block_attribute(id, &mut tag_ctx));
+                }
                 // Reported by the parser.
                 AnyClassMember::Bogus(_) => {}
             }
         }
-        let mut class_def = ast::ClassDef {
+        let (tag_expr_body, tag_source_map, tag_diags, tag_env_refs) = tag_ctx.finish(None);
+        self.diags.extend(tag_diags);
+        self.env_var_refs.extend(tag_env_refs);
+        let (rust_crate, rust_crate_span) = class
+            .rust_crate
+            .map(|id| {
+                (
+                    Name::new(strip_string_delimiters(v.text(v.node(id).token.idx))),
+                    v.range_of(id),
+                )
+            })
+            .unzip();
+        let class_def = ast::ClassDef {
             name: class_name.clone(),
+            is_rust: class.rust.is_some(),
+            rust_crate,
+            rust_crate_span,
             generic_params,
             fields,
             methods,
             attributes,
+            tag_exprs: TagExprs {
+                exprs: tag_expr_body,
+                source_map: tag_source_map,
+            },
             docstring: self.docstring(class.docs),
             span,
             name_span: v.name_range(name_id),
         };
-        // BEP-042: wrap a magic `cleanup(self) -> void` method in its run-once guard.
-        maybe_inject_cleanup_guard(&mut class_def);
         Some((class_def, implements))
     }
 
@@ -861,6 +1117,7 @@ impl<'t> Items<'t> {
         id: Id<Field>,
         missing_context: impl Fn(&str) -> String,
         wildcard_context: &str,
+        tag_ctx: &mut LoweringContext,
     ) -> FieldDef {
         let v = self.v;
         let field = *v.node(id);
@@ -877,7 +1134,7 @@ impl<'t> Items<'t> {
             Err(_) => TypeExprKind::Error.at(span),
         };
         FieldDef {
-            attributes: self.member_attributes(field.attrs),
+            attributes: self.member_attributes(field.attrs, tag_ctx),
             docstring: self.docstring(field.docs),
             name,
             type_expr,
@@ -896,29 +1153,39 @@ impl<'t> Items<'t> {
         };
         let mut variants = Vec::new();
         let mut attributes = Vec::new();
+        let mut tag_ctx = LoweringContext::new();
         for &member in v.tree.list(enum_def.members) {
             match member {
-                AnyEnumMember::Variant(id) => variants.push(self.variant(id)),
-                AnyEnumMember::BlockAttr(id) => attributes.extend(self.block_attribute(id)),
+                AnyEnumMember::Variant(id) => variants.push(self.variant(id, &mut tag_ctx)),
+                AnyEnumMember::BlockAttr(id) => {
+                    attributes.extend(self.block_attribute(id, &mut tag_ctx));
+                }
                 AnyEnumMember::Bogus(_) => {}
             }
         }
+        let (tag_expr_body, tag_source_map, tag_diags, tag_env_refs) = tag_ctx.finish(None);
+        self.diags.extend(tag_diags);
+        self.env_var_refs.extend(tag_env_refs);
         Some(ast::EnumDef {
             name: v.name(name_id),
             variants,
             attributes,
+            tag_exprs: TagExprs {
+                exprs: tag_expr_body,
+                source_map: tag_source_map,
+            },
             docstring: self.docstring(enum_def.docs),
             span,
             name_span: v.name_range(name_id),
         })
     }
 
-    fn variant(&self, id: Id<EnumVariant>) -> VariantDef {
+    fn variant(&self, id: Id<EnumVariant>, tag_ctx: &mut LoweringContext) -> VariantDef {
         let v = self.v;
         let variant = *v.node(id);
         VariantDef {
             name: v.name(variant.name),
-            attributes: self.member_attributes(variant.attrs),
+            attributes: self.member_attributes(variant.attrs, tag_ctx),
             docstring: self.docstring(variant.docs),
             span: self.member_span(
                 v.name_range(variant.name),
@@ -967,19 +1234,26 @@ impl<'t> Items<'t> {
         let mut associated_types = Vec::new();
         let mut default_methods = Vec::new();
         let mut attributes = Vec::new();
+        let mut tag_ctx = LoweringContext::new();
         for &member in v.tree.list(iface.members) {
             match member {
                 AnyInterfaceMember::Field(id) => fields.push(self.field(
                     id,
                     |field_name| format!("interface field `{iface_name}.{field_name}`"),
                     "an interface field type",
+                    &mut tag_ctx,
                 )),
                 AnyInterfaceMember::MethodSig(id) => required_methods.extend(self.method_sig(id)),
                 AnyInterfaceMember::AssocType(id) => {
                     associated_types.extend(self.associated_type_decl(id));
                 }
-                AnyInterfaceMember::Method(id) => default_methods.extend(self.function(id, None)),
-                AnyInterfaceMember::BlockAttr(id) => attributes.extend(self.block_attribute(id)),
+                AnyInterfaceMember::Method(id) => {
+                    self.reject_bodiless_member(id, "an interface");
+                    default_methods.extend(self.function(id, None));
+                }
+                AnyInterfaceMember::BlockAttr(id) => {
+                    attributes.extend(self.block_attribute(id, &mut tag_ctx));
+                }
                 AnyInterfaceMember::Bogus(_) => {}
             }
         }
@@ -992,6 +1266,7 @@ impl<'t> Items<'t> {
             associated_types,
             required_methods,
             default_methods,
+            in_class_only: self.has_directive(iface.docs, DirectiveKind::InClassOnly),
             attributes,
             docstring: self.docstring(iface.docs),
             span,
@@ -1106,7 +1381,10 @@ impl<'t> Items<'t> {
                 AnyImplMember::AssocType(id) => {
                     associated_type_bindings.extend(self.associated_type_binding(id));
                 }
-                AnyImplMember::Method(id) => methods.extend(self.function(id, None)),
+                AnyImplMember::Method(id) => {
+                    self.reject_bodiless_member(id, "an `implement` or `implements` block");
+                    methods.extend(self.function(id, None));
+                }
                 AnyImplMember::Bogus(_) => {}
             }
         }
@@ -1198,7 +1476,7 @@ impl<'t> Items<'t> {
         })
     }
 
-    // ── Aliases, globals, clients ────────────────────────────────────────────
+    // ── Aliases and globals ────────────────────────────────────────────
 
     fn type_alias(&mut self, id: Id<TypeAliasDef>) -> Option<ast::TypeAliasDef> {
         let v = self.v;
@@ -1209,6 +1487,7 @@ impl<'t> Items<'t> {
             return None;
         };
         let name = v.name(name_id);
+        let generic_params = self.generic_params(alias.generics);
         // `type A = ;` has a missing type; `type A` has none to lower.
         let type_expr = match (alias.eq, alias.ty) {
             (_, Ok(ty)) => {
@@ -1219,35 +1498,12 @@ impl<'t> Items<'t> {
         };
         Some(ast::TypeAliasDef {
             name,
+            generic_params,
             type_expr,
             span,
             name_span: v.name_range(name_id),
             docstring: self.docstring(alias.docs),
         })
-    }
-
-    /// `client Name = <expr>;` — a top-level client binding, the same
-    /// [`LetOrigin::Client`] item the legacy config blocks produced, so the
-    /// name resolves from every function body; the initializer is the user's
-    /// own expression (evaluated once at `$init`).
-    fn client_value(&mut self, id: Id<ClientValueDef>) -> LetDef {
-        let v = self.v;
-        let def = *v.node(id);
-        let span = span_from(v.token_range(def.kw.idx), v.range_of(id));
-        let mut ctx = LoweringContext::new();
-        let root = body::expr_or_missing(&mut ctx, v, def.value, span);
-        let (body, source_map, diags, env) = ctx.finish(Some(root));
-        self.diags.extend(diags);
-        self.env_var_refs.extend(env);
-        LetDef {
-            name: v.name(def.name),
-            type_annotation: None,
-            initializer: Some((body, source_map)),
-            origin: LetOrigin::Client,
-            docstring: self.docstring(def.docs),
-            span,
-            name_span: v.name_range(def.name),
-        }
     }
 
     /// A file-scope `let`/`const`: exactly one name, `const NAME = value;`
@@ -1261,27 +1517,21 @@ impl<'t> Items<'t> {
         let item = *v.node(id);
         let stmt = *v.node(item.stmt);
         let span = v.range_of(item.stmt);
-        let surface = self.surface;
 
         // The binding's pattern and its initializer lower into separate
         // contexts: the initializer becomes the global's body, and a body that
         // also held the `NAME: Type` pattern would check that annotation a
         // second time as if a local declared it.
         let mut pattern_ctx = LoweringContext::new();
-        if surface == TopLevelLetSurface::Source {
-            let introducer = v.token_range(stmt.introducer.idx);
-            // A `let` is refused, but the binding still lowers as the global
-            // it was meant to be, so its readers resolve instead of cascading
-            // errors.
-            if v.tree.tokens().kind(stmt.introducer.idx) == TokenKind::Let {
-                self.diags
-                    .push(LoweringDiagnostic::TopLevelLetIntroducer { span: introducer });
-            }
-            pattern_ctx.file_scope_introducer = Some(introducer);
+        let introducer = v.token_range(stmt.introducer.idx);
+        // A `let` is refused, but the binding still lowers as the global
+        // it was meant to be, so its readers resolve instead of cascading
+        // errors.
+        if v.tree.tokens().kind(stmt.introducer.idx) == TokenKind::Let {
+            self.diags
+                .push(LoweringDiagnostic::TopLevelLetIntroducer { span: introducer });
         }
-        // A session binding is a local of the session, so `const` warns there
-        // as it does in a body; only the source file's global introducer is
-        // the one place `const` is right.
+        pattern_ctx.file_scope_introducer = Some(introducer);
         body::warn_const_introducer(&mut pattern_ctx, v, stmt.introducer);
         let pattern = stmt
             .pattern
@@ -1291,48 +1541,26 @@ impl<'t> Items<'t> {
         let (_, _, pattern_diags, _) = pattern_ctx.finish(None);
         self.diags.extend(pattern_diags);
 
-        let reject = |diags: &mut Vec<LoweringDiagnostic>, session: &'static str, source| {
-            diags.push(match surface {
-                TopLevelLetSurface::Session => LoweringDiagnostic::InvalidPatternAscription {
-                    reason: session,
-                    span,
-                },
-                TopLevelLetSurface::Source => LoweringDiagnostic::InvalidTopLevelLet {
-                    reason: source,
-                    span,
-                },
-            });
-        };
         let Some(Pattern::Bind { name, subpat }) = pattern.map(|pattern| patterns[pattern].clone())
         else {
-            reject(
-                &mut self.diags,
-                "session bindings require a single named binding",
-                "a global variable binds a single name; destructuring and `_` are only \
-                 available inside a body",
-            );
+            self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
+                reason: "a global variable binds a single name; destructuring and `_` are only \
+                         available inside a body",
+                span,
+            });
             return None;
         };
         if stmt.else_branch.is_some() {
-            reject(
-                &mut self.diags,
-                "session bindings do not support patterns or `else`",
-                "`const … else` needs a body to leave; a global variable's initializer must \
-                 produce its value",
-            );
+            self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
+                reason: "`const … else` needs a body to leave; a global variable's initializer \
+                         must produce its value",
+                span,
+            });
             return None;
         }
-        let type_annotation = match (surface, subpat) {
-            (_, None) => None,
-            (TopLevelLetSurface::Session, Some(_)) => {
-                self.diags
-                    .push(LoweringDiagnostic::InvalidPatternAscription {
-                        reason: "session bindings do not support patterns or `else`",
-                        span,
-                    });
-                return None;
-            }
-            (TopLevelLetSurface::Source, Some(sub)) => {
+        let type_annotation = match subpat {
+            None => None,
+            Some(sub) => {
                 let Some(mut annotation) = ascription_type_expr(&patterns, sub) else {
                     self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
                         reason: "only a type annotation may follow a global variable's name",
@@ -1368,10 +1596,7 @@ impl<'t> Items<'t> {
             type_annotation,
             initializer: Some((body, source_map)),
             origin: LetOrigin::Source,
-            docstring: match surface {
-                TopLevelLetSurface::Source => self.docstring(item.docs),
-                TopLevelLetSurface::Session => None,
-            },
+            docstring: self.docstring(item.docs),
             span,
             name_span,
         })
@@ -1395,43 +1620,13 @@ impl<'t> Items<'t> {
     // ── Removed forms ────────────────────────────────────────────────────────
 
     /// A removed top-level form the parser kept the shape of: the migration
-    /// diagnostic the rowan lowering gave it, one per block, no cascade.
+    /// diagnostic, one per block, no cascade.
     fn removed_item(&mut self, id: Id<RemovedItem>) {
         let v = self.v;
         let item = *v.node(id);
         let span = v.range_of(id);
         let name = item.name.map(|name| v.name(name).to_string());
         match v.tree.tokens().kind(item.kw.idx) {
-            // Legacy `client<llm> Name { ... }` config block: clients are
-            // plain values now. The block's own `provider` names the client
-            // class the suggested replacement constructs.
-            TokenKind::Client => {
-                let tokens = v.tree.tokens();
-                let body: Vec<TokenIdx> = (item.body.start().0..item.body.end().0)
-                    .map(TokenIdx)
-                    .filter(|&idx| !tokens.kind(idx).is_trivia())
-                    .collect();
-                // The value after `provider` runs to the end of its line: a
-                // quoted string, or the usual bare word (`vertex-ai`, which
-                // lexes as several tokens).
-                let provider = body
-                    .windows(2)
-                    .find(|pair| {
-                        tokens.kind(pair[0]) == TokenKind::Word && v.text(pair[0]) == "provider"
-                    })
-                    .map(|pair| {
-                        let start = usize::from(tokens.range(pair[1]).start());
-                        let rest = &v.tree.text()[start..];
-                        let line = rest.split('\n').next().unwrap_or(rest);
-                        let value = line.trim().trim_end_matches(',').trim();
-                        strip_string_delimiters(value)
-                    });
-                self.diags.push(LoweringDiagnostic::ClientBlockRemoved {
-                    name: name.unwrap_or_else(|| "MyClient".to_string()),
-                    provider,
-                    span,
-                });
-            }
             // Legacy `retry_policy` block: retry composes at the client
             // boundary now (ai.Retry).
             TokenKind::RetryPolicy => self.diags.push(LoweringDiagnostic::RetryPolicyRemoved {
@@ -1457,28 +1652,33 @@ impl<'t> Items<'t> {
     }
 }
 
-/// A `$rust_function`-style body: a block whose only content is one of the
-/// builtin markers.
-fn builtin_kind(v: View<'_>, block: Id<Block>) -> Option<BuiltinKind> {
-    let node = *v.node(block);
-    if !v.tree.list(node.stmts).is_empty() {
-        return None;
+/// The keyword before `function` that leaves a function without a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FunctionModifier {
+    /// `rust function`: implemented in Rust.
+    Rust,
+    /// `builtin function`: implemented by the compiler.
+    Builtin,
+}
+
+impl FunctionModifier {
+    const fn keyword(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Builtin => "builtin",
+        }
     }
-    let AnyExpr::Path(path) = node.tail? else {
-        return None;
-    };
-    let path = *v.node(path);
-    if !v.tree.list(path.segments).is_empty() {
-        return None;
+}
+
+/// Whether a `throws` clause leaves an open `_` slot to infer.
+fn throws_is_open(throws: &TypeExpr) -> bool {
+    match &throws.kind {
+        TypeExprKind::Infer => true,
+        TypeExprKind::Union { variants, .. } => variants
+            .iter()
+            .any(|variant| matches!(variant.kind, TypeExprKind::Infer)),
+        _ => false,
     }
-    Some(match v.text(v.node(path.head).token.idx) {
-        "$rust_function" => BuiltinKind::Vm,
-        "$rust_io_function" => BuiltinKind::Io,
-        "$compiler_intrinsic" => BuiltinKind::Intrinsic,
-        "$await_any" => BuiltinKind::AwaitAny,
-        "$spawn" => BuiltinKind::Spawn,
-        _ => return None,
-    })
 }
 
 /// Every `${…}` interpolation's range in a template, nested ones included.
@@ -1548,15 +1748,19 @@ impl LlmSpecSource for TypedLlmSpecSource<'_> {
                 let elements: Vec<_> = self.v.tree.list(self.v.node(array).elements).to_vec();
                 let elements = elements
                     .into_iter()
-                    .map(|element| {
-                        // A bare function reference: normalized through ai.tool().
-                        let is_bare_ref = matches!(element.value, AnyExpr::Path(_));
-                        let id = body::expression(ctx, self.v, element.value);
-                        if is_bare_ref {
-                            wrap_bare_ref(ctx, id)
-                        } else {
-                            id
-                        }
+                    .filter_map(|element| {
+                        // A spread operand (`...more_tools`) is an ordinary
+                        // expression that must already produce an `ai.Tool[]`.
+                        body::array_element(ctx, self.v, element.value, |ctx, v, value| {
+                            // A bare function reference: normalized through ai.tool().
+                            let is_bare_ref = matches!(value, AnyExpr::Path(_));
+                            let id = body::expression(ctx, v, value);
+                            if is_bare_ref {
+                                wrap_bare_ref(ctx, id)
+                            } else {
+                                id
+                            }
+                        })
                     })
                     .collect();
                 ctx.alloc_expr(Expr::Array { elements }, span)
@@ -1592,19 +1796,19 @@ impl TestRegistration for TypedTestRegistration<'_> {
         self.v.range_of(self.body)
     }
 
-    fn lower_name(&self, ctx: &mut InitTestContext) -> ExprId {
-        body::expression(&mut ctx.inner, self.v, self.name)
+    fn lower_name(&self, ctx: &mut LoweringContext) -> ExprId {
+        body::expression(ctx, self.v, self.name)
     }
 
-    fn lower_body(&self, ctx: &mut InitTestContext, _span: TextRange) -> ExprId {
+    fn lower_body(&self, ctx: &mut LoweringContext, _span: TextRange) -> ExprId {
         if self.is_set {
-            body::testset_collector_body(&mut ctx.inner, self.v, self.body, Name::new("testset"))
+            body::testset_collector_body(ctx, self.v, self.body, Name::new("testset"))
         } else {
-            body::lambda_body(&mut ctx.inner, self.v, self.body)
+            body::lambda_body(ctx, self.v, self.body)
         }
     }
 
-    fn lower_runner(&self, ctx: &mut InitTestContext, span: TextRange) -> ExprId {
-        body::test_runner(&mut ctx.inner, self.v, self.with, span)
+    fn lower_runner(&self, ctx: &mut LoweringContext, span: TextRange) -> ExprId {
+        body::test_runner(ctx, self.v, self.with, span)
     }
 }

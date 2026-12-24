@@ -38,10 +38,16 @@ pub(crate) fn complete(
     // `string.from(x)` — the value-side analogue of a package name: the
     // bare word is not a value, but a qualifier the next `.` resolves
     // through the type rung.
-    for primitive in baml_type::PrimitiveType::ALL {
-        out.add_builtin_type(primitive.alias());
+    for builtin in baml_type::BuiltinTypeName::all() {
+        if matches!(
+            builtin,
+            baml_type::BuiltinTypeName::Primitive(_)
+                | baml_type::BuiltinTypeName::Media(_)
+                | baml_type::BuiltinTypeName::Json
+        ) {
+            out.add_builtin_type(builtin.alias());
+        }
     }
-    out.add_builtin_type(baml_type::BuiltinTypeName::Json.alias());
 }
 
 pub(crate) fn complete_names<'db>(

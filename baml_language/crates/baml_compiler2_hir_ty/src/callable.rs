@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 
 use baml_base::Name;
+pub use baml_bcu::{ExternalCallTarget, ExternalLinkability};
 use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
 use baml_type::{DeclName, ParamTy};
 
@@ -16,57 +17,6 @@ use crate::extern_loc::{
     ExternFunctionLoc, ExternRowAddr, FunctionRef, extern_function_row, extern_owner_generics,
     extern_signature_ty,
 };
-
-/// The stable, source-location-free identity of a callable exported across a
-/// package boundary.  These names are exactly the material MIR needs to build
-/// its linked item reference; consumers must never fabricate a `FunctionLoc`
-/// for a source-less package.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExternalCallTarget<N: baml_type::Head = baml_type::DeclName> {
-    /// A free function, named as an item: its package (the head's root at
-    /// compile time, a spelling on the wire), namespace, and name.
-    Free { function: N },
-    /// A class-inherent method: the owning class as a head, and the method.
-    Method { class: N, name: baml_base::Name },
-    /// An interface method: the interface as a head, and the method.
-    Interface {
-        interface: N,
-        method: baml_base::Name,
-    },
-}
-
-impl<N: baml_type::Head> ExternalCallTarget<N> {
-    /// This target with every head replaced by what `f` resolves it to: the
-    /// one operation that moves a target between the database's root-headed
-    /// form and the wire's name-headed form.
-    pub fn try_map_heads<M: baml_type::Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExternalCallTarget<M>, E> {
-        Ok(match self {
-            Self::Free { function } => ExternalCallTarget::Free {
-                function: f(function)?,
-            },
-            Self::Method { class, name } => ExternalCallTarget::Method {
-                class: f(class)?,
-                name: name.clone(),
-            },
-            Self::Interface { interface, method } => ExternalCallTarget::Interface {
-                interface: f(interface)?,
-                method: method.clone(),
-            },
-        })
-    }
-}
-
-/// Whether an exported callable has a symbol that a source-less consumer may
-/// link. Builtin bodies currently require source-owned lowering and therefore
-/// remain deliberately reserved until a builtin supplies an explicit ABI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExternalLinkability {
-    Linkable,
-    ReservedBuiltin,
-}
 
 /// A function's effect: plain (ground - inference never leaks variables,
 /// finalize defaults unconstrained effects to `never`). Wrapped for the
@@ -92,20 +42,18 @@ pub fn callable_throws<'db>(
     function: FunctionLoc<'db>,
 ) -> CallableThrows {
     // A seeded value from a previous compile short-circuits body inference
-    // for a clean function (the bytecode cache seeds only functions its
-    // reuse plan proved unchanged). `by_path(db)` is a tracked read of the
+    // for a clean function. `by_file(db)` is a tracked read of the
     // `SeededCallableThrows` input, so a later seed invalidates this memo;
-    // the lookup is skipped when no seeds were injected (LSP, cold CLI).
+    // the lookup is skipped when no seeds were injected.
     // A seed's heads are located by edge path from the seeded function's own
     // root. A seed whose path leaves that root's edges is not this compile's
     // fact and is inferred honestly below.
     if let Some(seeds) = db.seeded_callable_throws() {
-        let by_path = seeds.by_path(db);
-        if !by_path.is_empty() {
+        let by_file = seeds.by_file(db);
+        if !by_file.is_empty() {
             let file = function.file(db);
-            let path = file.path(db).display().to_string();
-            if let Some(ty) = by_path
-                .get(&path)
+            if let Some(ty) = by_file
+                .get(&file)
                 .and_then(|by_id| by_id.get(&function.id(db).as_u32()))
             {
                 let root = baml_compiler2_hir::file_package::file_package(db, file).root;
@@ -283,14 +231,6 @@ pub fn callable_takes_self(db: &dyn baml_compiler2_hir::Db, callable: FunctionRe
         .first()
         .and_then(|param| param.name.as_ref())
         .is_some_and(|name| name.as_str() == "self")
-}
-
-/// `Some` for a builtin-bodied callable.
-pub fn callable_builtin_kind(
-    db: &dyn baml_compiler2_hir::Db,
-    callable: FunctionRef<'_>,
-) -> Option<baml_compiler2_ast::BuiltinKind> {
-    callable_signature(db, callable).builtin_kind
 }
 
 /// The function a language package declares at `namespace.name`, whichever
@@ -603,44 +543,6 @@ pub fn callable_breaks_one_self(
         callable_self_dispatch(db, callable),
         SelfDispatch::Breaks(_)
     )
-}
-
-/// What declares a callable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallableOwnerKind {
-    /// A top-level function.
-    Free,
-    /// A class-inherent method.
-    Class,
-    /// A method an interface declares (required or default).
-    Interface,
-    /// A method an `implements` block provides.
-    Impl,
-}
-
-pub fn callable_owner_kind(
-    db: &dyn baml_compiler2_hir::Db,
-    callable: FunctionRef<'_>,
-) -> CallableOwnerKind {
-    use baml_compiler2_hir::item_data::MethodOwner;
-    match callable {
-        DeclRef::Source(function) => {
-            match baml_compiler2_hir::item_data::method_owner(db, function) {
-                None => CallableOwnerKind::Free,
-                Some(MethodOwner::Class(_)) => CallableOwnerKind::Class,
-                Some(MethodOwner::Interface(_)) => CallableOwnerKind::Interface,
-                Some(MethodOwner::Impl(_)) => CallableOwnerKind::Impl,
-            }
-        }
-        DeclRef::External(function) => match function.addr(db) {
-            ExternRowAddr::Declared(ExternalCallTarget::Free { .. }) => CallableOwnerKind::Free,
-            ExternRowAddr::Declared(ExternalCallTarget::Method { .. }) => CallableOwnerKind::Class,
-            ExternRowAddr::Declared(ExternalCallTarget::Interface { .. }) => {
-                CallableOwnerKind::Interface
-            }
-            ExternRowAddr::ImplProvided { .. } => CallableOwnerKind::Impl,
-        },
-    }
 }
 
 /// The head of the declaration that owns a callable: the class for a class

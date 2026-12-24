@@ -2,6 +2,7 @@ packages:
   - baml
   - reflect
   - trace
+  - sap
   - testing
   - assert
   - log
@@ -13,3 +14,4 @@ packages:
   - aws
   - vercel
   - claude_code
+  - codex

@@ -67,7 +67,7 @@ pub struct HeapStats {
 /// BEP-042: the instances a collection checks for finalization, so it need not
 /// walk every object in from-space.
 ///
-/// Invariant, unless `stale`: every instance (plain or `@@rust_type`, see
+/// Invariant, unless `stale`: every instance (plain or `rust class`, see
 /// [`Object::cleanup_subject`]) in gen0 or gen2 whose
 /// class has a `cleanup` finalizer is in `instances`. Entries may repeat, and
 /// may name an instance whose class has since lost its finalizer or that was
@@ -77,8 +77,7 @@ pub struct HeapStats {
 /// Kept by:
 /// - [`BexHeap::register_finalizable`], called when such an instance is
 ///   allocated ([`Tlab::alloc_instance_zeroed`](crate::Tlab::alloc_instance_zeroed)).
-///   That covers compile-time classes and runtime-compiled and session
-///   classes.
+///   That covers compile-time classes and runtime-compiled classes.
 /// - [`BexHeap::invalidate_finalizable_instances`], when a rewrite gives a
 ///   class a finalizer: instances of it may exist, unregistered, so the next
 ///   collection rebuilds the list from a walk of every generation, before it
@@ -312,12 +311,6 @@ impl BexHeap {
     /// Runtime allocations will start after these objects.
     pub fn new(compile_time_objects: Vec<Object>) -> Arc<Self> {
         Self::build_unsealed_default(compile_time_objects).seal()
-    }
-
-    /// Create a new heap with an explicit collection policy.
-    pub fn with_gc(compile_time_objects: Vec<Object>, gc: GcSettings) -> Arc<Self> {
-        Self::build_unsealed_with_gc(compile_time_objects, HeapDebuggerConfig::from_env(), gc)
-            .seal()
     }
 
     /// Create a new heap with explicit debug configuration.
@@ -573,7 +566,11 @@ impl BexHeap {
                     .collect();
             } else if let Object::Interface(interface) = obj {
                 if let Some(default) = &mut interface.structural_default {
-                    default.function_ptr = resolve_idx(default.function);
+                    default.method_ptrs = default
+                        .methods
+                        .iter()
+                        .map(|(m, idx)| (m.clone(), resolve_idx(*idx)))
+                        .collect();
                 }
                 // The one place a static interface's default body becomes a
                 // pointer: from here on, a witness reads `default_fn` and never
@@ -584,10 +581,32 @@ impl BexHeap {
                     }
                 }
             } else if let Object::Class(class) = obj {
-                // Likewise the one place a static class's inherent methods
-                // become pointers.
+                // Likewise the one place a static class's inherent methods,
+                // optional `baml.Cleanup` finalizer, and tag builders become pointers.
                 for method in class.methods.values_mut() {
                     method.function_ptr = resolve_idx(method.function);
+                }
+                if let Some(cleanup) = &mut class.cleanup {
+                    cleanup.function_ptr = resolve_idx(cleanup.function);
+                }
+                for tag in &mut class.tags {
+                    tag.builder.function_ptr = resolve_idx(tag.builder.function);
+                }
+                if let bex_vm_types::ClassBody::Fields(fields) = &mut class.body {
+                    for field in fields {
+                        for tag in &mut field.tags {
+                            tag.builder.function_ptr = resolve_idx(tag.builder.function);
+                        }
+                    }
+                }
+            } else if let Object::Enum(enm) = obj {
+                for tag in &mut enm.tags {
+                    tag.builder.function_ptr = resolve_idx(tag.builder.function);
+                }
+                for variant in &mut enm.variants {
+                    for tag in &mut variant.tags {
+                        tag.builder.function_ptr = resolve_idx(tag.builder.function);
+                    }
                 }
             }
         }
@@ -758,13 +777,6 @@ impl BexHeap {
         // SAFETY: The pointer is valid and points to a compile-time object
         // that will never be moved or deallocated.
         unsafe { self.make_heap_ptr(raw_ptr) }
-    }
-
-    /// The first compile-time object. The array is never resized, so an
-    /// object's address is this base plus its index for the heap's lifetime.
-    #[must_use]
-    pub fn compile_time_base(&self) -> *const Object {
-        self.compile_time.as_ptr()
     }
 
     /// Determine which generation an object pointer belongs to.
@@ -963,13 +975,13 @@ impl BexHeap {
     }
 
     /// BEP-042: a class with a `cleanup` finalizer now lives on this heap — a
-    /// runtime-compiled package or session declared one — so every collection
+    /// runtime-compiled package declared one — so every collection
     /// from here on scans for finalizable instances.
     pub fn note_finalizable_class(&self) {
         self.has_finalizable_classes.store(true, Ordering::Release);
     }
 
-    /// BEP-042: whether `object` is a `@@rust_type` instance of a class with
+    /// BEP-042: whether `object` is a `rust class` instance of a class with
     /// a `cleanup` finalizer, and so belongs in the collector's finalizable
     /// list. A field-backed instance is never an `Object`: it registers when
     /// `alloc_instance` builds its cell (see `needs_finalizer`).
@@ -1174,7 +1186,6 @@ mod tests {
             telemetry_registration: bex_vm_types::FunctionRegistration::default(),
             telemetry_policy_id: bex_vm_types::TelemetryPolicyId::none(),
             hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
-            compiled_body: None,
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_type::Span::fake(),

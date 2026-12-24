@@ -1,5 +1,4 @@
 use bex_vm_types::types::{Object, TypeValue, Value};
-use indexmap::IndexMap;
 
 use super::{BamlClassType, PackageReflectImpl, resolve};
 use crate::{BexVm, errors::VmRustFnError, vec_ext::VecExt};
@@ -34,14 +33,18 @@ impl BamlClassType for PackageReflectImpl {
         Ok(Value::object(vm.tlab.alloc_type(TypeValue::new(ty))))
     }
 
-    fn array(vm: &mut BexVm, self_value: &Value) -> Value {
+    fn array(vm: &mut BexVm, self_value: &Value) -> Result<Value, VmRustFnError> {
         let type_value = cloned_type_value(vm, *self_value);
         let array_ty =
             alloc_runtime_type(vm, bex_vm_types::RealizedTy::List(Box::new(type_value.ty)));
-        super::type_kinds::alloc_kind_view(vm, baml_type::type_kind::TypeKind::Array, array_ty)
+        Ok(super::type_kinds::alloc_kind_view(
+            vm,
+            baml_type::type_kind::TypeKind::Array,
+            array_ty,
+        ))
     }
 
-    fn optional(vm: &mut BexVm, self_value: &Value) -> Value {
+    fn optional(vm: &mut BexVm, self_value: &Value) -> Result<Value, VmRustFnError> {
         let type_value = cloned_type_value(vm, *self_value);
         let mut members = match &type_value.ty {
             bex_vm_types::RealizedTy::Union(members) => members.to_vec(),
@@ -51,7 +54,11 @@ impl BamlClassType for PackageReflectImpl {
             members.push(bex_vm_types::RealizedTy::null());
         }
         let union_ty = alloc_runtime_type(vm, bex_vm_types::RealizedTy::Union(members.into()));
-        super::type_kinds::alloc_kind_view(vm, baml_type::type_kind::TypeKind::Union, union_ty)
+        Ok(super::type_kinds::alloc_kind_view(
+            vm,
+            baml_type::type_kind::TypeKind::Union,
+            union_ty,
+        ))
     }
 
     fn to_baml(vm: &mut BexVm, self_value: &Value) -> Result<bex_str::BexStr, VmRustFnError> {
@@ -63,70 +70,11 @@ impl BamlClassType for PackageReflectImpl {
         )))
     }
 
-    fn meta(
-        vm: &mut BexVm,
-        self_value: &Value,
-        alias: Option<&bex_str::BexStr>,
-        description: Option<&bex_str::BexStr>,
-        docstring: Option<&bex_str::BexStr>,
-        other: Option<&IndexMap<bex_str::BexStr, Value>>,
-    ) -> Value {
-        let other = super::type_kinds::string_map_rows(vm, other);
-        super::type_kinds::alloc_with_meta(
-            vm,
-            *self_value,
-            alias.map(bex_str::BexStr::as_str),
-            description.map(bex_str::BexStr::as_str),
-            docstring.map(bex_str::BexStr::as_str),
-            &other,
-        )
-    }
-
-    fn kind(vm: &mut BexVm, self_value: &Value) -> Value {
+    fn kind(vm: &mut BexVm, self_value: &Value) -> Result<Value, VmRustFnError> {
         let ty = type_value_ty(vm, *self_value)
             .unwrap_or_else(|| unreachable!("kind receiver must be Object::Type"));
         let kind = baml_type::type_kind::classify_type(&ty);
-        super::type_kinds::alloc_kind_view(vm, kind, *self_value)
-    }
-
-    fn as_class(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Class)
-    }
-
-    fn as_enum(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Enum)
-    }
-
-    fn as_union(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Union)
-    }
-
-    fn as_literal(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Literal)
-    }
-
-    fn as_array(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Array)
-    }
-
-    fn as_map(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Map)
-    }
-
-    fn as_interface(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Interface)
-    }
-
-    fn as_primitive(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Primitive)
-    }
-
-    fn as_function(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Function)
-    }
-
-    fn as_tuple(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Tuple)
+        Ok(super::type_kinds::alloc_kind_view(vm, kind, *self_value))
     }
 
     fn _validate_renderable(vm: &mut BexVm, self_value: &Value) -> Result<(), VmRustFnError> {
@@ -181,14 +129,17 @@ impl BamlClassType for PackageReflectImpl {
     /// This identity guarantee makes the result usable as a stable key in
     /// `map<string, V>` until generic-K interfaces enable a real
     /// `map<reflect.Type, V>`.
-    fn _to_string_impl(vm: &BexVm, self_value: &Value) -> bex_str::BexStr {
+    fn _to_string_impl(
+        vm: &mut BexVm,
+        self_value: &Value,
+    ) -> Result<bex_str::BexStr, VmRustFnError> {
         let Some(ptr) = self_value.as_object_ptr() else {
-            return bex_str::BexStr::from("<type: ?>");
+            return Ok(bex_str::BexStr::from("<type: ?>"));
         };
-        match vm.get_object(ptr) {
+        Ok(match vm.get_object(ptr) {
             Object::Type(type_value) => bex_str::BexStr::from(type_value.ty.to_string()),
             _ => bex_str::BexStr::from("<type: ?>"),
-        }
+        })
     }
 
     /// BEP-044: `t.implements(iface_t)`, for any concrete type `t` (a class,
@@ -212,19 +163,80 @@ impl BamlClassType for PackageReflectImpl {
     /// Both sides are `type` values: `implements` and `implemented_by` call
     /// `as_type()` on their `reflect.TypeView` argument in BAML, and
     /// `implemented_by` swaps the two before it gets here.
-    fn _implements(vm: &BexVm, self_value: &Value, other: &Value) -> bool {
+    fn _implements(
+        vm: &mut BexVm,
+        self_value: &Value,
+        other: &Value,
+    ) -> Result<bool, VmRustFnError> {
         let Some(self_ty) = type_value_ty(vm, *self_value) else {
-            return false;
+            return Ok(false);
         };
         let Some((iface_head, iface_args, iface_assoc)) = reflected_interface(vm, *other) else {
-            return false;
+            return Ok(false);
         };
-        resolve::ImplResolver::for_value(vm, *self_value).type_implements(
-            &self_ty,
-            iface_head,
-            &iface_args,
-            &iface_assoc,
+        Ok(
+            resolve::ImplResolver::for_value(vm, *self_value).type_implements(
+                &self_ty,
+                iface_head,
+                &iface_args,
+                &iface_assoc,
+            ),
         )
+    }
+
+    fn _associated_type(
+        vm: &mut BexVm,
+        self_value: &Value,
+        iface: &Value,
+        name: &bex_str::BexStr,
+    ) -> Result<Option<Value>, VmRustFnError> {
+        let Some(self_ty) = type_value_ty(vm, *self_value) else {
+            return Ok(None);
+        };
+        if matches!(
+            self_ty,
+            bex_vm_types::RealizedTy::Interface(..) | bex_vm_types::RealizedTy::Unknown
+        ) {
+            return Ok(None);
+        }
+        let Some((iface_head, iface_args, _iface_assoc)) = reflected_interface(vm, *iface) else {
+            return Ok(None);
+        };
+        if vm
+            .lang_head(baml_type::normalize::WellKnownHead::AnyFunction.item())
+            .is_some_and(|head| head == iface_head)
+        {
+            if !iface_args.is_empty() {
+                return Ok(None);
+            }
+            let bex_vm_types::RealizedTy::Function { ret, throws, .. } = &self_ty else {
+                return Ok(None);
+            };
+            let assoc = match name.as_str() {
+                "Returns" => Some((**ret).clone()),
+                "Throws" => Some((**throws).clone()),
+                _ => None,
+            };
+            return Ok(assoc.map(|ty| Value::object(vm.tlab.alloc_type(TypeValue::new(ty)))));
+        }
+        let Some((rule, bound_args)) = resolve::ImplResolver::for_value(vm, *self_value)
+            .resolve_implements_rule(&self_ty, iface_head, &iface_args)
+        else {
+            return Ok(None);
+        };
+        let Some((_, template)) = rule
+            .interface_assoc
+            .iter()
+            .find(|(assoc_name, _)| assoc_name.as_str() == name.as_str())
+        else {
+            return Ok(None);
+        };
+        let Ok(realized) = template.substitute(&bound_args, vm) else {
+            return Ok(None);
+        };
+        Ok(Some(Value::object(
+            vm.tlab.alloc_type(TypeValue::new(realized)),
+        )))
     }
 }
 
@@ -1037,12 +1049,12 @@ fn quoted(value: &str) -> String {
 fn render_meta_suffix(alias: Option<&str>, description: Option<&str>) -> String {
     let mut out = String::new();
     if let Some(alias) = alias {
-        out.push_str(" @alias(");
+        out.push_str(" @sap.Alias(");
         out.push_str(&quoted(alias));
         out.push(')');
     }
     if let Some(description) = description {
-        out.push_str(" @description(");
+        out.push_str(" @sap.Description(");
         out.push_str(&quoted(description));
         out.push(')');
     }
@@ -1315,12 +1327,12 @@ fn render_type_value_source(vm: &BexVm, type_value: &TypeValue) -> String {
             ));
         }
         if let Some(alias) = enm.alias.as_deref() {
-            source.push_str("\n  @@alias(");
+            source.push_str("\n  @@sap.Alias(");
             source.push_str(&quoted(alias));
             source.push(')');
         }
         if let Some(description) = enm.description.as_deref() {
-            source.push_str("\n  @@description(");
+            source.push_str("\n  @@sap.Description(");
             source.push_str(&quoted(description));
             source.push(')');
         }
@@ -1362,12 +1374,12 @@ fn render_type_value_source(vm: &BexVm, type_value: &TypeValue) -> String {
         }
         render_witness_sources(vm, &mut source, *ptr, &spellings);
         if let Some(alias) = class.alias.as_deref() {
-            source.push_str("\n  @@alias(");
+            source.push_str("\n  @@sap.Alias(");
             source.push_str(&quoted(alias));
             source.push(')');
         }
         if let Some(description) = class.description.as_deref() {
-            source.push_str("\n  @@description(");
+            source.push_str("\n  @@sap.Description(");
             source.push_str(&quoted(description));
             source.push(')');
         }
@@ -1395,16 +1407,6 @@ pub(super) fn type_value_ty(vm: &BexVm, value: Value) -> Option<bex_vm_types::Re
         Object::Type(type_value) => Some(type_value.ty.clone()),
         _ => None,
     }
-}
-
-fn as_kind(
-    vm: &mut BexVm,
-    value: Value,
-    expected: baml_type::type_kind::TypeKind,
-) -> Option<Value> {
-    let ty = type_value_ty(vm, value)?;
-    (baml_type::type_kind::classify_type(&ty) == expected)
-        .then(|| super::type_kinds::alloc_kind_view(vm, expected, value))
 }
 
 /// A realized interface instantiation as reflected off a `type` value: which
@@ -1451,7 +1453,9 @@ mod renderability_tests {
     ) -> (bex_vm_types::HeapPtr, baml_type::typetag::TypeTag) {
         let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
         let ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new(name)),
             body: bex_vm_types::ClassBody::Fields(Vec::new()),
             description: description.map(str::to_string),
@@ -1461,10 +1465,11 @@ mod renderability_tests {
             stream_done: false,
             type_tag,
             cleanup: None,
-            methods: IndexMap::new(),
+            methods: indexmap::IndexMap::new(),
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::Package(owner),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         })));
         (ptr, type_tag)

@@ -26,7 +26,6 @@ defaults:
 env:
   # Keep the compiler/build process out of product telemetry.
   DO_NOT_TRACK: '1'
-  BAML_TELEMETRY: 'off'
   BAML_WRAPPER_BCS_TELEMETRY: 'off'
 jobs:
   pack:

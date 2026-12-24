@@ -320,14 +320,9 @@ pub enum MediaKind {
 }
 
 impl MediaKind {
-    /// Every kind, in declaration order.
-    pub const ALL: [Self; 5] = [
-        Self::Image,
-        Self::Audio,
-        Self::Video,
-        Self::Pdf,
-        Self::Generic,
-    ];
+    /// How a host spells the `baml.media.Media` interface every wrapper class
+    /// implements: the type a value of any kind fits.
+    pub const INTERFACE_NAME: &'static str = "baml.media.Media";
 
     /// Tag value used in the BEP-038 `{ kind, source, value, mime }` JSON
     /// shape. `Generic` collapses to `"media"` (any media subtype).
@@ -415,6 +410,21 @@ impl ConcreteMediaKind {
         }
     }
 
+    /// The kind a MIME type names by its top-level type (`image/png` is an
+    /// image, `application/pdf` a PDF); `None` when it names none of them.
+    pub fn of_mime(mime: &str) -> Option<Self> {
+        let mime = mime.trim().to_ascii_lowercase();
+        if mime == "application/pdf" {
+            return Some(ConcreteMediaKind::Pdf);
+        }
+        match mime.split_once('/')?.0 {
+            "image" => Some(ConcreteMediaKind::Image),
+            "audio" => Some(ConcreteMediaKind::Audio),
+            "video" => Some(ConcreteMediaKind::Video),
+            _ => None,
+        }
+    }
+
     /// Inverse of [`ConcreteMediaKind::wrapper_class_name`]: the media kind
     /// carried by a stdlib media wrapper class, or `None` for any other class
     /// name.
@@ -498,6 +508,21 @@ pub enum Literal {
     Float(String),
     String(String),
     Bool(bool),
+}
+
+impl Literal {
+    /// Whether the value is truthy: every literal is but the zero of each
+    /// number base, `false` and `""`. A float literal keeps its source text,
+    /// so `-0.0` and `0e5` are read as numbers.
+    pub fn is_truthy(&self) -> bool {
+        match self {
+            Literal::Bool(value) => *value,
+            Literal::Int(value) => *value != 0,
+            Literal::Bigint(value) => *value != num_bigint::BigInt::ZERO,
+            Literal::Float(text) => !text.parse::<f64>().is_ok_and(|value| value == 0.0),
+            Literal::String(value) => !value.is_empty(),
+        }
+    }
 }
 
 impl fmt::Display for Literal {

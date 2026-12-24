@@ -10,7 +10,7 @@
 //!
 //! Collected today: pattern type ascriptions (`let x: T`, type patterns in
 //! match arms), array-pattern ascriptions, explicit expression-position type
-//! args (`f<int>(..)`, `Box<int> { .. }` turbofish), `.as<T>` upcast targets,
+//! args (`f<int>(..)`, `Box<int> { .. }` turbofish), `.upcast<T>()` targets,
 //! match scrutinee annotations, lambda signature slots, and the bounds of a
 //! `let type T extends … = …` binding (its operand is an ordinary body
 //! expression, not a type reference).
@@ -68,7 +68,7 @@ pub struct BodyTypeRefs {
     pub stmt_type_binding_bounds: FxHashMap<StmtId, Box<[BodyTypeRefId]>>,
     /// Written annotations on match scrutinees (`match (value: T)`).
     pub match_scrutinee_types: FxHashMap<ExprId, BodyTypeRefId>,
-    /// `.as<T>` upcast targets.
+    /// `.upcast<T>()` targets.
     pub upcast_targets: FxHashMap<ExprId, BodyTypeRefId>,
     /// The two written halves of a `(Base as Interface).item` reference.
     pub qualified_path_anchors: FxHashMap<ExprId, QualifiedPathTypeRefs>,
@@ -303,14 +303,8 @@ mod tests {
             .alloc(Expr::Path(baml_base::Path::bare(Name::new("runtime_type"))));
         let first_span = TextRange::new(TextSize::from(30), TextSize::from(31));
         let second_span = TextRange::new(TextSize::from(34), TextSize::from(35));
-        let bound = |name: &str, span| {
-            TypeExprKind::Path {
-                path: baml_base::Path::bare(Name::new(name)),
-                generic_args: Vec::new(),
-                associated_type_bindings: Vec::new(),
-            }
-            .at(span)
-        };
+        let bound =
+            |name: &str, span| TypeExprKind::named(baml_base::Path::bare(Name::new(name))).at(span);
         let bounded = body.stmts.alloc(Stmt::TypeBinding {
             name: Name::new("S"),
             operand: bounded_operand,
@@ -335,6 +329,25 @@ mod tests {
     }
 }
 
+/// The type references (`.0`) or their spans (`.1`) of `owner`'s expression
+/// body; `None` when it has none.
+fn collect_owner_body<'db, T>(
+    db: &'db dyn crate::Db,
+    owner: crate::body::BodyOwnerId<'db>,
+    half: impl FnOnce((BodyTypeRefs, BodyTypeRefSourceMap)) -> T,
+) -> Option<T> {
+    crate::body::body(db, owner)
+        .expr_body()
+        .map(|body| half(collect_body_type_refs(body)))
+}
+
+fn owner_body_type_refs<'db>(
+    db: &'db dyn crate::Db,
+    owner: crate::body::BodyOwnerId<'db>,
+) -> Arc<BodyTypeRefs> {
+    Arc::new(collect_owner_body(db, owner, |refs| refs.0).unwrap_or_default())
+}
+
 /// Per-body type references for a function (rust-analyzer's
 /// bodies-own-their-type-refs shape): every type expression written inside
 /// the body, lowered once into a span-free store. Salsa-tracked, so
@@ -344,12 +357,7 @@ pub fn function_body_type_refs<'db>(
     db: &'db dyn crate::Db,
     function: crate::loc::FunctionLoc<'db>,
 ) -> Arc<BodyTypeRefs> {
-    let body = crate::body::function_body(db, function);
-    let refs = match body.as_ref() {
-        crate::body::FunctionBody::Expr(expr_body) => collect_body_type_refs(expr_body).0,
-        _ => BodyTypeRefs::default(),
-    };
-    Arc::new(refs)
+    owner_body_type_refs(db, crate::body::BodyOwnerId::Function(function))
 }
 
 /// The span map for a body's collected type references (the `.1` the
@@ -359,27 +367,7 @@ pub fn body_type_ref_spans(
     db: &dyn crate::Db,
     owner: crate::body::BodyOwnerId<'_>,
 ) -> Option<BodyTypeRefSourceMap> {
-    use crate::body::{BodyOwnerId, FunctionBody, LetBody};
-    match owner {
-        BodyOwnerId::Function(function) => {
-            match crate::body::function_body(db, function).as_ref() {
-                FunctionBody::Expr(expr_body) => Some(collect_body_type_refs(expr_body).1),
-                _ => None,
-            }
-        }
-        BodyOwnerId::Let(let_binding) => match crate::body::let_body(db, let_binding).as_ref() {
-            LetBody::Expr(expr_body) => Some(collect_body_type_refs(expr_body).1),
-            LetBody::Missing => None,
-        },
-        BodyOwnerId::ParameterDefaults(function) => Some(
-            collect_body_type_refs(
-                &crate::signature::function_parameter_defaults(db, function)
-                    .defaults
-                    .exprs,
-            )
-            .1,
-        ),
-    }
+    collect_owner_body(db, owner, |refs| refs.1)
 }
 
 /// Per-body type references for a top-level let's initializer.
@@ -388,12 +376,7 @@ pub fn let_body_type_refs<'db>(
     db: &'db dyn crate::Db,
     let_binding: crate::loc::LetLoc<'db>,
 ) -> Arc<BodyTypeRefs> {
-    let body = crate::body::let_body(db, let_binding);
-    let refs = match body.as_ref() {
-        crate::body::LetBody::Expr(expr_body) => collect_body_type_refs(expr_body).0,
-        crate::body::LetBody::Missing => BodyTypeRefs::default(),
-    };
-    Arc::new(refs)
+    owner_body_type_refs(db, crate::body::BodyOwnerId::Let(let_binding))
 }
 
 /// Per-body type references for any body owner.
@@ -415,6 +398,5 @@ pub fn parameter_defaults_type_refs<'db>(
     db: &'db dyn crate::Db,
     function: crate::loc::FunctionLoc<'db>,
 ) -> Arc<BodyTypeRefs> {
-    let defaults = crate::signature::function_parameter_defaults(db, function);
-    Arc::new(collect_body_type_refs(&defaults.defaults.exprs).0)
+    owner_body_type_refs(db, crate::body::BodyOwnerId::ParameterDefaults(function))
 }

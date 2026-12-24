@@ -1,5 +1,5 @@
 //! `serde_json::Value` and VM values, both ways, for the callers that speak
-//! `serde_json`: `baml.sap` and the prompt renderer. `baml.json` itself reads and
+//! `serde_json`: `sap` and the prompt renderer. `baml.json` itself reads and
 //! writes text without a `serde_json` tree in between.
 
 use std::sync::Arc;
@@ -48,18 +48,15 @@ fn string_map_entries(
 
 /// Convert a `serde_json::Value` into a VM `Value`.
 ///
-/// JSON numbers: i63-representable integers become integers, larger integral
-/// tokens become bigints, and tokens with a fraction or exponent become
-/// floats.
+/// JSON numbers: integers that fit `i64` become ints, larger integral tokens
+/// become bigints, and tokens with a fraction or exponent become floats.
 pub(in crate::package_baml) fn serde_to_value(vm: &mut BexVm, v: &serde_json::Value) -> Value {
     match v {
         serde_json::Value::Null => Value::NULL,
         serde_json::Value::Bool(b) => Value::bool(*b),
         serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64()
-                && let Some(v) = Value::try_int(i)
-            {
-                v
+            if let Some(i) = n.as_i64() {
+                vm.int_value(i)
             } else if let Some(bigint) = parse_json_bigint(v) {
                 // `parse_json_bigint` already enforces the VM's bit limit.
                 Value::object(vm.tlab.alloc(Object::Bigint(Arc::new(bigint))))
@@ -123,7 +120,7 @@ enum ValueToSerdeError {
 
 /// A `json` value that `serde_json`, like JSON text, cannot hold.
 #[derive(Debug)]
-pub(in crate::package_baml) enum Unrepresentable {
+pub(crate) enum Unrepresentable {
     /// A float that is NaN or infinite, at `path`.
     NonFinite { value: f64, path: String },
     /// A list or map that contains itself, met again at `path`.
@@ -150,7 +147,7 @@ impl std::fmt::Display for Unrepresentable {
 /// Convert a statically checked `json` value. Only a value `serde_json`
 /// cannot hold is an error; anything that is not `json` broke the caller's
 /// typing.
-pub(in crate::package_baml) fn json_value_to_serde(
+pub(crate) fn json_value_to_serde(
     vm: &BexVm,
     v: Value,
 ) -> Result<serde_json::Value, Unrepresentable> {
@@ -227,6 +224,7 @@ fn object_to_serde_at(
 ) -> Result<serde_json::Value, ValueToSerdeError> {
     Ok(match vm.get_object(ptr) {
         Object::Float(f) => float_to_serde(*f, path)?,
+        Object::Int(i) => serde_json::Value::Number((*i).into()),
         Object::String(s) => serde_json::Value::String(s.to_string()),
         Object::Array(arr) => {
             let arr = arr.to_vec();

@@ -135,7 +135,7 @@ Require(finalOnlyResult == ExpectedFinal, "native final-only stream result chang
 Require(
     ReplayRequestCount() == requestsBefore + 1,
     "native final-only stream dispatched the wrong request count");
-// The client declaration names its env vars rather than reading them, so the
+// The client initializer names its env vars rather than reading them, so the
 // api key only becomes real when the provider builds the request. Observing it
 // on the wire is what proves that request-time resolution happened.
 Require(

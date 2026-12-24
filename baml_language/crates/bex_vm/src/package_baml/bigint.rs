@@ -5,22 +5,16 @@ use std::sync::Arc;
 /// VM would refuse to allocate.
 pub(crate) use baml_type::MAX_BIGINT_BITS;
 use bex_str::BexStr;
-use bex_vm_types::Value;
 use num_bigint::{BigInt, BigUint, Sign};
 
 use super::{BamlClassBigint, PackageBamlImpl};
-use crate::errors::{VmBamlError, VmPanic, VmRustFnError};
+use crate::{
+    BexVm,
+    errors::{VmBamlError, VmPanic, VmRustFnError},
+};
 
 impl BamlClassBigint for PackageBamlImpl {
-    fn abs(bigint: Arc<BigInt>) -> Arc<BigInt> {
-        if bigint.sign() == Sign::Minus {
-            // Negate to get the absolute value.
-            Arc::new(-bigint.as_ref().clone())
-        } else {
-            bigint
-        }
-    }
-
+    // Note: `abs` is implemented directly in `bigint.baml`.
     // No `min` / `max` / `clamp` here: `bigint` gets them from
     // `baml.ops.Compare`. See the note in `bigint.baml`.
 
@@ -36,7 +30,11 @@ impl BamlClassBigint for PackageBamlImpl {
         Ok(Arc::new(bigint.sqrt()))
     }
 
-    fn pow(bigint: Arc<BigInt>, exp: Arc<BigInt>) -> Result<Arc<BigInt>, VmRustFnError> {
+    fn pow(
+        _vm: &mut BexVm,
+        bigint: Arc<BigInt>,
+        exp: Arc<BigInt>,
+    ) -> Result<Arc<BigInt>, VmRustFnError> {
         // Negative exponent produces 0 by BEP §Methods (rounding to zero for |base|>1).
         if exp.sign() == Sign::Minus {
             return Ok(Arc::new(BigInt::ZERO));
@@ -139,26 +137,18 @@ impl BamlClassBigint for PackageBamlImpl {
     }
 
     fn to_int(bigint: Arc<BigInt>) -> Result<i64, VmRustFnError> {
-        // BAML int is i63 (low bit reserved for the Value tag), so the
-        // representable range is narrower than i64's and `i64::try_from` alone
-        // is not the right gate: the codegen wraps this return in `Value::int`,
-        // which only debug-asserts the i63 range and truncates in release.
-        //
         // The message reports the operand's bit width rather than the operand:
         // a bigint is unbounded and has no business inside a diagnostic string.
-        i64::try_from(bigint.as_ref())
-            .ok()
-            .filter(|i| (Value::INT_MIN..=Value::INT_MAX).contains(i))
-            .ok_or_else(|| {
-                VmBamlError::InvalidArgument {
-                    message: format!(
-                        "bigint.to_int: a {}-bit value is outside int's range \
-                         (int is 63-bit signed)",
-                        bigint.bits()
-                    ),
-                }
-                .into()
-            })
+        i64::try_from(bigint.as_ref()).map_err(|_| {
+            VmBamlError::InvalidArgument {
+                message: format!(
+                    "bigint.to_int: a {}-bit value is outside int's range \
+                     (int is 64-bit signed)",
+                    bigint.bits()
+                ),
+            }
+            .into()
+        })
     }
 
     fn parse(text: &BexStr) -> Result<Arc<BigInt>, VmRustFnError> {

@@ -38,6 +38,21 @@ pub struct FunctionData {
     pub header_title: Option<String>,
     /// Set when the fn def had a `//baml:tagged_string` marker.
     pub is_tagged_template_tag: bool,
+    /// The `//baml:effects` declaration of an IO `rust function` or `//baml:trust_me_bro` (BEP-91).
+    pub effects: Option<ast::EffectTags>,
+    /// The `//rust:` directives a rust function is declared with:
+    /// `//rust:allow_object_writes` + `//rust:async` marks one that can call back into BAML code.
+    pub directives: ast::RustDirectives,
+    /// For an async GC native or `//baml:trust_me_bro`: the interface methods it calls
+    /// on the values it is handed.
+    pub dispatches: Option<ast::DispatchMethods>,
+    /// Set when the fn def had a `//baml:trust_me_bro` or `//baml:trust_me_bro(suspend)` directive.
+    pub trust_me_bro: Option<ast::TrustMeBroKind>,
+    /// Effective rust crate name for a `rust function`: the function's own
+    /// `rust "<crate>"`, or inherited from an enclosing `rust "<crate>" class`
+    /// when omitted. `None` for bare `rust function` (default crate) and
+    /// non-rust functions.
+    pub rust_crate: Option<Name>,
 }
 
 /// Spans for a `Function`, parallel to [`FunctionData`].
@@ -69,21 +84,7 @@ pub fn enclosing_type_generic_param_count<'db>(
         .len()
 }
 
-/// Semantic data for one function signature. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn function_data<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> FunctionData {
-    lower(db, function).0
-}
-
-/// Spans for one function signature. Kept separate from [`function_data`] so that
-/// a whitespace-only edit invalidates this but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn function_source_map<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> FunctionSourceMap {
-    lower(db, function).1
-}
+firewall_queries!("one function signature": FunctionLoc => function_data -> FunctionData, function_source_map -> FunctionSourceMap);
 
 /// The span-free facts a function's `declarative_meta` exposes for an LLM
 /// (`{ client …; prompt … }`) function: its declared client name (itself optional).
@@ -411,12 +412,6 @@ fn lower_interface_target<'db>(
     ))
 }
 
-/// The `*_data` and `*_source_map` queries each call this and keep one half, so
-/// `lower` runs once per query — not a single shared pass. It is deterministic,
-/// so the `TypeRefId`s the data half hands out validly index the source map's
-/// arena. The split into two queries is purely about what each one lets
-/// downstream depend on.
-///
 /// Type refs are allocated in a fixed order (bounds, params, return, throws) so
 /// that ids are a pure function of the signature's shape.
 fn lower<'db>(
@@ -447,6 +442,26 @@ fn lower<'db>(
 
     let (store, spans) = type_refs.finish();
 
+    let is_rust_fn = matches!(
+        data.body,
+        Some(ast::FunctionBodyDef::Builtin(
+            ast::BuiltinKind::Vm | ast::BuiltinKind::Io
+        ))
+    );
+    let rust_crate = if is_rust_fn {
+        data.rust_crate.clone().or_else(|| {
+            if let Some(crate::item_tree::MethodOwner::Class(class_id)) =
+                item_tree.method_owners.get(&function.id(db))
+            {
+                item_tree[*class_id].rust_crate.clone()
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
     (
         FunctionData {
             name: data.name.clone(),
@@ -459,6 +474,11 @@ fn lower<'db>(
             docstring: data.docstring.clone(),
             header_title: data.header_title.clone(),
             is_tagged_template_tag: data.is_tagged_template_tag,
+            effects: data.effects,
+            directives: data.directives,
+            dispatches: data.dispatches,
+            trust_me_bro: data.trust_me_bro,
+            rust_crate,
         },
         FunctionSourceMap {
             span: data.span,

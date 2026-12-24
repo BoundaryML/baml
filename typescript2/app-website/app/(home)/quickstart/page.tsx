@@ -46,7 +46,10 @@ const STEPS: Step[] = [
         cmd: 'curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s',
         note: 'macOS or Linux, with the install script',
       },
-      { cmd: 'yay -S baml-bin', note: 'Arch Linux' },
+      {
+        cmd: 'yay -S baml-bin',
+        note: 'Arch Linux, from the AUR (or paru -S baml-bin)',
+      },
       {
         cmd: 'irm https://pkg.boundaryml.com/install.ps1 | iex',
         note: 'Windows, in PowerShell',
@@ -57,24 +60,25 @@ const STEPS: Step[] = [
   {
     body: (
       <>
-        Run this from the repository where you want BAML. Namespaces follow the
-        folders, so an agent can find its way around with <Cmd>ls</Cmd>.
+        Run this from the repository where you want BAML. This installs a BAML
+        skill for Claude Code, Codex, and other coding agents, matched to your
+        toolchain&rsquo;s version. With it, your agent reads code with{' '}
+        <Cmd>baml describe</Cmd>, runs functions with <Cmd>baml run</Cmd>, and
+        runs tests with <Cmd>baml test</Cmd>.
       </>
     ),
-    commands: [{ cmd: 'baml init' }],
-    title: 'Start a project',
+    commands: [{ cmd: 'baml skill add' }],
+    title: 'Give your agent the BAML skill',
   },
   {
     body: (
       <>
-        This installs a BAML skill for Claude Code, Codex, and other coding
-        agents, matched to your toolchain&rsquo;s version. With it, your agent
-        reads code with <Cmd>baml describe</Cmd>, runs functions with{' '}
-        <Cmd>baml run</Cmd>, and runs tests with <Cmd>baml test</Cmd>.
+        Namespaces follow the folders, so an agent can find its way around with{' '}
+        <Cmd>ls</Cmd>.
       </>
     ),
-    commands: [{ cmd: 'baml agent install' }],
-    title: 'Give your agent the BAML skill',
+    commands: [{ cmd: 'baml init' }],
+    title: 'Start a project',
   },
   {
     body: 'Any BAML function runs from the command line, with its parameters as flags.',
@@ -218,7 +222,7 @@ export default function QuickstartPage() {
               className="underline underline-offset-4 hover:text-ink"
               href="/adopt#incremental"
             >
-              See the three ways to adopt BAML
+              See how to adopt BAML
             </Link>
             .
           </p>
@@ -286,10 +290,9 @@ export default function QuickstartPage() {
                 </h2>
               </div>
               <p className="text-[16px] leading-[1.5] text-body">
-                Boundary&rsquo;s cloud traces every BAML call and adds
-                dashboards, alerts, and experiments on top. It&rsquo;s in early
-                access, so get on a call with the founders and we&rsquo;ll set
-                it up with you.
+                Boundary Cloud traces every BAML call and adds dashboards,
+                alerts, and experiments. Request early access or join an
+                optional live walkthrough.
               </p>
               <div className="mt-auto pt-1">
                 <Button href={SIGNUP}>Get early access</Button>
@@ -335,8 +338,8 @@ export default function QuickstartPage() {
               needs updating. Update it with your package manager (
               <Cmd>brew upgrade baml</Cmd>) or with <Cmd>baml self update</Cmd>.
               If you change your project&rsquo;s toolchain version, run{' '}
-              <Cmd>baml agent install</Cmd> again when the CLI asks. If
-              something doesn&rsquo;t work, tell us on Discord.
+              <Cmd>baml skill add</Cmd> again when the CLI asks. If something
+              doesn&rsquo;t work, tell us on Discord.
             </p>
           </div>
         </div>

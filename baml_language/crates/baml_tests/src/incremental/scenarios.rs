@@ -518,7 +518,6 @@ type ClassFingerprint = (
     Vec<baml_compiler2_hir::item_data::GenericParamData>,
     baml_compiler2_hir::type_ref::TypeRefStore,
     Vec<baml_compiler2_hir::item_data::FieldData>,
-    baml_compiler2_hir::item_tree::ClassAttrs,
 );
 
 fn class_fingerprint(
@@ -532,7 +531,6 @@ fn class_fingerprint(
         data.generic_params.clone(),
         data.type_refs.clone(),
         data.fields.clone(),
-        data.attrs.clone(),
     )
 }
 
@@ -576,14 +574,15 @@ fn moving_an_attribute_preserves_class_data() {
 
     let file = test_db.db_mut().file(
         "test.baml",
-        "class Person {\n  name string @description(\"who\")\n}\n",
+        "class Person {\n  name string @sap.Description(\"who\")\n}\n",
     );
 
     let before = class_fingerprint(test_db.db(), file, "Person");
 
     // Push the class down. The attribute's span moves with it.
-    file.set_text(test_db.db_mut())
-        .to("// a comment\nclass Person {\n  name string @description(\"who\")\n}\n".to_string());
+    file.set_text(test_db.db_mut()).to(
+        "// a comment\nclass Person {\n  name string @sap.Description(\"who\")\n}\n".to_string(),
+    );
 
     let after = class_fingerprint(test_db.db(), file, "Person");
 
@@ -1146,5 +1145,47 @@ fn hir_ty_body_edit_with_stable_signature_does_not_reinfer_callers() {
             query_hir_ty_inference(db, file_b);
         },
         &[("infer_function_body", 1)],
+    );
+}
+
+/// Every function's effects in each of `files`.
+fn query_effects(db: &baml_db::ProjectDatabase, files: &[SourceFile]) {
+    for &file in files {
+        for &function in baml_compiler2_hir::item_data::file_functions(db, file) {
+            let _ = baml_compiler2_hir_ty::effects::function_effects(db, function);
+        }
+    }
+}
+
+/// Editing a function outside any cycle re-analyzes that function alone: the
+/// cycle `a`/`b` is not solved again, and `top`, which calls the edited
+/// function, keeps its analysis because the callee's did not change (effects
+/// are solved per function and per cycle, not per package). The edited
+/// function sits in a file of its own because an analysis reads its whole
+/// file's semantic index, so any edit re-analyzes every function of a file.
+#[test]
+fn editing_a_function_outside_a_cycle_does_not_resolve_the_cycle() {
+    let mut test_db = IncrementalTestDb::new();
+    let cycle = test_db.db_mut().file(
+        "cycle.baml",
+        r#"
+function a(n: int) -> int { if (n > 0) { b(n - 1) } else { 0 } }
+function b(n: int) -> int { baml.io.println("b"); a(n) }
+function top() -> int { a(1) + other() }
+"#,
+    );
+    let leaf = test_db
+        .db_mut()
+        .file("leaf.baml", "function other() -> int { 2 }\n");
+    let files = [cycle, leaf];
+
+    // The first run also analyzes the standard library functions called.
+    test_db.assert_executed(|db| query_effects(db, &files), &[("cycle_analysis", 1)]);
+
+    leaf.set_text(test_db.db_mut())
+        .to("function other() -> int { 3 }\n".to_string());
+    test_db.assert_executed(
+        |db| query_effects(db, &files),
+        &[("function_analysis", 1), ("cycle_analysis", 0)],
     );
 }

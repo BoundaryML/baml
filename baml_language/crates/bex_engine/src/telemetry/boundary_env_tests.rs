@@ -87,7 +87,7 @@ fn from_boundary_env() {
             return;
         }
         if matches!(recording.destination, Destination::InvalidConfiguration(_)) {
-            let Err(error) = recording.start(None, None, Arc::default(), &Context::default())
+            let Err(error) = recording.start(None, None, None, Arc::default(), &Context::default())
             else {
                 panic!("invalid Boundary configuration must stop execution");
             };
@@ -110,7 +110,6 @@ fn from_boundary_env() {
   To continue, choose one:
     • Fix BOUNDARY_API_URL or boundary.api_url in baml.toml.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#
                 )

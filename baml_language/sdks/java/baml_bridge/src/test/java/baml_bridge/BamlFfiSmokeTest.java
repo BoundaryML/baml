@@ -233,7 +233,6 @@ class BamlFfiSmokeTest {
         assertEquals("https://example.com/asset", img.url());
         assertEquals("image/png", img.mime_type());
         assertNull(img.name()); // not read from a file
-        assertEquals("", img.base64()); // no base64 payload for a bare URL
     }
 
     /** A container of media states the media type its values have. */
@@ -326,7 +325,6 @@ class BamlFfiSmokeTest {
 
         Audio audio = assertInstanceOf(
                 Audio.class, decodePortableMedia(2, 4, "YXVkaW8=", "audio/mpeg"));
-        assertEquals("YXVkaW8=", audio.base64());
         assertEquals("audio/mpeg", audio.mime_type());
 
         Pdf pdf = assertInstanceOf(

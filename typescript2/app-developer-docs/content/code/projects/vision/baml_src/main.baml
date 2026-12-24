@@ -1,5 +1,5 @@
 // docs:start ask-image
-client Vision = openai.ResponsesClient.new(
+const Vision = openai.ResponsesClient.new(
     model = "gpt-4.1-mini",
     api_key = env.OPENAI_API_KEY,
 );
@@ -128,14 +128,14 @@ function compare_labeled_receipts() -> string {
 class ReceiptItem {
     name: string,
     quantity: int?,
-    price: float? @description("Line total, before tax."),
+    price: float? @sap.Description("Line total, before tax."),
 }
 
 class Receipt {
     merchant: string?,
     items: ReceiptItem[],
     total: float?,
-    currency: string? @description("Currency code, if shown on the receipt."),
+    currency: string? @sap.Description("Currency code, if shown on the receipt."),
 }
 
 // docs:end receipt-type
@@ -235,7 +235,7 @@ function compare_models() -> ModelReceipt[] {
 // docs:end compare-models
 
 // docs:start custom-provider
-client CustomVision = openai.GenericClient.new(
+const CustomVision = openai.GenericClient.new(
     model = "your-vision-model-id",
     base_url = env.VISION_BASE_URL,
     api_key = env.VISION_API_KEY,

@@ -1,11 +1,11 @@
-//! Native handlers for the `baml.json` namespace: `parse`, `field`, and the
-//! `_`-prefixed natives behind `decode<T>`, `from`, `stringify`, `to<T>`, and
-//! the structural decode that `OpenAI` structured outputs use.
+//! Native handlers for the `baml.json` namespace: `parse` and the `_`-prefixed
+//! natives behind `decode<T>`, `from`, `stringify`, `to<T>`, and the
+//! structural decode that `OpenAI` structured outputs use.
 //!
 //! No path goes through a `serde_json::Value`: `text` reads JSON text into
 //! VM values, `decode_text` reads it straight into a declared type,
-//! `decode` decodes `json` values into one, `encode` writes VM values
-//! as text or as `json` values, and `path` walks a `path<T>` selector.
+//! `decode` decodes `json` values into one, and `encode` writes VM values
+//! as text or as `json` values.
 //!
 //! The generic natives read their type-arg `T` from
 //! `vm.current_call_type_args()`, populated by the call-instruction handler
@@ -14,7 +14,6 @@
 mod decode;
 mod decode_text;
 mod encode;
-mod path;
 mod plan;
 mod serde_bridge;
 mod text;
@@ -31,7 +30,8 @@ use bex_vm_types::{
 pub use decode::DecodeCache;
 use decode::{Decoder, Lookups, Root};
 use encode::{Finish, WriteOptions};
-pub(super) use serde_bridge::{json_value_to_serde, serde_to_value};
+pub(crate) use serde_bridge::json_value_to_serde;
+pub(super) use serde_bridge::serde_to_value;
 use sys_types::JsonNaming;
 
 use super::{BamlNamespaceJson, NativeCallResult, PackageBamlImpl};
@@ -146,32 +146,6 @@ impl BamlNamespaceJson for PackageBamlImpl {
             Err(error) => NativeCallResult::Error(error),
         }
     }
-
-    fn _path(
-        vm: &mut BexVm,
-        j: &Value,
-        selector: &bex_str::BexStr,
-    ) -> Result<Value, VmRustFnError> {
-        path::select(vm, *j, selector.as_str())
-    }
-
-    fn field(vm: &mut BexVm, j: &Value, key: &bex_str::BexStr) -> Value {
-        // The public throws-never API accepts `json`, not arbitrary maps.
-        let Some(ptr) = j.as_object_ptr() else {
-            return Value::NULL;
-        };
-        match vm.get_object(ptr) {
-            Object::Map(map) => {
-                assert!(
-                    string_keyed(vm, map),
-                    "baml.json.field received invalid json: {STRING_MAP_REQUIRED}"
-                );
-                let hash = bex_vm_types::map_string_hash(key.as_str());
-                object_get(vm, ptr, hash, key.as_str()).unwrap_or(Value::NULL)
-            }
-            _ => Value::NULL,
-        }
-    }
 }
 
 /// Entry point for `baml._to_json_default`: `from` with the default options.
@@ -207,13 +181,13 @@ const MAX_INDENT: usize = 10;
 /// holding anything other than JSON whitespace (which would make the text
 /// invalid JSON), is refused.
 fn indent_text(vm: &mut BexVm, indent: Value) -> Result<String, VmRustFnError> {
-    let refused = match indent.kind() {
-        ValueKind::Int(count) => match usize::try_from(count) {
+    let refused = match (indent.as_int(), indent.kind()) {
+        (Some(count), _) => match usize::try_from(count) {
             Ok(count) if count <= MAX_INDENT => return Ok(" ".repeat(count)),
             Ok(_) => format!("indent must be at most {MAX_INDENT} spaces, got {count}"),
             Err(_) => format!("indent must not be negative, got {count}"),
         },
-        ValueKind::Object(ptr) => match vm.get_object(ptr) {
+        (None, ValueKind::Object(ptr)) => match vm.get_object(ptr) {
             Object::String(text) => {
                 let width = text.as_str().chars().count();
                 if width > MAX_INDENT {
@@ -487,13 +461,12 @@ fn copy_json(vm: &mut BexVm, json: Value) -> Result<Value, (&'static str, String
 /// A heap leaf of a `json` value, copied by [`copy_json`]'s rules.
 fn copy_leaf(vm: &mut BexVm, value: Value, ptr: HeapPtr) -> Value {
     let name = match vm.get_object(ptr) {
-        Object::Float(_) => return value,
-        Object::String(_) => return value,
+        Object::Float(_) | Object::Int(_) | Object::String(_) => return value,
         Object::Bigint(b) => {
-            return i64::try_from(&**b)
-                .ok()
-                .and_then(Value::try_int)
-                .unwrap_or(value);
+            return match i64::try_from(&**b) {
+                Ok(int) => vm.int_value(int),
+                Err(_) => value,
+            };
         }
         Object::Variant(variant) => match vm.get_object(variant.enm) {
             Object::Enum(e) => e.variants.get(variant.index).map(|v| v.name.clone()),
@@ -653,6 +626,14 @@ fn variant_written_as(
 
 // ─── Media ───────────────────────────────────────────────────────────────────
 
+/// The kind of `head` if it is a `baml.media` class. Its `baml.ToJson` and
+/// `baml.FromJson` give its JSON form; a structural read, such as a union's
+/// probe of its members, calls no `from_json` and reads that form here.
+fn json_media(vm: &BexVm, head: TypeHead) -> Option<ConcreteMediaKind> {
+    vm.class_media(head)
+        .and_then(baml_type::MediaKind::concrete)
+}
+
 /// The string fields of a tagged media object; a field that is absent or not
 /// a string is `None`.
 #[derive(Default)]
@@ -714,17 +695,14 @@ fn build_media(
         }
     };
     debug_assert!(
-        vm.stdlib_heads().media_kind(head) == Some(media.kind),
+        json_media(vm, head) == Some(media.kind),
         "the decoded media is of its wrapper's kind"
     );
-    Ok(vm.alloc_media(media))
+    Ok(vm.alloc_media(&media))
 }
 
 pub(crate) fn read_media_value(vm: &BexVm, value: Value) -> Option<Arc<bex_vm_types::MediaValue>> {
-    match vm.get_object(value.as_object_ptr()?) {
-        Object::RustInstance(instance) => instance.payload.as_media().cloned(),
-        _ => None,
-    }
+    super::media::read_media(vm.get_instance(value.as_object_ptr()?)?)
 }
 
 // ─── Error throwers ───────────────────────────────────────────────────────────

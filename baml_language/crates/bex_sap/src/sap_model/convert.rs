@@ -179,7 +179,7 @@ impl crate::sap_model::TypeIdent for NamedTy {}
 pub enum ParseClass {
     /// A class a parse builds from its fields.
     Fields(ParseClassFields),
-    /// A class only the runtime builds (a `@@rust_type` class, a capability
+    /// A class only the runtime builds (a `rust class`, a capability
     /// such as `reflect.Package`): no value has a JSON form, so no parse
     /// builds one.
     RuntimeOwned,
@@ -195,6 +195,9 @@ pub struct ParseClassFields {
     /// The first `@skip` field whose type has no empty value for a parsed
     /// instance to hold. A parse cannot build such a class.
     pub unfillable: Option<String>,
+    /// Set when the class implements `baml.media.Media`: a parse never builds
+    /// media, so such a class is a media target, not its fields.
+    pub media: Option<baml_type::MediaKind>,
 }
 
 /// A field the parser reads.
@@ -244,10 +247,10 @@ pub enum ConvertError {
     /// Something like `type A = B; type B = A;` is invalid.
     #[error("Recursive type alias without indirection: {0}")]
     DirectRecursiveTypeAlias(DefKey),
-    /// A `baml.FromLlmOutput` shape that reaches its own type with no class
+    /// A `sap.FromLlmOutput` shape that reaches its own type with no class
     /// in between, such as `type Shape = Self | string`: reading it would
     /// read it again, forever. The output format refuses it the same way.
-    #[error("The baml.FromLlmOutput shape of '{0}' holds '{0}' itself")]
+    #[error("The sap.FromLlmOutput shape of '{0}' holds '{0}' itself")]
     ShapeHoldsItself(Box<ParseTy>),
     #[error("Internal error (please report): {0}")]
     InternalError(&'static str),
@@ -263,7 +266,7 @@ const MAX_RECURSION_DEPTH: usize = 16;
 /// A class appears once per instantiation the target reaches, as its [`ParseClass`]: the
 /// converter never sees a type parameter. Each interface the target reaches is named too,
 /// as a type nothing parses as. A class instantiation or enum that implements
-/// `baml.FromLlmOutput` appears as its shape instead ([`ShapedTy`]), and its fields or
+/// `sap.FromLlmOutput` appears as its shape instead ([`ShapedTy`]), and its fields or
 /// variants are not needed.
 ///
 /// ## Representation
@@ -285,7 +288,7 @@ pub struct TypeCtx {
     type_alias_definitions: HashMap<DefKey, ParseTy>,
     interfaces: IndexSet<NamedTy>,
     /// Each class instantiation or enum a model writes as another type, its
-    /// `baml.FromLlmOutput` shape, keyed by [`NamedTy::class`] or
+    /// `sap.FromLlmOutput` shape, keyed by [`NamedTy::class`] or
     /// [`NamedTy::enumeration`].
     shapes: IndexMap<NamedTy, ParseTy>,
     /// Which of the types the definitions and the target name a parse can
@@ -352,6 +355,7 @@ impl TypeCtx {
                         fields,
                         stream_done: class.stream_done,
                         unfillable: class.unfillable,
+                        media: class.media,
                     }),
                 )
             })
@@ -551,11 +555,7 @@ impl TypeCtx {
             if self.status(&name.to_ty()) != JsonStatus::Json || self.shapes.contains_key(name) {
                 continue;
             }
-            add(
-                &mut types,
-                name.clone(),
-                TyResolved::Class(self.convert_class(name, cls)?),
-            )?;
+            add(&mut types, name.clone(), self.resolve_class(name, cls)?)?;
         }
         for (name, enum_def) in &self.enum_definitions {
             if self
@@ -714,12 +714,10 @@ impl TypeCtx {
                         .map(TyResolved::Shaped);
                 }
                 let found = match inner_name.kind() {
-                    NamedTyKind::Class(..) => {
-                        self.class_definitions.get(&inner_name).map(|class_ty| {
-                            self.convert_class(&inner_name, class_ty)
-                                .map(TyResolved::Class)
-                        })
-                    }
+                    NamedTyKind::Class(..) => self
+                        .class_definitions
+                        .get(&inner_name)
+                        .map(|class_ty| self.resolve_class(&inner_name, class_ty)),
                     NamedTyKind::Enum(decl) => self
                         .enum_definitions
                         .get(decl)
@@ -742,6 +740,35 @@ impl TypeCtx {
         Ok(resolved)
     }
 
+    /// What the class `name` resolves to: the parser's media target for a
+    /// class that implements `baml.media.Media`, which no parse builds, or the
+    /// class by its fields. Either way the class is named, so a type that
+    /// holds it converts back to the class itself.
+    fn resolve_class<'a>(
+        &'a self,
+        name: &NamedTy,
+        class: &'a ParseClass,
+    ) -> Result<TyResolved<'a, NamedTy>, ConvertError> {
+        if let ParseClass::Fields(fields) = class
+            && let Some(kind) = fields.media
+        {
+            return Ok(TyResolved::Media(media_ty(kind)?));
+        }
+        self.convert_class(name, class).map(TyResolved::Class)
+    }
+
+    /// The media kind of the class `head`, if it implements `baml.media.Media`.
+    /// A media class is never generic.
+    fn class_media(&self, head: &DefKey) -> Option<baml_type::MediaKind> {
+        match self
+            .class_definitions
+            .get(&NamedTy::class(head.clone(), Vec::new()))?
+        {
+            ParseClass::Fields(class) => class.media,
+            ParseClass::RuntimeOwned => None,
+        }
+    }
+
     /// Converts a BAML type into a sap model type. A type a parse cannot
     /// build is modeled as [`NamedTyKind::Unparsable`], which parses as
     /// nothing.
@@ -756,18 +783,6 @@ impl TypeCtx {
             ParseTy::String => Ty::Resolved(TyResolved::String(StringTy)),
             ParseTy::Bool => Ty::Resolved(TyResolved::Bool(BoolTy)),
             ParseTy::Null => Ty::Resolved(TyResolved::Null(NullTy)),
-            ParseTy::Media(media_kind) => {
-                let media_kind = match media_kind {
-                    baml_type::MediaKind::Image => MediaTy::Image,
-                    baml_type::MediaKind::Video => MediaTy::Video,
-                    baml_type::MediaKind::Audio => MediaTy::Audio,
-                    baml_type::MediaKind::Pdf => MediaTy::Pdf,
-                    baml_type::MediaKind::Generic => {
-                        return Err(ConvertError::UnknownMediaKind);
-                    }
-                };
-                Ty::Resolved(TyResolved::Media(media_kind))
-            }
             ParseTy::Literal(baml_type::Literal::Int(i), _) => {
                 Ty::Resolved(TyResolved::LiteralInt(IntLiteralTy(*i)))
             }
@@ -924,8 +939,24 @@ fn collect_unparsable(json: &JsonInhabitance<DefKey>, ty: &ParseTy, out: &mut In
 /// The context's definitions, as the JSON analysis reads them: the fields a
 /// parse reads, the variants a model is shown, and the alias bodies after
 /// simplification.
+/// The parser's media target for `kind`. A class outside `baml.media` that
+/// implements `baml.media.Media` names no kind the parser refuses by name.
+fn media_ty(kind: baml_type::MediaKind) -> Result<MediaTy, ConvertError> {
+    Ok(match kind {
+        baml_type::MediaKind::Image => MediaTy::Image,
+        baml_type::MediaKind::Video => MediaTy::Video,
+        baml_type::MediaKind::Audio => MediaTy::Audio,
+        baml_type::MediaKind::Pdf => MediaTy::Pdf,
+        baml_type::MediaKind::Generic => return Err(ConvertError::UnknownMediaKind),
+    })
+}
+
 impl JsonDefs<DefKey> for TypeCtx {
     type Error = ConvertError;
+
+    fn media(&self, head: &DefKey) -> bool {
+        self.class_media(head).is_some()
+    }
 
     fn class(
         &self,
@@ -1004,10 +1035,15 @@ impl JsonDefs<DefKey> for TypeCtx {
 
     fn opaque(&self, ty: &RuntimeTy<DefKey>) -> Result<JsonStatus, ConvertError> {
         match ty {
-            RuntimeTy::Media(baml_type::MediaKind::Generic) => Err(ConvertError::UnknownMediaKind),
+            RuntimeTy::Class(head, _)
+                if self.class_media(head) == Some(baml_type::MediaKind::Generic) =>
+            {
+                Err(ConvertError::UnknownMediaKind)
+            }
+            // A media class: as `RuntimeTy::Media` below.
+            RuntimeTy::Class(..) => Ok(JsonStatus::Json),
             // A parsed value is never media, but the type keeps its place:
             // `image?` parses as `null` and `image[]` as `[]`.
-            RuntimeTy::Media(_) => Ok(JsonStatus::Json),
             // A parse has no implementor to build.
             RuntimeTy::Interface(..) => Ok(JsonStatus::Empty),
             _ => Err(match ParseTy::try_from(ty) {

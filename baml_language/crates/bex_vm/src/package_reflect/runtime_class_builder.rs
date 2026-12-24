@@ -1,6 +1,6 @@
 //! BEP-066 recursive runtime-class builders.
 //!
-//! A builder's state is plain Rust data in a `@@rust_type` instance, and a
+//! A builder's state is plain Rust data in a `rust class` instance, and a
 //! pending type's op is a BAML enum variant. Every BAML heap value retained by
 //! a builder or pending expression is stored in an ordinary instance/array
 //! field, so existing GC tracing and relocation remain the single source of
@@ -31,8 +31,7 @@ use super::{
     type_kinds::{
         ReflectedTypeRow, WitnessField, alloc_compilation_error, alloc_with_meta,
         compiler_diagnostic, is_baml_identifier, prepare_class_witnesses, reflected_class_fields,
-        reflected_type_row, register_class_witnesses, string_map_rows, validate_class_witnesses,
-        with_meta_row,
+        reflected_type_row, register_class_witnesses, validate_class_witnesses, with_meta_row,
     },
 };
 use crate::{BexVm, errors::VmRustFnError};
@@ -143,6 +142,7 @@ struct PreparedField {
     skip: bool,
     json: JsonAttrs,
     redact: bool,
+    tag_root_pairs: Vec<(usize, usize)>,
 }
 
 type PreparedGroup = IndexMap<u64, Vec<PreparedField>>;
@@ -426,6 +426,7 @@ impl BamlClassClassBuilder for PackageReflectImpl {
             skip: false,
             json: JsonAttrs::default(),
             redact: false,
+            tag_root_pairs: Vec::new(),
         });
 
         for target in pending_builders {
@@ -486,9 +487,24 @@ impl BamlClassClassBuilder for PackageReflectImpl {
                 field.docstring.as_deref(),
                 &field.other,
             );
+            let root_index = roots.len();
+            roots.push(root);
+            let mut tag_root_pairs = Vec::with_capacity(field.tags.len());
+            for tag in &field.tags {
+                let class_ptr = tag.tag_class.ptr();
+                let builder_ptr = tag.builder.function_ptr;
+                if class_ptr.is_null() || builder_ptr.is_null() {
+                    continue;
+                }
+                let class_idx = roots.len();
+                roots.push(Value::object(class_ptr));
+                let builder_idx = roots.len();
+                roots.push(Value::object(builder_ptr));
+                tag_root_pairs.push((class_idx, builder_idx));
+            }
             fields.push(BuilderField {
                 name: field.name,
-                root_index: roots.len(),
+                root_index,
                 skip: field.skip,
                 json: JsonAttrs {
                     rename: field.json_rename.clone(),
@@ -497,8 +513,8 @@ impl BamlClassClassBuilder for PackageReflectImpl {
                     omit_null: field.json_omit_null,
                 },
                 redact: field.redact,
+                tag_root_pairs,
             });
-            roots.push(root);
         }
         replace_array_field(vm, *builder, 1, roots)
             .map_err(|message| compilation_error(vm, DiagnosticId::TypeMismatch, message))?;
@@ -507,8 +523,8 @@ impl BamlClassClassBuilder for PackageReflectImpl {
         Ok(*builder)
     }
 
-    fn type_(vm: &mut BexVm, builder: &Value) -> Value {
-        alloc_pending(vm, PendingOp::Direct, vec![*builder])
+    fn type_(vm: &mut BexVm, builder: &Value) -> Result<Value, VmRustFnError> {
+        Ok(alloc_pending(vm, PendingOp::Direct, vec![*builder]))
     }
 
     fn _build(
@@ -526,44 +542,29 @@ impl BamlClassClassBuilder for PackageReflectImpl {
 }
 
 impl BamlClassClassPendingType for PackageReflectImpl {
-    fn array(vm: &mut BexVm, pendingtype: &Value) -> Value {
-        alloc_pending(vm, PendingOp::Array, vec![*pendingtype])
+    fn array(vm: &mut BexVm, pendingtype: &Value) -> Result<Value, VmRustFnError> {
+        Ok(alloc_pending(vm, PendingOp::Array, vec![*pendingtype]))
     }
 
-    fn optional(vm: &mut BexVm, pendingtype: &Value) -> Value {
-        alloc_pending(vm, PendingOp::Optional, vec![*pendingtype])
+    fn optional(vm: &mut BexVm, pendingtype: &Value) -> Result<Value, VmRustFnError> {
+        Ok(alloc_pending(vm, PendingOp::Optional, vec![*pendingtype]))
     }
 
-    fn _union(vm: &mut BexVm, pendingtype: &Value, others: &[Value]) -> Value {
+    fn _union(
+        vm: &mut BexVm,
+        pendingtype: &Value,
+        others: &[Value],
+    ) -> Result<Value, VmRustFnError> {
         let mut roots = Vec::with_capacity(others.len() + 1);
         roots.push(*pendingtype);
         roots.extend_from_slice(others);
-        alloc_pending(vm, PendingOp::Union, roots)
+        Ok(alloc_pending(vm, PendingOp::Union, roots))
     }
 
-    fn resolved(vm: &mut BexVm, pendingtype: &Value) -> Option<Value> {
-        resolve_pending_if_ready(vm, *pendingtype, &[])
+    fn resolved(vm: &mut BexVm, pendingtype: &Value) -> Result<Option<Value>, VmRustFnError> {
+        Ok(resolve_pending_if_ready(vm, *pendingtype, &[])
             .ok()
-            .flatten()
-    }
-
-    fn meta(
-        vm: &mut BexVm,
-        pendingtype: &Value,
-        alias: Option<&bex_str::BexStr>,
-        description: Option<&bex_str::BexStr>,
-        docstring: Option<&bex_str::BexStr>,
-        other: Option<&IndexMap<bex_str::BexStr, Value>>,
-    ) -> Value {
-        let other = string_map_rows(vm, other);
-        alloc_with_meta(
-            vm,
-            *pendingtype,
-            alias.map(bex_str::BexStr::as_str),
-            description.map(bex_str::BexStr::as_str),
-            docstring.map(bex_str::BexStr::as_str),
-            &other,
-        )
+            .flatten())
     }
 }
 
@@ -705,6 +706,7 @@ fn prepare_group(
                             skip: field.skip,
                             json: field.json.clone(),
                             redact: field.redact,
+                            tag_root_pairs: field.tag_root_pairs.clone(),
                         }
                     }
                     Err(message) => {
@@ -730,6 +732,7 @@ fn prepare_group(
                         skip: field.skip,
                         json: field.json.clone(),
                         redact: field.redact,
+                        tag_root_pairs: field.tag_root_pairs.clone(),
                     },
                     Err(message) => {
                         diagnostics.push(compiler_diagnostic(DiagnosticId::TypeMismatch, message));
@@ -981,13 +984,16 @@ fn build_group(
             // the builder's metadata surface has no slot for it.
             stream_done: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag,
             cleanup: None,
             methods: IndexMap::new(),
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
+            is_panic: false,
         })));
         let ty = bex_vm_types::RealizedTy::Class(
             bex_vm_types::TypeHead::new(ptr, type_tag),
@@ -1044,6 +1050,38 @@ fn build_group(
                     })
                 }
             };
+            let tags = if !field.tag_root_pairs.is_empty() {
+                let mut copied_tags = Vec::with_capacity(field.tag_root_pairs.len());
+                for &(class_idx, builder_idx) in &field.tag_root_pairs {
+                    let Some(class_ptr) = node.roots.get(class_idx).and_then(Value::as_object_ptr)
+                    else {
+                        continue;
+                    };
+                    let Some(builder_ptr) =
+                        node.roots.get(builder_idx).and_then(Value::as_object_ptr)
+                    else {
+                        continue;
+                    };
+                    let Object::Class(tag_cls) = vm.get_object(class_ptr) else {
+                        continue;
+                    };
+                    copied_tags.push(bex_vm_types::TagEntry {
+                        tag_class: bex_vm_types::TypeHead::new(class_ptr, tag_cls.type_tag),
+                        builder: bex_vm_types::ClassMethodDef {
+                            function: bex_vm_types::ObjectIndex::from_raw(0),
+                            function_ptr: builder_ptr,
+                        },
+                    });
+                }
+                copied_tags
+            } else {
+                super::type_kinds::synthesize_sap_metadata_tags(
+                    vm,
+                    field.alias.as_deref(),
+                    field.description.as_deref(),
+                    field.skip,
+                )
+            };
             class_fields.push(ClassField {
                 name: field.name.clone(),
                 field_type: type_value.ty.clone().into(),
@@ -1060,6 +1098,7 @@ fn build_group(
                 json_fallback: field.json.fallback,
                 json_omit_null: field.json.omit_null,
                 runtime_type: Some(type_value),
+                tags,
                 redact: field.redact,
             });
         }

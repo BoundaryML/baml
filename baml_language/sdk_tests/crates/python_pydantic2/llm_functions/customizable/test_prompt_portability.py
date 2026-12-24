@@ -41,14 +41,13 @@ def test_prompt_is_reusable_and_media_survives_request_preview():
         part for part in first_messages[0].parts if not isinstance(part, str)
     ]
     assert len(media_parts) == 1
-    assert media_parts[0].base64() == PNG_B64
     assert media_parts[0].mime_type() == "image/png"
 
     # Rendering another portable Prompt from the same live spec must not
     # consume either the spec or the first Prompt's owned AST.
     second_prompt = spec.prompt_sync()
     assert second_prompt.text_sync() == first_text
-    assert second_prompt.messages_sync()[0].parts[1].base64() == PNG_B64
+    assert second_prompt.messages_sync()[0].parts[1].mime_type() == "image/png"
 
     request = spec.build_request_sync()
     body = json.loads(request.body)

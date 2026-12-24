@@ -1,11 +1,11 @@
 //! The heap collection policy a publisher bakes into a packed program.
 //!
 //! ```toml
-//! [pack.gc]
+//! [build.gc]
 //! growth = 2          # a multiple of the data that survived; 0.25 to 1000
 //! min_growth = "4MiB" # B, KiB, MiB or GiB; at least 1MiB
 //!
-//! [pack.env_var_names]  # optional: the names the program reads instead
+//! [build.env_var_names]  # optional: the names the program reads instead
 //! BAML_GC_GROWTH = "ACME_GC_GROWTH"
 //! BAML_GC_MIN_GROWTH = "ACME_GC_MIN_GROWTH"
 //! ```
@@ -18,6 +18,8 @@ use bex_engine::gc_settings::{
     GROWTH_ENV_VAR, GcConfig, GcSettings, Growth, MIN_GROWTH_ENV_VAR, parse_min_growth,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
+
+use crate::pack_env::{taken_names, valid_env_var};
 
 /// Serialized in [`crate::PackEnvelope`]. Raw numbers, validated again when the
 /// host turns them into an engine config, since a decoded artifact can bypass
@@ -50,128 +52,131 @@ impl Default for PackGc {
 pub struct PackGcError(pub String);
 
 const GC_FIELDS: &[&str] = &["growth", "min_growth"];
-/// Names the other `[pack.env_var_names]` bindings use by default; a GC
-/// variable may not share one.
-const OTHER_BINDINGS: &[&str] = &[
-    "BAML_TELEMETRY",
-    "BOUNDARY_PROJECT",
-    "BOUNDARY_API_KEY",
-    "BOUNDARY_API_URL",
-];
 
 impl PackGc {
-    /// Read `[pack.gc]` and the GC entries of `[pack.env_var_names]`.
-    /// Everything else in `[pack]` belongs to `btel_settings`, which also
-    /// rejects unknown `[pack]` keys.
+    /// Read `[build.gc]` and the GC entries of `[build.env_var_names]`.
     pub fn from_manifest(manifest: &toml::Value) -> Result<Self, PackGcError> {
-        let mut gc = Self::default();
-        let Some(pack) = manifest.get("pack").and_then(toml::Value::as_table) else {
-            return Ok(gc);
-        };
-        if let Some(table) = pack.get("gc") {
-            let table = table
-                .as_table()
-                .ok_or_else(|| PackGcError("[pack.gc] must be a table.".into()))?;
-            if let Some(field) = table.keys().find(|key| !GC_FIELDS.contains(&key.as_str())) {
-                return Err(PackGcError(format!(
-                    "Unknown setting `pack.gc.{field}` in baml.toml.\n\n  Valid [pack.gc] settings:\n    growth      a multiple of the data that survived, 0.25 to 1000 (default 4)\n    min_growth  a size such as \"4MiB\", at least 1MiB (default 8MiB)"
-                )));
+        if let Some(pack) = manifest.get("pack").and_then(toml::Value::as_table) {
+            if pack.contains_key("gc") {
+                return Err(PackGcError(
+                    "`[pack.gc]` in baml.toml was renamed to `[build.gc]`; move your GC settings under `[build.gc]`."
+                        .into(),
+                ));
             }
-            let fail = |key: &str, error: &dyn std::fmt::Display| {
-                PackGcError(format!("pack.gc.{key}: {error}"))
-            };
-            if let Some(toml::Value::String(text)) = table.get("growth") {
-                let example = Growth::parse(text)
-                    .map_or_else(|_| "2.5".to_owned(), |growth| growth.to_string());
-                return Err(PackGcError(format!(
-                    "pack.gc.growth: growth is a number, not a string; write `growth = {example}` without quotes."
-                )));
+            if let Some(names) = pack.get("env_var_names").and_then(toml::Value::as_table) {
+                for key in [GROWTH_ENV_VAR, MIN_GROWTH_ENV_VAR] {
+                    if names.contains_key(key) {
+                        return Err(PackGcError(format!(
+                            "`[pack.env_var_names].{key}` in baml.toml was renamed to `[build.env_var_names].{key}`; move it under `[build.env_var_names]`."
+                        )));
+                    }
+                }
             }
-            let growth = table
-                .get("growth")
-                .map(|value| match value {
-                    toml::Value::Integer(whole) => u32::try_from(*whole)
-                        .ok()
-                        .and_then(|whole| whole.checked_mul(100))
-                        .map_or_else(
-                            || Growth::parse(&whole.to_string()),
-                            Growth::from_hundredths,
-                        ),
-                    toml::Value::Float(value) => Growth::from_f64(*value),
-                    _ => Err(bex_engine::gc_settings::GcSettingError::InvalidGrowth {
-                        text: value.to_string(),
-                    }),
-                })
-                .transpose()
-                .map_err(|error| fail("growth", &error))?;
-            let min_growth = table
-                .get("min_growth")
-                .map(|value| match value {
-                    toml::Value::String(text) => parse_min_growth(text),
-                    toml::Value::Integer(bytes) => parse_min_growth(&bytes.to_string()),
-                    _ => parse_min_growth(&value.to_string()),
-                })
-                .transpose()
-                .map_err(|error| fail("min_growth", &error))?;
-            if let Some(min_growth) = min_growth {
-                GcSettings::new(growth.unwrap_or(Growth::DEFAULT), min_growth)
-                    .map_err(|error| fail("min_growth", &error))?;
-            }
-            gc.growth_hundredths = growth.map(Growth::hundredths);
-            gc.min_growth_bytes = min_growth.map(|bytes| bytes as u64);
         }
-        if let Some(names) = pack.get("env_var_names").and_then(toml::Value::as_table) {
-            let mut taken: Vec<String> = OTHER_BINDINGS.iter().map(|&name| name.into()).collect();
-            taken.extend(
-                names
-                    .iter()
-                    .filter(|(key, _)| *key != GROWTH_ENV_VAR && *key != MIN_GROWTH_ENV_VAR)
-                    .filter_map(|(_, value)| value.as_str().map(str::to_owned)),
-            );
-            for (key, output) in [
-                (GROWTH_ENV_VAR, &mut gc.growth_env_var),
-                (MIN_GROWTH_ENV_VAR, &mut gc.min_growth_env_var),
-            ] {
-                let Some(value) = names.get(key) else {
-                    continue;
+        let mut gc = Self::default();
+        if let Some(build) = manifest.get("build").and_then(toml::Value::as_table) {
+            if let Some(table) = build.get("gc") {
+                let table = table
+                    .as_table()
+                    .ok_or_else(|| PackGcError("[build.gc] must be a table.".into()))?;
+                if let Some(field) = table.keys().find(|key| !GC_FIELDS.contains(&key.as_str())) {
+                    return Err(PackGcError(format!(
+                        "Unknown setting `build.gc.{field}` in baml.toml.\n\n  Valid [build.gc] settings:\n    growth      a multiple of the data that survived, 0.25 to 1000 (default 4)\n    min_growth  a size such as \"4MiB\", at least 1MiB (default 8MiB)"
+                    )));
+                }
+                let fail = |key: &str, error: &dyn std::fmt::Display| {
+                    PackGcError(format!("build.gc.{key}: {error}"))
                 };
-                let name = value
-                    .as_str()
-                    .filter(|name| valid_env_var(name))
-                    .ok_or_else(|| {
-                        PackGcError(format!(
-                            "pack.env_var_names.{key} must be a valid environment-variable name (for example, \"ACME_GC\"); omit it to use {key}."
-                        ))
-                    })?;
-                name.clone_into(output);
-            }
-            // A GC variable renamed to the other one's standard name would read
-            // a value meant for the other setting (a swap of the two included).
-            for (key, name, other) in [
-                (GROWTH_ENV_VAR, &gc.growth_env_var, MIN_GROWTH_ENV_VAR),
-                (MIN_GROWTH_ENV_VAR, &gc.min_growth_env_var, GROWTH_ENV_VAR),
-            ] {
-                if name.eq_ignore_ascii_case(other) {
+                if let Some(toml::Value::String(text)) = table.get("growth") {
+                    let example = Growth::parse(text)
+                        .map_or_else(|_| "2.5".to_owned(), |growth| growth.to_string());
                     return Err(PackGcError(format!(
-                        "pack.env_var_names.{key}: `{name}` is the standard name of the other GC variable; use a name of its own (for example, \"ACME_{}\").",
-                        &key["BAML_".len()..]
+                        "build.gc.growth: growth is a number, not a string; write `growth = {example}` without quotes."
+                    )));
+                }
+                let growth = table
+                    .get("growth")
+                    .map(|value| match value {
+                        toml::Value::Integer(whole) => u32::try_from(*whole)
+                            .ok()
+                            .and_then(|whole| whole.checked_mul(100))
+                            .map_or_else(
+                                || Growth::parse(&whole.to_string()),
+                                Growth::from_hundredths,
+                            ),
+                        toml::Value::Float(value) => Growth::from_f64(*value),
+                        _ => Err(bex_engine::gc_settings::GcSettingError::InvalidGrowth {
+                            text: value.to_string(),
+                        }),
+                    })
+                    .transpose()
+                    .map_err(|error| fail("growth", &error))?;
+                let min_growth = table
+                    .get("min_growth")
+                    .map(|value| match value {
+                        toml::Value::String(text) => parse_min_growth(text),
+                        toml::Value::Integer(bytes) => parse_min_growth(&bytes.to_string()),
+                        _ => parse_min_growth(&value.to_string()),
+                    })
+                    .transpose()
+                    .map_err(|error| fail("min_growth", &error))?;
+                if let Some(min_growth) = min_growth {
+                    GcSettings::new(growth.unwrap_or(Growth::DEFAULT), min_growth)
+                        .map_err(|error| fail("min_growth", &error))?;
+                }
+                gc.growth_hundredths = growth.map(Growth::hundredths);
+                gc.min_growth_bytes = min_growth.map(|bytes| bytes as u64);
+            }
+            if let Some(names) = build.get("env_var_names").and_then(toml::Value::as_table) {
+                for (key, output) in [
+                    (GROWTH_ENV_VAR, &mut gc.growth_env_var),
+                    (MIN_GROWTH_ENV_VAR, &mut gc.min_growth_env_var),
+                ] {
+                    let Some(value) = names.get(key) else {
+                        continue;
+                    };
+                    let name = value
+                        .as_str()
+                        .filter(|name| valid_env_var(name))
+                        .ok_or_else(|| {
+                            PackGcError(format!(
+                                "build.env_var_names.{key} must be a valid environment-variable name (for example, \"ACME_GC\"); omit it to use {key}."
+                            ))
+                        })?;
+                    name.clone_into(output);
+                }
+                // A GC variable renamed to the other one's standard name would read
+                // a value meant for the other setting (a swap of the two included).
+                for (key, name, other) in [
+                    (GROWTH_ENV_VAR, &gc.growth_env_var, MIN_GROWTH_ENV_VAR),
+                    (MIN_GROWTH_ENV_VAR, &gc.min_growth_env_var, GROWTH_ENV_VAR),
+                ] {
+                    if name.eq_ignore_ascii_case(other) {
+                        return Err(PackGcError(format!(
+                            "build.env_var_names.{key}: `{name}` is the standard name of the other GC variable; use a name of its own (for example, \"ACME_{}\").",
+                            &key["BAML_".len()..]
+                        )));
+                    }
+                }
+                if gc
+                    .growth_env_var
+                    .eq_ignore_ascii_case(&gc.min_growth_env_var)
+                {
+                    return Err(PackGcError(format!(
+                        "build.env_var_names: BAML_GC_GROWTH and BAML_GC_MIN_GROWTH both map to `{}`; use distinct names.",
+                        gc.growth_env_var
                     )));
                 }
             }
-            for name in [&gc.growth_env_var, &gc.min_growth_env_var] {
-                if taken.iter().any(|other| other.eq_ignore_ascii_case(name)) {
-                    return Err(PackGcError(format!(
-                        "pack.env_var_names: `{name}` is already used by another binding; the GC variables need names of their own."
-                    )));
-                }
-            }
-            if gc
-                .growth_env_var
-                .eq_ignore_ascii_case(&gc.min_growth_env_var)
-            {
+        }
+        // Always check collisions against `[telemetry.build.env_var_names]` and
+        // other bindings, even when `[build]` or `[build.env_var_names]` is
+        // absent and GC vars use their defaults.
+        let taken = taken_names(manifest, &[GROWTH_ENV_VAR, MIN_GROWTH_ENV_VAR]);
+        for name in [&gc.growth_env_var, &gc.min_growth_env_var] {
+            if taken.iter().any(|other| other.eq_ignore_ascii_case(name)) {
                 return Err(PackGcError(format!(
-                    "pack.env_var_names: BAML_GC_GROWTH and BAML_GC_MIN_GROWTH both map to `{}`; use distinct names.",
-                    gc.growth_env_var
+                    "build.env_var_names: `{name}` is already used by another binding; the GC variables need names of their own."
                 )));
             }
         }
@@ -211,12 +216,6 @@ impl PackGc {
     }
 }
 
-fn valid_env_var(value: &str) -> bool {
-    let mut bytes = value.bytes();
-    matches!(bytes.next(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
-        && bytes.all(|byte| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))
-}
-
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
@@ -231,7 +230,11 @@ mod tests {
 
     #[test]
     fn omitted_settings_stay_unset() {
-        for manifest in ["", "[package]\nname = \"x\"", "[pack]\nhttp_bodies = false"] {
+        for manifest in [
+            "",
+            "[package]\nname = \"x\"",
+            "[telemetry.build]\nhttp_bodies = false",
+        ] {
             assert_eq!(parse(manifest).unwrap(), PackGc::default());
         }
     }
@@ -239,7 +242,7 @@ mod tests {
     #[test]
     fn values_and_formats() {
         for (growth, hundredths) in [("4", 400), ("2.5", 250), ("0.25", 25), ("1000", 100_000)] {
-            let gc = parse(&format!("[pack.gc]\ngrowth = {growth}")).unwrap();
+            let gc = parse(&format!("[build.gc]\ngrowth = {growth}")).unwrap();
             assert_eq!(gc.growth_hundredths, Some(hundredths), "{growth}");
             assert_eq!(gc.min_growth_bytes, None);
         }
@@ -251,7 +254,7 @@ mod tests {
             ("\"1048576B\"", MIB),
             ("1048576", MIB),
         ] {
-            let gc = parse(&format!("[pack.gc]\nmin_growth = {size}")).unwrap();
+            let gc = parse(&format!("[build.gc]\nmin_growth = {size}")).unwrap();
             assert_eq!(gc.min_growth_bytes, Some(bytes), "{size}");
         }
     }
@@ -275,78 +278,76 @@ mod tests {
             ("min_growth = 1.5", "not a size"),
             (
                 "min_budget = \"32MiB\"",
-                "Unknown setting `pack.gc.min_budget`",
+                "Unknown setting `build.gc.min_budget`",
             ),
         ] {
-            let error = parse(&format!("[pack.gc]\n{setting}"))
+            let error = parse(&format!("[build.gc]\n{setting}"))
                 .expect_err(setting)
                 .0;
             assert!(error.contains(expect), "{setting}: {error}");
         }
-        assert!(parse("[pack]\ngc = 4").unwrap_err().0.contains("table"));
+        assert!(parse("[build]\ngc = 4").unwrap_err().0.contains("table"));
     }
 
     #[test]
     fn variables_can_be_renamed_but_not_shared() {
         let gc = parse(
-            "[pack.env_var_names]\nBAML_GC_GROWTH = \"ACME_GC_GROWTH\"\nBAML_GC_MIN_GROWTH = \"ACME_GC_MIN\"",
+            "[build.env_var_names]\nBAML_GC_GROWTH = \"ACME_GC_GROWTH\"\nBAML_GC_MIN_GROWTH = \"ACME_GC_MIN\"",
         )
         .unwrap();
         assert_eq!(gc.growth_env_var, "ACME_GC_GROWTH");
         assert_eq!(gc.min_growth_env_var, "ACME_GC_MIN");
         for names in [
-            "BAML_GC_GROWTH = \"1BAD\"",
-            "BAML_GC_GROWTH = false",
-            "BAML_GC_GROWTH = \"BAML_TELEMETRY\"",
-            "BAML_GC_GROWTH = \"BAML_GC_MIN_GROWTH\"",
-            "BAML_GC_MIN_GROWTH = \"BOUNDARY_API_KEY\"",
-            "BAML_TELEMETRY = \"ACME\"\nBAML_GC_GROWTH = \"ACME\"",
+            "[build.env_var_names]\nBAML_GC_GROWTH = \"1BAD\"",
+            "[build.env_var_names]\nBAML_GC_GROWTH = false",
+            "[build.env_var_names]\nBAML_GC_GROWTH = \"BAML_TELEMETRY\"",
+            "[build.env_var_names]\nBAML_GC_GROWTH = \"BAML_GC_MIN_GROWTH\"",
+            "[build.env_var_names]\nBAML_GC_MIN_GROWTH = \"BOUNDARY_API_KEY\"",
+            "[build.env_var_names]\nBAML_GC_MIN_GROWTH = \"BAML_CONTEXT\"",
+            "[telemetry.build.env_var_names]\nBAML_TELEMETRY = \"ACME\"\n[build.env_var_names]\nBAML_GC_GROWTH = \"ACME\"",
         ] {
-            assert!(
-                parse(&format!("[pack.env_var_names]\n{names}")).is_err(),
-                "{names}"
-            );
+            assert!(parse(names).is_err(), "{names}");
         }
     }
 
     #[test]
     fn exact_messages_for_a_quoted_growth_and_a_swapped_name() {
         assert_eq!(
-            parse("[pack.gc]\ngrowth = \"2.5\"").unwrap_err().0,
-            "pack.gc.growth: growth is a number, not a string; write `growth = 2.5` without quotes."
+            parse("[build.gc]\ngrowth = \"2.5\"").unwrap_err().0,
+            "build.gc.growth: growth is a number, not a string; write `growth = 2.5` without quotes."
         );
         assert_eq!(
-            parse("[pack.gc]\ngrowth = \"3\"").unwrap_err().0,
-            "pack.gc.growth: growth is a number, not a string; write `growth = 3` without quotes."
+            parse("[build.gc]\ngrowth = \"3\"").unwrap_err().0,
+            "build.gc.growth: growth is a number, not a string; write `growth = 3` without quotes."
         );
         assert_eq!(
-            parse("[pack.gc]\ngrowth = \"fast\"").unwrap_err().0,
-            "pack.gc.growth: growth is a number, not a string; write `growth = 2.5` without quotes."
+            parse("[build.gc]\ngrowth = \"fast\"").unwrap_err().0,
+            "build.gc.growth: growth is a number, not a string; write `growth = 2.5` without quotes."
         );
         // Exact values with trailing zeros are fine.
         assert_eq!(
-            parse("[pack.gc]\ngrowth = 2.500")
+            parse("[build.gc]\ngrowth = 2.500")
                 .unwrap()
                 .growth_hundredths,
             Some(250)
         );
-        assert!(parse("[pack.gc]\ngrowth = 2.675").is_err());
+        assert!(parse("[build.gc]\ngrowth = 2.675").is_err());
 
-        let swap = "[pack.env_var_names]\nBAML_GC_GROWTH = \"BAML_GC_MIN_GROWTH\"\nBAML_GC_MIN_GROWTH = \"BAML_GC_GROWTH\"";
+        let swap = "[build.env_var_names]\nBAML_GC_GROWTH = \"BAML_GC_MIN_GROWTH\"\nBAML_GC_MIN_GROWTH = \"BAML_GC_GROWTH\"";
         assert_eq!(
             parse(swap).unwrap_err().0,
-            "pack.env_var_names.BAML_GC_GROWTH: `BAML_GC_MIN_GROWTH` is the standard name of the other GC variable; use a name of its own (for example, \"ACME_GC_GROWTH\")."
+            "build.env_var_names.BAML_GC_GROWTH: `BAML_GC_MIN_GROWTH` is the standard name of the other GC variable; use a name of its own (for example, \"ACME_GC_GROWTH\")."
         );
         assert_eq!(
-            parse("[pack.env_var_names]\nBAML_GC_MIN_GROWTH = \"BAML_GC_GROWTH\"")
+            parse("[build.env_var_names]\nBAML_GC_MIN_GROWTH = \"BAML_GC_GROWTH\"")
                 .unwrap_err()
                 .0,
-            "pack.env_var_names.BAML_GC_MIN_GROWTH: `BAML_GC_GROWTH` is the standard name of the other GC variable; use a name of its own (for example, \"ACME_GC_MIN_GROWTH\")."
+            "build.env_var_names.BAML_GC_MIN_GROWTH: `BAML_GC_GROWTH` is the standard name of the other GC variable; use a name of its own (for example, \"ACME_GC_MIN_GROWTH\")."
         );
         // Like telemetry's renames, any well-formed name is accepted, `PATH`
         // included: names are checked for shape and collisions only.
         assert_eq!(
-            parse("[pack.env_var_names]\nBAML_GC_GROWTH = \"PATH\"")
+            parse("[build.env_var_names]\nBAML_GC_GROWTH = \"PATH\"")
                 .unwrap()
                 .growth_env_var,
             "PATH"
@@ -358,7 +359,7 @@ mod tests {
     #[test]
     fn the_host_reads_baked_values_under_the_carried_names() {
         let gc = parse(
-            "[pack.gc]\ngrowth = 1.5\nmin_growth = \"16MiB\"\n[pack.env_var_names]\nBAML_GC_GROWTH = \"ACME_GC_GROWTH\"",
+            "[build.gc]\ngrowth = 1.5\nmin_growth = \"16MiB\"\n[build.env_var_names]\nBAML_GC_GROWTH = \"ACME_GC_GROWTH\"",
         )
         .unwrap();
         let decoded = borsh::from_slice::<PackGc>(&borsh::to_vec(&gc).unwrap()).unwrap();
@@ -402,5 +403,22 @@ mod tests {
         ] {
             assert!(gc.engine_config().is_err(), "{gc:?}");
         }
+    }
+
+    #[test]
+    fn telemetry_rename_colliding_with_default_gc_var_is_rejected_without_build_table() {
+        let manifest: toml::Value = toml::from_str(
+            r#"
+[telemetry.build.env_var_names]
+BAML_TELEMETRY = "BAML_GC_GROWTH"
+"#,
+        )
+        .unwrap();
+        let err = PackGc::from_manifest(&manifest).unwrap_err();
+        assert!(
+            err.0.contains("BAML_GC_GROWTH"),
+            "expected GC collision error, got: {}",
+            err.0
+        );
     }
 }

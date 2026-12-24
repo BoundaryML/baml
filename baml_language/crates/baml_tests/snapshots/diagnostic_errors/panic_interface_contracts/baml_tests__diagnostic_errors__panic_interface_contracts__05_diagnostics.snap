@@ -1,0 +1,55 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0125
+
+  × implementing `DomainPanic` also requires implementing `baml.panics.Panic`
+    ╭─[panic_interface_contracts.baml:25:11]
+ 25 │ implement DomainPanic for NotAPanic {
+    ·           ───────────
+    ╰────
+
+  [type] E0097
+
+  ⚠ extraneous throws declaration: MyPanic
+    ╭─[panic_interface_contracts.baml:30:38]
+ 30 │ ╭─▶ function bad() -> int throws MyPanic {
+ 31 │ │       throw MyPanic { message: "boom" };
+ 32 │ ╰─▶ }
+    ╰────
+
+  [type] E0097
+
+  × extraneous throws declaration: MyPanic
+    ╭─[panic_interface_contracts.baml:37:38]
+ 37 │     function run(self) -> int throws MyPanic;
+    ·                                      ───────
+    ╰────
+
+  [type] E0097
+
+  × extraneous throws declaration: baml.panics.Panic
+    ╭─[panic_interface_contracts.baml:41:38]
+ 41 │     function run(self) -> int throws MyError | baml.panics.Panic;
+    ·                                      ───────────────────────────
+    ╰────
+
+  [type] E0062
+
+  × non-exhaustive catch_all_panics on type MyError; missing: baml.panics.Panic
+    ╭─[panic_interface_contracts.baml:51:5]
+ 51 │ ╭─▶     throw_my_error() catch_all_panics (e) {
+ 52 │ │           MyError => 1,
+ 53 │ │           MyPanic => 2,
+ 54 │ │           baml.panics.DivisionByZero => 3,
+ 55 │ ╰─▶     }
+    ╰────
+
+  [type] E0002
+
+  × unresolved type: baml.errors.Panic
+    ╭─[panic_interface_contracts.baml:59:19]
+ 59 │ function moved(p: baml.errors.Panic) -> int {
+    ·                   ─────────────────
+    ╰────

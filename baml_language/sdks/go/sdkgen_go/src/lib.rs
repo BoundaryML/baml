@@ -519,8 +519,6 @@ type Metadata = baml_go.BAMLTypeMetadata
 type MetadataOption = baml_go.MetadataOption
 type Diagnostic = baml_go.Diagnostic
 type CompilationError = baml_go.CompilationError
-type EvaluationError = baml_go.EvaluationError
-type SessionBusy = baml_go.SessionBusy
 type NotFound = baml_go.NotFound
 
 func WithAlias(value string) MetadataOption { return baml_go.WithAlias(value) }
@@ -556,16 +554,6 @@ func NewEnumValue(name string, options ...MetadataOption) EnumValue {
 
 // TypeOf converts a supported Go token to its BAML type.
 func TypeOf[T any]() Type { return baml_go.TypeOf[T]() }
-
-func metadataInput(metadata Metadata) baml_go.Input {
-	return baml_go.Class("reflect.Meta", map[string]baml_go.Input{
-		"alias": baml_go.OptionalEncoder(baml_go.String)(metadata.Alias),
-		"description": baml_go.OptionalEncoder(baml_go.String)(metadata.Description),
-		"docstring": baml_go.OptionalEncoder(baml_go.String)(metadata.Docstring),
-		"other": baml_go.MapEncoderWithType(baml_go.PrimitiveBAMLType(baml_go.StringType), baml_go.String)(metadata.Other),
-		"skip": baml_go.Bool(false),
-	})
-}
 
 func withMetadataInput(metadata Metadata) baml_go.Input {
 	return baml_go.ClassWithTypeArgs(
@@ -618,10 +606,19 @@ func Enum(ctx context.Context, name string, values []EnumValue) (Type, error) {
 	if err := bootstrap.Ensure(); err != nil { return Type{}, err }
 	rows := make([]baml_go.Input, len(values))
 	for index, value := range values {
-		rows[index] = baml_go.Class("reflect.enum.Value", map[string]baml_go.Input{
-			"name": baml_go.String(value.Name),
-			"meta": metadataInput(value.Metadata),
-		})
+		if hasMetadata(value.Metadata) {
+			rows[index] = baml_go.Class("reflect.enum.Value", map[string]baml_go.Input{
+				"name": baml_go.String(value.Name),
+				"_owner_ty": baml_go.Null(),
+				"_index": baml_go.Int(-1),
+				"_alias": baml_go.OptionalEncoder(baml_go.String)(value.Metadata.Alias),
+				"_description": baml_go.OptionalEncoder(baml_go.String)(value.Metadata.Description),
+				"_docstring": baml_go.OptionalEncoder(baml_go.String)(value.Metadata.Docstring),
+				"_other": baml_go.MapEncoderWithType(baml_go.PrimitiveBAMLType(baml_go.StringType), baml_go.String)(value.Metadata.Other),
+			})
+		} else {
+			rows[index] = baml_go.String(value.Name)
+		}
 	}
 	result, err := baml_go.Call(ctx, "reflect.Enum.new", map[string]baml_go.Input{
 		"name": baml_go.String(name),
@@ -7144,14 +7141,12 @@ mod tests {
                 SkipWarning {
                     fqn: "user.static_edges.box.unsupported_media".to_string(),
                     local: true,
-                    reason: "parameter `value`: unsupported type `image | audio | video | pdf`"
-                        .to_string(),
+                    reason: "parameter `value`: unsupported type `baml.media.Media`".to_string(),
                 },
                 SkipWarning {
                     fqn: "user.static_edges.hidden".to_string(),
                     local: true,
-                    reason: "field `unsupported`: unsupported type `image | audio | video | pdf`"
-                        .to_string(),
+                    reason: "field `unsupported`: unsupported type `baml.media.Media`".to_string(),
                 },
             ]
         );
@@ -8290,7 +8285,7 @@ mod tests {
             warnings,
             [
                 "user.Tree: recursive type aliases are not supported yet",
-                "user.media_echo: parameter `value`: unsupported type `image | audio | video | pdf`",
+                "user.media_echo: parameter `value`: unsupported type `baml.media.Media`",
                 "user.node.ping: receiver class `user.node` reaches a cycle of required class fields, so its values cannot cross the Go boundary",
                 "user.optional_callback: parameter `f`: optional callback parameter `b` mentions a type parameter, which Go cannot represent yet",
                 "user.optional_stream_callback: parameter `f`: optional callback parameter `b` mentions a type parameter, which Go cannot represent yet",

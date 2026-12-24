@@ -1050,7 +1050,7 @@ async fn a_hidden_invokes_usage_reaches_its_owned_operation() {
 async fn panics_names_and_sysop_time_reach_the_tables() {
     let project = tempfile::tempdir().unwrap();
     let source = r#"
-        client DefaultClient = openai.ResponsesClient.new(
+        const DefaultClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -1687,8 +1687,13 @@ async fn manual_span_can_resume_in_another_root_call_and_close_during_gc() {
         function child() -> int { 77 }
         function resume(span: trace.Span) -> int {
             let initial_metadata = trace.current_context().metadata;
-            assert.equal(initial_metadata.length(), 1);
+            for (let key in initial_metadata.keys()) {
+                assert.is_true(key.starts_with("baml.ctx."));
+            }
             assert.is_true(initial_metadata.has("baml.ctx.baml_version"));
+            assert.is_true(initial_metadata.has("baml.ctx.os"));
+            assert.is_true(initial_metadata.has("baml.ctx.architecture"));
+            assert.is_true(initial_metadata.has("baml.ctx.is_ci"));
             let value = span.run(() -> {
                 assert.equal(trace.current_context().metadata["phase"], "owner");
                 baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
@@ -1829,8 +1834,13 @@ async fn manual_scopes_preserve_execution_spawn_and_unwind_ancestry() {
         function Boom() -> int { throw "expected"; }
         function main(n: int) -> int {
             let initial_metadata = trace.current_context().metadata;
-            assert.equal(initial_metadata.length(), 1);
+            for (let key in initial_metadata.keys()) {
+                assert.is_true(key.starts_with("baml.ctx."));
+            }
             assert.is_true(initial_metadata.has("baml.ctx.baml_version"));
+            assert.is_true(initial_metadata.has("baml.ctx.os"));
+            assert.is_true(initial_metadata.has("baml.ctx.architecture"));
+            assert.is_true(initial_metadata.has("baml.ctx.is_ci"));
             let outer = trace.start_span("outer", metadata = { "scope": "outer" });
             let inner = trace.start_span("inner", parent = outer, metadata = { "scope": "inner" });
             outer.run(() -> {
@@ -2303,4 +2313,64 @@ async fn generic_and_method_operations_preserve_bindings_across_execution_paths(
         }
         assert!(result.outcome.diagnostics.is_empty());
     }
+}
+
+/// A `for` over an array runs the array's hidden `iter`, which the linker
+/// copies into the function holding the loop, and the iterator's hidden
+/// `next`. Neither has a span, and that function keeps the one its caller gave
+/// it: a hook copied along would act on its frame and hide it. `work` declares
+/// no hook of its own, since nothing is copied into a function that does.
+#[tokio::test]
+async fn a_for_loop_leaves_its_functions_span_alone() {
+    use bex_vm_types::bytecode::Instruction;
+
+    let source = r#"
+        /// baml:$trace=trace.span
+        function step(item: int) -> int { item * 2 }
+        function work(n: int) -> int {
+            let sum = 0;
+            for (let item in [n, n + 1, n + 2]) { sum += step(item); }
+            sum
+        }
+        function main(n: int) -> int { work(n, $trace = trace.span()) }
+    "#;
+    let program = baml_test_support::compile_linked(source, baml_test_support::OptLevel::Two);
+    let work = program.rendered_callables()["user.work"].object;
+    let Some(bex_vm_types::Object::Function(work)) = program.objects.get(work.raw()) else {
+        panic!("expected a function");
+    };
+    assert!(
+        work.bytecode
+            .instructions
+            .iter()
+            .any(|instruction| matches!(instruction, Instruction::InitInstance(_))),
+        "`work` builds the iterator itself, as `iter`'s copied body does: {:?}",
+        work.bytecode.instructions
+    );
+    let project = tempfile::tempdir().unwrap();
+    let n = bex_engine::BexExternalValue::Int(1);
+    let results = record_compiled_calls(
+        project.path(),
+        program,
+        &[],
+        vec![("main", vec![bex_engine::BexCallArg::Provided(Box::new(n))])],
+        RecordingConfig::default(),
+    )
+    .await;
+    assert_eq!(results, vec![Ok(bex_engine::BexExternalValue::Int(12))]);
+    let mut index = index(project.path());
+    assert_eq!(
+        sql(
+            &mut index,
+            "SELECT s.span_name, parent.span_name, count(*)
+             FROM spans s LEFT JOIN spans parent ON parent.span_id = s.parent_span_id
+             WHERE s.span_name != 'baml.gc' GROUP BY 1, 2 ORDER BY 1, 2"
+        )
+        .rows,
+        vec![
+            vec![json!("user.main"), json!(null), json!(1)],
+            vec![json!("user.step"), json!("user.work"), json!(3)],
+            vec![json!("user.work"), json!("user.main"), json!(1)],
+        ]
+    );
 }

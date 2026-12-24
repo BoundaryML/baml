@@ -7,13 +7,13 @@ typescript — Use BAML from TypeScript / Node.js via a generated SDK.
 Syntax:
   npm install @boundaryml/baml-bridge   # the runtime
   
-  # baml.toml — declare a generator:
-  [generator.app]
-  output_type = "typescript/node"
-  output_dir  = "../app"
+  # baml.toml — declare a bridge:
+  [bridge.app]
+  language = "typescript/node"
+  destination = "../app"
   naming_convention = "preserve-case"
   
-  baml generate                            # emits the `baml_sdk` package into output_dir
+  baml bridge build                        # emits the `baml_sdk` package into destination
 
 Import the generated package (its index initializes the runtime), then call
 the exported functions with native TypeScript types (LLM calls are async):

@@ -19,12 +19,12 @@ import {
 
 const leaf: CliCommandNodeInput = {
   arguments: [],
-  command_path: ['generate', 'add'],
-  description: 'Add a generator.',
+  command_path: ['bridge', 'add'],
+  description: 'Add a bridge.',
   flags: [],
   name: 'add',
   subcommands: [],
-  usage: 'baml generate add',
+  usage: 'baml bridge add',
 };
 const root: CliCommandNodeInput = {
   arguments: [],
@@ -35,12 +35,12 @@ const root: CliCommandNodeInput = {
   subcommands: [
     {
       arguments: [],
-      command_path: ['generate'],
-      description: 'Generate clients.',
+      command_path: ['bridge'],
+      description: 'Build or manage bridges.',
       flags: [],
-      name: 'generate',
+      name: 'bridge',
       subcommands: [leaf],
-      usage: 'baml generate',
+      usage: 'baml bridge',
     },
   ],
   usage: 'baml',
@@ -72,10 +72,10 @@ test('exact-version routes validate and add only the required v prefix', () => {
 test('CLI routes mirror command tokens and reject unknown paths', () => {
   assert.deepEqual(
     flattenCliCommands(root).map((command) => command.command_path),
-    [['generate'], ['generate', 'add']],
+    [['bridge'], ['bridge', 'add']],
   );
-  assert.equal(findCliCommand(root, ['generate', 'add']), leaf);
-  assert.equal(findCliCommand(root, ['generate', 'remove']), null);
+  assert.equal(findCliCommand(root, ['bridge', 'add']), leaf);
+  assert.equal(findCliCommand(root, ['bridge', 'remove']), null);
 });
 
 test('direct route children make hidden namespace descendants discoverable', () => {

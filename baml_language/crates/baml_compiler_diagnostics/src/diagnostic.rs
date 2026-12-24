@@ -21,8 +21,7 @@ use crate::message::{DiagnosticMessageHighlight, DiagnosticText};
 /// (e.g., in `baml_tests` snapshots).
 ///
 /// The Borsh derives serialize the variant as a declaration-order
-/// discriminant for the per-file diagnostics cache; reordering variants is a
-/// wire-format break gated by the cache's `FORMAT_VERSION`.
+/// discriminant; reordering variants changes the wire format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, BorshSerialize, BorshDeserialize)]
 pub enum DiagnosticPhase {
     /// Parsing phase errors (syntax errors from the parser)
@@ -39,8 +38,7 @@ pub enum DiagnosticPhase {
 /// Unique identifier for a diagnostic category.
 ///
 /// The Borsh derives serialize the variant as a declaration-order
-/// discriminant for the per-file diagnostics cache; reordering variants is a
-/// wire-format break gated by the cache's `FORMAT_VERSION`. A new variant is
+/// discriminant; reordering variants changes the wire format. A new variant is
 /// therefore appended at the end, whichever group below it belongs with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum DiagnosticId {
@@ -63,7 +61,7 @@ pub enum DiagnosticId {
     // Name errors (E0011)
     DuplicateName,
 
-    // HIR diagnostics (E0012-E0027)
+    // HIR diagnostics (E0012-E0021)
     DuplicateField,
     DuplicateVariant,
     DuplicateMethod,
@@ -91,32 +89,6 @@ pub enum DiagnosticId {
     InvalidGeneratorPropertyValue,
     ReservedFieldName,
     FieldNameMatchesTypeName,
-    InvalidClientResponseType,
-    HttpConfigNotBlock,
-    UnknownHttpConfigField,
-    NegativeTimeout,
-    MissingProvider,
-    UnknownClientProperty,
-    /// `remap_roles` must be a map.
-    RemapRolesNotMap,
-    /// `remap_role` values must be strings.
-    RemapRoleValueNotString,
-    /// Invalid role not in `allowed_roles` list.
-    RemapRoleNotAllowed,
-    /// `allowed_roles` must not be empty.
-    AllowedRolesEmpty,
-    /// `allowed_roles` values must be strings.
-    AllowedRoleNotString,
-    /// Unknown provider in client definition.
-    UnknownProvider,
-    /// Missing required client option(s).
-    MissingClientOptions,
-    /// Composite client has empty strategy.
-    EmptyStrategy,
-    /// Unknown retry policy reference.
-    UnknownRetryPolicy,
-    /// Strategy array element is not a valid client name.
-    InvalidStrategyElement,
 
     // Pattern matching errors (E0062-E0066)
     NonExhaustiveMatch,
@@ -146,7 +118,8 @@ pub enum DiagnosticId {
     // Type literal errors (E0033)
     UnsupportedFloatLiteral,
 
-    // Integer literal out of `int` (i63) range (E0139)
+    // Integer literal out of `int` range (E0150). No longer emitted: every
+    // `int` literal that parses is in range. The code stays reserved.
     IntegerLiteralOutOfRange,
 
     // Map type errors (E0039)
@@ -182,7 +155,7 @@ pub enum DiagnosticId {
     // Namespace diagnostics (E0099)
     NamespaceNameCollision,
 
-    // Lowering diagnostics (E0101-E0105)
+    // Lowering diagnostics (E0103-E0105)
     MissingName,
     UnparseableType,
     MissingConfigBlock,
@@ -220,10 +193,10 @@ pub enum DiagnosticId {
     /// A method body in `implements I {}` has a signature that doesn't match
     /// the interface's declared signature for that method.
     InterfaceMethodSignatureMismatch,
-    /// A `$rust_io_function` (sys-op) method in an `implements` block declares
-    /// its own generic parameters. Such a method is reached only through
-    /// interface (virtual) dispatch, which cannot carry the sys-op's
-    /// method-level type arguments.
+    /// Retired (E0153): an IO rust function in an `implements` block that
+    /// declared its own generic parameters. Nothing produces it since a rust
+    /// function may not appear in an `implements` block; the variant stays so
+    /// later variants keep their cached discriminants.
     GenericSysOpMethodInInterfaceImpl,
     /// Two `implements` blocks on the same class declare methods with the
     /// same name — unqualified calls would be ambiguous (BEP-044
@@ -266,7 +239,7 @@ pub enum DiagnosticId {
     MissingRequiredInterface,
     /// Top-level `implements I for T` attempted to implement an interface
     /// that declares fields.
-    OutOfBodyImplementsFieldInterface,
+    OutOfBodyImplementsInClassOnlyInterface,
     /// A field declaration appeared inside an `implements` block.
     InterfaceFieldDeclaredInImplementsBlock,
     /// The left side of `field as class_field` is not an interface field.
@@ -293,8 +266,10 @@ pub enum DiagnosticId {
     /// A class declares a `from_json` method directly; it must be provided by
     /// implementing the `baml.FromJson` interface instead.
     FromJsonMustImplementInterface,
-    /// A class declares a `cleanup` method whose signature is not the reserved
-    /// magic-finalizer shape `cleanup(self) -> void` (BEP-042).
+    /// Retired (E0144): a class declared a `cleanup` method whose signature
+    /// was not the magic-finalizer shape `cleanup(self) -> void`. Nothing
+    /// produces it since `baml.Cleanup` replaced the magic method; the variant
+    /// stays so later variants keep their cached discriminants.
     CleanupMagicMethodSignature,
 
     // Aliasing lints (E0148)
@@ -407,10 +382,10 @@ pub enum DiagnosticId {
     /// thrown type a published clause would carry, or a type still being
     /// inferred that would be decided as one.
     ScopedTypeEscapesBlock,
-    /// A binding, item, type parameter, or namespace was named `root`, the
-    /// path to the package itself.
+    /// A binding, item, or type parameter was named `root`, the path to the
+    /// package itself.
     RootIsReserved,
-    /// A class literal named a `@@rust_type` class. Its state is created only
+    /// A class literal named a `rust class`. Its state is created only
     /// by the class's own native functions.
     CannotConstructOpaqueClass,
     /// Reserved (E0178): a value path into a package served from its
@@ -425,17 +400,18 @@ pub enum DiagnosticId {
     ServedInterfaceExportsFunctionsOnly,
     /// A constant pattern passed to `baml.regex.new` does not compile (E0174).
     InvalidRegexPattern,
-    /// A `@@rust_type` class declared a field. Its state lives in Rust, so it
-    /// has no fields: a field there would be a second, unrelated store (E0186).
-    RustTypeClassHasFields,
+    /// A `rust class` declared a field. Its state lives in Rust, so it has
+    /// no fields: a field there would be a second, unrelated store (E0189).
+    RustClassHasFields,
     /// An unparenthesized function/union boundary has two syntactic owners (E0175).
     AmbiguousUnion,
-    /// A builtin the compiler lowers where it is called (`log.info`,
-    /// `baml.spawn.__spawn`, ...) was referenced as a value: it has no
-    /// function value, so it may only be called directly.
+    /// Retired (E0177): a builtin the compiler lowers where it is called was
+    /// referenced as a value. Nothing produces it since such builtins became
+    /// ordinary functions; the variant stays so later variants keep their
+    /// cached discriminants.
     CallSiteBuiltinValue,
     /// An assignment (`=`, `+=`, ...) targeted a top-level binding: a global
-    /// variable, a client, or a Session binding. Globals are set once, by
+    /// variable or a client. Globals are set once, by
     /// `$init`, and every request shares them, so the binding itself is
     /// immutable; what it holds can still be changed through its fields or
     /// elements.
@@ -475,6 +451,31 @@ pub enum DiagnosticId {
     /// `while let` scrutinee or a C-style `for` update expression - which
     /// the loop evaluates itself; a loop is left from its body.
     LoopControlInLoopHeader,
+    /// The operand of a `...spread` in a list literal is statically no list,
+    /// or in a map literal no map (E0190). A nullable container, a union with
+    /// any other member and `unknown` are all rejected: nothing is spread
+    /// dynamically.
+    InvalidSpreadOperand,
+    /// A `rust function` declaring a default for a parameter: only a BAML
+    /// body can compute one.
+    RustFunctionDefault,
+    /// A namespace or class that declares a rust function named `Rust` or
+    /// `Natives`, the names generated Rust bindings take (E0192).
+    RustNameReserved,
+    /// A `rust "<crate>"` declaration specifies an invalid Rust crate
+    /// identifier (E0193).
+    InvalidRustCrateName,
+    /// A `self` method on a `rust class` explicitly specifies a different rust
+    /// crate than the enclosing `rust class` (E0194).
+    RustMethodCrateMismatch,
+    /// User code explicitly invoked or referenced `baml.Cleanup.cleanup` (E0195);
+    /// cleanup finalizers are invoked automatically by the garbage collector.
+    ExplicitCleanupCall,
+    /// A `rust class` directly declared `implements baml.Cleanup` (E0196).
+    RustClassImplementsCleanup,
+    /// A folder holding BAML files has a name that cannot be a namespace
+    /// (E0197).
+    InvalidFolderName,
 }
 
 impl DiagnosticId {
@@ -518,22 +519,6 @@ impl DiagnosticId {
             DiagnosticId::InvalidGeneratorPropertyValue => "E0019",
             DiagnosticId::ReservedFieldName => "E0020",
             DiagnosticId::FieldNameMatchesTypeName => "E0021",
-            DiagnosticId::InvalidClientResponseType => "E0022",
-            DiagnosticId::HttpConfigNotBlock => "E0023",
-            DiagnosticId::UnknownHttpConfigField => "E0024",
-            DiagnosticId::NegativeTimeout => "E0025",
-            DiagnosticId::MissingProvider => "E0026",
-            DiagnosticId::UnknownClientProperty => "E0027",
-            DiagnosticId::RemapRolesNotMap
-            | DiagnosticId::RemapRoleValueNotString
-            | DiagnosticId::RemapRoleNotAllowed
-            | DiagnosticId::AllowedRolesEmpty
-            | DiagnosticId::AllowedRoleNotString => "E0044",
-            DiagnosticId::UnknownProvider => "E0102",
-            DiagnosticId::MissingClientOptions => "E0101",
-            DiagnosticId::EmptyStrategy => "E0090",
-            DiagnosticId::UnknownRetryPolicy => "E0091",
-            DiagnosticId::InvalidStrategyElement => "E0092",
 
             // Pattern matching errors
             DiagnosticId::NonExhaustiveMatch => "E0062",
@@ -624,7 +609,7 @@ impl DiagnosticId {
             DiagnosticId::DefaultOnRequiredMethod => "E0123",
             DiagnosticId::MissingInterfaceField => "E0124",
             DiagnosticId::MissingRequiredInterface => "E0125",
-            DiagnosticId::OutOfBodyImplementsFieldInterface => "E0126",
+            DiagnosticId::OutOfBodyImplementsInClassOnlyInterface => "E0126",
             DiagnosticId::InterfaceFieldDeclaredInImplementsBlock => "E0127",
             DiagnosticId::UnknownInterfaceFieldLink => "E0128",
             DiagnosticId::UnknownClassFieldInInterfaceLink => "E0129",
@@ -664,10 +649,8 @@ impl DiagnosticId {
 
             // Numeric literal validation
             DiagnosticId::InvalidNumericLiteral => "E0152",
-            // BUG(e-code-collision): "E0153" is also assigned to
-            // `GenericSysOpMethodInInterfaceImpl` above. One of the two needs
-            // a fresh code; renumbering changes user-facing diagnostics, so it
-            // deserves its own change.
+            // E0153 is also the retired `GenericSysOpMethodInInterfaceImpl`'s
+            // code; nothing reports that one any more.
             DiagnosticId::BuiltinInterfaceNotImplementable => "E0153",
             DiagnosticId::BuiltinInterfaceNotABound => "E0154",
             DiagnosticId::InterfaceProjectionBase => "E0156",
@@ -699,7 +682,15 @@ impl DiagnosticId {
             DiagnosticId::InvalidJsonAttribute => "E0186",
             DiagnosticId::LoopControlOutsideLoop => "E0187",
             DiagnosticId::LoopControlInLoopHeader => "E0188",
-            DiagnosticId::RustTypeClassHasFields => "E0189",
+            DiagnosticId::RustClassHasFields => "E0189",
+            DiagnosticId::InvalidSpreadOperand => "E0190",
+            DiagnosticId::RustFunctionDefault => "E0191",
+            DiagnosticId::RustNameReserved => "E0192",
+            DiagnosticId::InvalidRustCrateName => "E0193",
+            DiagnosticId::RustMethodCrateMismatch => "E0194",
+            DiagnosticId::ExplicitCleanupCall => "E0195",
+            DiagnosticId::RustClassImplementsCleanup => "E0196",
+            DiagnosticId::InvalidFolderName => "E0197",
         }
     }
 }
@@ -707,8 +698,7 @@ impl DiagnosticId {
 /// Severity level of a diagnostic.
 ///
 /// The Borsh derives serialize the variant as a declaration-order
-/// discriminant for the per-file diagnostics cache; reordering variants is a
-/// wire-format break gated by the cache's `FORMAT_VERSION`.
+/// discriminant; reordering variants changes the wire format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum Severity {
     /// An error that prevents compilation.
@@ -994,10 +984,9 @@ mod tests {
 
     #[test]
     fn borsh_discriminants_are_stable() {
-        // The per-file diagnostics cache serializes these fieldless enums as a
-        // declaration-order discriminant. A snapshot of the first few variants
-        // guards against a silent reorder (which must instead bump the cache's
-        // `FORMAT_VERSION`). Borsh writes enum discriminants as a single byte.
+        // Borsh serializes these fieldless enums as a declaration-order
+        // discriminant (single byte). A snapshot of representative variants
+        // guards against a silent reorder.
         assert_eq!(
             borsh::to_vec(&DiagnosticId::UnexpectedEof).unwrap(),
             vec![0]
@@ -1007,7 +996,7 @@ mod tests {
         // new variants are appended.
         assert_eq!(
             borsh::to_vec(&DiagnosticId::ScopedTypeEscapesBlock).unwrap(),
-            vec![139]
+            vec![123]
         );
         assert_eq!(borsh::to_vec(&Severity::Error).unwrap(), vec![0]);
         assert_eq!(borsh::to_vec(&Severity::Warning).unwrap(), vec![1]);
@@ -1043,17 +1032,6 @@ mod tests {
         // a formality - a new id takes a fresh code.
         const SHARED: &[(&str, &[&str])] = &[
             ("E0010", &["UnexpectedToken", "InvalidSyntax"]),
-            // One error to a reader: the role-remapping config is invalid.
-            (
-                "E0044",
-                &[
-                    "RemapRolesNotMap",
-                    "RemapRoleValueNotString",
-                    "RemapRoleNotAllowed",
-                    "AllowedRolesEmpty",
-                    "AllowedRoleNotString",
-                ],
-            ),
             ("E0093", &["DuplicateMethod", "InvalidCatchBindingType"]),
             ("E0094", &["DuplicateBinding", "NonExhaustiveCatch"]),
             ("E0112", &["IrrefutablePatternInIfLet", "UnknownInterface"]),

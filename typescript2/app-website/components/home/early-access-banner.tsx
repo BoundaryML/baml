@@ -42,7 +42,7 @@ export function EarlyAccessBanner({ sessions }: { sessions: BannerSession[] }) {
       }
     >
       <span className="font-semibold underline-offset-2 group-hover:underline">
-        Get early access
+        {session ? 'Join live onboarding' : 'Get early access'}
       </span>
       {session && start && zone && (
         <time

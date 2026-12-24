@@ -1,0 +1,27 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0068
+
+  × recursive type alias cycle: A
+   ╭─[json_attribute_flatten_alias_cycle.baml:5:6]
+ 5 │ type A = B
+   ·      ─
+   ╰────
+
+  [type] E0068
+
+  × recursive type alias cycle: B
+   ╭─[json_attribute_flatten_alias_cycle.baml:6:6]
+ 6 │ type B = A
+   ·      ─
+   ╰────
+
+  [type] E0186
+
+  × `@baml.json.Flatten` needs a `map<string, json>` field, and `x` is not one
+   ╭─[json_attribute_flatten_alias_cycle.baml:7:11]
+ 7 │ class C { x: A @baml.json.Flatten }
+   ·           ─
+   ╰────
