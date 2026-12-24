@@ -1140,47 +1140,59 @@ mod gc_guard {
             (len, storage)
         }
 
-        /// The tag every element of a packed array storage has, or 0 if it is not
-        /// packed.
-        pub(super) fn load_elem_tag(&mut self, storage_ptr: ir::Value) -> ir::Value {
-            self.ins().uload32(
+        /// Branches on whether the array storage at `storage_ptr` is packed, to
+        /// `(packed, slots)`. `likely` is what the static type says of it; the other
+        /// block is laid out of line, because a loop over an array is short enough
+        /// for one more taken jump to show.
+        ///
+        /// The storage has the last word: `T[]` may be an `int[]`, and an array made
+        /// where its element type was not known is not packed. Also returns the tag
+        /// of every element, 0 if not packed.
+        pub(super) fn branch_if_packed(
+            &mut self,
+            storage_ptr: ir::Value,
+            likely: Option<bool>,
+        ) -> (ir::Block, ir::Block, ir::Value) {
+            let packed_bb = self.create_block();
+            let slots_bb = self.create_block();
+            match likely {
+                Some(true) => self.set_cold_block(slots_bb),
+                Some(false) => self.set_cold_block(packed_bb),
+                None => {}
+            }
+            let elem_tag = self.ins().uload32(
                 MemFlagsData::trusted(),
                 storage_ptr,
                 off(ARRAY_STORAGE_ELEM_TAG_OFFSET),
-            )
+            );
+            self.ins().brif(elem_tag, packed_bb, &[], slots_bb, &[]);
+            (packed_bb, slots_bb, elem_tag)
         }
 
-        /// Loads element `idx` of an array storage, atomically when shared. `header` is the header of every
-        /// element, if the static type fixes it. The storage says whether it is
-        /// packed: `T[]` may be an `int[]`, and an array made where its element
-        /// type was not known is not packed.
+        /// Loads element `idx` of an array storage, atomically when shared.
+        /// `header` is the header of every element, if the static type fixes it, and
+        /// `likely_packed` is as for [`Self::branch_if_packed`].
         pub(super) fn load_array_elem(
             &mut self,
             storage_ptr: ir::Value,
             idx: ir::Value,
             header: Option<u64>,
+            likely_packed: Option<bool>,
             sharing: Sharing,
         ) -> GcVal {
-            let mem = MemFlagsData::trusted();
             let data = self
                 .ins()
                 .iadd_imm_s(storage_ptr, imm(ARRAY_STORAGE_DATA_OFFSET));
-            let slot = |ns: &mut Self| {
-                let byte_off = ns.ins().ishl_imm_u(idx, 4);
-                let addr = ns.ins().iadd(data, byte_off);
-                ns.load_slot_value(addr, header, sharing)
-            };
-            let packed_bb = self.create_block();
-            let slot_bb = self.create_block();
+            let (packed_bb, slots_bb, elem_tag) = self.branch_if_packed(storage_ptr, likely_packed);
             let merge_bb = self.create_block();
             let merge_val = self.append_gc_block_param(merge_bb);
-            let elem_tag = self.load_elem_tag(storage_ptr);
-            self.ins().brif(elem_tag, packed_bb, &[], slot_bb, &[]);
 
             self.switch_to_block(packed_bb);
             let byte_off = self.ins().ishl_imm_u(idx, 3);
             let addr = self.ins().iadd(data, byte_off);
-            let pay = self.ins().load(types::I64, mem, addr, 0);
+            let pay = self
+                .ins()
+                .load(types::I64, MemFlagsData::trusted(), addr, 0);
             let hdr = match header {
                 Some(header) => self.ins().iconst(types::I64, header.cast_signed()),
                 // Payload 0 is `null` in an array of objects.
@@ -1198,8 +1210,10 @@ mod gc_guard {
             let val = self.pack_val(hdr, pay);
             self.ins().jump(merge_bb, &[val.as_block_arg()]);
 
-            self.switch_to_block(slot_bb);
-            let val = slot(self);
+            self.switch_to_block(slots_bb);
+            let byte_off = self.ins().ishl_imm_u(idx, 4);
+            let addr = self.ins().iadd(data, byte_off);
+            let val = self.load_slot_value(addr, header, sharing);
             self.ins().jump(merge_bb, &[val.as_block_arg()]);
 
             self.switch_to_block(merge_bb);
@@ -2772,6 +2786,22 @@ impl<'a> FuncLowerer<'a, '_> {
         Some(u64::from(tag.raw()))
     }
 
+    /// Whether the storage of an array of static element type `elem` is packed,
+    /// unless it was made where that type was not known. `None` if `elem` does not
+    /// say.
+    fn likely_packed(&self, elem: Option<&RuntimeTy>) -> Option<bool> {
+        match elem? {
+            RuntimeTy::TypeVar(_) => None,
+            RuntimeTy::Union(members) => Some(match &**members {
+                [elem, RuntimeTy::Null] | [RuntimeTy::Null, elem] => self
+                    .slot_header(Some(elem))
+                    .is_some_and(|h| h > u64::from(TruncatedTypeTag::OMITTED.raw())),
+                _ => false,
+            }),
+            elem => Some(self.slot_header(Some(elem)).is_some()),
+        }
+    }
+
     fn static_operand_ty(&self, op: &Operand) -> Option<&'a RuntimeTy> {
         static STR_TY: RuntimeTy = RuntimeTy::String;
         static INT_TY: RuntimeTy = RuntimeTy::Int;
@@ -2910,6 +2940,7 @@ impl<'a> FuncLowerer<'a, '_> {
         };
         let known_list = elem_ty.is_some();
         let header = self.slot_header(elem_ty);
+        let likely_packed = self.likely_packed(elem_ty);
         let sharing = self.access.of(base);
         let (slow_bb, merge_bb, merge_val) = self.no_safepoint(|ns| {
             let (ah, ap) = ns.unpack_val(base_val);
@@ -2935,7 +2966,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
             // Fast wait-free element load (zero locks, zero calls, zero safepoints).
             ns.switch_to_block(load_bb);
-            let fast_val = ns.load_array_elem(storage_ptr, idx_i64, header, sharing);
+            let fast_val = ns.load_array_elem(storage_ptr, idx_i64, header, likely_packed, sharing);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
             (slow_bb, merge_bb, merge_val)
@@ -2994,7 +3025,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(in_bounds, load_bb, &[], oob_bb, &[]);
 
             ns.switch_to_block(load_bb);
-            let fast_val = ns.load_array_elem(storage_ptr, resolved, None, sharing);
+            let fast_val = ns.load_array_elem(storage_ptr, resolved, None, None, sharing);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
             ns.switch_to_block(oob_bb);
@@ -3023,6 +3054,7 @@ impl<'a> FuncLowerer<'a, '_> {
             _ => None,
         };
         let known_list = elem_ty.is_some();
+        let likely_packed = self.likely_packed(elem_ty);
         let scalar = matches!(
             elem_ty,
             Some(RuntimeTy::Int | RuntimeTy::Float | RuntimeTy::Bool)
@@ -3063,11 +3095,8 @@ impl<'a> FuncLowerer<'a, '_> {
 
             ns.switch_to_block(store_bb);
             let data = ns.ins().iadd_imm_s(storage, imm(ARRAY_STORAGE_DATA_OFFSET));
-            let packed_bb = ns.create_block();
-            let slot_bb = ns.create_block();
+            let (packed_bb, slots_bb, _) = ns.branch_if_packed(storage, likely_packed);
             let stored_bb = ns.create_block();
-            let elem_tag = ns.load_elem_tag(storage);
-            ns.ins().brif(elem_tag, packed_bb, &[], slot_bb, &[]);
 
             ns.switch_to_block(packed_bb);
             let byte_off = ns.ins().ishl_imm_u(len, 3);
@@ -3079,7 +3108,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             ns.ins().jump(stored_bb, &[]);
 
-            ns.switch_to_block(slot_bb);
+            ns.switch_to_block(slots_bb);
             let byte_off = ns.ins().ishl_imm_u(len, 4);
             let slot = ns.ins().iadd(data, byte_off);
             ns.store_value(slot, 0, item, Sharing::Local);
