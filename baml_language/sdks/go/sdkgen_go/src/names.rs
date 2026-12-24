@@ -64,6 +64,8 @@ pub(crate) enum GoNameKind {
     StreamControlOptionSetter,
     Class,
     InterfaceToken,
+    InterfaceView,
+    InterfaceAsMethod,
     Enum,
     EnumVariant,
     TypeAlias,
@@ -188,6 +190,16 @@ pub(crate) struct GoName {
 }
 
 impl GoName {
+    /// The name without its package.
+    pub(crate) fn base(&self) -> &str {
+        &self.canonical.name
+    }
+
+    /// The Go package declaring this name.
+    pub(crate) fn package(&self) -> &GoPackageName {
+        &self.canonical.package
+    }
+
     pub(crate) fn identifier<'a>(&'a self, current_package: &'a GoPackageName) -> GoIdentifier<'a> {
         GoIdentifier {
             identifier: &self.canonical,
@@ -227,10 +239,11 @@ impl NameRequest {
             | GoNameKind::StreamControlOptionSetter
             | GoNameKind::Class
             | GoNameKind::InterfaceToken
+            | GoNameKind::InterfaceView
             | GoNameKind::Enum
             | GoNameKind::EnumVariant
             | GoNameKind::TypeAlias => NameScope::Package(self.fqn.symbol.package().clone()),
-            GoNameKind::Method => NameScope::Class(
+            GoNameKind::Method | GoNameKind::InterfaceAsMethod => NameScope::Class(
                 self.fqn
                     .parent()
                     .expect("method FQN must include its owning class"),
@@ -331,6 +344,7 @@ impl GoScope {
 pub(crate) struct GoNames {
     allocations: HashMap<NameRequest, GoName>,
     unions: BTreeMap<(baml_base::Name, GoUnionKey), GoUnionNames>,
+    alias_constructors: BTreeMap<(Name, GoTy), GoName>,
     tuples: BTreeMap<(baml_base::Name, GoTupleKey), GoName>,
     callback_options: BTreeMap<(baml_base::Name, GoFunctionKey), GoCallbackOptionNames>,
 }
@@ -355,6 +369,19 @@ pub(crate) struct GoUnionNames {
     variant_name: GoName,
     kind_name: GoName,
     arms: BTreeMap<GoTy, GoUnionArmNames>,
+    /// The names the union had before the shared naming rule, kept for one
+    /// release as deprecated aliases where they are still free.
+    deprecated: Option<GoDeprecatedUnionNames>,
+}
+
+/// A union's former names (see [`GoUnionNames::deprecated`]).
+pub(crate) struct GoDeprecatedUnionNames {
+    pub(crate) type_name: String,
+    pub(crate) variant_name: String,
+    pub(crate) kind_name: String,
+    /// Per member: its former wrapper, constructor, kind constant and `As`
+    /// method, each only where it changed.
+    pub(crate) arms: BTreeMap<GoTy, [Option<String>; 4]>,
 }
 
 pub(crate) struct GoUnionArmNames {
@@ -379,6 +406,10 @@ impl GoUnionNames {
 
     pub(crate) fn arm(&self, ty: &GoTy) -> &GoUnionArmNames {
         &self.arms[ty]
+    }
+
+    pub(crate) fn deprecated(&self) -> Option<&GoDeprecatedUnionNames> {
+        self.deprecated.as_ref()
     }
 }
 
@@ -418,19 +449,49 @@ impl GoNames {
                 Symbol::Class(_) => GoNameKind::Class,
                 Symbol::Enum(_) => GoNameKind::Enum,
                 Symbol::TypeAlias(_) => GoNameKind::TypeAlias,
-                // An interface is a table for generators: it takes no name.
-                Symbol::Interface(_) => continue,
+                // An interface is its view (`<Name>View`): the view name, its
+                // type parameters and its methods.
+                Symbol::Interface(interface) => {
+                    requests.push(NameRequest::new(
+                        fqn.clone(),
+                        GoNameKind::InterfaceView,
+                        GoVisibility::Exported,
+                    ));
+                    requests.extend(crate::projections::view_params(interface).iter().map(
+                        |parameter| {
+                            NameRequest::new(
+                                fqn.member(parameter),
+                                GoNameKind::ClassTypeParameter,
+                                GoVisibility::Exported,
+                            )
+                        },
+                    ));
+                    requests.extend(interface.methods.iter().map(|method| {
+                        NameRequest::new(
+                            fqn.member(&method.function.name),
+                            GoNameKind::Method,
+                            GoVisibility::Exported,
+                        )
+                    }));
+                    continue;
+                }
             };
             requests.push(NameRequest::new(fqn.clone(), kind, GoVisibility::Exported));
 
             if let Symbol::Function(function) = symbol {
-                requests.extend(function.generic_params.iter().map(|parameter| {
-                    NameRequest::new(
-                        fqn.member(parameter),
-                        GoNameKind::CallableTypeParameter,
-                        GoVisibility::Exported,
-                    )
-                }));
+                requests.extend(
+                    function
+                        .generic_params
+                        .iter()
+                        .chain(&crate::projections::projection_params(function, pool))
+                        .map(|parameter| {
+                            NameRequest::new(
+                                fqn.member(parameter),
+                                GoNameKind::CallableTypeParameter,
+                                GoVisibility::Exported,
+                            )
+                        }),
+                );
                 if function
                     .arguments
                     .iter()
@@ -596,6 +657,56 @@ impl GoNames {
                 GoVisibility::Exported,
             ));
         }
+        // Each implementation of an interface on a class: the `As` method,
+        // a helper per method (its native call), and the plain methods the
+        // shared model gives the class.
+        for implementation in crate::projections::class_implementations(pool) {
+            let Some(Symbol::Class(class)) = pool.get(implementation.class_name) else {
+                continue;
+            };
+            let class_fqn = BamlFqn::symbol(implementation.class_name);
+            let as_fqn = class_fqn.member(&implementation.as_member);
+            requests.push(NameRequest::new(
+                as_fqn.clone(),
+                GoNameKind::InterfaceAsMethod,
+                GoVisibility::Exported,
+            ));
+            for method in &implementation.implementation.methods {
+                let helper_fqn = as_fqn.member(&method.function.name);
+                requests.push(NameRequest::new(
+                    helper_fqn.clone(),
+                    GoNameKind::MethodHelper,
+                    GoVisibility::Exported,
+                ));
+                requests.extend(
+                    class
+                        .generic_params
+                        .iter()
+                        .chain(&method.function.generic_params)
+                        .map(|parameter| {
+                            NameRequest::new(
+                                helper_fqn.member(parameter),
+                                GoNameKind::HelperTypeParameter,
+                                GoVisibility::Exported,
+                            )
+                        }),
+                );
+                requests.extend(method.function.arguments.iter().map(|argument| {
+                    NameRequest::new(
+                        helper_fqn.member(&argument.name),
+                        GoNameKind::Parameter,
+                        GoVisibility::Exported,
+                    )
+                }));
+                if method.is_instance && method.access == baml_sdkgen_types::MethodAccess::Plain {
+                    requests.push(NameRequest::new(
+                        class_fqn.member(&method.function.name),
+                        GoNameKind::Method,
+                        GoVisibility::Exported,
+                    ));
+                }
+            }
+        }
         let generated_package_aliases = packages
             .iter()
             .map(|package| package.go_name().as_str().to_string())
@@ -639,9 +750,16 @@ impl GoNames {
             &reference_classes,
         );
         names.allocate_unions(packages, projection);
+        names.allocate_alias_constructors(pool, packages, projection);
         names.allocate_tuples(packages, projection);
         names.allocate_callback_options(packages, projection);
         names
+    }
+
+    pub(crate) fn alias_constructor(&self, alias: &Name, member: &GoTy) -> &GoName {
+        self.alias_constructors
+            .get(&(alias.clone(), member.clone()))
+            .unwrap_or_else(|| panic!("alias constructor not allocated for {alias} / {member:?}"))
     }
 
     /// The canonical naming operation: `(FQN, kind, visibility) -> GoName`.
@@ -749,10 +867,36 @@ impl GoNames {
             for (base, requests) in base_groups {
                 requests.sort();
                 let collides = requests.len() > 1;
+                // A name with a leading underscore is private by BAML's
+                // convention: beside exactly one public name of the same Go
+                // spelling (`_read` and `read` are both `Read`), the public
+                // one keeps it and only the private ones take a suffix.
+                let private = |request: &NameRequest| {
+                    request
+                        .fqn
+                        .members
+                        .last()
+                        .is_some_and(|member| member.as_str().starts_with('_'))
+                };
+                let is_as_method =
+                    |request: &NameRequest| matches!(request.kind, GoNameKind::InterfaceAsMethod);
+                let as_count = requests
+                    .iter()
+                    .filter(|request| is_as_method(request))
+                    .count();
+                let public = requests.iter().filter(|request| !private(request)).count();
                 for request in requests {
                     let canonical_runtime_prompt = matches!(request.kind, GoNameKind::Class)
                         && canonical_classes.contains(&request.fqn);
-                    let candidate = if collides && !canonical_runtime_prompt {
+                    // A unique `As<Interface>` method keeps its base name so
+                    // generic interface constraints (`interface{ AsSource() ... }`)
+                    // stay valid; colliding class fields or methods take a suffix.
+                    let keeps_base = if as_count == 1 {
+                        is_as_method(request)
+                    } else {
+                        public == 1 && !private(request)
+                    };
+                    let candidate = if collides && !canonical_runtime_prompt && !keeps_base {
                         base.with_suffix(&short_hash(request))
                     } else {
                         base.clone()
@@ -774,6 +918,7 @@ impl GoNames {
         Self {
             allocations,
             unions: BTreeMap::new(),
+            alias_constructors: BTreeMap::new(),
             tuples: BTreeMap::new(),
             callback_options: BTreeMap::new(),
         }
@@ -787,9 +932,30 @@ impl GoNames {
                 .insert(name.canonical.name.clone());
         }
 
+        let namer = baml_sdkgen_types::UnionNamer::new(projection.pool());
         for package in packages.iter() {
             let package_name = package.go_name().clone();
-            for key in projection.typed_unions_in(package.baml_name()) {
+            // The shared names (rules 1 to 4): from each union's members
+            // only, two different unions of the package told apart.
+            let keys = projection
+                .typed_unions_in(package.baml_name())
+                .cloned()
+                .collect::<Vec<_>>();
+            let shapes = keys
+                .iter()
+                .map(|key| {
+                    projection.union_source(key).map_or_else(
+                        || baml_sdkgen_types::UnionShape {
+                            members: Vec::new(),
+                            nullable: false,
+                        },
+                        |source| namer.shape(&source),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let shared_names = baml_sdkgen_types::name_unions(&shapes);
+            let mut deprecated_pending = Vec::new();
+            for ((key, shape), shared_name) in keys.iter().zip(&shapes).zip(&shared_names) {
                 let raw_arm_components = key
                     .members()
                     .iter()
@@ -830,7 +996,43 @@ impl GoNames {
                         }
                     })
                     .collect::<Vec<_>>();
-                let mut base = arm_components.join("Or");
+                // The former names, before the shared rule.
+                let old_base = arm_components.join("Or");
+                let old_arm_components = arm_components;
+                // Each member's shared component, matched to the member by
+                // its Go projection; the former one where none matches.
+                let shared_components = key
+                    .members()
+                    .iter()
+                    .map(|member| {
+                        shape
+                            .members
+                            .iter()
+                            .find(|shared| projection.project(&shared.ty) == *member)
+                            .map(|shared| shared.component.pascal())
+                    })
+                    .collect::<Vec<_>>();
+                let arm_components = if shape.members.len() == key.members().len()
+                    && shared_components.iter().all(Option::is_some)
+                {
+                    let components = shared_components.into_iter().flatten().collect::<Vec<_>>();
+                    let collides_with_metadata =
+                        components.iter().any(|c| c == "Kind" || c == "Variant");
+                    if !collides_with_metadata
+                        && components.iter().collect::<BTreeSet<_>>().len() == components.len()
+                    {
+                        components
+                    } else {
+                        old_arm_components.clone()
+                    }
+                } else {
+                    old_arm_components.clone()
+                };
+                let mut base = if shape.members.is_empty() {
+                    old_base.clone()
+                } else {
+                    shared_name.pascal()
+                };
                 if base.is_empty() {
                     base.push_str("BamlUnion");
                 }
@@ -897,6 +1099,182 @@ impl GoNames {
                         variant_name: synthetic(format!("{base}Variant")),
                         kind_name: synthetic(format!("{base}Kind")),
                         arms,
+                        deprecated: None,
+                    },
+                );
+                if old_base != base || old_arm_components != arm_components {
+                    deprecated_pending.push((
+                        key.clone(),
+                        old_base,
+                        old_arm_components,
+                        base,
+                        arm_components,
+                    ));
+                }
+            }
+            // The former names, where no current name took them (rule 8).
+            for (key, old_base, old_components, base, components) in deprecated_pending {
+                let package_used = used.entry(package_name.clone()).or_default();
+                let mut take = |name: String| -> Option<String> {
+                    if package_used.contains(name.as_str()) {
+                        None
+                    } else {
+                        package_used.insert(name.clone().into());
+                        Some(name)
+                    }
+                };
+                let (type_name, variant_name, kind_name) = if old_base == base {
+                    (String::new(), String::new(), String::new())
+                } else {
+                    match (
+                        take(old_base.clone()),
+                        take(format!("{old_base}Variant")),
+                        take(format!("{old_base}Kind")),
+                    ) {
+                        (Some(t), Some(v), Some(k)) => (t, v, k),
+                        _ => continue,
+                    }
+                };
+                let mut used_methods: BTreeSet<String> =
+                    components.iter().map(|c| format!("As{c}")).collect();
+                let mut arms = BTreeMap::new();
+                for ((member, old), new) in
+                    key.members().iter().zip(&old_components).zip(&components)
+                {
+                    let names = [
+                        format!("{old_base}{old}"),
+                        format!("New{old_base}From{old}"),
+                        format!("{old_base}Kind{old}"),
+                    ];
+                    let current = [
+                        format!("{base}{new}"),
+                        format!("New{base}From{new}"),
+                        format!("{base}Kind{new}"),
+                    ];
+                    let mut entry: [Option<String>; 4] = [None, None, None, None];
+                    for (index, (name, current)) in names.into_iter().zip(current).enumerate() {
+                        if name != current {
+                            entry[index] = take(name);
+                        }
+                    }
+                    if old != new {
+                        let legacy = format!("As{old}");
+                        if used_methods.insert(legacy.clone()) {
+                            entry[3] = Some(legacy);
+                        }
+                    }
+                    arms.insert(member.clone(), entry);
+                }
+                if let Some(names) = self.unions.get_mut(&(package.baml_name().clone(), key)) {
+                    names.deprecated = Some(GoDeprecatedUnionNames {
+                        type_name,
+                        variant_name,
+                        kind_name,
+                        arms,
+                    });
+                }
+            }
+        }
+    }
+
+    fn allocate_alias_constructors(
+        &mut self,
+        pool: &SymbolPool,
+        packages: &GoPackages,
+        projection: &GoTypeProjection<'_>,
+    ) {
+        let mut used = BTreeMap::<GoPackageName, BTreeSet<Box<str>>>::new();
+        for name in self.allocations.values() {
+            used.entry(name.canonical.package.clone())
+                .or_default()
+                .insert(name.canonical.name.clone());
+        }
+        for names in self.unions.values() {
+            let package_used = used
+                .entry(names.type_name.canonical.package.clone())
+                .or_default();
+            package_used.insert(names.type_name.canonical.name.clone());
+            package_used.insert(names.variant_name.canonical.name.clone());
+            package_used.insert(names.kind_name.canonical.name.clone());
+            for arm in names.arms.values() {
+                package_used.insert(arm.wrapper.canonical.name.clone());
+                package_used.insert(arm.constructor.canonical.name.clone());
+                package_used.insert(arm.kind_constant.canonical.name.clone());
+            }
+            if let Some(dep) = &names.deprecated {
+                if !dep.type_name.is_empty() {
+                    package_used.insert(dep.type_name.clone().into());
+                }
+                if !dep.variant_name.is_empty() {
+                    package_used.insert(dep.variant_name.clone().into());
+                }
+                if !dep.kind_name.is_empty() {
+                    package_used.insert(dep.kind_name.clone().into());
+                }
+                for entry in dep.arms.values() {
+                    for slot in entry.iter().take(3).flatten() {
+                        package_used.insert(slot.clone().into());
+                    }
+                }
+            }
+        }
+        let mut aliases: Vec<(&Name, &baml_sdkgen_types::TypeAlias)> = pool
+            .iter()
+            .filter_map(|(name, sym)| match sym {
+                Symbol::TypeAlias(alias) => Some((name, alias)),
+                _ => None,
+            })
+            .collect();
+        aliases.sort_by_key(|(a, _)| a.to_string());
+        for (alias_baml_name, alias) in aliases {
+            let projected = projection.project(&alias.resolves_to);
+            let key = match &projected {
+                GoTy::TypedUnion(key) => key,
+                GoTy::Optional(inner) => match inner.as_ref() {
+                    GoTy::TypedUnion(key) => key,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            let baml_pkg = alias_baml_name.package();
+            let Some(union_names) = self.unions.get(&(baml_pkg.clone(), key.clone())) else {
+                continue;
+            };
+            let go_pkg = packages.get(baml_pkg).go_name().clone();
+            let alias_go = self
+                .project(
+                    &BamlFqn::symbol(alias_baml_name),
+                    GoNameKind::TypeAlias,
+                    GoVisibility::Exported,
+                )
+                .canonical
+                .name
+                .to_string();
+            let union_go = union_names.type_name.canonical.name.to_string();
+            let members: Vec<(GoTy, String)> = key
+                .members()
+                .iter()
+                .map(|member| {
+                    let ctor = union_names.arms[member].constructor.canonical.name.as_ref();
+                    let component = ctor
+                        .strip_prefix(&format!("New{union_go}From"))
+                        .unwrap_or(ctor)
+                        .to_string();
+                    (member.clone(), component)
+                })
+                .collect();
+            let package_used = used.entry(go_pkg.clone()).or_default();
+            for (member, component) in members {
+                let mut cand = format!("New{alias_go}From{component}");
+                while package_used.contains(cand.as_str()) {
+                    cand.push('_');
+                }
+                package_used.insert(cand.clone().into());
+                self.alias_constructors.insert(
+                    (alias_baml_name.clone(), member),
+                    GoName {
+                        canonical: GoIdent::new(go_pkg.clone(), cand),
+                        wire: BamlWireName::StructuralUnion,
                     },
                 );
             }
@@ -906,6 +1284,11 @@ impl GoNames {
     fn allocate_tuples(&mut self, packages: &GoPackages, projection: &GoTypeProjection<'_>) {
         let mut used = BTreeMap::<GoPackageName, BTreeSet<Box<str>>>::new();
         for name in self.allocations.values() {
+            used.entry(name.canonical.package.clone())
+                .or_default()
+                .insert(name.canonical.name.clone());
+        }
+        for name in self.alias_constructors.values() {
             used.entry(name.canonical.package.clone())
                 .or_default()
                 .insert(name.canonical.name.clone());
@@ -966,6 +1349,11 @@ impl GoNames {
                 package_used.insert(arm.constructor.canonical.name.clone());
                 package_used.insert(arm.kind_constant.canonical.name.clone());
             }
+        }
+        for name in self.alias_constructors.values() {
+            used.entry(name.canonical.package.clone())
+                .or_default()
+                .insert(name.canonical.name.clone());
         }
         for name in self.tuples.values() {
             used.entry(name.canonical.package.clone())
@@ -1055,6 +1443,16 @@ fn tuple_type_component(key: &GoTupleKey, names: &GoNames) -> String {
 
 fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
     match ty {
+        // A recursive alias is named by the alias (it breaks the cycle).
+        GoTy::RecursiveAlias(name) => names
+            .project(
+                &BamlFqn::symbol(name),
+                GoNameKind::TypeAlias,
+                GoVisibility::Exported,
+            )
+            .canonical
+            .name
+            .to_string(),
         GoTy::String => "String".into(),
         GoTy::Int => "Int".into(),
         GoTy::Bigint => "Bigint".into(),
@@ -1176,6 +1574,12 @@ fn disambiguated_union_component(ty: &GoTy, base: &str) -> String {
 
 fn hash_go_ty(hash: &mut StableFnv, ty: &GoTy) {
     match ty {
+        GoTy::RecursiveAlias(name) => {
+            hash.byte(240);
+            for byte in name.to_string().bytes() {
+                hash.byte(byte);
+            }
+        }
         GoTy::String => hash.byte(0),
         GoTy::Int => hash.byte(1),
         GoTy::Bigint => hash.byte(2),
@@ -1362,7 +1766,14 @@ fn project_base(package: GoPackageName, request: &NameRequest) -> GoIdent {
             }
             push_upper_component(&mut value, request.fqn.symbol.name());
         }
-        GoNameKind::Method => {
+        GoNameKind::InterfaceView => {
+            for segment in request.fqn.symbol.namespace() {
+                push_upper_component(&mut value, segment);
+            }
+            push_upper_component(&mut value, request.fqn.symbol.name());
+            value.push_str("View");
+        }
+        GoNameKind::Method | GoNameKind::InterfaceAsMethod => {
             push_upper_component(&mut value, request.fqn.leaf());
         }
         GoNameKind::MethodHelper => {
@@ -1458,14 +1869,16 @@ fn wire_name(request: &NameRequest) -> BamlWireName {
         | GoNameKind::FunctionOptionType
         | GoNameKind::Class
         | GoNameKind::InterfaceToken
+        | GoNameKind::InterfaceView
         | GoNameKind::Enum
         | GoNameKind::TypeAlias => BamlWireName::Symbol(request.fqn.symbol.clone()),
-        GoNameKind::Method | GoNameKind::MethodHelper | GoNameKind::MethodOptionType => {
-            BamlWireName::Method {
-                owner: request.fqn.symbol.clone(),
-                method: request.fqn.leaf().clone(),
-            }
-        }
+        GoNameKind::Method
+        | GoNameKind::InterfaceAsMethod
+        | GoNameKind::MethodHelper
+        | GoNameKind::MethodOptionType => BamlWireName::Method {
+            owner: request.fqn.symbol.clone(),
+            method: request.fqn.leaf().clone(),
+        },
         GoNameKind::FunctionOptionSetter
         | GoNameKind::MethodOptionSetter
         | GoNameKind::StreamControlOptionSetter
@@ -1520,6 +1933,8 @@ fn short_hash(request: &NameRequest) -> String {
         GoNameKind::MethodHelper => 14,
         GoNameKind::Class => 1,
         GoNameKind::InterfaceToken => 16,
+        GoNameKind::InterfaceView => 18,
+        GoNameKind::InterfaceAsMethod => 19,
         GoNameKind::Enum => 2,
         GoNameKind::TypeAlias => 3,
         GoNameKind::Parameter => 4,

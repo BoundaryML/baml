@@ -210,6 +210,37 @@ func TestPublishedGoSDKCallsBAML(t *testing.T) {
     )
 
 
+def write_bamllib_consumer(root: Path, module_version: str) -> None:
+    bamllib_module = f"{GO_MODULE}/bamllib"
+    (root / "go.mod").write_text(
+        f"""module example.com/baml-go-bamllib-smoke
+
+go 1.25.0
+
+require {bamllib_module} {module_version}
+""",
+        encoding="utf-8",
+    )
+    (root / "main_test.go").write_text(
+        f"""package bamllib_smoke
+
+import (
+\t"testing"
+
+\t"{bamllib_module}"
+)
+
+func TestPublishedBamllibImportable(t *testing.T) {{
+\tvar cfg bamllib.Config
+\tif cfg.Workers != 0 {{
+\t\tt.Fatalf("unexpected default Workers = %d", cfg.Workers)
+\t}}
+}}
+""",
+        encoding="utf-8",
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", required=True)
@@ -330,9 +361,35 @@ def main() -> None:
     if not any(sha256(path) == expected_runtime_sha for path in cached_runtimes):
         fail("the clean consumer did not cache the manifest-selected native runtime")
 
+    # Prove the published bamllib submodule resolves from the public Go proxy
+    # without any local replace directives.
+    bamllib_module = f"{GO_MODULE}/bamllib"
+    bamllib_consumer = root / "bamllib-consumer"
+    bamllib_consumer.mkdir()
+    write_bamllib_consumer(bamllib_consumer, module_version)
+    run(["go", "mod", "tidy"], cwd=bamllib_consumer, env=env, attempts=6)
+    if "replace " in (bamllib_consumer / "go.mod").read_text(encoding="utf-8"):
+        fail("bamllib consumer unexpectedly contains a Go replace directive")
+    bamllib_json = json.loads(
+        run(
+            ["go", "list", "-m", "-json", bamllib_module],
+            cwd=bamllib_consumer,
+            env=env,
+            attempts=4,
+        )
+    )
+    if bamllib_json.get("Version") != module_version or "Replace" in bamllib_json:
+        fail(f"resolved unexpected bamllib Go module: {bamllib_json!r}")
+    bamllib_dir = Path(bamllib_json["Dir"]).resolve()
+    if bamllib_dir == repository or repository in bamllib_dir.parents:
+        fail(
+            f"Go resolved the repository checkout instead of the published bamllib module: {bamllib_dir}"
+        )
+    run(["go", "test", "./...", "-count=1"], cwd=bamllib_consumer, env=env, attempts=4)
+
     print(
-        f"ok: external Go consumer used {module_version}, released CLI {version}, "
-        f"and native runtime {target}"
+        f"ok: external Go consumer used {module_version} (including {bamllib_module}), "
+        f"released CLI {version}, and native runtime {target}"
     )
 
 
