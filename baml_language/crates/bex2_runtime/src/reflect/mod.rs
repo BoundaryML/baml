@@ -98,6 +98,7 @@ pub(crate) const fn kind_class_name(kind: TypeKind) -> &'static str {
         TypeKind::Primitive => "Primitive",
         TypeKind::Function => "Function",
         TypeKind::Tuple => "Tuple",
+        TypeKind::TypeAlias => "TypeAlias",
     }
 }
 

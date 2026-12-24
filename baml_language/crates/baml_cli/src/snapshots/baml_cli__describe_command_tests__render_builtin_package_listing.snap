@@ -9,8 +9,8 @@ class            baml.Map                         <builtin>/baml/containers.baml
 interface        baml.Summable                    <builtin>/baml/containers.baml:1128
 interface        baml.FloatStats                  <builtin>/baml/containers.baml:1197
 interface        baml.ToString                    <builtin>/baml/conversions.baml:24
-interface        baml.ToJson                      <builtin>/baml/conversions.baml:199
-interface        baml.FromJson                    <builtin>/baml/conversions.baml:253
+interface        baml.ToJson                      <builtin>/baml/conversions.baml:206
+interface        baml.FromJson                    <builtin>/baml/conversions.baml:260
 function         baml.deep_copy                   <builtin>/baml/core.baml:10
 interface        baml.Concrete                    <builtin>/baml/core.baml:23
 interface        baml.Cleanup                     <builtin>/baml/core.baml:57

@@ -354,11 +354,12 @@ pub mod reflect {
     pub use ::std_common_bindings::reflect::{
         Arg, Array, Class, CompileArtifact, Diagnostic, DiagnosticAnnotation, DiagnosticHighlight,
         DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Kind, Literal, Map,
-        Meta, Package, Phase, Primitive, Severity, Signature, Span, Tuple, Type, Union, WithMeta,
+        Meta, Package, Phase, Primitive, Severity, Signature, Span, Tuple, Type, TypeAlias, Union,
+        WithMeta,
     };
     pub mod class {
         pub use ::std_common_bindings::reflect::class::{
-            _BuilderState, _PendingOp, Builder, Field, PendingType,
+            _BuilderState, _PendingOp, Builder, Field, Kind, PendingType,
         };
     }
     pub mod r#enum {

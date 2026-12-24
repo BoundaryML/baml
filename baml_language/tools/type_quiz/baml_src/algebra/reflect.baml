@@ -7,9 +7,9 @@
 
 /// The kinds the compiler classifies types into, mirroring `reflect.TypeKind`.
 ///
-/// Classification is syntactic: the compiler files `unknown`, `never`,
-/// recursive aliases, and the metatype under `Primitive`, and reports the
-/// kind of a spelling rather than of the canonical type (`1 | int` is a
+/// Classification is syntactic: the compiler files `unknown`, `never`, and the
+/// metatype under `Primitive`, recursive aliases under `TypeAlias`, and reports
+/// the kind of a spelling rather than of the canonical type (`1 | int` is a
 /// `Union` although it equals `int`). `expected_kind` encodes that, so the
 /// conformance suite notices if the classification of a spelling changes.
 enum Kind {
@@ -23,6 +23,7 @@ enum Kind {
     Primitive,
     Function,
     Tuple,
+    TypeAlias,
 }
 
 function kind_of(t: reflect.Type) -> Kind throws never {
@@ -37,6 +38,7 @@ function kind_of(t: reflect.Type) -> Kind throws never {
         reflect.Primitive => Kind.Primitive,
         reflect.Function => Kind.Function,
         reflect.Tuple => Kind.Tuple,
+        reflect.TypeAlias => Kind.TypeAlias,
     }
 }
 
@@ -54,10 +56,10 @@ function expected_kind(ty: Ty) -> Kind? throws never {
         Enum => Kind.Enum,
         Iface => Kind.Interface,
         // A recursive alias survives lowering as a name and reflects as a
-        // primitive; a non-recursive one is transparent and reflects as its body.
+        // `TypeAlias`; a non-recursive one is transparent and reflects as its body.
         let a: Alias => {
             if (is_recursive(a.decl)) {
-                Kind.Primitive
+                Kind.TypeAlias
             } else {
                 expected_kind(a.decl.body)
             }

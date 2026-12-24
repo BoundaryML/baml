@@ -1,3 +1,9 @@
+/// Whether a class's state is BAML-managed fields or Rust-owned native state.
+enum Kind {
+    Baml,
+    Rust,
+}
+
 /// One field of a class: its name, its declared type, and its schema
 /// metadata.
 ///
