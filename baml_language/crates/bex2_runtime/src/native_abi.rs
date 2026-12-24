@@ -523,7 +523,7 @@ pub unsafe extern "C" fn baml_native_rt_alloc_typed_array(
         let no_gc = w.no_gc();
         for (i, &r_idx) in roots.iter().enumerate() {
             let v = w.get_root(r_idx);
-            w.heap().store_slot(no_gc, unsafe { &*dst.add(i) }, v);
+            unsafe { w.heap().store_elem(no_gc, dst, i, v) };
         }
         unsafe {
             w.heap()
@@ -652,7 +652,7 @@ pub unsafe extern "C" fn baml_native_rt_array_set(
     let cur_val = w.get_root(r_val);
     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
     unsafe {
-        w.heap().store_slot(w.no_gc(), &*data.add(idx), cur_val);
+        w.heap().store_elem(w.no_gc(), data, idx, cur_val);
         crate::ops::unlock_container(obj);
     }
     w.pop_roots_to(mark);
@@ -681,7 +681,7 @@ pub unsafe extern "C" fn baml_native_rt_array_pop(
     let popped = unsafe {
         let new_len = len - 1;
         let data = array_storage_data_ptr(st.addr().as_ptr().cast::<u8>());
-        let val = (*data.add(new_len)).get_relaxed();
+        let val = data.get(new_len);
         w.heap()
             .publish_array_len_and_storage(w.no_gc(), obj, new_len, st);
         crate::ops::unlock_container(obj);

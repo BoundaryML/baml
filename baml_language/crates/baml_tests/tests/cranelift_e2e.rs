@@ -2503,6 +2503,86 @@ function main_test() -> string throws never {
     assert_eq!(lines[2], "true|true|true|true|true");
 }
 
+/// An array whose elements all have the same tag stores it once. Typed code,
+/// generic code and the runtime read every such array alike, `null` included,
+/// while the collector moves what the elements point at.
+#[test]
+fn e2e_packed_arrays_of_every_element_type() {
+    let src = r#"
+class Leaf { n: int }
+class Holder<T> { items: T[] }
+
+function each<T>(xs: T[]) -> string {
+    let out: string[] = [];
+    for (let i = 0; i < xs.length(); i += 1) { out.push(`${xs[i]}`); }
+    out.join(",")
+}
+
+function grow<T>(first: T, second: T) -> T[] {
+    let xs: T[] = [];
+    for (let i = 0; i < 40; i += 1) { xs.push(first); xs.push(second); }
+    xs[1] = xs[0];
+    xs.slice(0, 4)
+}
+
+function numbers(xs: (Leaf?)[]) -> int {
+    let sum = 0;
+    for (let x in xs) { match (x) { null => { sum += 100; }, let l: Leaf => { sum += l.n; } } }
+    sum
+}
+
+function main() -> string {
+    let out: string[] = [];
+    out.push(each(grow(0, 7)));
+    out.push(each(grow(0.0, 1.5)));
+    out.push(each(grow(false, true)));
+    out.push(each(grow("a", "b")));
+    out.push(each(grow<string?>("a", null)));
+    out.push(each(grow<int?>(0, null)));
+    out.push(each(grow<int | string>(0, "s")));
+    out.push(each(grow([1], [2, 3])));
+    out.push(each(grow({ "k": 1 }, { "k": 2 })));
+
+    let leaves: (Leaf?)[] = [];
+    for (let i = 0; i < 40; i += 1) { leaves.push(Leaf { n: i }); leaves.push(null); }
+    leaves[0] = null;
+    leaves[1] = Leaf { n: 5 };
+    out.push(`${numbers(leaves)} ${leaves[0] == null} ${leaves[1]?.n ?? -1}`);
+    let held = Holder<Leaf?> { items: leaves };
+    let other = spawn { numbers(held.items) };
+    out.push(`${await other}`);
+
+    let rows: string[][] = [["x"], ["y", "z"]];
+    rows.push(["w"]);
+    rows[1].push("q");
+    out.push(`${rows} ${rows.reverse()[0][0]} ${rows == rows.slice(0, 3)}`);
+    out.join("\n")
+}
+"#;
+    for options in [O0_CHECKED, O2_CHECKED] {
+        for env in [&[][..], &[("BAML_GC_STRESS", "1")]] {
+            let stdout = compile_and_run_single(src, "main", &[], env, options);
+            assert_eq!(
+                stdout.lines().collect::<Vec<_>>(),
+                [
+                    "0,0,0,7",
+                    "0.0,0.0,0.0,1.5",
+                    "false,false,false,true",
+                    "a,a,a,b",
+                    "a,a,a,null",
+                    "0,0,0,null",
+                    "0,0,0,s",
+                    "[1],[1],[1],[2, 3]",
+                    r#"{"k": 1},{"k": 1},{"k": 1},{"k": 2}"#,
+                    "4785 true 5",
+                    "4785",
+                    r#"[["x"], ["y", "z", "q"], ["w"]] w true"#,
+                ]
+            );
+        }
+    }
+}
+
 /// Fields and array elements of a known type are read without their tag, so
 /// nothing that passes through `unknown` may leave another type in one. The
 /// compiler of a debug build makes a read of such a slot trap.

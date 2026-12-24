@@ -986,7 +986,7 @@ pub(crate) unsafe fn hash_value_depth_fast(
                     break;
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
+                let elem = unsafe { data.get(i) };
                 let eh = match unsafe { hash_value_depth_fast(w, elem, active, depth + 1) } {
                     Ok(h) => u64::from(h),
                     Err(err) => {
@@ -1420,8 +1420,7 @@ pub unsafe fn string_chars(w: &mut OSWorker, val: Value) -> Value {
         let arr_obj = value_as_raw_ptr(cur_arr).cast::<ArrayObject>();
         let st_ptr = unsafe { (*arr_obj).ptr };
         let dst = unsafe { array_storage_data_ptr(st_ptr.addr().as_ptr().cast::<u8>()) };
-        w.heap()
-            .store_slot(w.no_gc(), unsafe { &*dst.add(i) }, ch_val);
+        unsafe { w.heap().store_elem(w.no_gc(), dst, i, ch_val) };
         // Publish `len = i + 1` before the next allocation safepoint so GC scans
         // all populated prefix elements (`arr_obj` is freshly allocated and unshared).
         unsafe {
@@ -1702,7 +1701,7 @@ pub(crate) unsafe fn format_value_depth(
                     budget.bytes = budget.bytes.saturating_sub(2);
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
+                let elem = unsafe { data.get(i) };
                 let rendered = match unsafe {
                     format_value_depth(worker, elem, depth + 1, false, true, active, budget)
                 } {
@@ -1993,7 +1992,7 @@ pub unsafe fn array_get(w: &mut OSWorker, arr: Value, index: i64) -> Value {
         return Value::NULL;
     };
     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-    unsafe { (*data.add(idx)).get_relaxed() }
+    unsafe { data.get(idx) }
 }
 
 /// Lock-serialized bounds-checked array (or `uint8array`) write (never allocates/throws
@@ -2067,7 +2066,7 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
         let cur_val = w.get_root(r_val);
         let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
         unsafe {
-            w.heap().store_slot(w.no_gc(), &*data.add(idx), cur_val);
+            w.heap().store_elem(w.no_gc(), data, idx, cur_val);
             unlock_container(obj);
         }
         w.pop_roots_to(mark);
@@ -2110,7 +2109,7 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
             let new_len = len + 1;
             let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
             unsafe {
-                w.heap().store_slot(w.no_gc(), &*data.add(len), v);
+                w.heap().store_elem(w.no_gc(), data, len, v);
                 publish_array_len_and_storage(w, obj, new_len, st);
                 unlock_container(obj);
             }
@@ -2120,9 +2119,10 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
 
         // Growth needed: release LOCKED BEFORE allocating new ArrayStorageObject!
         let desired_cap = if cap == 0 { 4 } else { cap.saturating_mul(2) };
+        let elem_ty = unsafe { (*obj).ty };
         unsafe { unlock_container(obj) };
 
-        let new_storage = w.alloc_array_storage(desired_cap);
+        let new_storage = w.alloc_array_storage(desired_cap, elem_ty);
         let r_new_storage =
             w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_storage.cast::<Object>()) });
 
@@ -2140,7 +2140,7 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
             let new_len = cur_len + 1;
             let data = unsafe { array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>()) };
             unsafe {
-                w.heap().store_slot(w.no_gc(), &*data.add(cur_len), v);
+                w.heap().store_elem(w.no_gc(), data, cur_len, v);
                 publish_array_len_and_storage(w, obj, new_len, cur_st);
                 unlock_container(obj);
             }
@@ -2190,10 +2190,9 @@ unsafe fn append_into_new_storage(
         let src = array_storage_data_ptr(old.addr().as_ptr().cast::<u8>());
         let dst = array_storage_data_ptr(new.addr().as_ptr().cast::<u8>());
         for i in 0..len {
-            w.heap()
-                .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
+            w.heap().store_elem(no_gc, dst, i, src.get(i));
         }
-        w.heap().store_slot(no_gc, &*dst.add(len), val);
+        w.heap().store_elem(no_gc, dst, len, val);
         publish_array_len_and_storage(w, arr, len + 1, new);
     }
 }
@@ -2222,7 +2221,8 @@ pub unsafe fn array_push_local(w: &mut OSWorker, arr: Value, val: Value) -> i64 
     let mark = w.root_mark();
     let r_arr = w.push_root(arr);
     let r_val = w.push_root(val);
-    let new = w.alloc_array_storage(if cap == 0 { 4 } else { cap.saturating_mul(2) });
+    let elem_ty = unsafe { (*obj).ty };
+    let new = w.alloc_array_storage(if cap == 0 { 4 } else { cap.saturating_mul(2) }, elem_ty);
     // The allocation may collect, which moves the array and a nursery storage:
     // read both again.
     let obj = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
@@ -2298,7 +2298,7 @@ pub unsafe fn array_pop(w: &mut OSWorker, arr: Value) -> Value {
     let val = unsafe {
         let new_len = len - 1;
         let data = array_storage_data_ptr(st.addr().as_ptr().cast::<u8>());
-        let popped = (*data.add(new_len)).get_relaxed();
+        let popped = data.get(new_len);
         // Shrink visible length atomically without overwriting `data[new_len]`:
         // concurrent wait-free `array_get` readers holding an older `(len, ptr)`
         // snapshot continue reading valid values, while Stop-The-World GC
@@ -2365,11 +2365,10 @@ pub unsafe fn array_slice(w: &mut OSWorker, arr: Value, start: i64, end: i64) ->
         if actual_len > 0 {
             let no_gc = w.no_gc();
             unsafe {
-                let src = array_storage_data_ptr(src_st.addr().as_ptr().cast::<u8>()).add(s);
+                let src = array_storage_data_ptr(src_st.addr().as_ptr().cast::<u8>());
                 let dst = array_storage_data_ptr(dst_st.addr().as_ptr().cast::<u8>());
                 for i in 0..actual_len {
-                    w.heap()
-                        .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
+                    w.heap().store_elem(no_gc, dst, i, src.get(s + i));
                 }
                 publish_array_len_and_storage(w, dst_arr, actual_len, dst_st);
             }
@@ -2407,7 +2406,7 @@ pub(crate) unsafe fn array_join_fast(
             out.push_str(&sep_str);
         }
         let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-        let elem = unsafe { (*data.add(i)).get_relaxed() };
+        let elem = unsafe { data.get(i) };
         match unsafe { format_value_fast(w, elem, false) } {
             Ok(part) => out.push_str(&part),
             Err(e) => {
@@ -2452,11 +2451,8 @@ pub unsafe fn array_reverse(w: &mut OSWorker, arr: Value) -> Value {
                 let src = array_storage_data_ptr(src_st.addr().as_ptr().cast::<u8>());
                 let dst = array_storage_data_ptr(dst_st.addr().as_ptr().cast::<u8>());
                 for i in 0..copy_len {
-                    w.heap().store_slot(
-                        no_gc,
-                        &*dst.add(i),
-                        (*src.add(copy_len - 1 - i)).get_relaxed(),
-                    );
+                    w.heap()
+                        .store_elem(no_gc, dst, i, src.get(copy_len - 1 - i));
                 }
                 publish_array_len_and_storage(w, dst_arr, copy_len, dst_st);
             }
@@ -2506,8 +2502,7 @@ pub unsafe fn array_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
                 if n_a > 0 {
                     let src = array_storage_data_ptr(st_a.addr().as_ptr().cast::<u8>());
                     for i in 0..n_a {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(written), (*src.add(i)).get_relaxed());
+                        w.heap().store_elem(no_gc, dst, written, src.get(i));
                         written += 1;
                     }
                 }
@@ -2519,8 +2514,7 @@ pub unsafe fn array_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
                 if n_b > 0 {
                     let src = array_storage_data_ptr(st_b.addr().as_ptr().cast::<u8>());
                     for i in 0..n_b {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(written), (*src.add(i)).get_relaxed());
+                        w.heap().store_elem(no_gc, dst, written, src.get(i));
                         written += 1;
                     }
                 }
@@ -3961,7 +3955,7 @@ pub unsafe fn map_keys(w: &mut OSWorker, map: Value) -> Value {
                     if *hashes.add(i) != 0 {
                         let rec = &*records.add(i);
                         w.heap()
-                            .store_slot(no_gc, &*dst.add(written), rec.key.get_relaxed());
+                            .store_elem(no_gc, dst, written, rec.key.get_relaxed());
                         written += 1;
                     }
                 }
@@ -4030,7 +4024,7 @@ pub unsafe fn map_values(w: &mut OSWorker, map: Value) -> Value {
                     if *hashes.add(i) != 0 {
                         let rec = &*records.add(i);
                         w.heap()
-                            .store_slot(no_gc, &*dst.add(written), rec.value.get_relaxed());
+                            .store_elem(no_gc, dst, written, rec.value.get_relaxed());
                         written += 1;
                     }
                 }
@@ -4642,8 +4636,8 @@ unsafe fn value_eq_array_elems(
             active.push((lp, rp));
             let mut res = Ok(true);
             for i in 0..la {
-                let vl = unsafe { (*da.add(i)).get_relaxed() };
-                let vr = unsafe { (*db.add(i)).get_relaxed() };
+                let vl = unsafe { da.get(i) };
+                let vr = unsafe { db.get(i) };
                 let mut inner = MapEqMode::BailOnMap { w, active };
                 match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
                     Ok(true) => {}
@@ -4677,8 +4671,8 @@ unsafe fn value_eq_array_elems(
                 }
                 let dl = unsafe { array_storage_data_ptr(stl.addr().as_ptr().cast::<u8>()) };
                 let dr = unsafe { array_storage_data_ptr(str_.addr().as_ptr().cast::<u8>()) };
-                let vl = unsafe { (*dl.add(i)).get_relaxed() };
-                let vr = unsafe { (*dr.add(i)).get_relaxed() };
+                let vl = unsafe { dl.get(i) };
+                let vr = unsafe { dr.get(i) };
                 let mut inner = MapEqMode::WithWorker { w, active };
                 match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
                     Ok(true) => {}
@@ -6426,7 +6420,7 @@ pub(crate) unsafe fn format_stack_trace_value(trace_val: Value) -> String {
     let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
     let mut out = String::new();
     for i in 0..len {
-        let frame_val = unsafe { (*data.add(i)).get_relaxed() };
+        let frame_val = unsafe { data.get(i) };
         let file = unsafe { read_inst_slot(frame_val, 0).and_then(|v| read_str(v)) }.unwrap_or("");
         let line = unsafe { read_inst_slot(frame_val, 1) }
             .and_then(Value::as_int)
@@ -7074,7 +7068,7 @@ pub unsafe fn array_filled(
     let dst = unsafe { array_storage_data_ptr(st_ptr.addr().as_ptr().cast::<u8>()) };
     let no_gc = w.no_gc();
     for i in 0..n {
-        w.heap().store_slot(no_gc, unsafe { &*dst.add(i) }, cur_val);
+        unsafe { w.heap().store_elem(no_gc, dst, i, cur_val) };
     }
     unsafe { publish_array_len_and_storage(w, arr_obj, n, st_ptr) };
     w.pop_roots_to(mark);
@@ -7112,11 +7106,10 @@ pub(crate) unsafe fn array_try_remove_at(
     let no_gc = w.no_gc();
     let removed = unsafe {
         let data = array_storage_data_ptr(st.addr().as_ptr().cast::<u8>());
-        let elem = (*data.add(idx)).get_relaxed();
+        let elem = data.get(idx);
         let new_len = len - 1;
         for i in idx..new_len {
-            w.heap()
-                .store_slot(no_gc, &*data.add(i), (*data.add(i + 1)).get_relaxed());
+            w.heap().store_elem(no_gc, data, i, data.get(i + 1));
         }
         publish_array_len_and_storage(w, obj, new_len, st);
         unlock_container(obj);
@@ -7177,10 +7170,9 @@ pub(crate) unsafe fn array_try_insert(
             let no_gc = w.no_gc();
             unsafe {
                 for i in (pos..len).rev() {
-                    w.heap()
-                        .store_slot(no_gc, &*data.add(i + 1), (*data.add(i)).get_relaxed());
+                    w.heap().store_elem(no_gc, data, i + 1, data.get(i));
                 }
-                w.heap().store_slot(no_gc, &*data.add(pos), v);
+                w.heap().store_elem(no_gc, data, pos, v);
                 publish_array_len_and_storage(w, obj, len + 1, st);
                 unlock_container(obj);
             }
@@ -7189,9 +7181,10 @@ pub(crate) unsafe fn array_try_insert(
         }
 
         let desired_cap = if cap == 0 { 4 } else { cap.saturating_mul(2) };
+        let elem_ty = unsafe { (*obj).ty };
         unsafe { unlock_container(obj) };
 
-        let new_storage = w.alloc_array_storage(desired_cap);
+        let new_storage = w.alloc_array_storage(desired_cap, elem_ty);
         let r_new_storage =
             w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_storage.cast::<Object>()) });
 
@@ -7214,10 +7207,9 @@ pub(crate) unsafe fn array_try_insert(
             let no_gc = w.no_gc();
             unsafe {
                 for i in (cur_pos..cur_len).rev() {
-                    w.heap()
-                        .store_slot(no_gc, &*data.add(i + 1), (*data.add(i)).get_relaxed());
+                    w.heap().store_elem(no_gc, data, i + 1, data.get(i));
                 }
-                w.heap().store_slot(no_gc, &*data.add(cur_pos), v);
+                w.heap().store_elem(no_gc, data, cur_pos, v);
                 publish_array_len_and_storage(w, obj, cur_len + 1, cur_st);
                 unlock_container(obj);
             }
@@ -7239,15 +7231,13 @@ pub(crate) unsafe fn array_try_insert(
                 if cur_len > 0 {
                     let src = array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>());
                     for i in 0..cur_pos {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
+                        w.heap().store_elem(no_gc, dst, i, src.get(i));
                     }
                     for i in cur_pos..cur_len {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(i + 1), (*src.add(i)).get_relaxed());
+                        w.heap().store_elem(no_gc, dst, i + 1, src.get(i));
                     }
                 }
-                w.heap().store_slot(no_gc, &*dst.add(cur_pos), v);
+                w.heap().store_elem(no_gc, dst, cur_pos, v);
                 publish_array_len_and_storage(w, obj, cur_len + 1, prealloc);
                 unlock_container(obj);
             }
@@ -7289,7 +7279,7 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
             rep_roots.reserve(rep_len);
             let rep_data = unsafe { array_storage_data_ptr(rep_st.addr().as_ptr().cast::<u8>()) };
             for i in 0..rep_len {
-                rep_roots.push(w.push_root(unsafe { (*rep_data.add(i)).get_relaxed() }));
+                rep_roots.push(w.push_root(unsafe { rep_data.get(i) }));
             }
         }
     }
@@ -7334,24 +7324,26 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
             unsafe {
                 if new_tail_start > tail_start {
                     for k in (0..tail_len).rev() {
-                        w.heap().store_slot(
+                        w.heap().store_elem(
                             no_gc,
-                            &*data.add(new_tail_start + k),
-                            (*data.add(tail_start + k)).get_relaxed(),
+                            data,
+                            new_tail_start + k,
+                            data.get(tail_start + k),
                         );
                     }
                 } else if new_tail_start < tail_start {
                     for k in 0..tail_len {
-                        w.heap().store_slot(
+                        w.heap().store_elem(
                             no_gc,
-                            &*data.add(new_tail_start + k),
-                            (*data.add(tail_start + k)).get_relaxed(),
+                            data,
+                            new_tail_start + k,
+                            data.get(tail_start + k),
                         );
                     }
                 }
                 for (j, &r_elem) in rep_roots.iter().enumerate() {
                     w.heap()
-                        .store_slot(no_gc, &*data.add(pos + j), w.get_root(r_elem));
+                        .store_elem(no_gc, data, pos + j, w.get_root(r_elem));
                 }
                 publish_array_len_and_storage(w, obj, new_len, st);
                 unlock_container(obj);
@@ -7361,9 +7353,10 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
         }
 
         let desired_cap = new_len.max(cap.saturating_mul(2)).max(4);
+        let elem_ty = unsafe { (*obj).ty };
         unsafe { unlock_container(obj) };
 
-        let new_storage = w.alloc_array_storage(desired_cap);
+        let new_storage = w.alloc_array_storage(desired_cap, elem_ty);
         let r_new_storage =
             w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_storage.cast::<Object>()) });
 
@@ -7399,22 +7392,22 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
                 if cur_len > 0 {
                     let src = array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>());
                     for i in 0..cur_pos {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
+                        w.heap().store_elem(no_gc, dst, i, src.get(i));
                     }
                     let tail_start = cur_pos + cur_del;
                     let new_tail_start = cur_pos + rep_len;
                     for k in 0..(cur_len - tail_start) {
-                        w.heap().store_slot(
+                        w.heap().store_elem(
                             no_gc,
-                            &*dst.add(new_tail_start + k),
-                            (*src.add(tail_start + k)).get_relaxed(),
+                            dst,
+                            new_tail_start + k,
+                            src.get(tail_start + k),
                         );
                     }
                 }
                 for (j, &r_elem) in rep_roots.iter().enumerate() {
                     w.heap()
-                        .store_slot(no_gc, &*dst.add(cur_pos + j), w.get_root(r_elem));
+                        .store_elem(no_gc, dst, cur_pos + j, w.get_root(r_elem));
                 }
                 publish_array_len_and_storage(w, obj, cur_new_len, prealloc);
                 unlock_container(obj);
@@ -8083,7 +8076,7 @@ unsafe fn deep_copy_drain(w: &mut OSWorker, state: &mut DeepCopyState) {
                 }
                 *idx = i + 1;
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
+                let elem = unsafe { data.get(i) };
                 let cloned_elem = unsafe { deep_copy_shallow(w, elem, state) };
                 unsafe { array_push(w, w.get_root(r_dst), cloned_elem) };
             }
@@ -8214,7 +8207,7 @@ fn key_reaches_cloned_identity(
                 if len > 0 {
                     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
                     for i in 0..len {
-                        stack.push(unsafe { (*data.add(i)).get_relaxed() });
+                        stack.push(unsafe { data.get(i) });
                     }
                 }
             }
@@ -9180,7 +9173,7 @@ pub unsafe extern "C" fn baml_rt_array_is_primitive(arr_hdr: u64, arr_pay: u64) 
         return 1;
     }
     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-    let elem = unsafe { (*data).get_relaxed() };
+    let elem = unsafe { data.get(0) };
     let is_prim = elem.as_int().is_some()
         || elem.as_float().is_some()
         || elem.as_boolean().is_some()
@@ -9305,7 +9298,7 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
     let mut err_msg: Option<&'static str> = None;
 
     for i in 0..len {
-        let elem = unsafe { (*data.add(i)).get_relaxed() };
+        let elem = unsafe { data.get(i) };
         if elem.as_int().is_some() {
             has_int = true;
         } else if elem.as_float().is_some() {
@@ -9378,7 +9371,7 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
         PrimitiveSortDomain::Int => {
             elems.sort_by_key(|a| a.as_int().unwrap_or(0));
             for (i, v) in elems.into_iter().enumerate() {
-                w.heap().store_slot(no_gc, unsafe { &*data.add(i) }, v);
+                unsafe { w.heap().store_elem(no_gc, data, i, v) };
             }
         }
         PrimitiveSortDomain::Float => {
@@ -9386,13 +9379,13 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
                 cmp_float_total(primitive_val_as_f64(*a), primitive_val_as_f64(*b))
             });
             for (i, v) in elems.into_iter().enumerate() {
-                w.heap().store_slot(no_gc, unsafe { &*data.add(i) }, v);
+                unsafe { w.heap().store_elem(no_gc, data, i, v) };
             }
         }
         PrimitiveSortDomain::Bool => {
             elems.sort_by_key(|a| a.as_boolean().unwrap_or(false));
             for (i, v) in elems.into_iter().enumerate() {
-                w.heap().store_slot(no_gc, unsafe { &*data.add(i) }, v);
+                unsafe { w.heap().store_elem(no_gc, data, i, v) };
             }
         }
         PrimitiveSortDomain::String => {
@@ -9402,7 +9395,7 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
                 sa.cmp(sb)
             });
             for (i, v) in elems.into_iter().enumerate() {
-                w.heap().store_slot(no_gc, unsafe { &*data.add(i) }, v);
+                unsafe { w.heap().store_elem(no_gc, data, i, v) };
             }
         }
         PrimitiveSortDomain::BigInt => {
@@ -9419,7 +9412,7 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
                 .collect();
             keyed.sort_by(|(_, a), (_, b)| a.cmp(b));
             for (i, (v, _)) in keyed.into_iter().enumerate() {
-                w.heap().store_slot(no_gc, unsafe { &*data.add(i) }, v);
+                unsafe { w.heap().store_elem(no_gc, data, i, v) };
             }
         }
     }
@@ -9709,8 +9702,8 @@ pub(crate) unsafe fn compare_structural_depth_fast(
                 }
                 let da = unsafe { array_storage_data_ptr(sta.addr().as_ptr().cast::<u8>()) };
                 let db = unsafe { array_storage_data_ptr(stb.addr().as_ptr().cast::<u8>()) };
-                let ea = unsafe { (*da.add(i)).get_relaxed() };
-                let eb = unsafe { (*db.add(i)).get_relaxed() };
+                let ea = unsafe { da.get(i) };
+                let eb = unsafe { db.get(i) };
                 match unsafe {
                     compare_structural_depth_fast(w, compare_iface, ea, eb, active, true, depth + 1)
                 } {
@@ -10053,7 +10046,7 @@ pub(crate) unsafe fn hash_structural_depth_fast(
                     break;
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
+                let elem = unsafe { data.get(i) };
                 match unsafe {
                     hash_structural_depth_fast(w, equals_iface, elem, buf, active, true, depth + 1)
                 } {

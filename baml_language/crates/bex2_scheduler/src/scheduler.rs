@@ -3752,7 +3752,7 @@ impl BexScheduler {
                 // input order.
                 let mut first_settled: Option<(u64, usize)> = None;
                 for i in 0..len {
-                    let elem = unsafe { (*data.add(i)).get_relaxed() };
+                    let elem = unsafe { data.get(i) };
                     if let Some(f) = value_as_future(elem) {
                         if unsafe { future_status(f) } != FUTURE_PENDING {
                             let seq = unsafe { crate::future::future_settle_seq(f) };
@@ -5003,7 +5003,7 @@ fn extract_semaphores(arr_val: Value) -> Vec<Arc<SemaphoreInner>> {
     let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
     out.reserve(len);
     for i in 0..len {
-        let elem = unsafe { (*data.add(i)).get_relaxed() };
+        let elem = unsafe { data.get(i) };
         if let Some(sem) = extract_rust_handle_arc::<SemaphoreInner>(elem) {
             out.push(sem);
         }
@@ -5024,7 +5024,7 @@ fn extract_cancel_tokens(arr_val: Value) -> Vec<Arc<CancelTokenInner>> {
     let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
     out.reserve(len);
     for i in 0..len {
-        let elem = unsafe { (*data.add(i)).get_relaxed() };
+        let elem = unsafe { data.get(i) };
         if let Some(tok) = extract_rust_handle_arc::<CancelTokenInner>(elem) {
             out.push(tok);
         }

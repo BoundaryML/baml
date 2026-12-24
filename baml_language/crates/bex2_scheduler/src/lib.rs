@@ -465,7 +465,7 @@ pub unsafe extern "C" fn baml_rt_cancel_token_any(
             let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
             parents.reserve(len);
             for i in 0..len {
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
+                let elem = unsafe { data.get(i) };
                 if let Some(tok) = extract_rust_handle_arc::<CancelTokenInner>(elem) {
                     parents.push(tok);
                 }
@@ -725,8 +725,8 @@ pub unsafe extern "C" fn baml_rt_sync_held(
                 unsafe { array_storage_data_ptr(dst_storage.addr().as_ptr().cast::<u8>()) };
             let no_gc = w.no_gc();
             for i in 0..copy_len {
-                let v = unsafe { (*src_data.add(i)).get_relaxed() };
-                w.heap().store_slot(no_gc, unsafe { &*dst_data.add(i) }, v);
+                let v = unsafe { src_data.get(i) };
+                unsafe { w.heap().store_elem(no_gc, dst_data, i, v) };
             }
             unsafe { (*dst_arr).len = copy_len as u64 };
         }

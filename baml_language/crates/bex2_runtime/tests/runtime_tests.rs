@@ -2037,7 +2037,7 @@ fn ops_strings_arrays_eq_type_tests_and_virtual_dispatch() {
 
     let arr_obj = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
     let storage = unsafe { (*arr_obj).ptr };
-    let first = unsafe { (*array_storage_data_ptr(storage.addr().as_ptr().cast())).get_relaxed() };
+    let first = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast()).get(0) };
     assert_eq!(first.as_int(), Some(1));
 }
 

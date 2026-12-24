@@ -1053,9 +1053,8 @@ pub(crate) unsafe fn encode_value_json_lean(
 unsafe fn rooted_array_element(w: &OSWorker, arr: usize, i: usize) -> Option<Value> {
     let raw = value_as_raw_ptr(w.get_root(arr));
     let (len, storage) = unsafe { snapshot_array_len_and_storage(raw.cast::<ArrayObject>()) };
-    (i < len).then(|| unsafe {
-        (*array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()).add(i)).get_relaxed()
-    })
+    (i < len)
+        .then(|| unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()).get(i) })
 }
 
 unsafe fn encode_value_json_depth(

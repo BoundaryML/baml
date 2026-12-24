@@ -2405,7 +2405,7 @@ unsafe fn decode_baml_val_depth(
                     break;
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
+                let elem = unsafe { data.get(i) };
                 let Some(dec) = (unsafe {
                     decode_baml_val_depth(
                         w,
@@ -2706,7 +2706,7 @@ unsafe fn validate_baml_json_acyclic(
                     break;
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
+                let elem = unsafe { data.get(i) };
                 if !unsafe { validate_baml_json_acyclic(w, elem, depth + 1, active) } {
                     active.pop();
                     w.pop_roots_to(mark);

@@ -34,25 +34,25 @@ use baml_native_plan::{
 use baml_type::{Literal, typetag};
 use bex2_abi::{
     ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_CAPACITY_OFFSET, ARRAY_STORAGE_DATA_OFFSET,
-    ARRAY_STORAGE_LARGE_MIN_CAPACITY, BOUND_METHOD_ENTRY_OFFSET, BOUND_METHOD_RECEIVER_OFFSET,
-    BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET, CLOSURE_CAPTURES_OFFSET,
-    CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET, FUTURE_VALUE_OFFSET,
-    HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET,
-    HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET,
-    HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET,
-    INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET, INSTANCE_SLOTS_OFFSET,
-    INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET,
-    OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
-    OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_ASYNC_FAST_RESULT_OFFSET,
-    OS_WORKER_CARD_TABLE_BIAS_OFFSET, OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET,
-    OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET,
-    OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET,
-    PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
-    PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
-    RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET, RUST_INSTANCE_TYPE_ARGS_OFFSET,
-    RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_ARRAY, TAG_OBJ_CELL, TAG_OBJ_FUNCTION,
-    TAG_OBJ_MAP, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET,
-    TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
+    ARRAY_STORAGE_ELEM_TAG_OFFSET, ARRAY_STORAGE_LARGE_MIN_CAPACITY, BOUND_METHOD_ENTRY_OFFSET,
+    BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET,
+    CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
+    FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
+    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
+    HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
+    HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
+    INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
+    LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
+    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET,
+    OS_WORKER_ASYNC_FAST_RESULT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
+    OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
+    OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
+    PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET,
+    PREPARED_CALL_ARGS_SIZE, PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET,
+    PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET,
+    RUST_INSTANCE_TYPE_ARGS_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_ARRAY,
+    TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_MAP, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET,
+    TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
     VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_class_tag,
     truncate_enum_tag,
 };
@@ -423,15 +423,16 @@ enum LocalVar {
 ///   payload with [`crate::gc_verify::verify_gc_safepoints`].
 mod gc_guard {
     use super::{
-        ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, CARD_SHIFT, Called,
-        FreshNurseryPtr, FuncLowerer, FunctionBuilder, HOOK_STEP_ARGC_OFFSET,
-        HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE,
-        HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL,
-        HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET, InstBuilder, IntCC,
-        LoweredVal, MemFlagsData, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
-        ObjectLayout, PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, Sharing, TYPE_ID_MASK,
-        TruncatedTypeTag, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, Variable, imm, ir,
-        off, trampoline_sig, types,
+        ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET,
+        ARRAY_STORAGE_ELEM_TAG_OFFSET, CARD_SHIFT, Called, FreshNurseryPtr, FuncLowerer,
+        FunctionBuilder, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
+        HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
+        HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
+        HOOK_STEP_TYPE_ARGS_ARR_OFFSET, InstBuilder, IntCC, LoweredVal, MemFlagsData,
+        OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET, ObjectLayout,
+        PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, Sharing, TYPE_ID_MASK, TruncatedTypeTag,
+        VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, Variable, imm, ir, off,
+        trampoline_sig, types,
     };
 
     /// Zero-cost newtype wrapping a GC-tracked 16-byte `Value` (`types::I128`).
@@ -1053,7 +1054,7 @@ mod gc_guard {
             addr
         }
 
-        fn emit_card_mark(&mut self, slot_addr: ir::Value) {
+        pub(super) fn emit_card_mark(&mut self, slot_addr: ir::Value) {
             let mem = MemFlagsData::trusted();
             let m = self.mutator();
             let ct_bias =
@@ -1139,21 +1140,84 @@ mod gc_guard {
             (len, storage)
         }
 
+        /// Branches on whether the array storage at `storage_ptr` is packed, to
+        /// `(packed, slots)`. `likely` is what the static type says of it; the other
+        /// block is laid out of line, because a loop over an array is short enough
+        /// for one more taken jump to show.
+        ///
+        /// The storage has the last word: `T[]` may be an `int[]`, and an array made
+        /// where its element type was not known is not packed. Also returns the tag
+        /// of every element, 0 if not packed.
+        pub(super) fn branch_if_packed(
+            &mut self,
+            storage_ptr: ir::Value,
+            likely: Option<bool>,
+        ) -> (ir::Block, ir::Block, ir::Value) {
+            let packed_bb = self.create_block();
+            let slots_bb = self.create_block();
+            match likely {
+                Some(true) => self.set_cold_block(slots_bb),
+                Some(false) => self.set_cold_block(packed_bb),
+                None => {}
+            }
+            let elem_tag = self.ins().uload32(
+                MemFlagsData::trusted(),
+                storage_ptr,
+                off(ARRAY_STORAGE_ELEM_TAG_OFFSET),
+            );
+            self.ins().brif(elem_tag, packed_bb, &[], slots_bb, &[]);
+            (packed_bb, slots_bb, elem_tag)
+        }
+
         /// Loads element `idx` of an array storage, atomically when shared.
+        /// `header` is the header of every element, if the static type fixes it, and
+        /// `likely_packed` is as for [`Self::branch_if_packed`].
         pub(super) fn load_array_elem(
             &mut self,
             storage_ptr: ir::Value,
             idx: ir::Value,
             header: Option<u64>,
+            likely_packed: Option<bool>,
             sharing: Sharing,
         ) -> GcVal {
-            let byte_off = self.builder.ins().ishl_imm_u(idx, 4);
-            let elem_base = self
-                .builder
+            let data = self
                 .ins()
                 .iadd_imm_s(storage_ptr, imm(ARRAY_STORAGE_DATA_OFFSET));
-            let elem_addr = self.builder.ins().iadd(elem_base, byte_off);
-            self.load_slot_value(elem_addr, header, sharing)
+            let (packed_bb, slots_bb, elem_tag) = self.branch_if_packed(storage_ptr, likely_packed);
+            let merge_bb = self.create_block();
+            let merge_val = self.append_gc_block_param(merge_bb);
+
+            self.switch_to_block(packed_bb);
+            let byte_off = self.ins().ishl_imm_u(idx, 3);
+            let addr = self.ins().iadd(data, byte_off);
+            let pay = self
+                .ins()
+                .load(types::I64, MemFlagsData::trusted(), addr, 0);
+            let hdr = match header {
+                Some(header) => self.ins().iconst(types::I64, header.cast_signed()),
+                // Payload 0 is `null` in an array of objects.
+                None => {
+                    let omitted = i64::from(TruncatedTypeTag::OMITTED.raw());
+                    let objects =
+                        self.ins()
+                            .icmp_imm_u(IntCC::UnsignedGreaterThan, elem_tag, omitted);
+                    let zero = self.ins().icmp_imm_u(IntCC::Equal, pay, 0);
+                    let is_null = self.ins().band(objects, zero);
+                    let null = self.ins().iconst(types::I64, 0);
+                    self.ins().select(is_null, null, elem_tag)
+                }
+            };
+            let val = self.pack_val(hdr, pay);
+            self.ins().jump(merge_bb, &[val.as_block_arg()]);
+
+            self.switch_to_block(slots_bb);
+            let byte_off = self.ins().ishl_imm_u(idx, 4);
+            let addr = self.ins().iadd(data, byte_off);
+            let val = self.load_slot_value(addr, header, sharing);
+            self.ins().jump(merge_bb, &[val.as_block_arg()]);
+
+            self.switch_to_block(merge_bb);
+            merge_val
         }
 
         pub(super) fn emit_is_object_with_layout(
@@ -2722,6 +2786,22 @@ impl<'a> FuncLowerer<'a, '_> {
         Some(u64::from(tag.raw()))
     }
 
+    /// Whether the storage of an array of static element type `elem` is packed,
+    /// unless it was made where that type was not known. `None` if `elem` does not
+    /// say.
+    fn likely_packed(&self, elem: Option<&RuntimeTy>) -> Option<bool> {
+        match elem? {
+            RuntimeTy::TypeVar(_) => None,
+            RuntimeTy::Union(members) => Some(match &**members {
+                [elem, RuntimeTy::Null] | [RuntimeTy::Null, elem] => self
+                    .slot_header(Some(elem))
+                    .is_some_and(|h| h > u64::from(TruncatedTypeTag::OMITTED.raw())),
+                _ => false,
+            }),
+            elem => Some(self.slot_header(Some(elem)).is_some()),
+        }
+    }
+
     fn static_operand_ty(&self, op: &Operand) -> Option<&'a RuntimeTy> {
         static STR_TY: RuntimeTy = RuntimeTy::String;
         static INT_TY: RuntimeTy = RuntimeTy::Int;
@@ -2860,6 +2940,7 @@ impl<'a> FuncLowerer<'a, '_> {
         };
         let known_list = elem_ty.is_some();
         let header = self.slot_header(elem_ty);
+        let likely_packed = self.likely_packed(elem_ty);
         let sharing = self.access.of(base);
         let (slow_bb, merge_bb, merge_val) = self.no_safepoint(|ns| {
             let (ah, ap) = ns.unpack_val(base_val);
@@ -2885,7 +2966,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
             // Fast wait-free element load (zero locks, zero calls, zero safepoints).
             ns.switch_to_block(load_bb);
-            let fast_val = ns.load_array_elem(storage_ptr, idx_i64, header, sharing);
+            let fast_val = ns.load_array_elem(storage_ptr, idx_i64, header, likely_packed, sharing);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
             (slow_bb, merge_bb, merge_val)
@@ -2944,7 +3025,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(in_bounds, load_bb, &[], oob_bb, &[]);
 
             ns.switch_to_block(load_bb);
-            let fast_val = ns.load_array_elem(storage_ptr, resolved, None, sharing);
+            let fast_val = ns.load_array_elem(storage_ptr, resolved, None, None, sharing);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
             ns.switch_to_block(oob_bb);
@@ -2968,7 +3049,16 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<ir::Value, UnsupportedMir> {
         let sharing = self.access.of_operand(arr);
         let proven_local = self.access.proven_local(arr);
-        let known_list = matches!(self.static_operand_ty(arr), Some(RuntimeTy::List(_)));
+        let elem_ty = match self.static_operand_ty(arr) {
+            Some(RuntimeTy::List(elem)) => Some(&**elem),
+            _ => None,
+        };
+        let known_list = elem_ty.is_some();
+        let likely_packed = self.likely_packed(elem_ty);
+        let scalar = matches!(
+            elem_ty,
+            Some(RuntimeTy::Int | RuntimeTy::Float | RuntimeTy::Bool)
+        );
         let arr_val = self.lower_operand(arr, unwind)?;
         let item = self.lower_operand(item, unwind)?;
         if sharing == Sharing::Shared {
@@ -3004,10 +3094,27 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(has_room, store_bb, &[], slow_bb, &[]);
 
             ns.switch_to_block(store_bb);
-            let byte_off = ns.ins().ishl_imm_u(len, 4);
             let data = ns.ins().iadd_imm_s(storage, imm(ARRAY_STORAGE_DATA_OFFSET));
+            let (packed_bb, slots_bb, _) = ns.branch_if_packed(storage, likely_packed);
+            let stored_bb = ns.create_block();
+
+            ns.switch_to_block(packed_bb);
+            let byte_off = ns.ins().ishl_imm_u(len, 3);
+            let addr = ns.ins().iadd(data, byte_off);
+            let (_, pay) = ns.unpack_val(item);
+            ns.ins().store(MemFlagsData::trusted(), pay, addr, 0);
+            if !scalar {
+                ns.emit_card_mark(addr);
+            }
+            ns.ins().jump(stored_bb, &[]);
+
+            ns.switch_to_block(slots_bb);
+            let byte_off = ns.ins().ishl_imm_u(len, 4);
             let slot = ns.ins().iadd(data, byte_off);
             ns.store_value(slot, 0, item, Sharing::Local);
+            ns.ins().jump(stored_bb, &[]);
+
+            ns.switch_to_block(stored_bb);
             let new_len = ns.ins().iadd_imm_s(len, 1);
             ns.ins()
                 .store(MemFlagsData::trusted(), new_len, ap, off(ARRAY_LEN_OFFSET));

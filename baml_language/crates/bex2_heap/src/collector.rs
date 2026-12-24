@@ -31,7 +31,8 @@ use bex2_heap_types::{
     ImplRuleTableObject, InstanceObject, MapEntriesObject, MapEntry, MapIndexObject, MapObject,
     Object, ObjectHeader, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject,
     RustInstanceData, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
-    ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value, write_header,
+    ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject, TypeObject, Value,
+    write_header,
 };
 
 #[cfg(feature = "gc_verifier")]
@@ -758,14 +759,24 @@ unsafe fn scan_object_slots(
                 #[allow(clippy::cast_possible_truncation)]
                 let cap = *storage.as_ref().capacity() as usize;
                 if len < cap {
+                    let tag = *storage.as_ref().elem_tag();
                     let mut storage_mut = storage.as_mut();
-                    for slot in &mut storage_mut.data_mut()[len..cap] {
-                        *slot.get_mut() = Value::NULL;
+                    let data = storage_mut.data_mut();
+                    if tag == TruncatedTypeTag::NULL {
+                        for slot in &mut data[len..cap] {
+                            *slot.get_mut() = Value::NULL;
+                        }
+                    } else if tag.is_object() {
+                        data.as_mut_ptr()
+                            .cast::<u64>()
+                            .add(len)
+                            .write_bytes(0, cap - len);
                     }
                 }
             }
         },
         ObjectLayout::ArrayStorage => unsafe {
+            let tag = *obj_ptr.cast::<ArrayStorageObject>().as_ref().elem_tag();
             let mut storage = obj_ptr.cast::<ArrayStorageObject>().as_mut();
             let data = storage.data_mut();
             let data_start = addr + ARRAY_STORAGE_DATA_OFFSET;
@@ -777,8 +788,16 @@ unsafe fn scan_object_slots(
                 range_end.saturating_sub(data_start).div_ceil(16).min(len)
             };
             if first < last {
-                for slot in &mut data[first..last] {
-                    on_slot(SlotRef::Value(slot.as_ptr()));
+                let data = &mut data[first..last];
+                if tag == TruncatedTypeTag::NULL {
+                    for slot in data {
+                        on_slot(SlotRef::Value(slot.as_ptr()));
+                    }
+                } else if tag.is_object() {
+                    let words = data.as_mut_ptr().cast::<u64>();
+                    for i in 0..2 * data.len() {
+                        on_slot(SlotRef::Word(words.add(i).cast::<usize>()));
+                    }
                 }
             }
         },

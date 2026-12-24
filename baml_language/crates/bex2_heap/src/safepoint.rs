@@ -17,9 +17,9 @@ use std::{
 use baml_type::RealizedTy;
 use bex2_heap_types::{
     AbiAtomicUsize, AbiMutPtr, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject,
-    BytesObject, CalleeLayout, CellObject, ClassObject, ClosureCapture, ClosureObject, EntryPoint,
-    FutureObject, HostClosureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject,
-    Object, ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceData,
+    BytesObject, CalleeLayout, CellObject, ClassObject, ClosureCapture, ClosureObject, ElemsPtr,
+    EntryPoint, FutureObject, HostClosureObject, InstanceObject, MapEntriesObject, MapIndexObject,
+    MapObject, Object, ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceData,
     RustInstanceObject, SharedStr, SmallStringObject, StringHash, StringObject, StringSliceObject,
     ThinArc, ThinPtr, TupleObject, TupleSlot, TypeHead, TypeObject, Value, write_header,
 };
@@ -1726,17 +1726,28 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         obj_ptr
     }
 
-    /// Allocates an [`ArrayStorageObject`] with capacity `cap` (slots initialized
-    /// to `Value::NULL`). Returns [`Sentinels::empty_array_storage`] when `cap == 0`.
-    pub fn alloc_array_storage(&mut self, cap: usize) -> ThinPtr<ArrayStorageObject> {
+    /// Allocates an [`ArrayStorageObject`] for `cap` elements of type `elem_ty` (zeroed).
+    /// Returns [`Sentinels::empty_array_storage`] when `cap == 0`.
+    pub fn alloc_array_storage(
+        &mut self,
+        cap: usize,
+        elem_ty: ThinPtr<TypeObject>,
+    ) -> ThinPtr<ArrayStorageObject> {
         if cap == 0 {
             return self.heap.sentinels().empty_array_storage;
         }
+        let elem_tag = unsafe {
+            let elem = elem_ty.as_ref();
+            ArrayStorageObject::elem_tag_for(&elem.ty)
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let slots = ArrayStorageObject::slot_count(cap as u64, elem_tag) as usize;
         let raw =
-            self.alloc_raw_for_layout(array_storage_alloc_size(cap), ObjectLayout::ArrayStorage);
+            self.alloc_raw_for_layout(array_storage_alloc_size(slots), ObjectLayout::ArrayStorage);
         let prefix = prefix_mut!(raw, ArrayStorageObject);
         unsafe {
             write_header(raw, ObjectLayout::ArrayStorage);
+            (&raw mut (*prefix).elem_tag).write(elem_tag);
             (&raw mut (*prefix).capacity).write(cap as u64);
             // `alloc_raw` zeroed the backing memory (`Value::NULL` is all zeroes),
             // and initializing explicitly via `SharedValue::new` makes it explicit.
@@ -1779,7 +1790,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         let mut ty_word = ty.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut ty_word) };
 
-        let storage = self.alloc_array_storage(cap);
+        let storage = self.alloc_array_storage(cap, ty);
         let mut storage_word = storage.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut storage_word) };
 
@@ -1815,7 +1826,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             self.push_root(e);
         }
 
-        let storage = self.alloc_array_storage(elements.len());
+        let storage = self.alloc_array_storage(elements.len(), ty);
         let mut storage_word = storage.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut storage_word) };
 
@@ -1828,14 +1839,10 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             ))
         };
         unsafe {
-            let mut storage_mut = storage.as_mut();
-            for (i, slot) in storage_mut.data_mut().iter_mut().enumerate() {
-                *slot.get_mut() = self.get_root(mark + i);
-            }
-            let st_addr = storage.addr().as_ptr() as usize;
-            if !self.heap.in_nursery(st_addr) {
+            let elems = ElemsPtr::new(storage.addr().as_ptr().cast());
+            for i in 0..elements.len() {
                 self.heap
-                    .dirty_card_range(st_addr, array_storage_alloc_size(elements.len()));
+                    .store_elem(self.no_gc(), elems, i, self.get_root(mark + i));
             }
             raw.cast::<ArrayObject>()
                 .write(ArrayObject::new(ty, elements.len() as u64, storage));

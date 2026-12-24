@@ -1568,7 +1568,7 @@ pub fn extract_atomic_key_ids(key: Value, heap: &Heap, next_id: &AtomicU32) -> V
                         unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
                     ids.reserve(len);
                     for i in 0..len {
-                        let elem = unsafe { (*data.add(i)).get_relaxed() };
+                        let elem = unsafe { data.get(i) };
                         if unsafe { value_layout(elem) } == Some(ObjectLayout::Instance)
                             && let Some(obj) = elem.as_ptr()
                         {

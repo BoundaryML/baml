@@ -18,7 +18,7 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_heap_types::{
-    ArrayObject, ArrayStorageObject, FutureObject, InstanceObject, MapEntriesObject,
+    ArrayObject, ArrayStorageObject, ElemsPtr, FutureObject, InstanceObject, MapEntriesObject,
     MapIndexObject, MapObject, Object, ObjectLayout, PackageArena, PackageObject,
     RustInstanceObject, SharedValue, ThinArc, ThinPtr, TraceRustPayload, TupleSlot, TypeHead,
     TypeObject, Value, atomic_store_u128_pub,
@@ -688,6 +688,19 @@ impl Heap {
         unsafe { slot.store_pub_unbarriered(val) };
         if val.is_object() {
             self.cards.dirty_card(std::ptr::from_ref(slot) as usize);
+        }
+    }
+
+    /// [`Self::store_slot`] for element `i` of an array storage.
+    ///
+    /// # Safety
+    ///
+    /// As for [`ElemsPtr::get`].
+    #[inline]
+    pub unsafe fn store_elem(&self, _no_gc: NoGc<'_>, elems: ElemsPtr, i: usize, val: Value) {
+        let addr = unsafe { elems.set_unbarriered(i, val) };
+        if val.is_object() {
+            self.cards.dirty_card(addr);
         }
     }
 

@@ -163,6 +163,7 @@ const _: () = assert!(ARRAY_LEN_OFFSET == 16);
 const _: () = assert!(ARRAY_PTR_OFFSET == 24);
 const _: () = assert!(ARRAY_SIZE == 32);
 
+pub const ARRAY_STORAGE_ELEM_TAG_OFFSET: usize = offset_of!(ArrayStorageObject, elem_tag);
 pub const ARRAY_STORAGE_CAPACITY_OFFSET: usize = offset_of!(ArrayStorageObject, capacity);
 
 const _: () = assert!(ARRAY_STORAGE_CAPACITY_OFFSET == 8);
