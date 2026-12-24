@@ -1641,6 +1641,9 @@ class Meta {
 }
 
 const CFG = Meta { label: "cfg_wire", count: 7 };
+const CFG_BASE = Meta { label: "spread_wire", count: 9 };
+const CFG_SPREAD_WINS = Meta { label: "old_wire", ...CFG_BASE };
+const CFG_FIELD_WINS = Meta { ...CFG_BASE, label: "explicit_wire" };
 
 class RichTag {
     keys: string[],
@@ -1671,12 +1674,16 @@ class User {
         ),
     cfg_field: string
         @baml.json.Rename(key = CFG.label),
+    spread_field: string
+        @baml.json.Rename(key = CFG_SPREAD_WINS.label),
+    explicit_field: string
+        @baml.json.Rename(key = CFG_FIELD_WINS.label),
 }
 
 function check_const_tags() -> string {
-    let u = User { name: "alice", cfg_field: "v" };
+    let u = User { name: "alice", cfg_field: "v", spread_field: "s", explicit_field: "e" };
     let encoded = baml.json.stringify(u);
-    if (encoded != "{\"wire_user_name\":\"alice\",\"cfg_wire\":\"v\"}") {
+    if (encoded != "{\"wire_user_name\":\"alice\",\"cfg_wire\":\"v\",\"spread_wire\":\"s\",\"explicit_wire\":\"e\"}") {
         return `bad-json:${encoded}`;
     }
 

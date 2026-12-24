@@ -172,7 +172,8 @@ fn resolve_static_const_expr<'db>(
 }
 
 /// Resolve a field projection `.field_name` against a statically resolved
-/// `Expr::Object` literal (including its spreads).
+/// `Expr::Object` literal, honoring source position order across explicit
+/// fields and spreads (later entries override earlier ones).
 fn resolve_object_field<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
@@ -180,6 +181,11 @@ fn resolve_object_field<'db>(
     field_name: &Name,
     visited_lets: &mut FxHashSet<LetLoc<'db>>,
 ) -> Option<(BodyOwnerId<'db>, ExprId)> {
+    enum Entry<'a> {
+        Field(&'a Name, ExprId),
+        Spread(ExprId),
+    }
+
     let owner_body = baml_compiler2_hir::body::body(db, owner);
     let expr_body = owner_body.expr_body()?;
     let Expr::Object {
@@ -188,16 +194,41 @@ fn resolve_object_field<'db>(
     else {
         return None;
     };
-    if let Some(field) = fields.iter().rev().find(|f| f.name == *field_name) {
-        return resolve_static_const_expr(db, owner, field.value, visited_lets);
+
+    let spread_positions: FxHashSet<usize> = spreads.iter().map(|s| s.position).collect();
+    let mut entries: Vec<(usize, Entry<'_>)> = Vec::with_capacity(fields.len() + spreads.len());
+    for spread in spreads {
+        entries.push((spread.position, Entry::Spread(spread.expr)));
     }
-    for spread in spreads.iter().rev() {
-        if let Some((spread_owner, spread_expr)) =
-            resolve_static_const_expr(db, owner, spread.expr, visited_lets)
-            && let Some(found) =
-                resolve_object_field(db, spread_owner, spread_expr, field_name, visited_lets)
-        {
-            return Some(found);
+    let mut pos = 0usize;
+    for field in fields {
+        while spread_positions.contains(&pos) {
+            pos += 1;
+        }
+        entries.push((pos, Entry::Field(&field.name, field.value)));
+        pos += 1;
+    }
+    entries.sort_by_key(|(pos, _)| *pos);
+
+    for (_, entry) in entries.into_iter().rev() {
+        match entry {
+            Entry::Field(name, value) if *name == *field_name => {
+                return resolve_static_const_expr(db, owner, value, visited_lets);
+            }
+            Entry::Field(_, _) => {}
+            Entry::Spread(spread_expr_id) => {
+                // A spread overrides every field of the class, so stop here
+                // rather than falling back to an earlier shadowed entry.
+                let (spread_owner, spread_expr) =
+                    resolve_static_const_expr(db, owner, spread_expr_id, visited_lets)?;
+                return resolve_object_field(
+                    db,
+                    spread_owner,
+                    spread_expr,
+                    field_name,
+                    visited_lets,
+                );
+            }
         }
     }
     None
