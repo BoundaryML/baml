@@ -173,14 +173,22 @@ impl Sources {
 
     /// `path` (`a::b::c`) through the public alias of a module on it.
     pub(crate) fn public_path(&self, path: &str) -> String {
-        for (from, to) in &self.aliases {
-            if let Some(rest) = path.strip_prefix(from.as_str())
-                && (rest.is_empty() || rest.starts_with("::"))
-            {
-                return format!("{to}{rest}");
+        let ends = path.match_indices("::").map(|(at, _)| at);
+        let mut public = String::new();
+        let mut start = 0;
+        for end in ends.chain([path.len()]) {
+            // One alias can be in a module that has another.
+            let segment = match self.aliases.get(&path[..end]) {
+                Some(to) => to.rsplit("::").next().unwrap_or_default(),
+                None => path[start..end].trim_start_matches("::"),
+            };
+            if start > 0 {
+                public.push_str("::");
             }
+            public.push_str(segment);
+            start = end;
         }
-        path.to_owned()
+        public
     }
 
     /// The name code outside its crate calls the method `name` by, of an
@@ -325,8 +333,9 @@ fn returns_opaque(sig: &syn::Signature) -> bool {
     found.0
 }
 
-/// The prefix of the public alias of a private root module named like its
-/// crate. Making `mod memchr` of crate `memchr` public would change what
+/// The prefix of the public alias of a private module that can't be made
+/// public: a root module named like its crate, or one of [`shared_modules`].
+/// Making `mod memchr` of crate `memchr` public would change what
 /// `use memchr::{memchr, memmem}` means downstream: the path would start
 /// from the module that `use` brings in, not from the crate.
 const ALIAS: &str = "__baml_port_";
@@ -1071,6 +1080,7 @@ fn patch_crate(
         seen: BTreeSet::new(),
         rustc_name,
         derefs,
+        shared_modules: shared_modules(&dir)?,
         item_macros: BTreeSet::new(),
         unit_macros: BTreeMap::new(),
         module_file: None,
@@ -1113,6 +1123,70 @@ fn deref_types(dir: &Path, out: &mut BTreeSet<String>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The names that modules in more than one module have, of those whose items
+/// the source files in `dir` import all of. `libc` has a hidden `linux` in
+/// `linux_like` and another in `linux_uapi`, and takes all that both have into
+/// its root: were the hidden one public, `crate::linux` would be ambiguous.
+fn shared_modules(dir: &Path) -> Result<BTreeSet<String>> {
+    fn add(
+        dir: &Path,
+        module: &str,
+        declared: &mut BTreeMap<String, BTreeSet<PathBuf>>,
+        globbed: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            if path.is_dir() {
+                add(&path, &stem, declared, globbed)?;
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            // A file that is no text is none of the crate's modules.
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let of = if stem == "mod" { module } else { &*stem };
+            for line in text.lines() {
+                let line = line.trim();
+                let line = match line.strip_prefix("pub") {
+                    Some(rest) if rest.starts_with('(') => {
+                        rest.split_once(')').map_or(rest, |(_, rest)| rest)
+                    }
+                    Some(rest) => rest,
+                    None => line,
+                };
+                if let Some(rest) = line.trim_start().strip_prefix("mod ")
+                    && let Some(name) = rest.strip_suffix([';', '{'])
+                {
+                    let parent = dir.join(of);
+                    let name = name.trim().trim_start_matches("r#").to_owned();
+                    declared.entry(name).or_default().insert(parent);
+                }
+            }
+            for (at, _) in text.match_indices("::*") {
+                let before = &text[..at];
+                let start = before.rfind(|c: char| !(c.is_alphanumeric() || c == '_'));
+                let name = &before[start.map_or(0, |i| i + 1)..];
+                globbed.insert(name.to_owned());
+            }
+        }
+        Ok(())
+    }
+    let mut declared = BTreeMap::new();
+    let mut globbed = BTreeSet::new();
+    add(dir, "", &mut declared, &mut globbed)?;
+    let is_globbed = |parent: &&PathBuf| {
+        let name = parent.file_name().unwrap_or_default().to_string_lossy();
+        globbed.contains(&*name)
+    };
+    declared
+        .retain(|_, parents: &mut BTreeSet<PathBuf>| parents.iter().filter(is_globbed).count() > 1);
+    Ok(declared.into_keys().collect())
 }
 
 /// Makes public the fields of the structs among `items`, the items of the
@@ -1181,6 +1255,8 @@ struct Patcher<'s> {
     rustc_name: &'s str,
     /// See [`deref_types`].
     derefs: BTreeSet<String>,
+    /// See [`shared_modules`].
+    shared_modules: BTreeSet<String>,
     /// The macros seen so far that only take items (see [`takes_items`]).
     item_macros: BTreeSet<String>,
     /// What each macro seen so far that takes nothing writes (see
@@ -1260,7 +1336,8 @@ impl Patcher<'_> {
                 syn::Item::Mod(m) => {
                     strip_lint_levels(&mut m.attrs);
                     let shadows_crate = !path.contains("::") && m.ident.unraw() == self.rustc_name;
-                    if shadows_crate && !matches!(m.vis, syn::Visibility::Public(_)) {
+                    let shared = self.shared_modules.contains(&m.ident.unraw().to_string());
+                    if (shadows_crate || shared) && !matches!(m.vis, syn::Visibility::Public(_)) {
                         let alias =
                             syn::Ident::new(&format!("{ALIAS}{}", m.ident.unraw()), m.ident.span());
                         self.sources.aliases.insert(
@@ -2324,6 +2401,48 @@ mod tests {
         assert_eq!(sources.public_path("k::k::g"), "k::__baml_port_k::g");
         assert_eq!(sources.public_path("k::kk::g"), "k::kk::g");
         assert_eq!(sources.public_path("k::memmem::x"), "k::memmem::x");
+    }
+
+    #[test]
+    fn a_hidden_module_that_globs_would_make_ambiguous_gets_an_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib.rs");
+        let write = |file: &str, text: &str| {
+            let file = dir.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        write(
+            "lib.rs",
+            "mod uapi;\nmod like;\nmod apart;\npub use like::*;\npub(crate) use uapi::*;\n",
+        );
+        write("uapi/mod.rs", "pub(crate) mod linux;\nmod other;\n");
+        write("uapi/linux.rs", "pub fn f() {}\n");
+        write("uapi/other.rs", "");
+        write("like/mod.rs", "mod linux;\npub use self::linux::*;\n");
+        write("like/linux/mod.rs", "mod linux;\nmod gnu;\n");
+        write("like/linux/linux.rs", "pub struct S;\n");
+        write("like/linux/gnu.rs", "");
+        write("apart.rs", "mod other {}\n");
+        let mut sources = Sources::default();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k", false).unwrap();
+        let read = |file: &str| std::fs::read_to_string(dir.path().join(file)).unwrap();
+        let like = read("like/mod.rs");
+        assert!(like.starts_with("mod linux;"), "{like}");
+        assert!(like.contains("pub mod __baml_port_linux"), "{like}");
+        let uapi = read("uapi/mod.rs");
+        assert!(uapi.starts_with("pub(crate) mod linux;"), "{uapi}");
+        // Nothing imports all that `apart` has.
+        assert!(uapi.contains("pub mod other;"), "{uapi}");
+        assert!(read("apart.rs").contains("pub mod other"));
+        assert_eq!(
+            sources.public_path("k::like::linux::gnu::f"),
+            "k::like::__baml_port_linux::gnu::f"
+        );
+        assert_eq!(
+            sources.public_path("k::like::linux::linux::S"),
+            "k::like::__baml_port_linux::__baml_port_linux::S"
+        );
     }
 
     #[test]
