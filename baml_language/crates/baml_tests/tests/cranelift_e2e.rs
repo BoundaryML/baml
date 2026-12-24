@@ -2503,6 +2503,77 @@ function main_test() -> string throws never {
     assert_eq!(lines[2], "true|true|true|true|true");
 }
 
+/// Fields and array elements of a known type are read without their tag, so
+/// nothing that passes through `unknown` may leave another type in one. The
+/// compiler of a debug build makes a read of such a slot trap.
+#[test]
+fn e2e_unknown_values_never_reach_statically_typed_slots() {
+    let src = r#"
+class Leaf { v: float  ok: bool }
+class Tree { n: int  xs: float[]  leaf: Leaf  extra: unknown  items: unknown[] }
+class Gen<T> { val: T  items: T[] }
+
+function kind(u: unknown) -> string {
+    match (u) {
+        let i: int => `int ${i}`,
+        let s: string => `string ${s}`,
+        let f: float => `float ${f}`,
+        let xs: int[] => `int[] ${xs[0]}`,
+        let xs: unknown[] => `unknown[] ${kind(xs[0])}`,
+        let l: Leaf => `Leaf ${l.v} ${l.ok}`,
+        let g: Gen<int> => { g.val += 1; `Gen<int> ${g.val} ${g.items[0]}` },
+        let g: Gen<unknown> => `Gen<unknown> ${kind(g.val)} ${kind(g.items)}`,
+        let t: Tree => { t.n += 1; t.leaf.v += 0.5; `Tree ${t.n} ${t.xs[0] + t.leaf.v} ${kind(t.extra)}` },
+        _ => "other",
+    }
+}
+
+function total(xs: int[]) -> int { xs[0] }
+
+function main() -> string {
+    let out: string[] = [];
+    // All ints, but still not an `int[]`: another type can be stored later.
+    let us: unknown[] = [1, 2];
+    out.push(kind(us));
+    us[0] = "a";
+    out.push(kind(us));
+    out.push(kind([3, 4]));
+    out.push(kind(Gen<int> { val: 1, items: [5] }));
+    out.push(kind(Gen<unknown> { val: 1, items: us }));
+    out.push({ kind(reflect.call_any(total, { "xs": us })) } catch (e) { _ => "call error" });
+
+    // `int`s decoded into `float` slots, then `unknown` fields changing type.
+    let json = "{\"n\": 1, \"xs\": [1], \"leaf\": {\"v\": 3, \"ok\": true}, \"extra\": null, \"items\": []}";
+    let t = baml.json.to<Tree>(baml.json.parse(json)) catch (e) { _ => return "json error" };
+    t.extra = 7;
+    out.push(kind(t));
+    t.extra = t.leaf;
+    out.push(kind(t));
+    t.extra = "s";
+    t.items = us;
+    out.push(kind(t.extra) + " " + kind(t.items));
+    out.join("\n")
+}
+"#;
+    for options in [O0_CHECKED, O2_CHECKED] {
+        let stdout = compile_and_run_single(src, "main", &[], &[("BAML_GC_STRESS", "1")], options);
+        assert_eq!(
+            stdout.lines().collect::<Vec<_>>(),
+            [
+                "unknown[] int 1",
+                "unknown[] string a",
+                "int[] 3",
+                "Gen<int> 2 5",
+                "Gen<unknown> int 1 unknown[] string a",
+                "call error",
+                "Tree 2 4.5 int 7",
+                "Tree 3 5.0 Leaf 4.0 true",
+                "string s unknown[] string a",
+            ]
+        );
+    }
+}
+
 // ============================================================================
 // 19. Native stdlib parity: baml.ws (Tokio-backed std_ws WebSocket echo + close)
 // ============================================================================
