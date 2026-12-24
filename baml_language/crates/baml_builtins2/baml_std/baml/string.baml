@@ -141,11 +141,14 @@ class String {
     /// "e\u{0301}".normalize("NFC") == "\u{00E9}"  // true
     /// ```
     function normalize(self, form: "NFC" | "NFD" | "NFKC" | "NFKD") -> string throws never {
-        self._normalize(form)
+        let compose = form == "NFC" || form == "NFKC";
+        let compatibility = form == "NFKC" || form == "NFKD";
+        self._normalize(compose, compatibility)
     }
 
-    /// (internal) `normalize` with the form as a plain string.
-    rust "std_core" function _normalize(self, form: string) -> string throws never
+    /// (internal) `normalize` with the form as two flags, so every input is valid.
+    rust "std_core" function _normalize(self, compose: bool, compatibility: bool) -> string
+        throws never
 
     /// Returns the string with leading and trailing whitespace removed.
     ///

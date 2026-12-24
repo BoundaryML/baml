@@ -648,14 +648,13 @@ impl crate::bindings::String::Rust for Natives {
         this.to_uppercase()
     }
 
-    fn _normalize(this: &str, form: &str) -> String {
+    fn _normalize(this: &str, compose: bool, compatibility: bool) -> String {
         use unicode_normalization::UnicodeNormalization;
-        match form {
-            "NFC" => this.nfc().collect(),
-            "NFD" => this.nfd().collect(),
-            "NFKC" => this.nfkc().collect(),
-            "NFKD" => this.nfkd().collect(),
-            _ => unreachable!("the type checker only allows the four forms"),
+        match (compose, compatibility) {
+            (true, false) => this.nfc().collect(),
+            (false, false) => this.nfd().collect(),
+            (true, true) => this.nfkc().collect(),
+            (false, true) => this.nfkd().collect(),
         }
     }
 
@@ -1052,19 +1051,19 @@ mod tests {
     fn string_bytes_int_float_basics() {
         assert_eq!(<Natives as StringRust>::to_lower_case("HeLLo"), "hello");
         assert_eq!(
-            <Natives as StringRust>::_normalize("e\u{0301}", "NFC"),
+            <Natives as StringRust>::_normalize("e\u{0301}", true, false),
             "\u{00E9}"
         );
         assert_eq!(
-            <Natives as StringRust>::_normalize("\u{00E9}", "NFD"),
+            <Natives as StringRust>::_normalize("\u{00E9}", false, false),
             "e\u{0301}"
         );
         assert_eq!(
-            <Natives as StringRust>::_normalize("\u{FB01}", "NFKC"),
+            <Natives as StringRust>::_normalize("\u{FB01}", true, true),
             "fi"
         );
         assert_eq!(
-            <Natives as StringRust>::_normalize("\u{FB01}\u{00E9}", "NFKD"),
+            <Natives as StringRust>::_normalize("\u{FB01}\u{00E9}", false, true),
             "fie\u{0301}"
         );
         assert_eq!(<Natives as StringRust>::index_of("héllo", "l"), Some(2));

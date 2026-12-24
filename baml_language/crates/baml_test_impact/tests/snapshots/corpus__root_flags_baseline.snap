@@ -1040,6 +1040,7 @@ rwe g0 compiler/reflection_fidelity/reflection_fidelity.baml::test:"successful p
 --- g0 compiler/regression_diagnostics/regression_diagnostics.baml::test:"nullable array index is rejected before runtime"
 --- g0 compiler/regression_diagnostics/regression_diagnostics.baml::test:"open TypeVar union without its TypeVar arm is non-exhaustive"
 --- g0 compiler/regression_diagnostics/regression_diagnostics.baml::test:"removed reflection reader spellings are unresolved once each"
+--- g0 compiler/regression_diagnostics/regression_diagnostics.baml::test:"string normalization rejects unknown forms"
 --- g0 compiler/regression_diagnostics/regression_diagnostics.baml::test:"to_string fallback preserves receiver diagnostics"
 --- g0 compiler/tagged_template_diagnostics/tagged_template_diagnostics.baml::test:"non-function tagged-string target is rejected"
 --- g0 compiler/tagged_template_diagnostics/tagged_template_diagnostics.baml::test:"tagged body parameter does not leak after template"

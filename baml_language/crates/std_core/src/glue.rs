@@ -426,11 +426,15 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_11__unormalize(
         __glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
-            let val_1: ::baml_native_rt::SmallStr =
-                __glue::snapshot_small_str(__glue::arg(argv, 1usize));
+            let val_1 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize))
+            };
+            let val_2 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 2usize))
+            };
             let res = {
                 let _native = __glue::NativeGuard::enter(ctx);
-                <crate::Natives as crate::bindings::String::Rust>::_normalize(&*val_0, &*val_1)
+                <crate::Natives as crate::bindings::String::Rust>::_normalize(&*val_0, val_1, val_2)
             };
             __glue::write_owned(ctx, out, res);
         });

@@ -114,7 +114,8 @@ test "string_normalize_canonical" {
 
 test "string_normalize_compatibility" {
     assert.equal("\u{FB01}".normalize("NFC"), "\u{FB01}");
-    assert.equal("\u{FB01}".normalize("NFKC"), "fi");
+    assert.equal("\u{FB01}".normalize("NFD"), "\u{FB01}");
+    assert.equal("\u{FB01}e\u{0301}".normalize("NFKC"), "fi\u{00E9}");
     assert.equal("\u{FB01}\u{00E9}".normalize("NFKD"), "fie\u{0301}");
 }
 
