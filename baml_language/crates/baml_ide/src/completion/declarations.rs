@@ -8,10 +8,7 @@ use baml_base::{AttributePosition, Name, SourceFile};
 use baml_compiler2_hir::{
     contributions::Definition, file_package::file_package, package::package_items,
 };
-use baml_compiler2_hir_ty::{
-    package_interface::{ExportedType, mounted_interface},
-    tags::{TagPosition, class_implements_tag},
-};
+use baml_compiler2_hir_ty::tags::{TagPosition, class_implements_tag, mounted_tag_classes};
 use baml_type::DeclName;
 
 use super::{completions::Completions, context::ItemContainer};
@@ -167,27 +164,10 @@ pub(crate) fn complete_attributes(
             }
         }
 
-        if let Some(iface) = mounted_interface(db, dep.root) {
-            for (ns_path, ns_types) in &iface.types {
-                if is_hidden_namespace(ns_path) {
-                    continue;
-                }
-                for (name, exported) in ns_types {
-                    let ExportedType::Class { generic_params, .. } = exported else {
-                        continue;
-                    };
-                    if !generic_params.is_empty() || name.as_str().starts_with('_') {
-                        continue;
-                    }
-                    let head = DeclName::in_root(dep.root, ns_path.clone(), name.clone());
-                    if !class_implements_tag(db, &head, tag_pos) {
-                        continue;
-                    }
-                    let label = format_qualified(dep.name.as_str(), ns_path, name);
-                    if seen.insert(label.clone()) {
-                        out.add_attribute(&label);
-                    }
-                }
+        for (ns_path, name) in mounted_tag_classes(db, dep.root, tag_pos) {
+            let label = format_qualified(dep.name.as_str(), &ns_path, &name);
+            if seen.insert(label.clone()) {
+                out.add_attribute(&label);
             }
         }
     }

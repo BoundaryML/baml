@@ -589,6 +589,40 @@ pub fn class_implements_tag(
     resolve_impl(db, &tag_ty, &required_iface).is_some()
 }
 
+/// Returns `(namespace, class_name)` for every public, non-generic class in a
+/// mounted package interface `root` that implements `reflect.<position>Tag`.
+pub fn mounted_tag_classes(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+    position: TagPosition,
+) -> Vec<(Vec<Name>, Name)> {
+    let Some(iface) = crate::package_interface::mounted_interface(db, root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (ns_path, ns_types) in &iface.types {
+        if ns_path
+            .iter()
+            .any(|seg| seg.as_str() == "internal" || seg.as_str().starts_with('_'))
+        {
+            continue;
+        }
+        for (name, exported) in ns_types {
+            let ExportedType::Class { generic_params, .. } = exported else {
+                continue;
+            };
+            if !generic_params.is_empty() || name.as_str().starts_with('_') {
+                continue;
+            }
+            let head = DeclName::in_root(root, ns_path.clone(), name.clone());
+            if class_implements_tag(db, &head, position) {
+                out.push((ns_path.clone(), name.clone()));
+            }
+        }
+    }
+    out
+}
+
 fn resolve_tag_class(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
