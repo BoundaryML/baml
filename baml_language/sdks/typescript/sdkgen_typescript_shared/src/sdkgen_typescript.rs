@@ -43,6 +43,22 @@ pub fn to_source_code_with_bytecode_and_metadata(
     )
 }
 
+/// Build the Node SDK for the native back end (`backend = "native"`): the
+/// same classes and layout, with functions that call the program compiled to
+/// a shared library (`baml pack --native --shared`). See `native.rs`.
+pub fn generate_native(
+    pool: &SymbolPool,
+    naming_convention: NamingConvention,
+) -> crate::GeneratedTypeScriptSdk {
+    crate::generate(
+        pool,
+        &[],
+        None,
+        naming_convention,
+        crate::GeneratorConfig::new(RUNTIME_PACKAGE).with_backend(crate::Backend::Native),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use baml_base::Name as BaseName;

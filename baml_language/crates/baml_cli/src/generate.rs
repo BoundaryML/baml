@@ -139,6 +139,10 @@ pub struct BridgeBuildArgs {
     )]
     pub backend: Option<baml_sdkgen_types::Backend>,
 
+    /// Generate SDK source files only without compiling the native shared library.
+    #[arg(long, help_heading = "Bridge options")]
+    pub sdk_only: bool,
+
     /// List every symbol a bridge skips, including the standard library's,
     /// instead of summarizing those in one line.
     #[arg(long, help_heading = "Bridge options")]
@@ -193,6 +197,7 @@ struct LanguageBridgeDef {
 
 struct LanguageBridgeBuild<'a> {
     package: baml_db::SourceRoot,
+    pkg_name: &'a str,
     from: &'a Path,
     source_files: &'a [baml_db::SourceFile],
     generators: &'a [LanguageBridgeDef],
@@ -517,6 +522,7 @@ impl BridgeBuildArgs {
             &mut db,
             LanguageBridgeBuild {
                 package,
+                pkg_name: &pkg_name,
                 from: &from,
                 source_files: &source_files,
                 generators: &language_bridges,
@@ -590,6 +596,7 @@ impl BridgeBuildArgs {
     ) -> Result<usize> {
         let LanguageBridgeBuild {
             package,
+            pkg_name,
             from,
             source_files,
             generators,
@@ -610,20 +617,27 @@ impl BridgeBuildArgs {
 
         let pool = crate::sdk_pool::symbol_pool(db, package)?;
 
-        reporter.spin("Compiling", format!("{} file(s)", source_files.len()));
-        let mut program = db
-            .get_bytecode(package)
-            .map_err(|e| anyhow!("compilation failed: {e}"))?;
-        crate::build_record::register(
-            db,
-            package,
-            &mut program,
-            btel_types::BuildOrigin::Generate,
-            &telemetry,
-            from,
-        );
-        let baml_bytecode = baml_artifact::encode(baml_artifact::ArtifactKind::Program, &program)
-            .map_err(|e| anyhow!("failed to serialize BAML bytecode: {e}"))?;
+        let needs_bytecode = generators
+            .iter()
+            .any(|g| g.backend == baml_sdkgen_types::Backend::Bridge);
+        let baml_bytecode = if needs_bytecode {
+            reporter.spin("Compiling", format!("{} file(s)", source_files.len()));
+            let mut program = db
+                .get_bytecode(package)
+                .map_err(|e| anyhow!("compilation failed: {e}"))?;
+            crate::build_record::register(
+                db,
+                package,
+                &mut program,
+                btel_types::BuildOrigin::Generate,
+                &telemetry,
+                from,
+            );
+            baml_artifact::encode(baml_artifact::ArtifactKind::Program, &program)
+                .map_err(|e| anyhow!("failed to serialize BAML bytecode: {e}"))?
+        } else {
+            Vec::new()
+        };
         if self.telemetry.embed_telemetry {
             manifest["__baml_codegen"]["telemetry"] = toml::Value::try_from(telemetry)?;
             let original = std::fs::read_to_string(from.join("baml.toml"))?;
@@ -666,7 +680,12 @@ impl BridgeBuildArgs {
             .collect::<Result<Vec<PathBuf>>>()?;
 
         for (generator, output_dir) in generators.iter().zip(&destinations) {
-            if generator.backend == baml_sdkgen_types::Backend::Native {
+            if generator.backend == baml_sdkgen_types::Backend::Native
+                && !matches!(
+                    generator.output_type,
+                    OutputType::PythonPydantic | OutputType::TypescriptNode
+                )
+            {
                 anyhow::bail!(
                     "bridge `{}` requested `backend = \"native\"`, which is not yet implemented for `{}`",
                     generator.name,
@@ -703,14 +722,30 @@ impl BridgeBuildArgs {
             let mut identifier_renames = Vec::new();
             let generated: Vec<(PathBuf, Vec<u8>)> = match generator.output_type {
                 OutputType::PythonPydantic | OutputType::PythonPydanticV1 => {
-                    let generated =
-                        sdkgen_python_pydantic2::generate_with_bytecode_and_metadata_and_source_files(
-                            &pool,
-                            &baml_bytecode,
-                            &embedded_baml_toml,
-                            &user_baml_files,
-                            generator.naming_convention,
-                        );
+                    let generated = match generator.backend {
+                        baml_sdkgen_types::Backend::Native => {
+                            sdkgen_python_pydantic2::generate_native(
+                                &pool,
+                                &user_baml_files,
+                                generator.naming_convention,
+                            )
+                        }
+                        baml_sdkgen_types::Backend::Bridge => {
+                            sdkgen_python_pydantic2::generate_with_bytecode_and_metadata_and_source_files(
+                                &pool,
+                                &baml_bytecode,
+                                &embedded_baml_toml,
+                                &user_baml_files,
+                                generator.naming_convention,
+                            )
+                        }
+                    };
+                    report_skipped(
+                        reporter,
+                        "Python (native)",
+                        &generated.skipped,
+                        self.show_all_skips,
+                    );
                     identifier_renames = generated.renames;
                     generated
                         .files
@@ -718,17 +753,36 @@ impl BridgeBuildArgs {
                         .map(|(path, content)| (path, content.into_bytes()))
                         .collect()
                 }
-                OutputType::TypescriptNode => {
-                    sdkgen_typescript_shared::sdkgen_typescript::to_source_code_with_bytecode_and_metadata(
-                        &pool,
-                        &baml_bytecode,
-                        &embedded_baml_toml,
-                        generator.naming_convention,
-                    )
-                    .into_iter()
-                    .map(|(path, content)| (path, content.into_bytes()))
-                    .collect()
-                }
+                OutputType::TypescriptNode => match generator.backend {
+                    baml_sdkgen_types::Backend::Native => {
+                        let generated = sdkgen_typescript_shared::sdkgen_typescript::generate_native(
+                            &pool,
+                            generator.naming_convention,
+                        );
+                        report_skipped(
+                            reporter,
+                            "TypeScript (native)",
+                            &generated.skipped,
+                            self.show_all_skips,
+                        );
+                        generated
+                            .files
+                            .into_iter()
+                            .map(|(path, content)| (path, content.into_bytes()))
+                            .collect()
+                    }
+                    baml_sdkgen_types::Backend::Bridge => {
+                        sdkgen_typescript_shared::sdkgen_typescript::to_source_code_with_bytecode_and_metadata(
+                            &pool,
+                            &baml_bytecode,
+                            &embedded_baml_toml,
+                            generator.naming_convention,
+                        )
+                        .into_iter()
+                        .map(|(path, content)| (path, content.into_bytes()))
+                        .collect()
+                    }
+                },
                 OutputType::TypescriptWeb => {
                     sdkgen_typescript_shared::sdkgen_typescript_web::to_source_code_with_bytecode_and_metadata(
                         &pool,
@@ -876,8 +930,142 @@ impl BridgeBuildArgs {
             total_files += count;
         }
 
+        if !self.sdk_only {
+            let target_triple = crate::native_link::host_target_triple();
+            let mut native_lib_targets: Vec<PathBuf> = Vec::new();
+            for (generator, output_dir) in generators.iter().zip(&destinations) {
+                if generator.backend != baml_sdkgen_types::Backend::Native {
+                    continue;
+                }
+                if let Some(filename) = native_shared_lib_filename(
+                    generator.output_type,
+                    pkg_name,
+                    generator.package_name.as_deref(),
+                    &target_triple,
+                ) {
+                    let lib_path = output_dir.join(filename);
+                    if !native_lib_targets.contains(&lib_path) {
+                        native_lib_targets.push(lib_path);
+                    }
+                }
+            }
+            if !native_lib_targets.is_empty() {
+                build_and_install_native_shared_libraries(
+                    db,
+                    package,
+                    pkg_name,
+                    &target_triple,
+                    &native_lib_targets,
+                    reporter,
+                )?;
+                total_files += native_lib_targets.len();
+            }
+        }
+
         Ok(total_files)
     }
+}
+
+/// Default shared library filename discovered by each language's native SDK runtime.
+fn native_shared_lib_filename(
+    output_type: OutputType,
+    pkg_name: &str,
+    package_name: Option<&str>,
+    target_triple: &str,
+) -> Option<String> {
+    let ext = if target_triple.contains("apple-darwin") {
+        "dylib"
+    } else if crate::native_link::is_windows_msvc(target_triple) {
+        "dll"
+    } else {
+        "so"
+    };
+    match output_type {
+        OutputType::PythonPydantic | OutputType::PythonPydanticV1 | OutputType::TypescriptNode => {
+            Some(format!("baml_program.{ext}"))
+        }
+        OutputType::Go => Some(format!("lib{pkg_name}.{ext}")),
+        OutputType::Rust => {
+            let stem = package_name.unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
+            if crate::native_link::is_windows_msvc(target_triple) {
+                Some(format!("{stem}.dll"))
+            } else {
+                Some(format!("lib{stem}.{ext}"))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Compiles the native shared library once for `target_triple` and installs it
+/// into each native bridge output path in `targets`.
+fn build_and_install_native_shared_libraries(
+    db: &baml_db::ProjectDatabase,
+    package: baml_db::SourceRoot,
+    pkg_name: &str,
+    target_triple: &str,
+    targets: &[PathBuf],
+    reporter: &Reporter,
+) -> Result<()> {
+    let world = baml_db::CheckedWorld::collect(db, package)
+        .map_err(|e| anyhow!("cannot build native shared library: {e}"))?;
+    let mut linked = world
+        .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+        .map_err(|e| anyhow!("compilation failed: {e}"))?;
+    let plan = crate::boundary_manifest::plan_exports_with(&linked, None);
+    let manifest = crate::boundary_manifest::manifest_json(&linked, &plan);
+    let roots = baml_cranelift::CompileRoots {
+        funcs: plan.funcs.iter().map(|(f, _)| *f).collect(),
+        types: plan.types.clone(),
+        globals: Vec::new(),
+    };
+    crate::native_build::optimize_for_roots(
+        &mut linked,
+        &roots,
+        crate::project_session::CLI_OPT_LEVEL,
+    );
+    let config = crate::native_build::NativeBuildConfig {
+        target_triple,
+        profile: crate::native_build::NativeBuildProfile::Release,
+        opt_level: crate::project_session::CLI_OPT_LEVEL,
+        runtime_lib: None,
+        std_lib_dir: None,
+        rust: crate::rust::RustOptions::default(),
+        reporter,
+    };
+    let primary = &targets[0];
+    reporter.spin("Building", format!("native shared library for {pkg_name}"));
+    crate::native_build::build_native_boundary_shared_library(
+        db, package, &linked, &roots, &manifest, None, primary, &config,
+    )?;
+    reporter.status(
+        "Built",
+        format!("{} ({target_triple}, native, shared)", primary.display()),
+    );
+    for extra in &targets[1..] {
+        if let Some(parent) = extra.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        let tmp = extra.with_extension(format!("{}.tmp", std::process::id()));
+        std::fs::copy(primary, &tmp).with_context(|| {
+            format!(
+                "failed to copy native shared library to {}",
+                extra.display()
+            )
+        })?;
+        std::fs::rename(&tmp, extra).with_context(|| {
+            format!(
+                "failed to install native shared library at {}",
+                extra.display()
+            )
+        })?;
+        reporter.status(
+            "Installed",
+            format!("{} ({target_triple}, native, shared)", extra.display()),
+        );
+    }
+    Ok(())
 }
 
 /// A folder that a bridge of a package writes to.
