@@ -514,6 +514,36 @@ impl<'a> Worker<'a> {
         Some(unsafe { (*data.add(index)).get_relaxed() })
     }
 
+    /// Snapshots an `ArrayObject`'s length and backing storage **once** and
+    /// invokes `f(index, item)` for each element in `0..len` without repeating
+    /// layout checks or atomic storage loads per element.
+    ///
+    /// Returns `None` if `v` is not an `ArrayObject`, otherwise `Some(Ok(len))`
+    /// or `Some(Err(e))` on the first callback error.
+    ///
+    /// # Safety
+    /// The backing storage pointer is held live across every invocation of `f`.
+    /// `f` must not allocate on the BAML heap, trigger a GC collection or
+    /// safepoint, or otherwise relocate or mutate `v`'s backing storage.
+    pub unsafe fn for_each_list_item<E>(
+        v: Value,
+        mut f: impl FnMut(usize, Value) -> Result<(), E>,
+    ) -> Option<Result<usize, E>> {
+        if unsafe { value_layout(v) } != Some(ObjectLayout::Array) {
+            return None;
+        }
+        let arr = core::ptr::from_ref(&*unsafe { v.as_object().cast::<ArrayObject>().as_ref() });
+        let (len, storage) = unsafe { snapshot_array_len_and_storage(arr) };
+        let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
+        for i in 0..len {
+            let item = unsafe { (*data.add(i)).get_relaxed() };
+            if let Err(e) = f(i, item) {
+                return Some(Err(e));
+            }
+        }
+        Some(Ok(len))
+    }
+
     /// Snapshots all `(key, value)` entries of a BAML map (`MapObject`).
     #[must_use]
     pub fn map_entries(&mut self, v: Value) -> Option<Vec<(Value, Value)>> {

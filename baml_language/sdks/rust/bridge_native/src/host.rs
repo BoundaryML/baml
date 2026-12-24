@@ -572,7 +572,7 @@ impl Throw for HostCallable {
 #[doc(hidden)]
 pub struct Reply {
     pub(crate) status: u32,
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) bytes: crate::wire::EncodeBuf,
     pub(crate) sent: Sent,
 }
 
@@ -581,7 +581,7 @@ impl Reply {
         linked: &Arc<Linked>,
         write: impl FnOnce(&mut Writer<'_>) -> u32,
     ) -> Result<Self, String> {
-        let mut bytes = Vec::new();
+        let mut bytes = crate::wire::EncodeBuf::new();
         let mut w = Writer::new(&mut bytes, linked);
         let status = write(&mut w);
         match w.finish_sent() {
@@ -657,7 +657,7 @@ impl Reply {
     fn forward(thrown: &ThrownValue, linked: &Arc<Linked>) -> Self {
         if thrown.is_panic() {
             let bytes = match thrown.bytes() {
-                Some(bytes) => bytes.to_vec(),
+                Some(bytes) => crate::wire::EncodeBuf::from_slice(bytes),
                 // A nested call's cancel or deadline (no bytes came): the
                 // outer call ends as the Cancelled panic, as today.
                 None => {
@@ -685,8 +685,12 @@ impl Reply {
     /// library lists the class, else `None` for `SdkPanic` (the library
     /// takes a tag 13 panic only in the forms it reports itself) and the
     /// tag 13 form for `Cancelled`.
-    fn panic_bytes(class: &str, message: &str, linked: &Arc<Linked>) -> Option<Vec<u8>> {
-        let mut bytes = Vec::new();
+    fn panic_bytes(
+        class: &str,
+        message: &str,
+        linked: &Arc<Linked>,
+    ) -> Option<crate::wire::EncodeBuf> {
+        let mut bytes = crate::wire::EncodeBuf::new();
         let mut w = Writer::new(&mut bytes, linked);
         if let Some(id) = linked.type_id_by_name(class) {
             w.u8(tag::INSTANCE);
@@ -722,7 +726,7 @@ impl Reply {
     /// `baml.panics.HostContractViolation` (or its message, when the
     /// library does not list the class).
     fn contract_violation(message: &str, linked: &Arc<Linked>) -> Self {
-        let mut bytes = Vec::new();
+        let mut bytes = crate::wire::EncodeBuf::new();
         let mut w = Writer::new(&mut bytes, linked);
         match linked.type_id_by_name("baml.panics.HostContractViolation") {
             Some(id) => {
