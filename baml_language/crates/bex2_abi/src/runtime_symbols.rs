@@ -140,7 +140,7 @@ const HEAP_LAYOUT_REVISION: usize = 1;
 /// convention kind, effects, and availability; then each C routine.
 ///
 /// Two builds with the same digest agree on the runtime symbol numbering,
-/// calling conventions, and [`HEAP_LAYOUT_REVISION`].
+/// calling conventions, and `HEAP_LAYOUT_REVISION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub struct RuntimeAbi(u64);
 
