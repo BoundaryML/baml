@@ -45,9 +45,9 @@ use bex2_abi::{
     PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET,
     PREPARED_CALL_ARGS_SIZE, PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET,
     PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET,
-    RUST_INSTANCE_TYPE_ARGS_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL,
-    TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET,
-    TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
+    RUST_INSTANCE_TYPE_ARGS_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_ARRAY,
+    TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_MAP, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET,
+    TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
     VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_class_tag,
     truncate_enum_tag,
 };
@@ -859,6 +859,39 @@ mod gc_guard {
             GcVal::from_tracked(self.builder, val)
         }
 
+        /// Loads the slot at `addr`. When its static type fixes its `header`, only
+        /// the payload is read: one word cannot tear, so no 128-bit atomic is needed.
+        pub(super) fn load_slot_value(&mut self, addr: ir::Value, header: Option<u64>) -> GcVal {
+            let Some(header) = header else {
+                return self.load_value_atomic(addr, 0);
+            };
+            let hdr = self.builder.ins().iconst(types::I64, header.cast_signed());
+            let mem = MemFlagsData::trusted();
+            // Compilers built for tests check the static type against the real header.
+            if cfg!(debug_assertions) {
+                let real = self
+                    .ins()
+                    .load(types::I64, mem, addr, off(VALUE_HEADER_OFFSET));
+                let wrong = self.ins().icmp(IntCC::NotEqual, real, hdr);
+                self.ins().trapnz(wrong, ir::TrapCode::unwrap_user(1));
+            }
+            let pay = self
+                .builder
+                .ins()
+                .load(types::I64, mem, addr, off(VALUE_PAYLOAD_OFFSET));
+            self.pack_val(hdr, pay)
+        }
+
+        /// Writes a slot that always holds an `int`, `float` or `bool`: its header
+        /// stays the same and it never points into the heap, so it needs no barrier.
+        pub(super) fn store_scalar_slot(&mut self, addr: ir::Value, val: GcVal) {
+            let (_, pay) = self.builder.ins().isplit(val.0);
+            let mem = MemFlagsData::trusted();
+            self.builder
+                .ins()
+                .store(mem, pay, addr, off(VALUE_PAYLOAD_OFFSET));
+        }
+
         /// Relaxed atomic store followed by a card mark (the write barrier).
         pub(super) fn store_value_atomic(&mut self, base: ir::Value, byte_offset: i32, val: GcVal) {
             let addr = self.store_value_atomic_unbarriered(base, byte_offset, val);
@@ -935,31 +968,44 @@ mod gc_guard {
             self.tid_is(tid, tag)
         }
 
-        /// Wait-free 128-bit snapshot of an array's `(len, storage_ptr)` + fence
-        /// (matches `bex2_scheduler::snapshot_array_len_and_storage`).
+        /// Consistent snapshot of an array's `(len, storage_ptr)`.
+        ///
+        /// Writers publish both words at once and never reuse a storage before a
+        /// safepoint, so a length read between two equal storage pointers is that
+        /// storage's. `atomic_load` orders these reads and the element load after them.
         pub(super) fn snapshot_array(&mut self, arr_ptr: ir::Value) -> (ir::Value, ir::Value) {
-            let len_ptr_addr = self
-                .builder
-                .ins()
-                .iadd_imm_s(arr_ptr, imm(ARRAY_LEN_OFFSET));
-            let raw_lp = self.builder.ins().atomic_load(
-                types::I128,
-                MemFlagsData::trusted().with_relaxed(true),
-                len_ptr_addr,
-            );
-            self.builder.ins().fence();
-            self.builder.ins().isplit(raw_lp)
+            let load = |ns: &mut Self, offset: usize| {
+                let addr = ns.ins().iadd_imm_s(arr_ptr, imm(offset));
+                ns.ins()
+                    .atomic_load(types::I64, MemFlagsData::trusted(), addr)
+            };
+            let read_bb = self.create_block();
+            let done_bb = self.create_block();
+            self.ins().jump(read_bb, &[]);
+            self.switch_to_block(read_bb);
+            let storage = load(self, ARRAY_PTR_OFFSET);
+            let len = load(self, ARRAY_LEN_OFFSET);
+            let again = load(self, ARRAY_PTR_OFFSET);
+            let same = self.ins().icmp(IntCC::Equal, storage, again);
+            self.ins().brif(same, done_bb, &[], read_bb, &[]);
+            self.switch_to_block(done_bb);
+            (len, storage)
         }
 
         /// Atomically loads element `idx` of an array storage.
-        pub(super) fn load_array_elem(&mut self, storage_ptr: ir::Value, idx: ir::Value) -> GcVal {
+        pub(super) fn load_array_elem(
+            &mut self,
+            storage_ptr: ir::Value,
+            idx: ir::Value,
+            header: Option<u64>,
+        ) -> GcVal {
             let byte_off = self.builder.ins().ishl_imm_u(idx, 4);
             let elem_base = self
                 .builder
                 .ins()
                 .iadd_imm_s(storage_ptr, imm(ARRAY_STORAGE_DATA_OFFSET));
             let elem_addr = self.builder.ins().iadd(elem_base, byte_off);
-            self.load_value_atomic(elem_addr, 0)
+            self.load_slot_value(elem_addr, header)
         }
 
         pub(super) fn emit_is_object_with_layout(
@@ -2500,6 +2546,29 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
+    /// The header of every value a slot of static type `ty` can hold, if there is
+    /// only one. Class fields and array elements are invariant, so such a slot
+    /// never holds a value of another type.
+    fn slot_header(&self, ty: Option<&RuntimeTy>) -> Option<u64> {
+        let tag = match ty? {
+            RuntimeTy::Int => TruncatedTypeTag::INT,
+            RuntimeTy::Float => TruncatedTypeTag::FLOAT,
+            RuntimeTy::Bool => TruncatedTypeTag::BOOL,
+            RuntimeTy::String => TAG_OBJ_STRING,
+            RuntimeTy::List(_) => TAG_OBJ_ARRAY,
+            RuntimeTy::Map { .. } => TAG_OBJ_MAP,
+            // The tags of a dynamic package's classes are assigned when it loads.
+            RuntimeTy::Class(cid, _) if self.symbols.scion.is_none() => {
+                return match &self.program.type_def(*cid).1.decl {
+                    LocalTypeDecl::Class(cls) => Some(instance_value_header(*cid, cls.is_panic)),
+                    _ => None,
+                };
+            }
+            _ => return None,
+        };
+        Some(u64::from(tag.raw()))
+    }
+
     fn static_operand_ty(&self, op: &Operand) -> Option<&'a RuntimeTy> {
         static STR_TY: RuntimeTy = RuntimeTy::String;
         static INT_TY: RuntimeTy = RuntimeTy::Int;
@@ -2576,8 +2645,9 @@ impl<'a> FuncLowerer<'a, '_> {
             }),
             Place::Deref(cell) => self.load_cell_value(*cell),
             Place::Field { base, field } => {
+                let header = self.slot_header(self.static_place_ty(place));
                 self.with_field_addr(base, *field, unwind, |ns, addr| {
-                    ns.load_value_atomic(addr, 0)
+                    ns.load_slot_value(addr, header)
                 })
             }
             Place::Index { base, index, kind } => {
@@ -2614,7 +2684,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
     /// Inline wait-free fast path for `arr[idx]` on `ObjectLayout::Array` with
     /// non-negative in-bounds `idx`: checks `ObjectHeader::layout == Array`,
-    /// snapshots `(len, storage_ptr)` via a single 128-bit atomic load + fence,
+    /// snapshots `(len, storage_ptr)`,
     /// checks `idx < len` (unsigned), and loads `storage.data[idx]` atomically.
     ///
     /// Negative indices, OOB errors, `uint8array`, and any other layout fall
@@ -2628,7 +2698,12 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> GcVal {
         const _: () = assert!(VALUE_SIZE == 16);
 
-        let known_list = matches!(self.static_place_ty(base), Some(RuntimeTy::List(_)));
+        let elem_ty = match self.static_place_ty(base) {
+            Some(RuntimeTy::List(elem)) => Some(&**elem),
+            _ => None,
+        };
+        let known_list = elem_ty.is_some();
+        let header = self.slot_header(elem_ty);
         let (slow_bb, merge_bb, merge_val) = self.no_safepoint(|ns| {
             let (ah, ap) = ns.unpack_val(base_val);
             let is_array = if known_list {
@@ -2653,7 +2728,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
             // Fast wait-free element load (zero locks, zero calls, zero safepoints).
             ns.switch_to_block(load_bb);
-            let fast_val = ns.load_array_elem(storage_ptr, idx_i64);
+            let fast_val = ns.load_array_elem(storage_ptr, idx_i64, header);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
             (slow_bb, merge_bb, merge_val)
@@ -2675,7 +2750,7 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Inline wait-free lowering for `PureHeapOp::ArrayAt` (`heap.array_at(arr, idx)`):
-    /// atomically snapshots `(len, storage_ptr)` via ONE 128-bit load + fence, resolves
+    /// snapshots a consistent `(len, storage_ptr)`, resolves
     /// negative indices against that same `len`, and returns `storage.data[resolved]` or
     /// `Value::NULL` on out-of-bounds (`NB-127`).
     fn emit_array_at_fast(&mut self, arr_val: GcVal, idx_i64: ir::Value) -> GcVal {
@@ -2707,7 +2782,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(in_bounds, load_bb, &[], oob_bb, &[]);
 
             ns.switch_to_block(load_bb);
-            let fast_val = ns.load_array_elem(storage_ptr, resolved);
+            let fast_val = ns.load_array_elem(storage_ptr, resolved, None);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
             ns.switch_to_block(oob_bb);
@@ -2746,8 +2821,16 @@ impl<'a> FuncLowerer<'a, '_> {
             Place::Capture(idx) => self.store_cell_value(CellId::Capture(*idx), val),
             Place::Deref(cell) => self.store_cell_value(*cell, val),
             Place::Field { base, field } => {
+                let scalar = matches!(
+                    self.static_place_ty(place),
+                    Some(RuntimeTy::Int | RuntimeTy::Float | RuntimeTy::Bool)
+                );
                 self.with_field_addr(base, *field, unwind, |ns, addr| {
-                    ns.store_value_atomic(addr, 0, val);
+                    if scalar {
+                        ns.store_scalar_slot(addr, val);
+                    } else {
+                        ns.store_value_atomic(addr, 0, val);
+                    }
                 })
             }
             Place::Index { base, index, kind } => {

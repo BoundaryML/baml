@@ -162,9 +162,9 @@ mod tests {
         FuncId, FuncKey, GlobalId, LocalClassDecl, LocalClassField, LocalFunc, LocalGlobal,
         LocalTypeDecl, LocalTypeDef, TypeDefId,
         mir::{
-            AggregateKind, BasicBlock, BinOp, BlockId, BoundFrame, CellId, Constant, Local,
-            MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue,
-            StatementKind, Terminator, TyTemplate,
+            AggregateKind, BasicBlock, BinOp, BlockId, BoundFrame, CellId, Constant, IndexKind,
+            Local, MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy,
+            Rvalue, StatementKind, Terminator, TyTemplate,
         },
     };
     use baml_mir_linker::{
@@ -519,8 +519,8 @@ mod tests {
                 "Boxed",
                 LocalTypeDecl::Class(class_decl(vec![required(
                     "val",
-                    RuntimeTy::Int,
-                    TyTemplate::Int,
+                    RuntimeTy::Unknown,
+                    TyTemplate::Unknown,
                 )])),
             )],
             vec![LocalGlobal {
@@ -537,6 +537,66 @@ mod tests {
                 ),
             )],
         )
+    }
+
+    /// Reading and writing an `int` field, and reading an `int[]`, touch only the
+    /// payload word: no 128-bit atomic and no full fence on any target.
+    #[test]
+    fn statically_typed_slots_are_accessed_without_128_bit_atomics() {
+        let class_id = TypeDefId::new(0);
+        let val = || field(local(1), 0);
+        let elem = Place::Index {
+            base: Box::new(local(2)),
+            index: Local(3),
+            kind: IndexKind::Array,
+        };
+        let program = linked_program(
+            "static_slots_pkg",
+            vec![type_def(
+                "Boxed",
+                LocalTypeDecl::Class(class_decl(vec![required(
+                    "val",
+                    RuntimeTy::Int,
+                    TyTemplate::Int,
+                )])),
+            )],
+            Vec::new(),
+            vec![unfiled(
+                free("bump"),
+                bytecode(
+                    3,
+                    body(
+                        vec![
+                            tmp(RuntimeTy::Int),
+                            tmp(class_rt(class_id)),
+                            tmp(RuntimeTy::List(Box::new(RuntimeTy::Int))),
+                            tmp(RuntimeTy::Int),
+                            tmp(RuntimeTy::Int),
+                        ],
+                        vec![block(
+                            0,
+                            vec![
+                                assign(4, Rvalue::Use(Operand::Copy(elem))),
+                                assign(0, Rvalue::Use(Operand::Copy(val()))),
+                                assign(0, bin(BinOp::Add, copy(0), copy(4))),
+                                assign_to(val(), Rvalue::Use(copy(0))),
+                            ],
+                            Terminator::Return,
+                        )],
+                    ),
+                ),
+            )],
+        );
+        for triple in SHIPPED_TARGETS {
+            let native = compile_for(&program, triple, o2(true, false)).expect("compiles");
+            let clif = native.clif.as_deref().expect("CLIF emitted");
+            assert!(
+                !clif.contains("atomic_load.i128")
+                    && atomic_store_count(clif) == 0
+                    && !clif.contains("fence"),
+                "expected only word-sized slot accesses for {triple}\n{clif}"
+            );
+        }
     }
 
     /// Apple Silicon default: relaxed `FEAT_LSE2` bare `ldp` and
@@ -1117,7 +1177,11 @@ mod tests {
             "Boxed",
             LocalTypeDecl::Class(LocalClassDecl {
                 methods: vec![(Name::new("get_val"), method_fid)],
-                ..class_decl(vec![required("val", RuntimeTy::Int, TyTemplate::Int)])
+                ..class_decl(vec![required(
+                    "val",
+                    RuntimeTy::Unknown,
+                    TyTemplate::Unknown,
+                )])
             }),
         );
         let program = linked_program(
