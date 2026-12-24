@@ -307,7 +307,7 @@ impl TextDecoder<'_, '_> {
         let mut values = Vec::with_capacity(slots.len());
         for (field, slot) in plan.fields.iter().zip(slots) {
             let value = if !field.shown {
-                super::super::sap::empty_value(vm, &field.ty, &mut Vec::new())
+                crate::package_sap::empty_value(vm, &field.ty, &mut Vec::new())
                     .ok()
                     .flatten()
                     .ok_or(Stop)?

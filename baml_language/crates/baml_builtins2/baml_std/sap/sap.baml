@@ -10,13 +10,13 @@ rust "std_sap" class _ParseCache<T> {
     //baml:dispatches from_json from_llm_output
     //rust:allow_object_writes
     //rust:async
-    rust function _parse_final(self, json: string) -> T throws root.errors.LlmClient
+    rust function _parse_final(self, json: string) -> T throws baml.errors.LlmClient
 
     /// (internal) Partial SAP operation used by `ai.stream.Stream`.
     //baml:dispatches from_json from_llm_output
     //rust:allow_object_writes
     //rust:async
-    rust function _parse_partial(self, json: string) -> T | _NoYield throws root.errors.LlmClient
+    rust function _parse_partial(self, json: string) -> T | _NoYield throws baml.errors.LlmClient
 }
 
 /// (internal) sentinel returned when an incremental parse needs more text.
@@ -31,9 +31,9 @@ class _Rejected {
     /// (internal) Builds a `T` from the shape value the parser read, or says
     /// why `T` refused it. A panic in `from_llm_output` is a bug, not a
     /// refusal, so it propagates.
-    function _build<T extends root.FromLlmOutput>(shape: T.Shape) -> T | _Rejected throws never {
+    function _build<T extends FromLlmOutput>(shape: T.Shape) -> T | _Rejected throws never {
         T.from_llm_output(shape) catch (e) {
-            root.json.DecodeError => _Rejected { message: e.message },
+            baml.json.DecodeError => _Rejected { message: e.message },
         }
     }
 }
@@ -47,10 +47,10 @@ class _Rejected {
 /// operand slots the call site never fills. Instance methods on a generic
 /// class (`_parse_final`, `_parse_partial`) are threaded correctly.
 //rust:allow_object_writes
-rust "std_sap" function _new_parse_cache<T>() -> _ParseCache<T> throws root.errors.ParseError
+rust "std_sap" function _new_parse_cache<T>() -> _ParseCache<T> throws baml.errors.ParseError
 
 /// (internal) Whether a model writes some part of `T` as a
-/// `baml.FromLlmOutput` shape. Then JSON that is already a value of `T` may
+/// `sap.FromLlmOutput` shape. Then JSON that is already a value of `T` may
 /// still read as another one: for `baml.time.Instant | string`, the string
 /// `"2026-01-01T00:00:00Z"` reads as an `Instant`.
 //rust:allow_object_writes
@@ -61,7 +61,7 @@ rust "std_sap" function _reads_shapes<T>() -> bool throws never
 /// A union member with no JSON form or no values is never the result:
 /// `parse<uint8array | string>` reads a string.
 ///
-/// A type that implements `baml.FromLlmOutput` is read as its `Shape`, and
+/// A type that implements `sap.FromLlmOutput` is read as its `Shape`, and
 /// its `from_llm_output` builds it from the value read. When
 /// `from_llm_output` throws, the value does not fit that type: a union tries
 /// its next member.
@@ -72,11 +72,11 @@ rust "std_sap" function _reads_shapes<T>() -> bool throws never
 ///   it threw), or if the parser cannot model `T`: `unknown`, or a type with
 ///   no JSON form or no values, such as `uint8array`, `never`, or a class
 ///   that requires one.
-function parse<T>(text: string) -> T throws root.errors.ParseError {
+function parse<T>(text: string) -> T throws baml.errors.ParseError {
     let cache = _new_parse_cache<T>();
     cache._parse_final(text) catch (_) {
-        root.errors.LlmClient { message } => {
-            throw root.errors.ParseError { message: message };
+        baml.errors.LlmClient { message } => {
+            throw baml.errors.ParseError { message: message };
         },
     }
 }
@@ -84,8 +84,8 @@ function parse<T>(text: string) -> T throws root.errors.ParseError {
 /// Parse against a runtime `type` value when the schema is data rather than a
 /// lexical type parameter. Narrow the returned `unknown` at the call site.
 ///
-/// It is generally recommended to use `baml.sap.parse` instead.
-function parse_type(t: reflect.Type, text: string) -> unknown throws root.errors.ParseError {
+/// It is generally recommended to use `sap.parse` instead.
+function parse_type(t: reflect.Type, text: string) -> unknown throws baml.errors.ParseError {
     let type T = t;
     parse<T>(text)
 }
@@ -97,7 +97,7 @@ function parse_type(t: reflect.Type, text: string) -> unknown throws root.errors
 /// to `T`. A value that arrives parsed, such as the arguments of a tool call,
 /// needs only the second step. The alignment is the same: fields and variants
 /// are read under the names the output format shows, a `@skip` field is not
-/// read, and a type that implements `baml.FromLlmOutput` is read as its
+/// read, and a type that implements `sap.FromLlmOutput` is read as its
 /// `Shape` and built by its `from_llm_output`.
 ///
 /// A union member with no JSON form or no values is dropped:
@@ -116,4 +116,4 @@ function parse_type(t: reflect.Type, text: string) -> unknown throws root.errors
 //baml:dispatches from_json from_llm_output
 //rust:allow_object_writes
 //rust:async
-rust "std_sap" function coerce<T>(value: root.json.json) -> T throws root.errors.ParseError
+rust "std_sap" function coerce<T>(value: baml.json.json) -> T throws baml.errors.ParseError

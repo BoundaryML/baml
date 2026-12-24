@@ -25,7 +25,7 @@ interface Speaker {
 }
 
 function list_inhabits<T>(raw: string) -> bool {
-    let parsed: unknown = baml.sap.parse<T[]>(raw);
+    let parsed: unknown = sap.parse<T[]>(raw);
     match (parsed) {
         let _list: T[] => true,
         _ => false,
@@ -33,7 +33,7 @@ function list_inhabits<T>(raw: string) -> bool {
 }
 
 function map_inhabits<T>(raw: string) -> bool {
-    let parsed: unknown = baml.sap.parse<map<string, T>>(raw);
+    let parsed: unknown = sap.parse<map<string, T>>(raw);
     match (parsed) {
         let _map: map<string, T> => true,
         _ => false,
@@ -41,7 +41,7 @@ function map_inhabits<T>(raw: string) -> bool {
 }
 
 function fields_inhabit<T>(raw: string) -> bool {
-    let parsed = baml.sap.parse<Many<T>>(raw);
+    let parsed = sap.parse<Many<T>>(raw);
     let xs: unknown = parsed.xs;
     let m: unknown = parsed.m;
     let list = match (xs) {
@@ -92,7 +92,7 @@ test "lists of other element types are lists of exactly them" {
 }
 
 test "nothing parses as an interface, so its list drops every element" {
-    assert.equal(baml.sap.parse<Speaker[]>(`[{"name": "x"}]`).length(), 0);
+    assert.equal(sap.parse<Speaker[]>(`[{"name": "x"}]`).length(), 0);
     assert.is_true(list_inhabits<Speaker>(`[{"name": "x"}]`))
 }
 
@@ -107,7 +107,7 @@ test "a list keeps a union member that parses as nothing" {
 }
 
 function parse_unmodelled<T>() -> string {
-    let _ = baml.sap.parse<T>(`"text"`) catch (e) {
+    let _ = sap.parse<T>(`"text"`) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -153,16 +153,16 @@ function x_class(value: unknown) -> string {
 }
 
 test "a literal list member beats an int list member in either order" {
-    assert.is_true(is_one_list(baml.sap.parse<int[] | 1[]>(`[1, 1]`)));
-    assert.is_true(is_one_list(baml.sap.parse<1[] | int[]>(`[1, 1]`)))
+    assert.is_true(is_one_list(sap.parse<int[] | 1[]>(`[1, 1]`)));
+    assert.is_true(is_one_list(sap.parse<1[] | int[]>(`[1, 1]`)))
 }
 
 test "a literal class field beats an int field in either order" {
-    assert.equal(x_class(baml.sap.parse<AnyX | OneX>(`{"x": 1}`)), "OneX");
-    assert.equal(x_class(baml.sap.parse<OneX | AnyX>(`{"x": 1}`)), "OneX")
+    assert.equal(x_class(sap.parse<AnyX | OneX>(`{"x": 1}`)), "OneX");
+    assert.equal(x_class(sap.parse<OneX | AnyX>(`{"x": 1}`)), "OneX")
 }
 
 test "nullability is not ranked, so the leftmost member wins" {
-    assert.equal(x_class(baml.sap.parse<AnyX | MaybeX>(`{"x": 1}`)), "AnyX");
-    assert.equal(x_class(baml.sap.parse<MaybeX | AnyX>(`{"x": 1}`)), "MaybeX")
+    assert.equal(x_class(sap.parse<AnyX | MaybeX>(`{"x": 1}`)), "AnyX");
+    assert.equal(x_class(sap.parse<MaybeX | AnyX>(`{"x": 1}`)), "MaybeX")
 }

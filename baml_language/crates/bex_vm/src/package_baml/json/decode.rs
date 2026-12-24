@@ -1085,7 +1085,7 @@ fn open_class(
             continue;
         }
         if !field.shown {
-            let Some(empty) = super::super::sap::empty_value(vm, &field.ty, &mut Vec::new())?
+            let Some(empty) = crate::package_sap::empty_value(vm, &field.ty, &mut Vec::new())?
             else {
                 let message = skipped_without_empty(vm, &plan, index);
                 return Err(raise_decode(vm, message, &path()));
@@ -2074,7 +2074,7 @@ impl<'p> Structural<'p> {
                 continue;
             }
             if !field.shown {
-                let empty = match super::super::sap::empty_value(vm, &field.ty, &mut Vec::new()) {
+                let empty = match crate::package_sap::empty_value(vm, &field.ty, &mut Vec::new()) {
                     Ok(Some(empty)) => empty,
                     Ok(None) => {
                         let message = skipped_without_empty(vm, &plan, index);

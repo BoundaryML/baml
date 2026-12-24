@@ -272,17 +272,17 @@ class Item {{
 }}
 
 function final_parse() -> int {{
-    baml.sap.parse<Item[]>({text}).length()
+    sap.parse<Item[]>({text}).length()
 }}
 
 function stream_parse() -> int {{
     let text = {text};
-    let cache = baml.sap._new_parse_cache<Item[]>();
+    let cache = sap._new_parse_cache<Item[]>();
     let yielded = 0;
     let end = {STREAM_STEP};
     while (end < text.length() + {STREAM_STEP}) {{
         let upto = if (end > text.length()) {{ text.length() }} else {{ end }};
-        let parsed: Item[] | baml.sap._NoYield = cache._parse_partial(text.slice(0, upto));
+        let parsed: Item[] | sap._NoYield = cache._parse_partial(text.slice(0, upto));
         match (parsed) {{
             let items: Item[] => {{
                 // Only a prefix shorter than the reply shows a partial value.

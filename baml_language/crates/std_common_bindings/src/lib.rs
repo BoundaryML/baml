@@ -23476,13 +23476,10 @@ pub mod sap {
                 ctx: *mut ::baml_native_rt::BamlCtx,
             ) -> ::baml_native_rt::__glue::RawVal {
                 unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sap_9__uNoYield: *const u8;
+                    static __baml_class_3_sap_0_9__uNoYield: *const u8;
                 }
                 unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sap_9__uNoYield,
-                    )
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_3_sap_0_9__uNoYield)
                 }
             }
         }
@@ -23510,12 +23507,12 @@ pub mod sap {
             unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
                 let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
                 unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sap_9__uNoYield: *const u8;
+                    static __baml_class_3_sap_0_9__uNoYield: *const u8;
                 }
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(
                         ctx,
-                        __baml_class_4_baml_1_3_sap_9__uNoYield,
+                        __baml_class_3_sap_0_9__uNoYield,
                         &[],
                     )
                 }
@@ -23525,13 +23522,10 @@ pub mod sap {
                 ctx: *mut ::baml_native_rt::BamlCtx,
             ) -> ::baml_native_rt::__glue::RawVal {
                 unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sap_9__uNoYield: *const u8;
+                    static __baml_class_3_sap_0_9__uNoYield: *const u8;
                 }
                 unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sap_9__uNoYield,
-                    )
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_3_sap_0_9__uNoYield)
                 }
             }
         }
@@ -23558,12 +23552,12 @@ pub mod sap {
             val: __R,
         ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
             unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sap_9__uNoYield: *const u8;
+                static __baml_class_3_sap_0_9__uNoYield: *const u8;
             }
             unsafe {
                 ::baml_native_rt::__glue::downcast_instance::<Instance>(
                     val.into(),
-                    __baml_class_4_baml_1_3_sap_9__uNoYield,
+                    __baml_class_3_sap_0_9__uNoYield,
                 )
             }
         }
@@ -23572,12 +23566,12 @@ pub mod sap {
             __gc: &mut __G,
         ) -> ::baml_native_rt::Root<'s, Instance> {
             unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sap_9__uNoYield: *const u8;
+                static __baml_class_3_sap_0_9__uNoYield: *const u8;
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_instance_rooted_by_class(
                     __gc.as_mut(),
-                    __baml_class_4_baml_1_3_sap_9__uNoYield,
+                    __baml_class_3_sap_0_9__uNoYield,
                     &[],
                 )
             }
@@ -23591,13 +23585,10 @@ pub mod sap {
                 ctx: *mut ::baml_native_rt::BamlCtx,
             ) -> ::baml_native_rt::__glue::RawVal {
                 unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sap_12__uParseCache: *const u8;
+                    static __baml_class_3_sap_0_12__uParseCache: *const u8;
                 }
                 unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sap_12__uParseCache,
-                    )
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_3_sap_0_12__uParseCache)
                 }
             }
         }
@@ -23609,12 +23600,12 @@ pub mod sap {
             val: __R,
         ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
             unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sap_12__uParseCache: *const u8;
+                static __baml_class_3_sap_0_12__uParseCache: *const u8;
             }
             unsafe {
                 ::baml_native_rt::__glue::downcast_instance::<Instance>(
                     val.into(),
-                    __baml_class_4_baml_1_3_sap_12__uParseCache,
+                    __baml_class_3_sap_0_12__uParseCache,
                 )
             }
         }
@@ -23628,12 +23619,12 @@ pub mod sap {
             value: T,
         ) -> ::baml_native_rt::Root<'s, Instance> {
             unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sap_12__uParseCache: *const u8;
+                static __baml_class_3_sap_0_12__uParseCache: *const u8;
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
                     gc.as_mut(),
-                    __baml_class_4_baml_1_3_sap_12__uParseCache,
+                    __baml_class_3_sap_0_12__uParseCache,
                     value,
                 )
             }
@@ -23647,13 +23638,10 @@ pub mod sap {
                 ctx: *mut ::baml_native_rt::BamlCtx,
             ) -> ::baml_native_rt::__glue::RawVal {
                 unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sap_10__uRejected: *const u8;
+                    static __baml_class_3_sap_0_10__uRejected: *const u8;
                 }
                 unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sap_10__uRejected,
-                    )
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_3_sap_0_10__uRejected)
                 }
             }
         }
@@ -23689,7 +23677,7 @@ pub mod sap {
             unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
                 let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
                 unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sap_10__uRejected: *const u8;
+                    static __baml_class_3_sap_0_10__uRejected: *const u8;
                 }
                 let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
                 let __v =
@@ -23699,7 +23687,7 @@ pub mod sap {
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(
                         ctx,
-                        __baml_class_4_baml_1_3_sap_10__uRejected,
+                        __baml_class_3_sap_0_10__uRejected,
                         &__fields,
                     )
                 }
@@ -23709,13 +23697,10 @@ pub mod sap {
                 ctx: *mut ::baml_native_rt::BamlCtx,
             ) -> ::baml_native_rt::__glue::RawVal {
                 unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sap_10__uRejected: *const u8;
+                    static __baml_class_3_sap_0_10__uRejected: *const u8;
                 }
                 unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sap_10__uRejected,
-                    )
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_3_sap_0_10__uRejected)
                 }
             }
         }
@@ -23742,12 +23727,12 @@ pub mod sap {
             val: __R,
         ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
             unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sap_10__uRejected: *const u8;
+                static __baml_class_3_sap_0_10__uRejected: *const u8;
             }
             unsafe {
                 ::baml_native_rt::__glue::downcast_instance::<Instance>(
                     val.into(),
-                    __baml_class_4_baml_1_3_sap_10__uRejected,
+                    __baml_class_3_sap_0_10__uRejected,
                 )
             }
         }
@@ -23757,7 +23742,7 @@ pub mod sap {
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
             unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sap_10__uRejected: *const u8;
+                static __baml_class_3_sap_0_10__uRejected: *const u8;
             }
             let __gc = __gc.as_mut();
             let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
@@ -23769,7 +23754,7 @@ pub mod sap {
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(
                         __ctx,
-                        __baml_class_4_baml_1_3_sap_10__uRejected,
+                        __baml_class_3_sap_0_10__uRejected,
                         &__fields,
                     )
                 }

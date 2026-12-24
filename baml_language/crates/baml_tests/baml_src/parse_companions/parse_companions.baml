@@ -115,20 +115,20 @@ class ParseCompanionsDayEntry {
 }
 
 test "sap_parse_matches_an_enum_variant_by_its_description" {
-    let parsed = baml.sap.parse<ParseCompanionsDayEntry>(`{"day": "MONDAY", "note": "rest"}`);
+    let parsed = sap.parse<ParseCompanionsDayEntry>(`{"day": "MONDAY", "note": "rest"}`);
     assert.equal(parsed, ParseCompanionsDayEntry { day: ParseCompanionsDay.ONE, note: "rest" })
 }
 
 test "sap_parse_matches_an_enum_description_case_insensitively" {
-    assert.equal(baml.sap.parse<ParseCompanionsDay>(`Tuesday`), ParseCompanionsDay.TWO)
+    assert.equal(sap.parse<ParseCompanionsDay>(`Tuesday`), ParseCompanionsDay.TWO)
 }
 
 test "sap_parse_matches_a_rendered_enum_line" {
-    assert.equal(baml.sap.parse<ParseCompanionsDay>(`ONE: MONDAY`), ParseCompanionsDay.ONE)
+    assert.equal(sap.parse<ParseCompanionsDay>(`ONE: MONDAY`), ParseCompanionsDay.ONE)
 }
 
 test "sap_parse_keeps_list_elements_whose_enum_is_named_by_description" {
-    let parsed = baml.sap.parse<ParseCompanionsDayEntry[]>(
+    let parsed = sap.parse<ParseCompanionsDayEntry[]>(
         `[{"day": "MONDAY", "note": "rest"}, {"day": "TWO", "note": "run"}]`,
     );
     assert.equal(
@@ -156,13 +156,13 @@ function ParseCompanionsParseMeal() -> ParseCompanionsMeal {
 }
 
 test "sap_parse_matches_an_enum_variant_by_its_docstring" {
-    assert.equal(baml.sap.parse<ParseCompanionsMeal>(`eaten in the morning`), ParseCompanionsMeal.A)
+    assert.equal(sap.parse<ParseCompanionsMeal>(`eaten in the morning`), ParseCompanionsMeal.A)
 }
 
 test "sap_parse_matches_the_description_and_docstring_as_rendered" {
-    assert.equal(baml.sap.parse<ParseCompanionsMeal>(`LUNCH eaten at noon`), ParseCompanionsMeal.B);
+    assert.equal(sap.parse<ParseCompanionsMeal>(`LUNCH eaten at noon`), ParseCompanionsMeal.B);
     assert.equal(
-        baml.sap.parse<ParseCompanionsMeal>(`B: LUNCH eaten at noon`),
+        sap.parse<ParseCompanionsMeal>(`B: LUNCH eaten at noon`),
         ParseCompanionsMeal.B,
     )
 }
@@ -202,7 +202,7 @@ class ParseCompanionsSkipPerson {
 }
 
 function parse_companions_skipped_fields_fn() -> bool {
-    let parsed = baml.sap.parse<ParseCompanionsSkipPerson>("{\"name\": \"Ada\", \"age\": 37}");
+    let parsed = sap.parse<ParseCompanionsSkipPerson>("{\"name\": \"Ada\", \"age\": 37}");
     parsed == ParseCompanionsSkipPerson {
         name: "Ada",
         age: 0,

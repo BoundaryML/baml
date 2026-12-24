@@ -20,7 +20,7 @@ use crate::bindings::{
     errors::{LlmClient, ParseError},
 };
 
-const SAP_UNSUPPORTED_MSG: &str = "baml.sap is not yet supported in native Cranelift builds";
+const SAP_UNSUPPORTED_MSG: &str = "sap is not yet supported in native Cranelift builds";
 
 pub struct Natives;
 

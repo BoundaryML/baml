@@ -1,11 +1,11 @@
-// A generic class the runtime keeps to itself (`baml.sap._ParseCache<T>`): an
+// A generic class the runtime keeps to itself (`sap._ParseCache<T>`): an
 // instance crosses as a reference at its type arguments, so its methods bind
 // `T` from the receiver, and two references to one engine instance are equal.
 import XCTest
 import Baml
 import BamlBridge
 
-private typealias Sap = Baml.baml.sap
+private typealias Sap = Baml.sap
 private typealias G = Baml.generic_tests
 
 final class TestGenericReferences: XCTestCase {
@@ -25,7 +25,7 @@ final class TestGenericReferences: XCTestCase {
         // to that argument.
         _ = try Sap._new_parse_cache_sync(T: Swift.String.self) // loads the program
         let strings: Sap._ParseCache<Swift.String> = try BamlRuntime.shared.callSync(
-            "baml.sap._new_parse_cache",
+            "sap._new_parse_cache",
             args: [],
             typeArgs: [BamlTypeArgument("T", BamlSlot<Swift.String>.own.type)],
             returns: BamlSlot<Sap._ParseCache<Swift.String>>.own

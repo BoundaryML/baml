@@ -20,7 +20,6 @@ pub const BAML_CRYPTO_INVALID_KEY: LangItem = lang_item!(Baml: crypto.InvalidKey
 pub const BAML_CSV_ERROR_KIND: LangItem = lang_item!(Baml: csv.ErrorKind);
 pub const BAML_CSV_NEED_DATA: LangItem = lang_item!(Baml: csv._NeedData);
 pub const BAML_FROM_JSON: LangItem = lang_item!(Baml: FromJson);
-pub const BAML_FROM_LLM_OUTPUT: LangItem = lang_item!(Baml: FromLlmOutput);
 pub const BAML_FUTURE_STATE: LangItem = lang_item!(Baml: future.State);
 pub const BAML_HASH_HASHER: LangItem = lang_item!(Baml: hash.Hasher);
 pub const BAML_HOST_VALUE: LangItem = lang_item!(Baml: host.Value);
@@ -44,9 +43,6 @@ pub const BAML_OPS_SHIFT_LEFT: LangItem = lang_item!(Baml: ops.ShiftLeft);
 pub const BAML_OPS_SHIFT_RIGHT: LangItem = lang_item!(Baml: ops.ShiftRight);
 pub const BAML_OPS_SUBTRACT: LangItem = lang_item!(Baml: ops.Subtract);
 pub const BAML_REGEX_ERROR_KIND: LangItem = lang_item!(Baml: regex.ErrorKind);
-pub const BAML_SAP_NO_YIELD: LangItem = lang_item!(Baml: sap._NoYield);
-pub const BAML_SAP_PARSE_CACHE: LangItem = lang_item!(Baml: sap._ParseCache);
-pub const BAML_SAP_REJECTED: LangItem = lang_item!(Baml: sap._Rejected);
 pub const BAML_SPAWN_CANCEL_TOKEN: LangItem = lang_item!(Baml: spawn.CancelToken);
 pub const BAML_SYNC_PERMIT: LangItem = lang_item!(Baml: sync.Permit);
 pub const BAML_SYNC_SEMAPHORE: LangItem = lang_item!(Baml: sync.Semaphore);
@@ -77,6 +73,10 @@ pub const REFLECT_INTERFACE_IMPLEMENTATION: LangItem =
     lang_item!(Reflect: interface.Implementation);
 pub const REFLECT_META: LangItem = lang_item!(Reflect: Meta);
 pub const REFLECT_WITH_META: LangItem = lang_item!(Reflect: WithMeta);
+pub const SAP_FROM_LLM_OUTPUT: LangItem = lang_item!(Sap: FromLlmOutput);
+pub const SAP_NO_YIELD: LangItem = lang_item!(Sap: _NoYield);
+pub const SAP_PARSE_CACHE: LangItem = lang_item!(Sap: _ParseCache);
+pub const SAP_REJECTED: LangItem = lang_item!(Sap: _Rejected);
 pub const TRACE_MODE: LangItem = lang_item!(Trace: Mode);
 
 /// Every item this module names.
@@ -92,7 +92,6 @@ pub const ALL: &[LangItem] = &[
     BAML_CSV_ERROR_KIND,
     BAML_CSV_NEED_DATA,
     BAML_FROM_JSON,
-    BAML_FROM_LLM_OUTPUT,
     BAML_FUTURE_STATE,
     BAML_HASH_HASHER,
     BAML_HOST_VALUE,
@@ -116,9 +115,6 @@ pub const ALL: &[LangItem] = &[
     BAML_OPS_SHIFT_RIGHT,
     BAML_OPS_SUBTRACT,
     BAML_REGEX_ERROR_KIND,
-    BAML_SAP_NO_YIELD,
-    BAML_SAP_PARSE_CACHE,
-    BAML_SAP_REJECTED,
     BAML_SPAWN_CANCEL_TOKEN,
     BAML_SYNC_PERMIT,
     BAML_SYNC_SEMAPHORE,
@@ -148,6 +144,10 @@ pub const ALL: &[LangItem] = &[
     REFLECT_INTERFACE_IMPLEMENTATION,
     REFLECT_META,
     REFLECT_WITH_META,
+    SAP_FROM_LLM_OUTPUT,
+    SAP_NO_YIELD,
+    SAP_PARSE_CACHE,
+    SAP_REJECTED,
     TRACE_MODE,
 ];
 

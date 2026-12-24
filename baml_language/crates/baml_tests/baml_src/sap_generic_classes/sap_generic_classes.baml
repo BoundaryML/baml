@@ -36,11 +36,11 @@ class Note {
 }
 
 function parse_box<T>(raw: string) -> Box<T> {
-    baml.sap.parse<Box<T>>(raw)
+    sap.parse<Box<T>>(raw)
 }
 
 test "a generic class parses at its type argument" {
-    assert.equal(baml.sap.parse<Box<int>>(`{"item": 3}`).item, 3)
+    assert.equal(sap.parse<Box<int>>(`{"item": 3}`).item, 3)
 }
 
 test "a generic class parses through a caller's type parameter" {
@@ -48,19 +48,19 @@ test "a generic class parses through a caller's type parameter" {
 }
 
 test "two instantiations of one class align their own fields" {
-    let pair = baml.sap.parse<BoxPair>(`{"ints": {"item": 1}, "strings": {"item": "one"}}`);
+    let pair = sap.parse<BoxPair>(`{"ints": {"item": 1}, "strings": {"item": "one"}}`);
     assert.equal(pair.ints.item, 1);
     assert.equal(pair.strings.item, "one")
 }
 
 test "a list of instantiations parses each element" {
-    let boxes = baml.sap.parse<Box<int>[]>(`[{"item": 1}, {"item": 2}]`);
+    let boxes = sap.parse<Box<int>[]>(`[{"item": 1}, {"item": 2}]`);
     assert.equal(boxes.length(), 2);
     assert.equal(boxes.at(1)?.item, 2)
 }
 
 test "a union of instantiations picks the one the value aligns to" {
-    let parsed = baml.sap.parse<Box<int> | Box<string>>(`{"item": "text"}`);
+    let parsed = sap.parse<Box<int> | Box<string>>(`{"item": "text"}`);
     let picked = match (parsed) {
         let ints: Box<int> => `int ${ints.item}`,
         let strings: Box<string> => `string ${strings.item}`,
@@ -69,18 +69,18 @@ test "a union of instantiations picks the one the value aligns to" {
 }
 
 test "a recursive generic class parses at one instantiation" {
-    let tree = baml.sap.parse<Tree<int>>(
+    let tree = sap.parse<Tree<int>>(
         `{"value": 1, "children": [{"value": 2, "children": []}]}`,
     );
     assert.equal(tree.children.at(0)?.value, 2)
 }
 
 test "an enum type argument aligns to its variants" {
-    assert.is_true(baml.sap.parse<Box<Shade>>(`{"item": "Dark"}`).item == Shade.Dark)
+    assert.is_true(sap.parse<Box<Shade>>(`{"item": "Dark"}`).item == Shade.Dark)
 }
 
 test "a parsed instance carries its type arguments" {
-    let parsed: unknown = baml.sap.parse<Box<int>>(`{"item": 3}`);
+    let parsed: unknown = sap.parse<Box<int>>(`{"item": 3}`);
     let kind = match (parsed) {
         let strings: Box<string> => `Box<string> ${strings.item}`,
         let ints: Box<int> => `Box<int> ${ints.item}`,
@@ -90,19 +90,19 @@ test "a parsed instance carries its type arguments" {
 }
 
 test "a skipped field holds the empty value of its instantiated type" {
-    let parsed = baml.sap.parse<WithSkipped<int>>(`{"item": 4}`);
+    let parsed = sap.parse<WithSkipped<int>>(`{"item": 4}`);
     assert.equal(parsed.item, 4);
     assert.equal(parsed.history.length(), 0)
 }
 
 test "coerce aligns a parsed value to a generic class" {
     let json: json = {"item": 5};
-    assert.equal(baml.sap.coerce<Box<int>>(json).item, 5)
+    assert.equal(sap.coerce<Box<int>>(json).item, 5)
 }
 
 function coerce_non_regular() -> string {
     let json: json = {"inner": null};
-    let _ = baml.sap.coerce<Nest<int>>(json) catch (e) {
+    let _ = sap.coerce<Nest<int>>(json) catch (e) {
         baml.errors.ParseError { message } => {
             return message
         },
@@ -212,7 +212,7 @@ interface Speaker {
 }
 
 test "a phantom type argument lands on the instance" {
-    let parsed: unknown = baml.sap.parse<Tagged<Shade>>(`{"name": "a"}`);
+    let parsed: unknown = sap.parse<Tagged<Shade>>(`{"name": "a"}`);
     let kind = match (parsed) {
         let tagged: Tagged<Shade> => `Tagged<Shade> ${tagged.name}`,
         _ => "other",
@@ -221,13 +221,13 @@ test "a phantom type argument lands on the instance" {
 }
 
 test "a type argument only a skipped field uses lands on the instance" {
-    let parsed = baml.sap.parse<SkipOnly<Note>>(`{"name": "b"}`);
+    let parsed = sap.parse<SkipOnly<Note>>(`{"name": "b"}`);
     assert.equal(parsed.name, "b");
     assert.equal(parsed.cache, null)
 }
 
 test "an interface type argument lands on the instance" {
-    let parsed: unknown = baml.sap.parse<Tagged<Speaker>>(`{"name": "c"}`);
+    let parsed: unknown = sap.parse<Tagged<Speaker>>(`{"name": "c"}`);
     let kind = match (parsed) {
         let tagged: Tagged<Speaker> => `Tagged<Speaker> ${tagged.name}`,
         _ => "other",
@@ -236,7 +236,7 @@ test "an interface type argument lands on the instance" {
 }
 
 test "a class that is not generic parses its generic fields" {
-    let parsed = baml.sap.parse<TaggedNotes>(`{"tags": [{"name": "d"}]}`);
+    let parsed = sap.parse<TaggedNotes>(`{"tags": [{"name": "d"}]}`);
     assert.equal(parsed.tags.at(0)?.name, "d")
 }
 
@@ -244,7 +244,7 @@ test "a class that is not generic parses its generic fields" {
 // build: nothing parses as one.
 
 test "an interface member of a union never matches" {
-    let parsed = baml.sap.parse<Speaker | int>(`3`);
+    let parsed = sap.parse<Speaker | int>(`3`);
     let kind = match (parsed) {
         let n: int => `int ${n}`,
         _ => "other",
@@ -253,7 +253,7 @@ test "an interface member of a union never matches" {
 }
 
 function parse_interface() -> string {
-    let _ = baml.sap.parse<Speaker>(`{"name": "e"}`) catch (e) {
+    let _ = sap.parse<Speaker>(`{"name": "e"}`) catch (e) {
         baml.errors.ParseError { message } => {
             return "ParseError"
         },
@@ -293,7 +293,7 @@ class Pong<T> {
 }
 
 test "a recursion through optionals parses at its instantiations" {
-    let parsed = baml.sap.parse<Opt<string>>(
+    let parsed = sap.parse<Opt<string>>(
         `{"value": "a", "inner": {"value": null, "inner": {"value": "c", "inner": null}}}`,
     );
     let inner: unknown = parsed.inner?.inner;
@@ -305,7 +305,7 @@ test "a recursion through optionals parses at its instantiations" {
 }
 
 test "a recursion through a union with a constant parses at its instantiations" {
-    let parsed = baml.sap.parse<Grow<string>>(
+    let parsed = sap.parse<Grow<string>>(
         `{"value": "s", "next": {"value": 1, "next": {"value": "t", "next": null}}}`,
     );
     let next: unknown = parsed.next?.next;
@@ -317,7 +317,7 @@ test "a recursion through a union with a constant parses at its instantiations" 
 }
 
 test "a recursion that permutes its union arguments parses" {
-    let parsed = baml.sap.parse<Swap<int, string>>(
+    let parsed = sap.parse<Swap<int, string>>(
         `{"first": 1, "next": {"first": "x", "next": {"first": 2, "next": null}}}`,
     );
     let next: unknown = parsed.next;
@@ -330,7 +330,7 @@ test "a recursion that permutes its union arguments parses" {
 
 function coerce_mutual_non_regular() -> string {
     let json: json = {"pong": null};
-    let _ = baml.sap.coerce<Ping<int>>(json) catch (e) {
+    let _ = sap.coerce<Ping<int>>(json) catch (e) {
         baml.errors.ParseError { message } => {
             return message
         },
@@ -368,7 +368,7 @@ function coerce_unspecialized_generic() -> string {
     let class_type = package.get_class("RBox");
     let type T = class_type;
     let json: json = {"item": 1};
-    let _ = baml.sap.coerce<T>(json) catch (e) {
+    let _ = sap.coerce<T>(json) catch (e) {
         baml.errors.ParseError { message } => {
             return message
         },

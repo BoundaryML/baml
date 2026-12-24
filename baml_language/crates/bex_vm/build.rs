@@ -8,6 +8,7 @@ fn main() {
         ("ai", "aifunctions_generated.rs"),
         ("reflect", "reflectfunctions_generated.rs"),
         ("trace", "tracefunctions_generated.rs"),
+        ("sap", "sapfunctions_generated.rs"),
     ] {
         let (mut vm_builtins, _io_builtins, mut class_defs) =
             baml_builtins2_codegen::extract_native_builtins_for(package)

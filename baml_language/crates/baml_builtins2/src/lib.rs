@@ -129,6 +129,7 @@ stdlib_packages!(
     "baml",
     "reflect",
     "trace",
+    "sap",
     "testing",
     "assert",
     "log",
@@ -184,7 +185,6 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "yaml/yaml.baml"),
     builtin!("baml", "toml/toml.baml"),
     builtin!("baml", "csv/csv.baml"),
-    builtin!("baml", "sap/sap.baml"),
     builtin!("baml", "ws/ws.baml"),
     builtin!("baml", "url/url.baml"),
     builtin!("baml", "iter/iter.baml"),
@@ -222,6 +222,9 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("reflect", "errors/errors.baml"),
     // --- trace package ---
     builtin!("trace", "trace.baml"),
+    // --- sap package ---
+    builtin!("sap", "sap.baml"),
+    builtin!("sap", "from_llm_output.baml"),
     // --- testing package ---
     builtin!("testing", "types.baml"),
     builtin!("testing", "registry.baml"),

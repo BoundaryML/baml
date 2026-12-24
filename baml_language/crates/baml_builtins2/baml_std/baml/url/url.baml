@@ -364,14 +364,6 @@ rust "std_url" class Url {
         }
     }
 
-    implements root.FromLlmOutput {
-        type Shape = string;
-
-        function from_llm_output(shape: string) -> Self throws root.json.DecodeError {
-            _parse_for_decode(shape)
-        }
-    }
-
     @@description("A URL, for example https://example.com/path")
 }
 

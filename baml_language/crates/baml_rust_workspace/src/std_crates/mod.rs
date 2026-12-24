@@ -37,14 +37,22 @@ pub struct StdCrateSources {
     pub glue: String,
 }
 
-/// Generates the code for package `baml`, which depends on `reflect` only.
-pub fn generate(baml: &BcuModule, reflect: &BcuMeta) -> StdCrates {
+/// Generates the code for packages `baml` and `sap` (with `reflect` types).
+pub fn generate(baml: &BcuModule, sap: &BcuModule, reflect: &BcuMeta) -> StdCrates {
     assert_eq!(
         baml.dependencies.entries,
         [Locator::Prelude(LangPackage::Reflect)],
         "the dependencies of package `baml` changed"
     );
-    let plan = plan::plan(baml, reflect);
+    assert!(
+        sap.dependencies.entries.iter().all(|entry| matches!(
+            entry,
+            Locator::Prelude(LangPackage::Baml | LangPackage::Reflect)
+        )),
+        "the dependencies of package `sap` changed: {:?}",
+        sap.dependencies.entries
+    );
+    let plan = plan::plan(baml, sap, reflect);
     StdCrates {
         common_bindings: file(&common::emit(&plan)),
         crates: plan

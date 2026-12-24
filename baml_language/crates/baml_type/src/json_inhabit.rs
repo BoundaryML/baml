@@ -149,7 +149,7 @@ pub trait JsonDefs<H: Head> {
     }
 
     /// The type JSON holds in place of `ty`, a class or enum type: its
-    /// `baml.FromLlmOutput` `Shape`, for a reader of a model's answer. The
+    /// `sap.FromLlmOutput` `Shape`, for a reader of a model's answer. The
     /// analysis then gives `ty` the status of that type, and never looks at
     /// the fields or variants of `ty`. `None` by default: the type is read by
     /// its fields or variants.

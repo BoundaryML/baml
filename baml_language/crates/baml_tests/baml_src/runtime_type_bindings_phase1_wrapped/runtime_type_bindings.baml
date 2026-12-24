@@ -68,7 +68,7 @@ function source_3() -> string {
 
             implements Parser<T> {
                 function parse_it(self, text: string) -> T {
-                    baml.sap.parse<T>(text)
+                    sap.parse<T>(text)
                 }
 
                 function describe(self) -> string throws never {
@@ -140,7 +140,7 @@ function source_4() -> string {
             let type Out = output_type;
 
             // Control: the direct SAP call has always worked.
-            let direct = baml.sap.parse<Out>(\`{"name":"Pixel"}\`)
+            let direct = sap.parse<Out>(\`{"name":"Pixel"}\`)
 
             let run = ai.Agent.new(
                 client = ProbeClient { reply: \`{"name":"Pixel"}\`, requests: [] },

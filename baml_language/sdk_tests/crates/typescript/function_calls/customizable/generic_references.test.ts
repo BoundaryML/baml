@@ -1,9 +1,9 @@
-// A generic class the runtime keeps to itself (`baml.sap._ParseCache<T>`): an
+// A generic class the runtime keeps to itself (`sap._ParseCache<T>`): an
 // instance crosses as a reference that carries its type arguments, so its
 // methods bind `T` from the receiver, and one engine instance is one wrapper.
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
-import { _ParseCache, _new_parse_cache, _new_parse_cache_sync } from "./baml_sdk/baml/sap/index.js";
+import { _ParseCache, _new_parse_cache, _new_parse_cache_sync } from "./baml_sdk/sap/index.js";
 import { identity, identity_sync } from "./baml_sdk/generic_tests/index.js";
 
 describe("function_calls — generic references", () => {

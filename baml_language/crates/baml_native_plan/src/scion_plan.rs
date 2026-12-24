@@ -1830,6 +1830,7 @@ fn to_heap_lang(lang: LangPackage) -> HeapLangPackage {
         LangPackage::Vercel => HeapLangPackage::Vercel,
         LangPackage::ClaudeCode => HeapLangPackage::ClaudeCode,
         LangPackage::Codex => HeapLangPackage::Codex,
+        LangPackage::Sap => HeapLangPackage::Sap,
     }
 }
 

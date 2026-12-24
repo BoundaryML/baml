@@ -331,7 +331,7 @@ test "media in a skipped field does not reject the type" {
 
 // ─── a type a model writes as its shape ──────────────────────────────────────
 //
-// `baml.time.Instant` implements `baml.FromLlmOutput` with a string shape: the
+// `baml.time.Instant` implements `sap.FromLlmOutput` with a string shape: the
 // schema asks for a string, and the answer's string becomes an `Instant`.
 
 class StructuredMeeting {

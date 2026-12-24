@@ -30,7 +30,8 @@ use bex_vm_types::{
 pub use decode::DecodeCache;
 use decode::{Decoder, Lookups, Root};
 use encode::{Finish, WriteOptions};
-pub(super) use serde_bridge::{json_value_to_serde, serde_to_value};
+pub(crate) use serde_bridge::json_value_to_serde;
+pub(super) use serde_bridge::serde_to_value;
 use sys_types::JsonNaming;
 
 use super::{BamlNamespaceJson, NativeCallResult, PackageBamlImpl};
