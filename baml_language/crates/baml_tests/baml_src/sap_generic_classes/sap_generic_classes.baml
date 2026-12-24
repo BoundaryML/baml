@@ -19,7 +19,7 @@ class Tree<T> {
 
 class WithSkipped<T> {
     item: T,
-    history: T[] @skip,
+    history: T[] @sap.Skip,
 }
 
 class Nest<T> {
@@ -191,7 +191,7 @@ test "a streamed generic class yields partials and a final value" {
 }
 
 // A type argument the parsed fields never reach still lands on the instance:
-// a phantom parameter, one only a `@skip` field uses, an interface argument,
+// a phantom parameter, one only a `@sap.Skip` field uses, an interface argument,
 // and a generic field of a class that is not itself generic.
 
 class Tagged<T> {
@@ -200,7 +200,7 @@ class Tagged<T> {
 
 class SkipOnly<T> {
     name: string,
-    cache: T? @skip,
+    cache: T? @sap.Skip,
 }
 
 class TaggedNotes {

@@ -41,7 +41,7 @@ const SOURCE: &str = r#"
 
     class Tagged {
         id string
-        ws string? @alias("workspace_id")
+        ws string? @sap.Alias("workspace_id")
     }
 
     class Endpoint {

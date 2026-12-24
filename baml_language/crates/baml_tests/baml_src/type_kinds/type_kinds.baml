@@ -22,20 +22,20 @@ interface Marker {
 /// Person docs
 class Person {
     /// Name docs
-    name: string @alias("full_name") @description("Name description"),
+    name: string @sap.Alias("full_name") @sap.Description("Name description"),
 
-    @@alias("PersonAlias")
-    @@description("Person description")
+    @@sap.Alias("PersonAlias")
+    @@sap.Description("Person description")
 }
 
 /// Color docs
 enum Color {
     /// Red docs
-    Red @alias("rouge") @description("Red description"),
+    Red @sap.Alias("rouge") @sap.Description("Red description"),
     Blue,
 
-    @@alias("ColorAlias")
-    @@description("Color description")
+    @@sap.Alias("ColorAlias")
+    @@sap.Description("Color description")
 }
 
 type Callback = (x: int, label: string) -> bool throws string;
@@ -260,52 +260,55 @@ test "runtime_package_enum_literal_values_keep_their_declaration" {
 
 test "class_and_enum_readback_preserves_schema_metadata" {
     let class_view = Person.type().as_class() ?? throw "class";
-    let class_meta = class_view.metadata();
     let field = class_view.fields()[0];
     let enum_view = Color.type().as_enum() ?? throw "enum";
-    let enum_meta = enum_view.metadata();
     let red = enum_view.values()[0];
 
-    assert.equal(class_meta.alias, "PersonAlias");
-    assert.equal(class_meta.description, "Person description");
-    assert.equal(class_meta.docstring, "Person docs");
+    let class_alias = class_view.tag<sap.Alias>();
+    let class_desc = class_view.tag<sap.Description>();
+    assert.equal(if (class_alias != null) { class_alias.name } else { null }, "PersonAlias");
+    assert.equal(if (class_desc != null) { class_desc.text } else { null }, "Person description");
+    assert.equal(class_view.docstring(), "Person docs");
     assert.equal(field.name, "name");
     assert.equal(field.type, string.type());
-    assert.equal(field.meta.alias, "full_name");
-    assert.equal(field.meta.description, "Name description");
-    assert.equal(field.meta.docstring, "Name docs");
-    assert.equal(enum_meta.alias, "ColorAlias");
-    assert.equal(enum_meta.description, "Color description");
-    assert.equal(enum_meta.docstring, "Color docs");
+    let field_alias = field.tag<sap.Alias>();
+    let field_desc = field.tag<sap.Description>();
+    assert.equal(if (field_alias != null) { field_alias.name } else { null }, "full_name");
+    assert.equal(if (field_desc != null) { field_desc.text } else { null }, "Name description");
+    assert.equal(field.docstring(), "Name docs");
+    let enum_alias = enum_view.tag<sap.Alias>();
+    let enum_desc = enum_view.tag<sap.Description>();
+    assert.equal(if (enum_alias != null) { enum_alias.name } else { null }, "ColorAlias");
+    assert.equal(if (enum_desc != null) { enum_desc.text } else { null }, "Color description");
+    assert.equal(enum_view.docstring(), "Color docs");
     assert.equal(red.name, "Red");
-    assert.equal(red.meta.alias, "rouge");
-    assert.equal(red.meta.description, "Red description");
-    assert.equal(red.meta.docstring, "Red docs")
+    let red_alias = red.tag<sap.Alias>();
+    let red_desc = red.tag<sap.Description>();
+    assert.equal(if (red_alias != null) { red_alias.name } else { null }, "rouge");
+    assert.equal(if (red_desc != null) { red_desc.text } else { null }, "Red description");
+    assert.equal(red.docstring(), "Red docs")
 }
 
 class WithSkippedField {
     kept: string,
-    hidden: string? @skip,
+    hidden: string? @sap.Skip,
 }
 
 enum WithSkippedVariant {
     Kept,
-    Hidden @skip,
+    Hidden @sap.Skip,
 }
 
 test "skip_flag_reads_back_on_fields_and_variants_only" {
     let class_view = WithSkippedField.type().as_class() ?? throw "class";
     let enum_view = WithSkippedVariant.type().as_enum() ?? throw "enum";
 
-    assert.equal(class_view.fields()[0].meta.skip, false);
-    assert.is_true(class_view.fields()[1].meta.skip);
-    assert.equal(enum_view.values()[0].meta.skip, false);
-    assert.is_true(enum_view.values()[1].meta.skip);
-    // A class or enum itself is never skipped.
-    assert.equal(class_view.metadata().skip, false);
-    assert.equal(enum_view.metadata().skip, false);
+    assert.equal(class_view.fields()[0].has_tag<sap.Skip>(), false);
+    assert.is_true(class_view.fields()[1].has_tag<sap.Skip>());
+    assert.equal(enum_view.values()[0].has_tag<sap.Skip>(), false);
+    assert.is_true(enum_view.values()[1].has_tag<sap.Skip>());
     // Rows built without the flag default to not skipped.
-    assert.equal(reflect.Enum.value("Fresh").meta.skip, false)
+    assert.equal(reflect.Enum.value("Fresh").has_tag<sap.Skip>(), false)
 }
 
 test "enum_rebuilt_from_reflected_rows_keeps_skip" {
@@ -315,8 +318,8 @@ test "enum_rebuilt_from_reflected_rows_keeps_skip" {
         rows.push(row);
     }
     let rebuilt = reflect.Enum.new("Rebuilt", rows).as_type().as_enum() ?? throw "rebuilt";
-    assert.equal(rebuilt.values()[0].meta.skip, false);
-    assert.is_true(rebuilt.values()[1].meta.skip)
+    assert.equal(rebuilt.values()[0].has_tag<sap.Skip>(), false);
+    assert.is_true(rebuilt.values()[1].has_tag<sap.Skip>())
 }
 
 test "nested_type_walker_and_kind_specific_readback_work_end_to_end" {

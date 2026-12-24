@@ -8,7 +8,7 @@ use baml_base::Name;
 use text_size::TextRange;
 
 use crate::{
-    item_tree::{ClassFieldAttrs, GenericParam},
+    item_tree::GenericParam,
     type_ref::{TypeRefBuilder, TypeRefId},
 };
 
@@ -66,8 +66,6 @@ pub struct FieldData {
     /// type-checks. "No type" is not a kind of type, so it is not representable here —
     /// otherwise every consumer has to invent its own stand-in, and they disagree.
     pub type_ref: TypeRefId,
-    /// The field's lowered `@` attributes.
-    pub attrs: ClassFieldAttrs,
     pub docstring: Option<String>,
 }
 

@@ -20,8 +20,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `@json.flatten` needs a `map<string, json>` field, and `x` is not one
+  × `@baml.json.Flatten` needs a `map<string, json>` field, and `x` is not one
    ╭─[json_attribute_flatten_alias_cycle.baml:7:11]
- 7 │ class C { x: A @json.flatten }
+ 7 │ class C { x: A @baml.json.Flatten }
    ·           ─
    ╰────

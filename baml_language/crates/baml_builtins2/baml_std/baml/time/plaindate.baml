@@ -205,7 +205,7 @@ class PlainDate {
         }
     }
 
-    @@description("An ISO 8601 date, for example 1979-05-27")
+    @@sap.Description("An ISO 8601 date, for example 1979-05-27")
 }
 
 // ─── Internal proleptic Gregorian calendar helpers ────────────────────────────

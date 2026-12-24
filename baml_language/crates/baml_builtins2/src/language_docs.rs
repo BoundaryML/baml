@@ -49,14 +49,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn schema_attributes_and_intrinsic_types_have_topics() {
-        for spec in baml_base::SCHEMA_ATTRIBUTE_SPECS {
-            assert!(
-                language_topic(spec.name).is_some(),
-                "missing topic for schema attribute `{}`",
-                spec.name
-            );
-        }
+    fn intrinsic_types_have_topics() {
         for name in ["void", "never", "unknown"] {
             assert!(language_topic(name).is_some(), "missing topic for `{name}`");
         }

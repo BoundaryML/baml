@@ -245,8 +245,8 @@ function check_VertexLlama4ScoutRouter() -> void {
 // recursive class, an aliased enum, the int range, the bigint pattern, a
 // literal union and an optional field; the list output is sent wrapped.
 enum LiveMood {
-    Happy @alias("happy")
-    Sad @alias("sad")
+    Happy @sap.Alias("happy")
+    Sad @sap.Alias("sad")
 }
 
 class LiveCity {
@@ -255,7 +255,7 @@ class LiveCity {
 }
 
 class LiveReport {
-    title: string @alias("headline"),
+    title: string @sap.Alias("headline"),
     mood: LiveMood,
     count: int,
     big: bigint,

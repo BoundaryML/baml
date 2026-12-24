@@ -228,9 +228,13 @@ namespace baml.iter:
   function unzip<A, B, E>
 namespace baml.json:
   class DecodeError { methods: [] }
+  class Fallback { methods: [] }
+  class Flatten { methods: [] }
   enum Naming
+  class OmitNulls { methods: [] }
   class ParseError { methods: [] }
   class PathError { methods: [] }
+  class Rename { methods: [] }
   class SerializationError { methods: [] }
   type json
   function _aliased

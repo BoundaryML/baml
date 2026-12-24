@@ -487,3 +487,463 @@ test "nullable list and map tag args work with populated and empty literals" {
     assert.equal(items1.length(), 0);
     assert.equal(meta1.length(), 0);
 }
+
+// ============================================================================
+// Complex const args, computed logic inside `build_tag`, self-tagged classes,
+// and generic classes carrying tags
+// ============================================================================
+
+function _wire_label(kind: WireKind) -> string throws never {
+    match (kind) {
+        WireKind.Varint => "varint",
+        WireKind.LengthDelimited => "bytes",
+    }
+}
+
+class ComputedTag {
+    summary: string,
+    total: int,
+    kinds: WireKind[],
+    matrix: int[][],
+    buckets: map<string, int[]>,
+
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag(
+            prefix: string = "default",
+            kinds: WireKind[] = [],
+            matrix: int[][] = [],
+            buckets: map<string, int[]> = {},
+        ) -> Self throws never {
+            let total = 0;
+            for (let row in matrix) {
+                for (let n in row) {
+                    total += n;
+                }
+            }
+            for (let k in buckets.keys()) {
+                for (let n in buckets[k]) {
+                    total += n;
+                }
+            }
+            let kind_names: string[] = [];
+            for (let k in kinds) {
+                kind_names.push(_wire_label(k));
+            }
+            ComputedTag {
+                summary: `${prefix}:${kind_names.join(",")}:${total}`,
+                total: total,
+                kinds: kinds,
+                matrix: matrix,
+                buckets: buckets,
+            }
+        }
+    }
+    implements reflect.FieldTag {
+        function build_tag(
+            prefix: string = "field",
+            kinds: WireKind[] = [],
+            matrix: int[][] = [],
+            buckets: map<string, int[]> = {},
+        ) -> Self throws never {
+            let total = 0;
+            for (let row in matrix) {
+                for (let n in row) {
+                    total += n;
+                }
+            }
+            for (let k in buckets.keys()) {
+                for (let n in buckets[k]) {
+                    total += n;
+                }
+            }
+            let kind_names: string[] = [];
+            for (let k in kinds) {
+                kind_names.push(_wire_label(k));
+            }
+            ComputedTag {
+                summary: `${prefix}:${kind_names.join(",")}:${total}`,
+                total: total,
+                kinds: kinds,
+                matrix: matrix,
+                buckets: buckets,
+            }
+        }
+    }
+}
+
+/// A self-referential tag class that tags itself and its own field.
+class SelfTag {
+    /// Self-tagged label.
+    label: string @SelfTag("self_field"),
+
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag(label: string = "") -> Self throws never {
+            SelfTag { label: label }
+        }
+    }
+    implements reflect.FieldTag {
+        function build_tag(label: string = "") -> Self throws never {
+            SelfTag { label: label }
+        }
+    }
+
+    @@SelfTag("self_root")
+}
+
+/// A generic container carrying class and field tags.
+class TaggedBox<T> {
+    /// Generic payload.
+    value: T @ProtoField(10, wire = WireKind.LengthDelimited) @Marker,
+    /// Computed field metadata.
+    note: string @ComputedTag(
+        "box_note",
+        kinds = [WireKind.Varint, WireKind.LengthDelimited],
+        matrix = [[1, 2], [3, 4]],
+        buckets = { "a": [10, 20], "b": [-5] },
+    ),
+
+    @@TableTag("boxes", schema = "generics")
+    @@ComputedTag(
+        prefix = "box_cls",
+        kinds = [WireKind.LengthDelimited],
+        matrix = [[5, -2]],
+        buckets = { "k": [7, 3] },
+    )
+}
+
+test "complex const args and computed build_tag logic" {
+    let cls = reflect.Type.of<TaggedBox<int>>().as_class();
+    if (cls == null) {
+        baml.sys.panic("expected TaggedBox<int> class");
+    }
+
+    let ctag = cls.tag<ComputedTag>();
+    if (ctag == null) {
+        baml.sys.panic("expected ComputedTag on TaggedBox<int>");
+    }
+    assert.equal(ctag.total, 13);
+    assert.equal(ctag.summary, "box_cls:bytes:13");
+    assert.equal(ctag.kinds.length(), 1);
+    assert.equal(ctag.kinds[0] == WireKind.LengthDelimited, true);
+    assert.equal(ctag.matrix.length(), 1);
+    assert.equal(ctag.matrix[0][0], 5);
+    assert.equal(ctag.matrix[0][1], -2);
+    assert.equal(ctag.buckets["k"].length(), 2);
+    assert.equal(ctag.buckets["k"][1], 3);
+
+    // Mutate nested containers returned by build_tag; next call must recompute cleanly.
+    ctag.matrix[0].push(999);
+    ctag.buckets["k"].push(888);
+    let ctag2 = cls.tag<ComputedTag>();
+    if (ctag2 == null) {
+        baml.sys.panic("expected fresh ComputedTag");
+    }
+    assert.equal(ctag2.matrix[0].length(), 2);
+    assert.equal(ctag2.buckets["k"].length(), 2);
+
+    let note_field = cls.fields()[1];
+    let ftag = note_field.tag<ComputedTag>();
+    if (ftag == null) {
+        baml.sys.panic("expected ComputedTag on note field");
+    }
+    // 1+2+3+4 + 10+20-5 = 35
+    assert.equal(ftag.total, 35);
+    assert.equal(ftag.summary, "box_note:varint,bytes:35");
+    assert.equal(ftag.kinds.length(), 2);
+    assert.equal(ftag.kinds[0] == WireKind.Varint, true);
+    assert.equal(ftag.kinds[1] == WireKind.LengthDelimited, true);
+    assert.equal(ftag.matrix.length(), 2);
+    assert.equal(ftag.buckets["a"][0], 10);
+    assert.equal(ftag.buckets["b"][0], -5);
+}
+
+test "generic classes preserve class tags, field tags, docstrings, and substituted field types" {
+    let box_int = reflect.Type.of<TaggedBox<int>>().as_class();
+    let box_str = reflect.Type.of<TaggedBox<string>>().as_class();
+    if (box_int == null || box_str == null) {
+        baml.sys.panic("expected generic class views");
+    }
+
+    assert.equal(box_int.docstring(), "A generic container carrying class and field tags.");
+    assert.equal(box_str.docstring(), "A generic container carrying class and field tags.");
+
+    assert.equal(box_int.has_tag<TableTag>(), true);
+    assert.equal(box_str.has_tag<TableTag>(), true);
+    assert.equal(box_int.has_tag<Marker>(), false);
+
+    let tbl_i = box_int.tag<TableTag>();
+    let tbl_s = box_str.tag<TableTag>();
+    if (tbl_i == null || tbl_s == null) {
+        baml.sys.panic("expected TableTag on both instantiations");
+    }
+    assert.equal(tbl_i.name, "boxes");
+    assert.equal(tbl_i.schema, "generics");
+    assert.equal(tbl_s.name, "boxes");
+    assert.equal(tbl_s.schema, "generics");
+    assert.equal(box_int.tags().length(), 2);
+    assert.equal(box_str.tags().length(), 2);
+
+    // Field types are substituted per instantiation while tags & docstrings stay intact.
+    let f_int = box_int.fields()[0];
+    let f_str = box_str.fields()[0];
+    assert.equal(f_int.type == int.type(), true);
+    assert.equal(f_str.type == string.type(), true);
+    assert.equal(f_int.docstring(), "Generic payload.");
+    assert.equal(f_str.docstring(), "Generic payload.");
+    assert.equal(f_int.has_tag<ProtoField>(), true);
+    assert.equal(f_int.has_tag<Marker>(), true);
+    let pf_i = f_int.tag<ProtoField>();
+    let pf_s = f_str.tag<ProtoField>();
+    if (pf_i == null || pf_s == null) {
+        baml.sys.panic("expected ProtoField on generic value field");
+    }
+    assert.equal(pf_i.number, 10);
+    assert.equal(pf_i.wire == WireKind.LengthDelimited, true);
+    assert.equal(pf_s.number, 10);
+
+    // Narrow a generic class instance to reflect.AnyClass and read tags & field tags.
+    let inst: reflect.AnyClass = TaggedBox<int> { value: 42, note: "hi" } else {
+        baml.sys.panic("expected AnyClass");
+    };
+    assert.equal(inst.docstring(), "A generic container carrying class and field tags.");
+    assert.equal(inst.has_tag<TableTag>(), true);
+    let inst_tbl = inst.tag<TableTag>();
+    if (inst_tbl == null) {
+        baml.sys.panic("expected TableTag via AnyClass");
+    }
+    assert.equal(inst_tbl.name, "boxes");
+    assert.equal(inst.tags().length(), 2);
+    let inst_val_field = inst.find_field("value");
+    if (inst_val_field == null) {
+        baml.sys.panic("expected value field on AnyClass");
+    }
+    assert.equal(inst_val_field.value<int>(), 42);
+    assert.equal(inst_val_field.has_tag<ProtoField>(), true);
+    let inst_pf = inst_val_field.tag<ProtoField>();
+    if (inst_pf == null) {
+        baml.sys.panic("expected ProtoField via AnyClass field");
+    }
+    assert.equal(inst_pf.number, 10);
+}
+
+test "self-tagged class works without cycles" {
+    let cls = reflect.Type.of<SelfTag>().as_class();
+    if (cls == null) {
+        baml.sys.panic("expected SelfTag class");
+    }
+    assert.equal(cls.docstring(), "A self-referential tag class that tags itself and its own field.");
+    assert.equal(cls.has_tag<SelfTag>(), true);
+    let root_tag = cls.tag<SelfTag>();
+    if (root_tag == null) {
+        baml.sys.panic("expected SelfTag on SelfTag");
+    }
+    assert.equal(root_tag.label, "self_root");
+
+    let field = cls.fields()[0];
+    assert.equal(field.docstring(), "Self-tagged label.");
+    assert.equal(field.has_tag<SelfTag>(), true);
+    let field_tag = field.tag<SelfTag>();
+    if (field_tag == null) {
+        baml.sys.panic("expected SelfTag on SelfTag.label");
+    }
+    assert.equal(field_tag.label, "self_field");
+}
+
+// ============================================================================
+// End-to-end execution of `openai.internal.decisions` and `typesafeai.internal.jev`
+// exercising `.tag<sap.Description>()`, `.tag<sap.Alias>()`, and `.has_tag<sap.Skip>()`
+// ============================================================================
+
+enum DecisionTeam {
+    Billing @sap.Description("Payments and refunds"),
+    Technical @sap.Alias("tech") @sap.Description("Bugs and outages"),
+    Account,
+    Hidden @sap.Skip,
+
+    @@sap.Description("Which team should handle this ticket?")
+}
+
+class DecisionSentiment {
+    angry: bool @sap.Description("Is the customer angry?"),
+    churn: float @sap.Description("How likely is cancellation?"),
+}
+
+class DecisionReport {
+    route: DecisionTeam @sap.Alias("department"),
+    customer: DecisionSentiment @sap.Alias("the customer"),
+    notes: string? @sap.Skip,
+}
+
+class DecisionJudged<T> {
+    value: T,
+    confident: bool @sap.Description("Is the judgment clear?"),
+}
+
+class DecisionBadSkip {
+    route: DecisionTeam,
+    required_secret: string @sap.Skip,
+}
+
+test "openai.internal.decisions reads sap.Alias, sap.Description, and sap.Skip tags end-to-end" {
+    // Enum options: alias -> key, description -> option description, skip -> omitted.
+    let opts = openai.internal.decisions.options(reflect.Type.of<DecisionTeam>());
+    assert.equal(opts.length(), 3);
+    assert.equal(opts[0].key, "Billing");
+    assert.equal(opts[0].description, "Payments and refunds");
+    assert.equal(opts[1].key, "tech");
+    assert.equal(opts[1].description, "Bugs and outages");
+    assert.equal(opts[2].key, "Account");
+    assert.equal(opts[2].description, null);
+
+    // Enum literal union subset: skipped variant omitted, aliased variant keeps alias + description.
+    let subset_opts = openai.internal.decisions.options(
+        reflect.Type.of<DecisionTeam.Technical | DecisionTeam.Hidden | DecisionTeam.Account>(),
+    );
+    assert.equal(subset_opts.length(), 2);
+    assert.equal(subset_opts[0].key, "tech");
+    assert.equal(subset_opts[0].description, "Bugs and outages");
+    assert.equal(subset_opts[1].key, "Account");
+
+    // Class + nested class + skipped nullable field + enum @@sap.Description fallback.
+    let leaves = openai.internal.decisions.collect(
+        reflect.Type.of<DecisionReport>(),
+        [],
+        [],
+        null,
+        false,
+        [],
+        [],
+    );
+    // `notes` is @sap.Skip so only 3 leaves: route, customer.angry, customer.churn.
+    assert.equal(leaves.length(), 3);
+    assert.equal(leaves[0].id, "route");
+    assert.equal(leaves[0].instructions, "department: Which team should handle this ticket?");
+    assert.equal(leaves[0].options.length(), 3);
+    assert.equal(leaves[1].id, "customer.angry");
+    assert.equal(leaves[1].instructions, "the customer.angry: Is the customer angry?");
+    assert.equal(leaves[2].id, "customer.churn");
+    assert.equal(leaves[2].instructions, "the customer.churn: How likely is cancellation?");
+
+    // Assemble reconstructed class (skipped nullable field filled with null).
+    let raw_assembled = openai.internal.decisions.assemble(
+        reflect.Type.of<DecisionReport>(),
+        [],
+        {
+            "route": DecisionTeam.Technical,
+            "customer.angry": true,
+            "customer.churn": 0.75,
+        },
+    );
+    let report: DecisionReport = raw_assembled else {
+        baml.sys.panic("expected DecisionReport");
+    };
+    assert.equal(report.route == DecisionTeam.Technical, true);
+    assert.equal(report.customer.angry, true);
+    assert.equal(report.customer.churn, 0.75);
+    assert.equal(report.notes, null);
+
+    // Generic class Judged<DecisionTeam>.
+    let judged_leaves = openai.internal.decisions.collect(
+        reflect.Type.of<DecisionJudged<DecisionTeam>>(),
+        [],
+        [],
+        null,
+        false,
+        [],
+        [],
+    );
+    assert.equal(judged_leaves.length(), 2);
+    assert.equal(judged_leaves[0].id, "value");
+    assert.equal(judged_leaves[0].instructions, "Which team should handle this ticket?");
+    assert.equal(judged_leaves[1].id, "confident");
+    assert.equal(judged_leaves[1].instructions, "Is the judgment clear?");
+
+    // Non-nullable @sap.Skip field is rejected.
+    let bad_rejected = {
+        let _ = openai.internal.decisions.collect(
+            reflect.Type.of<DecisionBadSkip>(),
+            [],
+            [],
+            null,
+            false,
+            [],
+            [],
+        );
+        false
+    } catch_all (e) {
+        let inv: ai.errors.InvalidRequest => inv.detail.includes("required_secret"),
+        _ => false,
+    };
+    assert.equal(bad_rejected, true);
+}
+
+test "typesafeai.internal (JEV) reads sap.Alias, sap.Description, and sap.Skip tags end-to-end" {
+    let opts = typesafeai.internal.options(reflect.Type.of<DecisionTeam>());
+    assert.equal(opts.length(), 3);
+    assert.equal(opts[0].key, "Billing");
+    assert.equal(opts[0].description, "Payments and refunds");
+    assert.equal(opts[1].key, "tech");
+    assert.equal(opts[1].description, "Bugs and outages");
+    assert.equal(opts[2].key, "Account");
+    assert.equal(opts[2].description, null);
+
+    let subset_opts = typesafeai.internal.options(
+        reflect.Type.of<DecisionTeam.Technical | DecisionTeam.Hidden | DecisionTeam.Account>(),
+    );
+    assert.equal(subset_opts.length(), 2);
+    assert.equal(subset_opts[0].key, "tech");
+    assert.equal(subset_opts[1].key, "Account");
+
+    let leaves = typesafeai.internal.collect(
+        reflect.Type.of<DecisionReport>(),
+        [],
+        [],
+        null,
+        false,
+        [],
+        [],
+    );
+    assert.equal(leaves.length(), 3);
+    assert.equal(leaves[0].id, "route");
+    assert.equal(leaves[0].instructions, "department: Which team should handle this ticket?");
+    assert.equal(leaves[1].id, "customer.angry");
+    assert.equal(leaves[1].instructions, "the customer.angry: Is the customer angry?");
+    assert.equal(leaves[2].id, "customer.churn");
+    assert.equal(leaves[2].instructions, "the customer.churn: How likely is cancellation?");
+
+    let raw_assembled = typesafeai.internal.assemble(
+        reflect.Type.of<DecisionReport>(),
+        [],
+        {
+            "route": DecisionTeam.Billing,
+            "customer.angry": false,
+            "customer.churn": 0.1,
+        },
+    );
+    let report: DecisionReport = raw_assembled else {
+        baml.sys.panic("expected DecisionReport");
+    };
+    assert.equal(report.route == DecisionTeam.Billing, true);
+    assert.equal(report.customer.angry, false);
+    assert.equal(report.customer.churn, 0.1);
+    assert.equal(report.notes, null);
+
+    let bad_rejected = {
+        let _ = typesafeai.internal.collect(
+            reflect.Type.of<DecisionBadSkip>(),
+            [],
+            [],
+            null,
+            false,
+            [],
+            [],
+        );
+        false
+    } catch_all (e) {
+        let inv: ai.errors.InvalidRequest => inv.detail.includes("required_secret"),
+        _ => false,
+    };
+    assert.equal(bad_rejected, true);
+}

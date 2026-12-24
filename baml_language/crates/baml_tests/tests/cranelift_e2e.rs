@@ -725,7 +725,7 @@ class Inner {
     n: int,
     note: string?,
 
-    @@json.omit_nulls
+    @@baml.json.OmitNulls
 }
 
 class Wrapper {

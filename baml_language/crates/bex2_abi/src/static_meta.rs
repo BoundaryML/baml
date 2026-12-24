@@ -271,7 +271,6 @@ pub struct StaticTagDesc {
 
 /// Static descriptor for a [`ClassObject`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct StaticClassDesc {
     pub pkg_idx: u32,
     pub name: String,
@@ -281,10 +280,6 @@ pub struct StaticClassDesc {
     pub type_args: u16,
     pub is_rust: bool,
     pub is_panic: bool,
-    pub description: Option<String>,
-    pub alias: Option<String>,
-    pub stream_done: bool,
-    pub redact: bool,
     pub fields: Vec<StaticFieldDesc>,
     /// Named class methods (including compiled hook adapters under `$hook.*`):
     /// `(method_name, func_idx_into_StaticProgramMetadata_functions)`.
@@ -300,17 +295,13 @@ pub struct StaticClassDesc {
 #[allow(clippy::struct_excessive_bools)]
 pub struct StaticFieldDesc {
     pub name: String,
-    pub description: Option<String>,
     pub alias: Option<String>,
     pub docstring: Option<String>,
     pub json_rename: Option<String>,
     pub skip: bool,
-    pub stream_done: bool,
-    pub must_exist: bool,
     pub json_flatten: bool,
     pub json_fallback: bool,
     pub json_omit_null: bool,
-    pub redact: bool,
     pub ty_idx: u32,
     /// Baked typed `@` tags on this field, in declaration order.
     pub tags: Vec<StaticTagDesc>,
@@ -322,8 +313,6 @@ pub struct StaticEnumDesc {
     pub pkg_idx: u32,
     pub name: String,
     pub namespace_path: Option<String>,
-    pub description: Option<String>,
-    pub alias: Option<String>,
     pub docstring: Option<String>,
     pub type_tag: u64,
     pub variants: Vec<StaticEnumVariantDesc>,
@@ -336,7 +325,6 @@ pub struct StaticEnumDesc {
 pub struct StaticEnumVariantDesc {
     pub index: u32,
     pub name: String,
-    pub description: Option<String>,
     pub alias: Option<String>,
     pub docstring: Option<String>,
     pub json_rename: Option<String>,

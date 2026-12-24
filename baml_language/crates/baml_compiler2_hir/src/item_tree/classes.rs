@@ -4,7 +4,7 @@ use text_size::TextRange;
 
 use crate::{
     ids::{FunctionMarker, LocalItemId},
-    item_tree::{ClassAttrs, ClassFieldAttrs, GenericParam},
+    item_tree::GenericParam,
 };
 
 /// A class field stored in the `ItemTree`.
@@ -14,8 +14,6 @@ pub struct ClassField {
     /// Always present — see [`ast::FieldDef::type_expr`]. A field written without a
     /// type recovers as `TypeExprKind::Error`, not as an absent type.
     pub type_expr: ast::TypeExpr,
-    /// The field's lowered `@` attributes.
-    pub attrs: ClassFieldAttrs,
     /// Raw `@` tags written on this field (expressions live in [`Class::tag_exprs`]).
     pub tags: Vec<ast::TagAttr>,
     /// Joined `///` doc-comment lines preceding this declaration.
@@ -40,8 +38,6 @@ pub struct Class {
     /// entries in the same `ItemTree`. A method inside an `implements I { … }`
     /// block is the impl's (`ImplBlock::methods`), not the class's.
     pub methods: Vec<LocalItemId<FunctionMarker>>,
-    /// The class's lowered `@@` attributes.
-    pub attrs: ClassAttrs,
     /// Raw `@@` tags written on this class (expressions live in [`Self::tag_exprs`]).
     pub tags: Vec<ast::TagAttr>,
     /// Lowered argument expressions for all tags on this class and its fields.

@@ -1,3 +1,6 @@
 [package]
 name = "trace"
 prelude = true
+
+[dependencies]
+reflect = { path = "../reflect" }

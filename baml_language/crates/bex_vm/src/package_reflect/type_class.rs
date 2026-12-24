@@ -1049,12 +1049,12 @@ fn quoted(value: &str) -> String {
 fn render_meta_suffix(alias: Option<&str>, description: Option<&str>) -> String {
     let mut out = String::new();
     if let Some(alias) = alias {
-        out.push_str(" @alias(");
+        out.push_str(" @sap.Alias(");
         out.push_str(&quoted(alias));
         out.push(')');
     }
     if let Some(description) = description {
-        out.push_str(" @description(");
+        out.push_str(" @sap.Description(");
         out.push_str(&quoted(description));
         out.push(')');
     }
@@ -1327,12 +1327,12 @@ fn render_type_value_source(vm: &BexVm, type_value: &TypeValue) -> String {
             ));
         }
         if let Some(alias) = enm.alias.as_deref() {
-            source.push_str("\n  @@alias(");
+            source.push_str("\n  @@sap.Alias(");
             source.push_str(&quoted(alias));
             source.push(')');
         }
         if let Some(description) = enm.description.as_deref() {
-            source.push_str("\n  @@description(");
+            source.push_str("\n  @@sap.Description(");
             source.push_str(&quoted(description));
             source.push(')');
         }
@@ -1374,12 +1374,12 @@ fn render_type_value_source(vm: &BexVm, type_value: &TypeValue) -> String {
         }
         render_witness_sources(vm, &mut source, *ptr, &spellings);
         if let Some(alias) = class.alias.as_deref() {
-            source.push_str("\n  @@alias(");
+            source.push_str("\n  @@sap.Alias(");
             source.push_str(&quoted(alias));
             source.push(')');
         }
         if let Some(description) = class.description.as_deref() {
-            source.push_str("\n  @@description(");
+            source.push_str("\n  @@sap.Description(");
             source.push_str(&quoted(description));
             source.push(')');
         }

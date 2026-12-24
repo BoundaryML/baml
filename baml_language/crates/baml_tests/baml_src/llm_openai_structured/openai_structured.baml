@@ -14,7 +14,7 @@
 // ─── fixtures ────────────────────────────────────────────────────────────────
 
 enum StructuredMood {
-    Happy @alias("happy")
+    Happy @sap.Alias("happy")
     Sad
 }
 
@@ -23,7 +23,7 @@ class StructuredPlace {
 }
 
 class StructuredAnswer {
-    title: string @alias("headline"),
+    title: string @sap.Alias("headline"),
     mood: StructuredMood,
     note: string?,
     /// Where it happened.
@@ -294,11 +294,11 @@ test "media in a union member with no JSON form does not reach the answer" {
     assert.is_true(ai.internal.reaches_media(reflect.Type.of<StructuredPhoto | string>()))
 }
 
-// A `@skip` field is not in the JSON the model answers with, so media in one
+// A `@sap.Skip` field is not in the JSON the model answers with, so media in one
 // does not reject the type: the field holds its empty value.
 class StructuredSkipsPhoto {
     caption: string,
-    thumb: image? @skip,
+    thumb: image? @sap.Skip,
 }
 
 function StructuredSkipsPhotoPick(question: string) -> StructuredSkipsPhoto {
@@ -386,7 +386,7 @@ test "a string the type refuses is a parse failure with the refusal" {
 // ─── a value that does not fit ───────────────────────────────────────────────
 
 class StructuredAgenda {
-    title: string @alias("headline"),
+    title: string @sap.Alias("headline"),
     meeting: StructuredMeeting,
 }
 

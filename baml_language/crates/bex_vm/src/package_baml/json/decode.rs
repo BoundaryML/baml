@@ -1118,7 +1118,7 @@ fn open_class(
 /// no empty value to hold.
 fn skipped_without_empty(vm: &BexVm, plan: &ClassPlan, index: usize) -> String {
     format!(
-        "field `{}.{}` is `@skip`, so JSON leaves it out, and its type has no empty value to \
+        "field `{}.{}` is `@sap.Skip`, so JSON leaves it out, and its type has no empty value to \
          hold",
         plan.named(),
         plan.field_name(vm, index)
@@ -2011,7 +2011,7 @@ impl<'p> Structural<'p> {
             }
             Some((false, _)) => Err(self.fail(vm, || {
                 format!(
-                    "enum variant `{}.{name}` is `@skip`, so JSON has no name for it",
+                    "enum variant `{}.{name}` is `@sap.Skip`, so JSON has no name for it",
                     named()
                 )
             })),

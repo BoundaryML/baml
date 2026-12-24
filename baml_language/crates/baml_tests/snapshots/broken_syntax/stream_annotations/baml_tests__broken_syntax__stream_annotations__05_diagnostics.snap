@@ -45,10 +45,50 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0015
 
+  × unknown tag `stream.done`
+    ╭─[main.baml:31:20]
+ 31 │     type "resume" @stream.done
+    ·                    ───────────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `stream.done`
+    ╭─[main.baml:32:18]
+ 32 │     name string @stream.done
+    ·                  ───────────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `stream.done`
+    ╭─[main.baml:33:16]
+ 33 │     id string @stream.done @stream.not_null
+    ·                ───────────
+    ╰────
+
+  [type] E0015
+
   × unknown tag `stream.not_null`
     ╭─[main.baml:33:29]
  33 │     id string @stream.done @stream.not_null
     ·                             ───────────────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `stream.done`
+    ╭─[main.baml:37:7]
+ 37 │     @@stream.done
+    ·       ───────────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `stream.done`
+    ╭─[main.baml:43:7]
+ 43 │     @@stream.done
+    ·       ───────────
     ╰────
 
   [type] E0015
@@ -77,6 +117,14 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0015
 
+  × unknown tag `stream.done`
+    ╭─[main.baml:73:18]
+ 73 │     name string @stream.done
+    ·                  ───────────
+    ╰────
+
+  [type] E0015
+
   × unknown tag `stream.not_null`
     ╭─[main.baml:74:16]
  74 │     gpa float @stream.not_null
@@ -97,6 +145,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[main.baml:76:25]
  76 │     internal_id string @stream.type(never)
     ·                         ───────────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `stream.done`
+    ╭─[main.baml:77:19]
+ 77 │     token string @stream.done @stream.not_null
+    ·                   ───────────
     ╰────
 
   [type] E0015
@@ -149,6 +205,14 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0015
 
+  × unknown tag `stream.done`
+     ╭─[main.baml:105:25]
+ 105 │     done_string string @stream.done
+     ·                         ───────────
+     ╰────
+
+  [type] E0015
+
   × unknown tag `stream.not_null`
      ╭─[main.baml:106:29]
  106 │     not_null_string string @stream.not_null
@@ -161,6 +225,14 @@ source: crates/baml_tests/src/generated_tests.rs
      ╭─[main.baml:107:27]
  107 │     not_null_class Inner @stream.not_null
      ·                           ───────────────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `stream.done`
+     ╭─[main.baml:108:31]
+ 108 │     done_and_not_null string @stream.done @stream.not_null
+     ·                               ───────────
      ╰────
 
   [type] E0015

@@ -1612,6 +1612,12 @@ pub enum TirTypeError {
         expected: Ty,
         found: Ty,
     },
+    /// Two distinct members of a class or enum serialize to the same key via
+    /// `@sap.Alias` / `@baml.json.Rename`.
+    DuplicateSerializedKey {
+        key: String,
+        is_enum: bool,
+    },
     /// `@json.flatten` or `@json.fallback` on a field that is not
     /// `map<string, json>`.
     JsonRestFieldType {
@@ -3383,13 +3389,13 @@ impl TirTypeError {
                 }
                 TirTypeError::LlmOutputFieldAlwaysNull { field } => write!(
                     f,
-                    "the model can never fill `{field}`, so it is always null. Mark it @skip if \
+                    "the model can never fill `{field}`, so it is always null. Mark it `@sap.Skip` if \
                      that is intended"
                 ),
                 TirTypeError::JsonAttributesWithOverride { name, interface } => write!(
                     f,
-                    "`{name}` implements `{interface}`, so its `@json` attributes would be \
-                     ignored. Remove the attributes or the override"
+                    "`{name}` implements `{interface}`, so its `@baml.json` tags would be \
+                     ignored. Remove the tags or the override"
                 ),
                 TirTypeError::UnknownTag { path } => {
                     write!(f, "unknown tag `{path}`")
@@ -3485,13 +3491,17 @@ impl TirTypeError {
                         found.spell(vp)
                     )
                 }
+                TirTypeError::DuplicateSerializedKey { key, is_enum } => {
+                    let container = if *is_enum { "enum" } else { "class" };
+                    write!(f, "duplicate serialized key `{key}` in {container}")
+                }
                 TirTypeError::JsonAttributeSkipped { field } => write!(
                     f,
-                    "`@skip` leaves `{field}` out of JSON, which its `@json` role needs"
+                    "`@sap.Skip` leaves `{field}` out of JSON, which its `@baml.json` role needs"
                 ),
                 TirTypeError::JsonFallbackNoTag { class } => write!(
                     f,
-                    "`{class}` has a `@json.fallback` field, so it needs a literal field to \
+                    "`{class}` has a `@baml.json.Fallback` field, so it needs a literal field to \
                      name the union's tag, such as `type: \"UNKNOWN\"`"
                 ),
                 TirTypeError::JsonFallbackOverlap { first, second } => write!(
@@ -3508,22 +3518,22 @@ impl TirTypeError {
                 TirTypeError::JsonRestRenamed { attribute, field } => write!(
                     f,
                     "`{field}` holds keys of the object through `{attribute}`, so it has no key \
-                     for `@json.rename` to set"
+                     for `@baml.json.Rename` to set"
                 ),
                 TirTypeError::JsonRestRepeated { class } => write!(
                     f,
-                    "`{class}` can have only one `@json.flatten` or `@json.fallback` field"
+                    "`{class}` can have only one `@baml.json.Flatten` or `@baml.json.Fallback` field"
                 ),
                 TirTypeError::JsonFallbackFieldNotLiteral { class, field } => write!(
                     f,
-                    "`{class}` has a `@json.fallback` field, so its other fields must be \
+                    "`{class}` has a `@baml.json.Fallback` field, so its other fields must be \
                      literals, and `{field}` is not one"
                 ),
                 TirTypeError::JsonFallbackUntaggedMember { fallback, member } => write!(
                     f,
-                    "`{fallback}` is this union's `@json.fallback` member, but `{}` has no \
+                    "`{fallback}` is this union's `@baml.json.Fallback` member, but `{}` has no \
                      literal field for its tag, so the union can't tell when an object is one. \
-                     Add a literal field such as `type: \"name\"`, or remove `@json.fallback`",
+                     Add a literal field such as `type: \"name\"`, or remove `@baml.json.Fallback`",
                     member.spell(vp)
                 ),
                 TirTypeError::InitThrowNotHandled {

@@ -172,7 +172,7 @@ class PlainTime {
         }
     }
 
-    @@description("An ISO 8601 time of day, for example 07:32:00")
+    @@sap.Description("An ISO 8601 time of day, for example 07:32:00")
 }
 
 implement root.ops.Add<Duration> for PlainTime {

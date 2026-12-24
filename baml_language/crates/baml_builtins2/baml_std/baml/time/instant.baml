@@ -279,7 +279,7 @@ class Instant {
         Instant { _nanoseconds: 0n }
     }
 
-    @@description("An RFC 3339 timestamp, for example 2026-01-01T00:00:00Z")
+    @@sap.Description("An RFC 3339 timestamp, for example 2026-01-01T00:00:00Z")
 }
 
 implement root.ops.Add<Duration> for Instant {

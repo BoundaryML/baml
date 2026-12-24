@@ -30,7 +30,7 @@ interface Source {
     type Item extends Anchor
     type Items = Self.Item[]
 
-    label string @alias("lbl") @description("source label")
+    label string
 
     function next(self) -> Self.Item throws never
 
@@ -51,7 +51,7 @@ interface Swapped<A, B> requires Pair<B, A> {
 }
 
 class Card {
-    title string @alias("t") @description("card title")
+    title string @sap.Alias("t") @sap.Description("card title")
 
     implements Anchor {
         function id(self) -> string throws never {
@@ -258,12 +258,10 @@ fn interface_export_carries_full_symbolic_surface() {
         "projection base must be the symbolic Self type variable"
     );
 
-    // Fields with schema attributes, resolved in the interface's own scope.
-    let (field_name, field_ty, attrs) = &fields[0];
+    // Fields resolved in the interface's own scope.
+    let (field_name, field_ty, _attrs) = &fields[0];
     assert_eq!(field_name.as_str(), "label");
     assert!(matches!(field_ty, Ty::String));
-    assert_eq!(attrs.alias.as_deref(), Some("lbl"));
-    assert_eq!(attrs.description.as_deref(), Some("source label"));
 
     // Required AND default methods (exported split), signatures with
     // symbolic `Self`.

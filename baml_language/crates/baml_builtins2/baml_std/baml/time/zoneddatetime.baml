@@ -436,7 +436,7 @@ class ZonedDateTime {
         }
     }
 
-    @@description(
+    @@sap.Description(
         "An RFC 3339 timestamp with its UTC offset, optionally followed by an IANA timezone in brackets, for example 2026-03-18T13:04:27-07:00[America/Los_Angeles]",
     )
 }

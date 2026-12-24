@@ -1070,17 +1070,12 @@ mod tests {
                 ty: TyTemplate::<TypeHead>::List(Box::new(TyTemplate::Int)),
                 docstring: None,
                 attrs: ClassFieldAttributes {
-                    description: None,
                     alias: None,
                     skip: false,
-                    stream_done: false,
-                    must_exist: false,
                     json_rename: None,
                     json_flatten: false,
                     json_fallback: false,
                     json_omit_null: false,
-                    redact: false,
-                    other: (),
                 },
                 tags: ArenaList::empty(),
             })

@@ -94,8 +94,8 @@ test "reflected_membership_and_static_field_handles_agree_with_narrowing" {
         `
             /// Point docs
             class Point {
-                x int @description("x coordinate")
-                @@alias("point")
+                x int @sap.Description("x coordinate")
+                @@sap.Alias("point")
             }
 
             function main() -> bool {
@@ -113,16 +113,17 @@ test "reflected_membership_and_static_field_handles_agree_with_narrowing" {
                 }
                 let type_side_field = point_type.fields()[0]
 
+                let pt_alias = narrowed.tag<sap.Alias>();
+                let fx_desc = field.tag<sap.Description>();
                 Point.type().implements(any_class_t)
                     && any_class_view.implemented_by(Point.type())
                     && reflect.Class.type().implements(any_class_t)
                     && reflect.Enum.type().implements(any_class_t)
                     && !reflect.Type.of<int>().implements(any_class_t)
                     && narrowed.name() == "Point"
-                    && narrowed.attributes().alias == "point"
+                    && (if (pt_alias != null) { pt_alias.name } else { null }) == "point"
                     && field.type == reflect.Type.of<int>()
-                    && field.meta.description == "x coordinate"
-                    && field.metadata().description == "x coordinate"
+                    && (if (fx_desc != null) { fx_desc.text } else { null }) == "x coordinate"
                     && field.value<int>() == 7
                     && type_side_field.value<int>() == null
             }

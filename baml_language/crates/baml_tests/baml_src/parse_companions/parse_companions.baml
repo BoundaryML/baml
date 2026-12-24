@@ -105,8 +105,8 @@ test "sap_parse_shape_failures_are_catchable_as_parse_errors" {
 // field and in every element of a list alike.
 
 enum ParseCompanionsDay {
-    ONE @description("MONDAY"),
-    TWO @description("TUESDAY"),
+    ONE @sap.Description("MONDAY"),
+    TWO @sap.Description("TUESDAY"),
 }
 
 class ParseCompanionsDayEntry {
@@ -147,7 +147,7 @@ enum ParseCompanionsMeal {
     /// eaten in the morning
     A,
     /// eaten at noon
-    B @description("LUNCH"),
+    B @sap.Description("LUNCH"),
 }
 
 function ParseCompanionsParseMeal() -> ParseCompanionsMeal {
@@ -173,9 +173,9 @@ test "sap_parse_matches_the_enum_lines_the_prompt_renders" {
     assert.is_true(prompt.includes("- B: LUNCH eaten at noon"))
 }
 
-// ─── @skip fields ────────────────────────────────────────────────────────────
+// ─── @sap.Skip fields ────────────────────────────────────────────────────────────
 //
-// The parser never reads a `@skip` field (the prompt does not show it), so a
+// The parser never reads a `@sap.Skip` field (the prompt does not show it), so a
 // parsed instance holds its type's empty value: "" for a string, the zero of a
 // number, false, an empty list, null for an optional field, an enum's first
 // variant, and a class of its fields' empty values.
@@ -192,13 +192,13 @@ class ParseCompanionsSkipInner {
 
 class ParseCompanionsSkipPerson {
     name: string,
-    age: int @skip,
-    score: float @skip,
-    active: bool @skip,
-    tags: string[] @skip,
-    nick: string? @skip,
-    color: ParseCompanionsSkipColor @skip,
-    inner: ParseCompanionsSkipInner @skip,
+    age: int @sap.Skip,
+    score: float @sap.Skip,
+    active: bool @sap.Skip,
+    tags: string[] @sap.Skip,
+    nick: string? @sap.Skip,
+    color: ParseCompanionsSkipColor @sap.Skip,
+    inner: ParseCompanionsSkipInner @sap.Skip,
 }
 
 function parse_companions_skipped_fields_fn() -> bool {

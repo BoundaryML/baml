@@ -1,19 +1,19 @@
 class FieldAttributes {
     // Description attribute
-    money int @description("In USD")
+    money int @sap.Description("In USD")
     // Alias attribute
-    currency string @alias("currency_code")
+    currency string @sap.Alias("currency_code")
     // Skip attribute
-    name string @skip
+    name string @sap.Skip
     // Stream done attribute
-    summary string @stream.done
+    summary string @sap.stream.Done
     // Stream not null attribute
     details string? @stream.not_null
     // Stream with state attribute
     state string @stream.with_state
 
     // Multiple attributes
-    multiple string? @description("Multiple attributes") @alias("multiple_alias") @stream.done @stream.not_null
+    multiple string? @sap.Description("Multiple attributes") @sap.Alias("multiple_alias") @sap.stream.Done @stream.not_null
 }
 
 class ClassAttributes {

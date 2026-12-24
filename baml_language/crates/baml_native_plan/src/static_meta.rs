@@ -342,17 +342,13 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                         let ty_idx = type_idx(reach, &fty_key);
                         StaticFieldDesc {
                             name: field.name.as_str().to_owned(),
-                            description: field.description.clone(),
                             alias: field.alias.clone(),
                             docstring: field.docstring.clone(),
                             json_rename: field.json_rename.clone(),
                             skip: field.skip,
-                            stream_done: field.stream_done,
-                            must_exist: field.must_exist,
                             json_flatten: field.json_flatten,
                             json_fallback: field.json_fallback,
                             json_omit_null: field.json_omit_null,
-                            redact: field.redact,
                             ty_idx,
                             tags: Vec::new(),
                         }
@@ -409,10 +405,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                         || cls.rust_type__vm_only.is_some()
                         || cls.declared_crossing.runtime_owned(),
                     is_panic: cls.is_panic,
-                    description: cls.description.clone(),
-                    alias: cls.alias.clone(),
-                    stream_done: cls.stream_done,
-                    redact: cls.redact,
                     fields,
                     methods,
                     cleanup,
@@ -434,7 +426,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                     variants.push(StaticEnumVariantDesc {
                         index: v_idx_u32,
                         name: var.name.as_str().to_owned(),
-                        description: var.description.clone(),
                         alias: var.alias.clone(),
                         docstring: var.docstring.clone(),
                         json_rename: var.json_rename.clone(),
@@ -447,8 +438,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                     pkg_idx: pkg_idx.raw(),
                     name: td.name.as_str().to_owned(),
                     namespace_path,
-                    description: en.description.clone(),
-                    alias: en.alias.clone(),
                     docstring: en.docstring.clone(),
                     type_tag: nominal_type_tag(mapped_tid),
                     variants,

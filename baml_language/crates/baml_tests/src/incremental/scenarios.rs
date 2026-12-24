@@ -518,7 +518,6 @@ type ClassFingerprint = (
     Vec<baml_compiler2_hir::item_data::GenericParamData>,
     baml_compiler2_hir::type_ref::TypeRefStore,
     Vec<baml_compiler2_hir::item_data::FieldData>,
-    baml_compiler2_hir::item_tree::ClassAttrs,
 );
 
 fn class_fingerprint(
@@ -532,7 +531,6 @@ fn class_fingerprint(
         data.generic_params.clone(),
         data.type_refs.clone(),
         data.fields.clone(),
-        data.attrs.clone(),
     )
 }
 
@@ -576,14 +574,15 @@ fn moving_an_attribute_preserves_class_data() {
 
     let file = test_db.db_mut().file(
         "test.baml",
-        "class Person {\n  name string @description(\"who\")\n}\n",
+        "class Person {\n  name string @sap.Description(\"who\")\n}\n",
     );
 
     let before = class_fingerprint(test_db.db(), file, "Person");
 
     // Push the class down. The attribute's span moves with it.
-    file.set_text(test_db.db_mut())
-        .to("// a comment\nclass Person {\n  name string @description(\"who\")\n}\n".to_string());
+    file.set_text(test_db.db_mut()).to(
+        "// a comment\nclass Person {\n  name string @sap.Description(\"who\")\n}\n".to_string(),
+    );
 
     let after = class_fingerprint(test_db.db(), file, "Person");
 

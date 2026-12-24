@@ -179,6 +179,10 @@ class            baml.json.PathError              <builtin>/baml/json/json.baml:
 function         baml.json.path                   <builtin>/baml/json/json.baml:574
 function         baml.json.path_or                <builtin>/baml/json/json.baml:591
 function         baml.json.schema                 <builtin>/baml/json/json.baml:672
+class            baml.json.Rename                 <builtin>/baml/json/tags.baml:2
+class            baml.json.Flatten                <builtin>/baml/json/tags.baml:21
+class            baml.json.Fallback               <builtin>/baml/json/tags.baml:32
+class            baml.json.OmitNulls              <builtin>/baml/json/tags.baml:43
 interface        baml.media.Media                 <builtin>/baml/media/media.baml:10
 function         baml.media.mime_for              <builtin>/baml/media/media.baml:153
 class            baml.media.Pdf                   <builtin>/baml/media/media.baml:389

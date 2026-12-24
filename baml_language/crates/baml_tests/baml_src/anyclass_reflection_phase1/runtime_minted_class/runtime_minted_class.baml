@@ -45,7 +45,7 @@ function main() -> bool {
     let fields = record.list_fields();
     record.name() == "VetrecLike"
         && record.type() == runtime_t.as_type()
-        && record.attributes().alias == null
+        && record.tag<sap.Alias>() == null
         && record.has_field("first")
         && record.has_field("third")
         && !record.has_field("missing")
@@ -58,7 +58,7 @@ function main() -> bool {
         && fields.length() == 5
         && first_field.name == "first"
         && first_field.type == optional_string
-        && first_field.metadata().alias == null
+        && first_field.tag<sap.Alias>() == null
         && first_field.value<string?>() == "one"
         && mismatch_is_catchable(record)
 }

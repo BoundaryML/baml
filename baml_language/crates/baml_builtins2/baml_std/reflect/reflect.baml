@@ -10,18 +10,6 @@ class Arg {
     type: root.Type,
 }
 
-/// Metadata baked into reflected schema definitions.
-class Meta {
-    alias: string?,
-    description: string?,
-    docstring: string?,
-    other: map<string, string>,
-    /// True when a class field or enum variant is marked `@skip`: it is left
-    /// out of prompts, output schemas and parsing. Always false for the
-    /// metadata of a class or enum itself.
-    skip: bool,
-}
-
 /// A value paired with schema metadata. For type values this lets metadata be
 /// attached without mutating the minted definition.
 class WithMeta<T> {
@@ -332,7 +320,6 @@ interface AnyClass {
                 return root.class.Field {
                     name: field.name,
                     type: field.type,
-                    meta: field.meta,
                     _owner: self,
                     _owner_ty: field._owner_ty,
                     _index: field._index,
@@ -372,7 +359,6 @@ interface AnyClass {
             fields.push(root.class.Field {
                 name: field.name,
                 type: field.type,
-                meta: field.meta,
                 _owner: self,
                 _owner_ty: field._owner_ty,
                 _index: field._index,
@@ -395,19 +381,37 @@ interface AnyClass {
         root.Type.of_value(self)
     }
 
-    /// The class declaration's schema metadata, or empty metadata when the
-    /// runtime type is not a class.
-    function attributes(self) -> root.Meta throws never {
+    /// This class declaration's `///` documentation comment, or `null` if
+    /// none was written (or when the runtime type is not a class).
+    function docstring(self) -> string? throws never {
         let class_type: root.Class = root.Type.of_value(self).as_class() else {
-            return root.Meta {
-                alias: null,
-                description: null,
-                docstring: null,
-                other: {},
-                skip: false,
-            };
+            return null;
         };
-        class_type.metadata()
+        class_type.docstring()
+    }
+
+    /// True iff this value's class carries a tag of class `T`. Allocates nothing.
+    function has_tag<T extends root.ClassTag>(self) -> bool throws never {
+        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+            return false;
+        };
+        class_type.has_tag<T>()
+    }
+
+    /// Returns a fresh instance of tag `T` attached to this value's class, or `null`.
+    function tag<T extends root.ClassTag>(self) -> T? throws never {
+        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+            return null;
+        };
+        class_type.tag<T>()
+    }
+
+    /// Returns fresh instances of all tags attached to this value's class, in declaration order.
+    function tags(self) -> root.ClassTag[] throws never {
+        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+            return [];
+        };
+        class_type.tags()
     }
 }
 
