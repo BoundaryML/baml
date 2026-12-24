@@ -1,0 +1,617 @@
+//! The byte writer and reader generated code encodes and decodes with.
+//!
+//! The format is the library's (`bex2_boundary/README.md`): little-endian
+//! fixed-size integers, `u32` lengths, values laid out by their static type.
+//! The writer never fails mid-value: a problem (a class the library does not
+//! list, a length over `u32::MAX`) is kept as the first error and reported
+//! once encoding ends, so generated encoders stay straight-line code.
+
+use std::sync::Arc;
+
+use num_bigint::{BigInt, Sign};
+
+use crate::{
+    error::{DecodeError, EncodeError},
+    function::Handle,
+    host::Sent,
+    library::Linked,
+};
+
+/// Tags of the self-describing form.
+pub mod tag {
+    pub const NULL: u8 = 0;
+    pub const BOOL: u8 = 1;
+    pub const INT: u8 = 2;
+    pub const FLOAT: u8 = 3;
+    pub const STRING: u8 = 4;
+    pub const BYTES: u8 = 5;
+    pub const BIGINT: u8 = 6;
+    pub const LIST: u8 = 7;
+    pub const MAP: u8 = 8;
+    pub const TUPLE: u8 = 9;
+    pub const INSTANCE: u8 = 10;
+    pub const ENUM: u8 = 11;
+    pub const HANDLE: u8 = 12;
+    pub const UNLISTED_INSTANCE: u8 = 13;
+    pub const UNLISTED_ENUM: u8 = 14;
+    pub const HOST_FN: u8 = 15;
+    pub const MEMBER: u8 = 16;
+    pub const HOST_VALUE: u8 = 17;
+}
+
+/// Writes argument bytes (host → library).
+pub struct Writer<'a> {
+    buf: &'a mut Vec<u8>,
+    linked: &'a Arc<Linked>,
+    error: Option<EncodeError>,
+    /// What the bytes hand over to the library (host values, host
+    /// functions, pinned handles).
+    pub(crate) sent: Sent,
+    /// Nesting depth of the value being written (classes and dynamic
+    /// values count; see [`Writer::enter`]).
+    depth: usize,
+    /// Library image and generation cached for any host values or callbacks
+    /// registered while writing these bytes.
+    generation: Option<crate::host::Generation>,
+}
+
+/// Rolls back any host value tokens, host functions, or pins registered in this
+/// writer if encoding unwinds before `Writer::finish_sent` transfers ownership.
+impl Drop for Writer<'_> {
+    fn drop(&mut self) {
+        if !self.sent.tokens.is_empty()
+            || !self.sent.host_fns.is_empty()
+            || !self.sent.pins.is_empty()
+        {
+            std::mem::take(&mut self.sent).undo();
+        }
+    }
+}
+
+/// The deepest value the library reads (`bex2_boundary/README.md`).
+pub(crate) const MAX_DEPTH: usize = 256;
+
+impl<'a> Writer<'a> {
+    pub(crate) fn new(buf: &'a mut Vec<u8>, linked: &'a Arc<Linked>) -> Self {
+        buf.clear();
+        Self {
+            buf,
+            linked,
+            error: None,
+            sent: Sent::default(),
+            depth: 0,
+            generation: None,
+        }
+    }
+
+    /// Which library image and generation these bytes are being written for.
+    pub(crate) fn generation(&mut self) -> crate::host::Generation {
+        *self
+            .generation
+            .get_or_insert_with(|| self.linked.generation())
+    }
+
+    /// Enters one nesting level. Past `MAX_DEPTH` it records
+    /// `EncodeError::TooDeep` and returns `false`: the caller writes nothing
+    /// more below (the call is refused before it is sent, as today's back
+    /// end refuses a value deeper than its wire allows).
+    #[inline]
+    pub fn enter(&mut self) -> bool {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.depth -= 1;
+            self.fail(EncodeError::TooDeep { limit: MAX_DEPTH });
+            false
+        } else {
+            true
+        }
+    }
+
+    /// Leaves the level [`enter`](Self::enter) entered.
+    #[inline]
+    pub fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    /// Records that a value is not the one its type allows (a literal field
+    /// holding another value, an enum value of another variant).
+    pub fn invalid(&mut self, expected: &str) {
+        self.fail(EncodeError::WrongValue {
+            expected: expected.to_string(),
+        });
+    }
+
+    /// Records that the value cannot be sent, with the reason.
+    pub fn refuse(&mut self, reason: String) {
+        self.fail(EncodeError::TypeMismatch { reason });
+    }
+
+    /// The first error, and what the bytes sent: on an error the caller
+    /// gives that back (`Sent::undo`), since the bytes never reach the
+    /// library.
+    pub(crate) fn finish_sent(mut self) -> Result<Sent, (EncodeError, Sent)> {
+        let sent = std::mem::take(&mut self.sent);
+        match self.error.take() {
+            None => Ok(sent),
+            Some(e) => Err((e, sent)),
+        }
+    }
+
+    /// The first error seen so far, taken (used to name the argument).
+    #[doc(hidden)]
+    pub fn take_error(&mut self) -> Option<EncodeError> {
+        self.error.take()
+    }
+
+    fn fail(&mut self, error: EncodeError) {
+        if self.error.is_none() {
+            self.error = Some(error);
+        }
+    }
+
+    #[inline]
+    pub fn u8(&mut self, v: u8) {
+        self.buf.push(v);
+    }
+
+    /// Where the next byte goes (a generic union's optional arm marks where
+    /// its own presence byte starts).
+    #[doc(hidden)]
+    pub fn position(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// The byte at `at`, if written.
+    pub(crate) fn byte_at(&self, at: usize) -> Option<u8> {
+        self.buf.get(at).copied()
+    }
+
+    /// Replaces `remove` bytes at `at` with `bytes`.
+    pub(crate) fn splice(&mut self, at: usize, remove: usize, bytes: &[u8]) {
+        let end = (at + remove).min(self.buf.len());
+        self.buf.splice(at..end, bytes.iter().copied());
+    }
+
+    #[inline]
+    pub fn bool(&mut self, v: bool) {
+        self.buf.push(u8::from(v));
+    }
+
+    #[inline]
+    pub fn u32(&mut self, v: u32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn i64(&mut self, v: i64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn u64(&mut self, v: u64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    /// A handle the library issued, pinned until the call ends.
+    pub fn handle(&mut self, handle: &Handle) {
+        self.u64(handle.id());
+        self.sent.pins.push(handle.clone());
+    }
+
+    /// A host function: kind 1 and the id of the closure, registered for
+    /// these bytes.
+    pub fn host_fn<Args, Ret, Marker, C: crate::host::HostCallback<Args, Ret, Marker>>(
+        &mut self,
+        callback: C,
+    ) {
+        callback.send(self);
+    }
+
+    /// A function value sent back (kind 0 and its handle).
+    pub fn function<A, R, E>(&mut self, function: &crate::BamlFunction<A, R, E>) {
+        function.encode(self);
+    }
+
+    /// A `baml.host.Value` (tag 17 and its token).
+    pub fn host_value(&mut self, value: &crate::HostValue) {
+        value.send(self);
+    }
+
+    #[inline]
+    pub fn f64(&mut self, v: f64) {
+        self.buf.extend_from_slice(&v.to_bits().to_le_bytes());
+    }
+
+    /// A length or element count.
+    #[inline]
+    pub fn count(&mut self, n: usize) {
+        match u32::try_from(n) {
+            Ok(n) => self.u32(n),
+            Err(_) => {
+                self.fail(EncodeError::TooLong);
+                self.u32(0);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn str(&mut self, s: &str) {
+        self.bytes(s.as_bytes());
+    }
+
+    #[inline]
+    pub fn bytes(&mut self, b: &[u8]) {
+        self.count(b.len());
+        self.buf.extend_from_slice(b);
+    }
+
+    pub fn bigint(&mut self, v: &BigInt) {
+        let (sign, magnitude) = v.to_bytes_le();
+        self.bool(sign == Sign::Minus);
+        if sign == Sign::NoSign {
+            self.count(0);
+        } else {
+            self.bytes(&magnitude);
+        }
+    }
+
+    /// The presence byte of a passed argument.
+    #[inline]
+    pub fn present(&mut self) {
+        self.buf.push(1);
+    }
+
+    /// The presence byte of an omitted argument (the function uses its default).
+    #[inline]
+    pub fn absent(&mut self) {
+        self.buf.push(0);
+    }
+
+    /// The library's id of the SDK's type number `index`, for a tag 10 or 11
+    /// value. A type the library does not list records an error.
+    #[inline]
+    pub fn type_id(&mut self, index: usize) -> u32 {
+        if let Some(reason) = self.linked.type_error(index) {
+            let reason = reason.to_string();
+            self.fail(EncodeError::TypeMismatch { reason });
+            return 0;
+        }
+        match self.linked.type_id(index) {
+            Some(id) => id,
+            None => {
+                self.fail(EncodeError::UnknownType {
+                    name: self.linked.type_name(index),
+                });
+                0
+            }
+        }
+    }
+
+    pub(crate) fn linked(&self) -> &'a Linked {
+        self.linked
+    }
+
+    pub(crate) fn linked_arc(&self) -> &'a Arc<Linked> {
+        self.linked
+    }
+
+    pub(crate) fn record(&mut self, error: EncodeError) {
+        self.fail(error);
+    }
+}
+
+/// Reads result bytes (library → host).
+pub struct Reader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+    linked: &'a Arc<Linked>,
+    /// The declared type of the value being read, where generated code
+    /// cannot know the library's member order (a thrown value).
+    declared: Option<&'a crate::value::DescribedTy>,
+    /// Handles already read from these bytes by another reader (a thrown
+    /// value is read twice): one owner per encoded handle occurrence
+    /// (keyed by wire byte offset and handle id), shared between passes.
+    handles: Option<&'a std::cell::RefCell<std::collections::HashMap<(usize, u64), Handle>>>,
+    /// A presence byte the bytes do not hold, read as present once at this
+    /// position ([`Reader::present_next`]).
+    present_at: Option<usize>,
+    present_armed: bool,
+}
+
+impl<'a> Reader<'a> {
+    pub(crate) fn new(buf: &'a [u8], linked: &'a Arc<Linked>) -> Self {
+        Self {
+            buf,
+            pos: 0,
+            linked,
+            declared: None,
+            handles: None,
+            present_at: None,
+            present_armed: false,
+        }
+    }
+
+    /// The next byte read is a presence byte that says present, though the
+    /// bytes do not hold it: an optional arm of a generic union (`T | string`
+    /// with `T = Option<i64>`) reads its own presence byte, which the union's
+    /// one presence byte stood for. Reading from here again (a `seek` back)
+    /// sees it again.
+    #[doc(hidden)]
+    pub fn present_next(&mut self) {
+        self.present_at = Some(self.pos);
+        self.present_armed = true;
+    }
+
+    /// Shares the handles read with every reader given the same table.
+    pub(crate) fn with_handles(
+        mut self,
+        handles: &'a std::cell::RefCell<std::collections::HashMap<(usize, u64), Handle>>,
+    ) -> Self {
+        self.handles = Some(handles);
+        self
+    }
+
+    pub(crate) fn with_declared(mut self, ty: Option<&'a crate::value::DescribedTy>) -> Self {
+        self.declared = ty;
+        self
+    }
+
+    /// Which arm, and which of that arm's own flat members, the library's
+    /// member `index` of the declared union is. `arms` holds each arm's
+    /// members as shapes. The library lists a throws union in its own
+    /// order (not the source's), so the member is matched by type.
+    ///
+    /// A member that reaches a class or enum the library defines
+    /// differently than the SDK is an error, never a value.
+    ///
+    /// `path` is where the union sits inside the declared type: `e` a
+    /// list element, `v` a map value, `tN.` tuple slot N.
+    pub fn member_arm(
+        &self,
+        index: u32,
+        path: &str,
+        arms: &[&[&str]],
+    ) -> Result<Option<(usize, u32)>, DecodeError> {
+        let Some(member) = self.member_at(index, path) else {
+            return Ok(None);
+        };
+        let mut reached = Vec::new();
+        crate::check::mentions(member, &mut reached);
+        if let Some(reason) = self.linked.reached_type_error(reached) {
+            return Err(DecodeError::TypeMismatch { reason });
+        }
+        Ok(arms.iter().enumerate().find_map(|(k, shapes)| {
+            shapes.iter().enumerate().find_map(|(j, shape)| {
+                let ty = crate::check::parse_ty(shape)?;
+                crate::check::same(member, &ty, self.linked)
+                    .then(|| (k, u32::try_from(j).unwrap_or(u32::MAX)))
+            })
+        }))
+    }
+
+    /// The value of the library's member `index` of the declared union at
+    /// `path`, read in that member's typed form (a literal member reads
+    /// nothing and is its value): for a Rust type that keeps a scalar
+    /// member (`("a" | string)[]` is `Vec<String>`).
+    pub fn member_value(
+        &mut self,
+        index: u32,
+        path: &str,
+    ) -> Result<Option<crate::Value>, DecodeError> {
+        let Some(member) = self.member_at(index, path) else {
+            return Ok(None);
+        };
+        crate::value::decode_typed(self, member).map(Some)
+    }
+
+    /// The declared union member `index` at `path` (see [`member_arm`]).
+    ///
+    /// [`member_arm`]: Self::member_arm
+    fn member_at(&self, index: u32, path: &str) -> Option<&'a crate::value::DescribedTy> {
+        use crate::value::DescribedTy as D;
+        fn strip(ty: &D) -> &D {
+            match ty {
+                D::Optional(inner) => inner.as_ref(),
+                other => other,
+            }
+        }
+        let mut declared = self.declared?;
+        let mut rest = path;
+        while let Some(c) = rest.chars().next() {
+            rest = &rest[1..];
+            declared = match (c, strip(declared)) {
+                ('e', D::List(inner)) => inner,
+                ('v', D::Map(_, value)) => value,
+                ('t', D::Tuple(items)) => {
+                    let (n, after) = rest.split_once('.')?;
+                    rest = after;
+                    n.parse::<usize>().ok().and_then(|n| items.get(n))?
+                }
+                _ => return None,
+            };
+        }
+        let D::Union(members) = strip(declared) else {
+            return None;
+        };
+        members.get(index as usize)
+    }
+
+    /// Fails when bytes are left over.
+    pub fn finish(&self) -> Result<(), DecodeError> {
+        let left = self.buf.len() - self.pos;
+        if left == 0 {
+            Ok(())
+        } else {
+            Err(DecodeError::TrailingBytes { count: left })
+        }
+    }
+
+    #[inline]
+    pub fn remaining(&self) -> usize {
+        self.buf.len() - self.pos
+    }
+
+    #[inline]
+    fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
+        let end = self.pos.checked_add(n).ok_or(DecodeError::Truncated)?;
+        let slice = self.buf.get(self.pos..end).ok_or(DecodeError::Truncated)?;
+        self.pos = end;
+        Ok(slice)
+    }
+
+    #[inline]
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
+        let slice = self.take(N)?;
+        let mut out = [0u8; N];
+        out.copy_from_slice(slice);
+        Ok(out)
+    }
+
+    #[inline]
+    pub fn u8(&mut self) -> Result<u8, DecodeError> {
+        if self.present_armed && self.present_at == Some(self.pos) {
+            self.present_armed = false;
+            return Ok(1);
+        }
+        let b = *self.buf.get(self.pos).ok_or(DecodeError::Truncated)?;
+        self.pos += 1;
+        Ok(b)
+    }
+
+    #[inline]
+    pub fn bool(&mut self) -> Result<bool, DecodeError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            byte => Err(DecodeError::InvalidBool { byte }),
+        }
+    }
+
+    #[inline]
+    pub fn u32(&mut self) -> Result<u32, DecodeError> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+
+    #[inline]
+    pub fn i64(&mut self) -> Result<i64, DecodeError> {
+        Ok(i64::from_le_bytes(self.array()?))
+    }
+
+    #[inline]
+    pub fn f64(&mut self) -> Result<f64, DecodeError> {
+        Ok(f64::from_bits(u64::from_le_bytes(self.array()?)))
+    }
+
+    #[inline]
+    pub fn u64(&mut self) -> Result<u64, DecodeError> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+
+    /// A handle the library issued (released when the last owner drops it).
+    pub fn handle(&mut self) -> Result<Handle, DecodeError> {
+        let pos = self.pos;
+        let id = self.u64()?;
+        if id == 0 {
+            return Err(DecodeError::WrongType {
+                expected: "a handle",
+                got: "0",
+            });
+        }
+        let release = self.linked.release_fn();
+        let load = self.linked.load_id();
+        Ok(match self.handles {
+            Some(handles) => handles
+                .borrow_mut()
+                .entry((pos, id))
+                .or_insert_with(|| Handle::new(id, load, release))
+                .clone(),
+            None => Handle::new(id, load, release),
+        })
+    }
+
+    /// A `baml.host.Value` (tag 17 and its token).
+    pub fn host_value(&mut self) -> Result<crate::HostValue, DecodeError> {
+        <crate::HostValue as crate::codec::Decode>::decode(self)
+    }
+
+    /// The qualified name of the library's type `id`.
+    pub fn type_name(&self, id: u32) -> Option<&'a str> {
+        self.linked.described(id).map(|d| d.qualified.as_str())
+    }
+
+    /// An element count.
+    #[inline]
+    pub fn count(&mut self) -> Result<usize, DecodeError> {
+        Ok(self.u32()? as usize)
+    }
+
+    /// Room to reserve for `n` elements: never more than the bytes left, so
+    /// a bad count cannot make the host allocate without bound.
+    #[inline]
+    pub fn capacity(&self, n: usize) -> usize {
+        n.min(self.remaining())
+    }
+
+    #[inline]
+    pub fn byte_slice(&mut self) -> Result<&'a [u8], DecodeError> {
+        let n = self.count()?;
+        self.take(n)
+    }
+
+    #[inline]
+    pub fn bytes(&mut self) -> Result<Vec<u8>, DecodeError> {
+        Ok(self.byte_slice()?.to_vec())
+    }
+
+    #[inline]
+    pub fn string(&mut self) -> Result<String, DecodeError> {
+        let bytes = self.byte_slice()?;
+        match std::str::from_utf8(bytes) {
+            Ok(s) => Ok(s.to_owned()),
+            Err(_) => Err(DecodeError::InvalidUtf8),
+        }
+    }
+
+    pub fn bigint(&mut self) -> Result<BigInt, DecodeError> {
+        let negative = self.bool()?;
+        let magnitude = self.byte_slice()?;
+        let sign = if negative { Sign::Minus } else { Sign::Plus };
+        Ok(BigInt::from_bytes_le(sign, magnitude))
+    }
+
+    /// The SDK type number of a library type id, if the SDK knows the type.
+    #[inline]
+    pub fn sdk_type(&self, id: u32) -> Option<usize> {
+        self.linked.sdk_type(id)
+    }
+
+    /// Whether the library type `id` is the SDK's type number `index`. An
+    /// error when it is but the library's version of it differs from the
+    /// SDK's, so a value of a changed type is never read as the SDK's.
+    #[inline]
+    pub fn is_type(&self, id: u32, index: usize) -> Result<bool, DecodeError> {
+        self.linked.is_type(id, index)
+    }
+
+    pub(crate) fn linked(&self) -> &'a Linked {
+        self.linked
+    }
+
+    pub(crate) fn linked_arc(&self) -> Arc<Linked> {
+        Arc::clone(self.linked)
+    }
+
+    /// The position, to come back to (used to read a thrown value twice).
+    #[inline]
+    pub fn position(&self) -> usize {
+        self.pos
+    }
+
+    #[inline]
+    pub fn seek(&mut self, pos: usize) {
+        self.pos = pos.min(self.buf.len());
+        if self.present_at == Some(self.pos) {
+            self.present_armed = true;
+        }
+    }
+}

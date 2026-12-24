@@ -58,6 +58,10 @@ pub(crate) struct TyCtx<'a> {
     /// symbol lives in — union references resolve to that leaf's enums.
     pub(crate) unions: &'a UnionRegistry,
     pub(crate) leaf: &'a [String],
+    /// Secondary leaves searched for synthesized union enums when `leaf` has no
+    /// entry (used by interface trait signatures whose union enum was
+    /// registered in an implementing class's leaf).
+    pub(crate) fallback_leaves: &'a [Vec<String>],
     /// Set when translating the fields of a class: that class's name.
     /// References to classes in the same containment SCC are boxed at
     /// the field site (outside heap-indirected containers) so recursive
@@ -159,29 +163,73 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
             Ok(quote! { ::baml_bridge::Map<::std::string::String, #value> })
         }
         Ty::Union(items) => {
-            // A `null` arm is optionality: strip it and wrap the rest in
-            // `Option`. One remaining arm is the arm itself; several
-            // become the leaf's synthesized union enum.
-            let (arms, had_null) = unions::strip_null(items);
+            // A union is its flat members (aliases and nested unions
+            // spliced): `null` among them is optionality, `Option` of the
+            // rest. One remaining member is that member; several are the
+            // module's enum for the union.
+            let (written, written_null) = unions::strip_null(items);
+            let (arms, had_null) = match ctx.unions.flat(items) {
+                // One arm besides `null` (`Part?`) keeps its own spelling,
+                // an alias's name included.
+                Some(flat) if written.len() == 1 => (written, flat.nullable),
+                Some(flat) => (flat.members.clone(), flat.nullable),
+                None => (written, written_null),
+            };
             let inner = match arms.as_slice() {
                 [] => quote! { () },
                 [only] => translate_inner(only, ctx, under_heap)?,
                 arms => {
-                    let Some(union_enum) = ctx.unions.lookup(ctx.leaf, arms) else {
-                        return Err(Unsupported {
-                            reason: unions::shape_error(arms).unwrap_or_else(|| {
-                                format!(
-                                    "union references a skipped or unknown type: {}",
+                    let mut fallback_ambiguous = false;
+                    let resolved = if let Some(u) = ctx.unions.lookup(ctx.leaf, items) {
+                        Some((ctx.leaf, u))
+                    } else {
+                        let mut matches = ctx.fallback_leaves.iter().filter_map(|leaf| {
+                            ctx.unions.lookup(leaf, items).map(|u| (leaf.as_slice(), u))
+                        });
+                        match (matches.next(), matches.next()) {
+                            (Some(only), None) => Some(only),
+                            (Some(_), Some(_)) => {
+                                fallback_ambiguous = true;
+                                None
+                            }
+                            (None, _) => None,
+                        }
+                    };
+                    let Some((union_leaf, union_enum)) = resolved else {
+                        if fallback_ambiguous {
+                            return Err(Unsupported {
+                                reason: format!(
+                                    "interface method union has distinct synthesized enums in multiple implementor modules: {}",
                                     arms.iter()
                                         .map(std::string::ToString::to_string)
                                         .collect::<Vec<_>>()
                                         .join(" | ")
-                                )
-                            }),
+                                ),
+                            });
+                        }
+                        let unrepresentable = arms.iter().find(|arm| {
+                            !matches!(arm, Ty::Literal(..))
+                                && !unions::arm_is_representable(arm, ctx.analysis)
+                        });
+                        return Err(Unsupported {
+                            reason: unions::shape_error(arms)
+                                .or_else(|| {
+                                    unrepresentable
+                                        .map(|arm| format!("unsupported union member: {arm}"))
+                                })
+                                .unwrap_or_else(|| {
+                                    format!(
+                                        "union references a skipped or unknown type: {}",
+                                        arms.iter()
+                                            .map(std::string::ToString::to_string)
+                                            .collect::<Vec<_>>()
+                                            .join(" | ")
+                                    )
+                                }),
                         });
                     };
                     let enum_ident = idents::ident(&union_enum.rust_name);
-                    let mods: Vec<_> = ctx.leaf.iter().map(|seg| idents::ident(seg)).collect();
+                    let mods: Vec<_> = union_leaf.iter().map(|seg| idents::ident(seg)).collect();
                     // A generic union enum (a `TypeVar` arm) is referenced
                     // with its type parameters supplied — each must be a
                     // generic param in scope at this site, else fail closed.
@@ -335,6 +383,10 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
         // stray) is unsupported so the enclosing symbol skips loudly.
         Ty::TypeVar(name) => {
             let name = name.as_str();
+            // An interface trait's own `Self`.
+            if name == "Self" && ctx.generic_params.iter().any(|param| param == name) {
+                return Ok(quote! { Self });
+            }
             if ctx.generic_params.iter().any(|param| param == name) {
                 let ident = idents::ident(name);
                 Ok(quote! { #ident })
@@ -343,6 +395,41 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
                     "type variable `{name}` (not a function type parameter)"
                 )))
             }
+        }
+        // `T.Item` over one of the function's own type parameters, on an
+        // interface emitted as a trait: `T::Item` (`<T as Source>::Item`
+        // where two of `T`'s bounds declare `Item`).
+        Ty::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } if ctx.analysis.is_emitted(&interface.name)
+            && matches!(base.as_ref(), Ty::TypeVar(param)
+                if ctx.generic_params.iter().any(|p| p == param.as_str())) =>
+        {
+            let Ty::TypeVar(param) = base.as_ref() else {
+                unreachable!("matched a type parameter")
+            };
+            let param_ident = if param.as_str() == "Self" {
+                quote! { Self }
+            } else {
+                let ident = idents::ident(param.as_str());
+                quote! { #ident }
+            };
+            let member_ident = idents::ident(member.as_str());
+            if crate::projections::is_ambiguous(param.as_str(), member.as_str()) {
+                let interface = type_path(&interface.name, ctx.analysis);
+                Ok(quote! { <#param_ident as #interface>::#member_ident })
+            } else {
+                Ok(quote! { #param_ident::#member_ident })
+            }
+        }
+        // The native back end carries an `unknown` self-describing, as the
+        // runtime's dynamic `Value`.
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. }
+            if ctx.analysis.backend == crate::Backend::Native =>
+        {
+            Ok(quote! { ::baml_bridge::Value })
         }
         Ty::Unknown | Ty::AssociatedTypeProjection { .. } => Err(unsupported("unknown")),
         Ty::Function {
@@ -453,6 +540,7 @@ mod tests {
             analysis: &analysis,
             unions: &NO_UNIONS,
             leaf: &[],
+            fallback_leaves: &[],
             boxing_for: None,
             generic_params: &[],
         };
@@ -469,6 +557,7 @@ mod tests {
             analysis: &analysis,
             unions: &unions,
             leaf: &[],
+            fallback_leaves: &[],
             boxing_for: None,
             generic_params: &[],
         };
@@ -596,6 +685,7 @@ mod tests {
             analysis: &analysis,
             unions: &NO_UNIONS,
             leaf: &[],
+            fallback_leaves: &[],
             boxing_for: None,
             generic_params: &[],
         };
@@ -613,6 +703,7 @@ mod tests {
             analysis: &analysis,
             unions: &NO_UNIONS,
             leaf: &[],
+            fallback_leaves: &[],
             boxing_for: None,
             generic_params: &[],
         };
@@ -631,6 +722,7 @@ mod tests {
             analysis: &analysis,
             unions: &NO_UNIONS,
             leaf: &[],
+            fallback_leaves: &[],
             boxing_for: None,
             generic_params: &[],
         };
@@ -657,6 +749,7 @@ mod tests {
             analysis: &analysis,
             unions: &NO_UNIONS,
             leaf: &[],
+            fallback_leaves: &[],
             boxing_for: None,
             generic_params: &[],
         };
@@ -686,6 +779,7 @@ mod tests {
             analysis: &analysis,
             unions: &NO_UNIONS,
             leaf: &[],
+            fallback_leaves: &[],
             boxing_for: Some(&tree),
             generic_params: &[],
         };
@@ -773,7 +867,7 @@ mod tests {
     }
 
     #[test]
-    fn emitted_alias_references_resolve_and_recursive_aliases_fail_closed() {
+    fn emitted_alias_references_resolve_and_inline_recursive_aliases_fail_closed() {
         let plain = name("user", &["aliases"], "StringList");
         let recursive = name("user", &["aliases"], "RecList");
         let pool = SymbolPool::from([
@@ -781,21 +875,31 @@ mod tests {
                 plain.clone(),
                 alias(&plain, Ty::List(Box::new(Ty::String)), false),
             ),
+            // `type RecList = (RecList, int)`: held inline, no finite size.
             (
                 recursive.clone(),
-                alias(&recursive, Ty::List(Box::new(Ty::Int)), true),
+                alias(
+                    &recursive,
+                    Ty::Tuple(Box::new([Ty::TypeAlias(recursive.clone()), Ty::Int])),
+                    true,
+                ),
             ),
         ]);
         let (analysis, warnings) = analyze(&pool, NamingConvention::PreserveCase);
         assert!(analysis.is_emitted(&plain));
         assert!(!analysis.is_emitted(&recursive));
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].reason.contains("recursive"));
+        assert!(
+            warnings[0].reason.contains("held inline"),
+            "{}",
+            warnings[0].reason
+        );
 
         let ctx = TyCtx {
             analysis: &analysis,
             unions: &NO_UNIONS,
             leaf: &[],
+            fallback_leaves: &[],
             boxing_for: None,
             generic_params: &[],
         };
@@ -811,7 +915,15 @@ mod tests {
         let rec = name("user", &[], "RecList");
         let container = name("user", &[], "AliasContainer");
         let pool = SymbolPool::from([
-            (rec.clone(), alias(&rec, Ty::List(Box::new(Ty::Int)), true)),
+            // `type RecList = (RecList, int)`: held inline, skipped.
+            (
+                rec.clone(),
+                alias(
+                    &rec,
+                    Ty::Tuple(Box::new([Ty::TypeAlias(rec.clone()), Ty::Int])),
+                    true,
+                ),
+            ),
             (
                 container.clone(),
                 class(&container, vec![("rec_field", Ty::TypeAlias(rec.clone()))]),
@@ -846,6 +958,7 @@ mod tests {
                     analysis: &analysis,
                     unions: &NO_UNIONS,
                     leaf: &[],
+                    fallback_leaves: &[],
                     boxing_for: None,
                     generic_params: &[],
                 }

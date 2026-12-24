@@ -32,7 +32,7 @@ use std::{
     path::PathBuf,
 };
 
-pub use baml_sdkgen_types::NamingConvention;
+pub use baml_sdkgen_types::{Backend, NamingConvention};
 use baml_sdkgen_types::{Symbol, SymbolPool};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -43,6 +43,10 @@ mod emit;
 mod host_types;
 mod idents;
 mod names;
+mod native;
+#[cfg(test)]
+mod native_tests;
+mod projections;
 mod translate_ty;
 mod unions;
 mod wire_ty;
@@ -71,6 +75,16 @@ pub struct RustGenOptions {
     pub manifest_extra: Option<String>,
     /// Rust edition stamped into the generated crate's `[package]`.
     pub edition: String,
+}
+
+/// The name of the Cargo package of `backend`'s runtime crate. The generated
+/// manifest always names the dependency `baml_bridge`, so generated code and
+/// user code reach the runtime by the same path.
+pub fn runtime_package(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Bridge => "baml_bridge",
+        Backend::Native => "baml_native",
+    }
 }
 
 /// Library name of a generated SDK whose generator sets no `package_name`.
@@ -138,6 +152,19 @@ pub struct Generated {
     pub files: HashMap<PathBuf, FileContent>,
     /// Symbols that were skipped, for the caller to surface.
     pub warnings: Vec<SkipWarning>,
+    /// Names the generator spelled differently than the BAML source for a
+    /// reason the caller should surface (today: root functions the native
+    /// back end renames around its own root items).
+    pub renames: Vec<Rename>,
+}
+
+/// A BAML name spelled differently in the generated crate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rename {
+    pub fqn: String,
+    pub original: String,
+    pub generated: String,
+    pub reason: String,
 }
 
 const RUST_BANNER: &str = "\
@@ -200,14 +227,52 @@ fn to_source_code_with_optional_metadata(
     embedded_baml_toml: Option<&str>,
     options: &RustGenOptions,
 ) -> Generated {
-    let pool = &baml_sdkgen_types::without_projections(pool);
+    to_source_code_for_backend(
+        pool,
+        baml_bytecode,
+        embedded_baml_toml,
+        options,
+        Backend::Bridge,
+    )
+}
+
+/// Generate the SDK crate for `pool` with the given back end. The bytecode
+/// and embedded manifest are used by the bridge back end only: a native SDK
+/// calls a library packed from the same sources instead.
+pub fn to_source_code_for_backend(
+    pool: &SymbolPool,
+    baml_bytecode: &[u8],
+    embedded_baml_toml: Option<&str>,
+    options: &RustGenOptions,
+    backend: Backend,
+) -> Generated {
+    // `T.Item` is typed where this SDK can (`projections`); every other
+    // projection reads as `unknown`.
+    let native_backend = backend == Backend::Native;
+    let mut view = projections::rust_view(pool);
+    // Natively, the methods of interface implementations that are plain
+    // methods of their class (`reader.next()`).
+    let interface_methods = if native_backend {
+        projections::add_interface_methods(&mut view, pool)
+    } else {
+        projections::InterfaceMethods::default()
+    };
+    let pool = &view;
     // Give each callback's synthetic effect param a readable Rust name before
     // anything else looks at the pool, so the generic, its error union, and
     // that union's variant all read `CbError` rather than `__effect_param_0`.
     let pool = effect_rename::rename_effect_params(pool);
     let pool = &host_types::lower_unrepresentable_literals(&pool);
 
-    let (analysis, mut warnings) = analyze::analyze(pool, options.naming_convention);
+    let (mut analysis, mut warnings) =
+        analyze::analyze_for(pool, options.naming_convention, backend);
+    if native_backend {
+        analysis.native = native::Tables::new(&analysis, pool);
+        analysis.impl_library_names = interface_methods.library_names;
+        analysis.hidden_methods = interface_methods.hidden;
+        analysis.interface_traits = interface_methods.traits;
+    }
+    let analysis = analysis;
     let union_registry = unions::collect(pool, &analysis);
 
     // Items per module path, keyed for a deterministic tree. Iterate the
@@ -238,6 +303,7 @@ fn to_source_code_with_optional_metadata(
                     analysis: &analysis,
                     unions: &union_registry,
                     leaf: &leaf,
+                    fallback_leaves: &[],
                     boxing_for: None,
                     generic_params: &[],
                 };
@@ -264,6 +330,7 @@ fn to_source_code_with_optional_metadata(
                     analysis: &analysis,
                     unions: &union_registry,
                     leaf: &leaf,
+                    fallback_leaves: &[],
                     boxing_for: Some(name),
                     generic_params: &[],
                 };
@@ -288,6 +355,11 @@ fn to_source_code_with_optional_metadata(
                     // Skip warning already recorded by the analysis.
                     continue;
                 }
+                let tokens = if native_backend {
+                    emit::enum_::emit_native(name, enum_, &analysis)
+                } else {
+                    emit::enum_::emit(name, enum_, &analysis.names)
+                };
                 leaves
                     .entry(placement(&analysis))
                     .or_default()
@@ -295,7 +367,7 @@ fn to_source_code_with_optional_metadata(
                         rank: 0,
                         source_file_path: enum_.origin.source_file_path.clone(),
                         span_start: enum_.origin.span_start,
-                        tokens: emit::enum_::emit(name, enum_, &analysis.names),
+                        tokens,
                     });
             }
             Symbol::TypeAlias(alias) => {
@@ -308,6 +380,7 @@ fn to_source_code_with_optional_metadata(
                     analysis: &analysis,
                     unions: &union_registry,
                     leaf: &leaf,
+                    fallback_leaves: &[],
                     boxing_for: None,
                     generic_params: &[],
                 };
@@ -324,7 +397,26 @@ fn to_source_code_with_optional_metadata(
                     Err(warning) => warnings.push(warning),
                 }
             }
-            Symbol::Interface(_) => {}
+            // The trait of an interface a typed projection names.
+            Symbol::Interface(interface) => {
+                let leaf = placement(&analysis);
+                let ctx = translate_ty::TyCtx {
+                    analysis: &analysis,
+                    unions: &union_registry,
+                    leaf: &leaf,
+                    fallback_leaves: &[],
+                    boxing_for: None,
+                    generic_params: &[],
+                };
+                let (tokens, iface_warnings) = emit::interface::emit(name, interface, &ctx);
+                warnings.extend(iface_warnings);
+                leaves.entry(leaf.clone()).or_default().push(LeafItem {
+                    rank: 0,
+                    source_file_path: interface.origin.source_file_path.clone(),
+                    span_start: interface.origin.span_start,
+                    tokens,
+                });
+            }
         }
     }
 
@@ -337,6 +429,7 @@ fn to_source_code_with_optional_metadata(
             analysis: &analysis,
             unions: &union_registry,
             leaf,
+            fallback_leaves: &[],
             boxing_for: None,
             generic_params: &union_enum.generic_params,
         };
@@ -348,6 +441,22 @@ fn to_source_code_with_optional_metadata(
                 tokens,
             }),
             Err(warning) => warnings.push(warning),
+        }
+    }
+
+    // Rule 6: an alias of a union spliced into a wider union converts into
+    // it, once per pair of enums.
+    let leaf_paths: Vec<Vec<String>> = leaves.keys().cloned().collect();
+    for leaf in leaf_paths {
+        for conversion in union_registry.conversions_into(&leaf) {
+            if let Some(tokens) = emit::union::conversion(&conversion) {
+                leaves.entry(leaf.clone()).or_default().push(LeafItem {
+                    rank: 2,
+                    source_file_path: conversion.into.rust_name.clone(),
+                    span_start: 0,
+                    tokens,
+                });
+            }
         }
     }
 
@@ -371,10 +480,11 @@ fn to_source_code_with_optional_metadata(
         }
     }
 
-    let has_invocation_types = analysis
-        .emitted
-        .iter()
-        .any(|name| name.to_string() == "baml.spawn.CancelToken")
+    let has_invocation_types = !native_backend
+        && analysis
+            .emitted
+            .iter()
+            .any(|name| name.to_string() == "baml.spawn.CancelToken")
         && analysis
             .emitted
             .iter()
@@ -449,20 +559,22 @@ fn to_source_code_with_optional_metadata(
 
     files.insert(
         PathBuf::from("Cargo.toml"),
-        FileContent::Text(render_manifest(options)),
+        FileContent::Text(render_manifest_for(options, backend)),
     );
-    files.insert(
-        PathBuf::from("src/_inlinedbaml.bin"),
-        FileContent::Binary(baml_bytecode.to_vec()),
-    );
-    files.insert(
-        PathBuf::from("src/_inlinedbaml.rs"),
-        FileContent::Text(render_inlinedbaml_module(embedded_baml_toml)),
-    );
-    files.insert(
-        PathBuf::from("src/_runtime.rs"),
-        FileContent::Text(render_runtime_module()),
-    );
+    if !native_backend {
+        files.insert(
+            PathBuf::from("src/_inlinedbaml.bin"),
+            FileContent::Binary(baml_bytecode.to_vec()),
+        );
+        files.insert(
+            PathBuf::from("src/_inlinedbaml.rs"),
+            FileContent::Text(render_inlinedbaml_module(embedded_baml_toml)),
+        );
+        files.insert(
+            PathBuf::from("src/_runtime.rs"),
+            FileContent::Text(render_runtime_module()),
+        );
+    }
 
     for (path, mut items) in leaves {
         items.sort_by(|a, b| {
@@ -483,7 +595,25 @@ fn to_source_code_with_optional_metadata(
             .collect();
         let item_tokens: Vec<TokenStream> = items.into_iter().map(|i| i.tokens).collect();
 
-        let (file_path, tokens) = if path.is_empty() {
+        let (file_path, tokens) = if path.is_empty() && native_backend {
+            let native_root = native::root_items(&analysis);
+            (
+                PathBuf::from("src/lib.rs"),
+                quote! {
+                    #![allow(
+                        non_camel_case_types,
+                        non_snake_case,
+                        clippy::doc_lazy_continuation,
+                        clippy::type_complexity
+                    )]
+
+                    #native_root
+
+                    #(#mod_decls)*
+                    #(#item_tokens)*
+                },
+            )
+        } else if path.is_empty() {
             (
                 PathBuf::from("src/lib.rs"),
                 // BAML names keep their spelling, and docstrings are copied
@@ -535,7 +665,51 @@ fn to_source_code_with_optional_metadata(
         );
     }
 
-    Generated { files, warnings }
+    if native_backend {
+        files.insert(
+            PathBuf::from("src/_native.rs"),
+            FileContent::Text(native::render_native_module(&analysis, &options.lib_name)),
+        );
+    }
+
+    // The native crate root declares `init_with_path`, `library_path` and
+    // `library_handle` itself, so root functions with those names are
+    // renamed on the native back end only: say so.
+    let mut renames = Vec::new();
+    if native_backend {
+        let mut roots: Vec<_> = pool
+            .iter()
+            .filter(|(name, symbol)| {
+                matches!(symbol, Symbol::Function(_))
+                    && name.is_local()
+                    && name.namespace().is_empty()
+                    && names::NATIVE_ROOT_VALUE_NAMES[1..].contains(&name.name().as_str())
+            })
+            .map(|(name, _)| name)
+            .collect();
+        roots.sort();
+        for name in roots {
+            let callable = names::CallableId::Function(name.clone());
+            if let Some(generated) = analysis
+                .names
+                .binding_if_any(&callable, names::Binding::Async)
+                && generated != name.name().as_str()
+            {
+                renames.push(Rename {
+                    fqn: name.to_string(),
+                    original: name.name().to_string(),
+                    generated: generated.to_string(),
+                    reason: "the native SDK's crate root declares this name itself".to_string(),
+                });
+            }
+        }
+    }
+
+    Generated {
+        files,
+        warnings,
+        renames,
+    }
 }
 
 struct LeafItem {
@@ -602,7 +776,12 @@ fn render_runtime_module() -> String {
     )
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn render_manifest(options: &RustGenOptions) -> String {
+    render_manifest_for(options, Backend::Bridge)
+}
+
+fn render_manifest_for(options: &RustGenOptions, backend: Backend) -> String {
     let RustGenOptions {
         naming_convention: _,
         package_name,
@@ -611,6 +790,19 @@ fn render_manifest(options: &RustGenOptions) -> String {
         manifest_extra,
         edition,
     } = options;
+    // The native runtime is a different package under the same dependency
+    // name, so `::baml_bridge::…` paths in generated and user code resolve
+    // to whichever runtime the back end uses.
+    let runtime_dep = match backend {
+        Backend::Bridge => runtime_dep.clone(),
+        Backend::Native => {
+            let package = runtime_package(backend);
+            match runtime_dep.trim().strip_prefix('{') {
+                Some(rest) => format!("{{ package = \"{package}\", {}", rest.trim_start()),
+                None => format!("{{ package = \"{package}\", version = {runtime_dep} }}"),
+            }
+        }
+    };
     let mut manifest = format!(
         r#"# This file was generated by BAML: please do not edit it. Instead, edit the
 # BAML files and re-generate this code using: baml-cli generate
@@ -829,7 +1021,9 @@ mod tests {
     }
 
     #[test]
-    fn string_arm_with_string_literal_arm_skips_fail_closed() {
+    fn string_arm_with_string_literal_arm_matches_in_written_order() {
+        // `string | "draft"`: one value fits both members; it is matched to
+        // the first in the order written, as BAML matches it (rule 9).
         let n = name("user", &[], "f");
         let union = Ty::Union(Box::new([
             Ty::String,
@@ -841,11 +1035,11 @@ mod tests {
         let pool =
             SymbolPool::from([(n.clone(), Symbol::Function(unary_fn(&n, union, Ty::String)))]);
         let generated = to_source_code_with_bytecode(&pool, &[], &options());
-        assert_eq!(generated.warnings.len(), 1);
+        assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+        let lib = flat(text(&generated, "src/lib.rs"));
         assert!(
-            generated.warnings[0].reason.contains("indistinguishable"),
-            "{}",
-            generated.warnings[0].reason
+            lib.contains("pubenumDraftOrString{Draft,String(::std::string::String),}"),
+            "{lib}"
         );
     }
 
@@ -968,7 +1162,7 @@ mod tests {
         for expected in [
             "pubstructExtra{pubpart:::std::boxed::Box<crate::Part>,\
              pubmaybe:::std::option::Option<::std::boxed::Box<crate::Part>>,\
-             pubalt:::std::boxed::Box<crate::PartOrString>,\
+             pubalt:::std::boxed::Box<crate::ExtraOrStringOrText>,\
              pubouter:::std::boxed::Box<crate::Outer>,\
              pubparts:::std::vec::Vec<crate::Part>,}",
             "pubstructHolder{pubpart:crate::Part,}",
@@ -1094,7 +1288,7 @@ mod tests {
         assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
         let lib = text(&generated, "src/lib.rs");
         assert!(
-            flat(lib).contains("pubx:::std::boxed::Box<crate::AIntTupleOrBool>"),
+            flat(lib).contains("pubx:::std::boxed::Box<crate::BoolOrOptionalAIntTuple>"),
             "{lib}"
         );
     }
@@ -1839,7 +2033,7 @@ mod tests {
             "{lib}"
         );
         // A union without a clash keeps short names.
-        assert!(lib.contains("pubenumParseErrorOrItem{"), "{lib}");
+        assert!(lib.contains("pubenumItemOrParseError{"), "{lib}");
     }
 
     #[test]
@@ -1865,8 +2059,9 @@ mod tests {
     }
 
     #[test]
-    fn union_arms_still_clashing_when_fully_qualified_skip_fail_closed() {
-        // `a_b` and `aB` both render as the `AB` prefix.
+    fn union_arms_still_clashing_when_fully_qualified_are_numbered() {
+        // `a_b` and `aB` both render as the `AB` prefix: the shared rule
+        // numbers the later member.
         let snake = name("user", &["a_b"], "Foo");
         let camel = name("user", &["aB"], "Foo");
         let f = name("user", &[], "f");
@@ -1881,14 +2076,9 @@ mod tests {
         ]);
 
         let generated = to_source_code_with_bytecode(&pool, &[], &options());
-        assert_eq!(generated.warnings.len(), 1, "{:?}", generated.warnings);
-        assert!(
-            generated.warnings[0]
-                .reason
-                .contains("duplicate variant name `ABFoo`, even when qualified by namespace"),
-            "{}",
-            generated.warnings[0].reason
-        );
+        assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+        let lib = flat(text(&generated, "src/lib.rs"));
+        assert!(lib.contains("pubenumABFooOrABFoo2{"), "{lib}");
     }
 
     #[test]
@@ -2016,7 +2206,7 @@ mod tests {
         // The generic enum: `T` variant holds `T`, `String` holds a String.
         assert!(
             flat.contains(
-                "pubenumTOrString<T:::baml_bridge::BamlValue>{T(T),String(::std::string::String),}"
+                "pubenumStringOrT<T:::baml_bridge::BamlValue>{String(::std::string::String),T(T),}"
             ),
             "{lib}"
         );
@@ -2024,14 +2214,14 @@ mod tests {
         // (coherence) — so exactly one `From` impl on the enum.
         assert!(
             flat.contains(
-                "impl<T:::baml_bridge::BamlValue>::std::convert::From<::std::string::String>forTOrString<T>"
+                "impl<T:::baml_bridge::BamlValue>::std::convert::From<::std::string::String>forStringOrT<T>"
             ),
             "{lib}"
         );
         assert_eq!(flat.matches("::std::convert::From").count(), 1, "{lib}");
         // The param references the generic enum wrapped in `Option`.
         assert!(
-            flat.contains("x:impl::std::convert::Into<::std::option::Option<crate::TOrString<T>>>"),
+            flat.contains("x:impl::std::convert::Into<::std::option::Option<crate::StringOrT<T>>>"),
             "{lib}"
         );
     }
@@ -2055,11 +2245,11 @@ mod tests {
             "{flat}"
         );
         assert!(
-            flat.contains("pubmixed:::std::option::Option<crate::TOrString<T>>"),
+            flat.contains("pubmixed:::std::option::Option<crate::StringOrT<T>>"),
             "{flat}"
         );
         assert!(
-            flat.contains("pubenumTOrString<T:::baml_bridge::BamlValue>"),
+            flat.contains("pubenumStringOrT<T:::baml_bridge::BamlValue>"),
             "{flat}"
         );
     }
@@ -2083,18 +2273,18 @@ mod tests {
         let flat = flat(text(&generated, "src/lib.rs"));
         assert!(
             flat.contains(
-                "pubenumTOrUOrInt<T:::baml_bridge::BamlValue,U:::baml_bridge::BamlValue>"
+                "pubenumIntOrTOrU<T:::baml_bridge::BamlValue,U:::baml_bridge::BamlValue>"
             ),
             "{flat}"
         );
         assert!(
-            flat.contains("T(T),U(U),Int(::core::primitive::i64),"),
+            flat.contains("Int(::core::primitive::i64),T(T),U(U),"),
             "{flat}"
         );
         // Only the `int` arm converts; `T` and `U` do not.
         assert_eq!(flat.matches("::std::convert::From<").count(), 1, "{flat}");
         assert!(
-            flat.contains("From<::core::primitive::i64>forTOrUOrInt<T,U>"),
+            flat.contains("From<::core::primitive::i64>forIntOrTOrU<T,U>"),
             "{flat}"
         );
     }
@@ -3697,9 +3887,10 @@ mod tests {
     }
 
     #[test]
-    fn json_shaped_user_aliases_keep_the_recursive_alias_skip() {
+    fn json_shaped_user_aliases_are_ordinary_recursive_aliases() {
         // Only the stdlib FQN is special: a user alias with the same name
-        // and expansion is an ordinary recursive alias.
+        // and expansion is an ordinary recursive alias, the `pub type` of
+        // its union's enum.
         let look_alike = name("user", &["json"], "json");
         let holder = name("user", &[], "Holder");
         let pool = SymbolPool::from([
@@ -3715,24 +3906,13 @@ mod tests {
             ),
         ]);
         let generated = to_source_code_with_bytecode(&pool, &[], &options());
-        let reasons: Vec<_> = generated
-            .warnings
-            .iter()
-            .map(|warning| (warning.fqn.as_str(), warning.reason.as_str()))
-            .collect();
-        assert_eq!(
-            reasons,
-            [
-                (
-                    "user.json.json",
-                    "recursive type aliases are not representable as a plain Rust `type` yet"
-                ),
-                (
-                    "user.Holder",
-                    "references skipped or unknown type `user.json.json`"
-                ),
-            ]
+        assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+        let module = flat(text(&generated, "src/json/mod.rs"));
+        assert!(
+            module.contains("pubtypejson=::std::option::Option<"),
+            "{module}"
         );
+        assert!(!module.contains("::baml_bridge::Json"), "{module}");
     }
 
     #[test]
@@ -3764,7 +3944,7 @@ mod tests {
         assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
         let lib = flat(text(&generated, "src/lib.rs"));
         assert!(
-            lib.contains("pubenumjsonListOrString{jsonList(::std::vec::Vec<::baml_bridge::Json>),String(::std::string::String),}"),
+            lib.contains("pubenumJsonListOrString{JsonList(::std::vec::Vec<::baml_bridge::Json>),String(::std::string::String),}"),
             "{lib}"
         );
     }
@@ -4102,13 +4282,13 @@ mod tests {
         let flat = flat(lib);
         assert!(
             flat.contains(
-                "impl<T:::baml_bridge::BamlValue+::serde::Serialize>::serde::SerializeforTOrString<T>"
+                "impl<T:::baml_bridge::BamlValue+::serde::Serialize>::serde::SerializeforStringOrT<T>"
             ),
             "{lib}"
         );
         assert!(
             flat.contains("impl<'de,T:::baml_bridge::BamlValue+::serde::Deserialize<'de>,>")
-                && flat.contains(",>::serde::Deserialize<'de>forTOrString<T>"),
+                && flat.contains(",>::serde::Deserialize<'de>forStringOrT<T>"),
             "{lib}"
         );
     }
@@ -4163,7 +4343,7 @@ mod tests {
             "{lib}"
         );
         assert!(
-            flat.contains("#[cfg(feature=\"serde\")]impl::serde::SerializeforjsonListOrString"),
+            flat.contains("#[cfg(feature=\"serde\")]impl::serde::SerializeforJsonListOrString"),
             "{lib}"
         );
     }

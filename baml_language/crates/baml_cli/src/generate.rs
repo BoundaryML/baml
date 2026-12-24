@@ -683,7 +683,10 @@ impl BridgeBuildArgs {
             if generator.backend == baml_sdkgen_types::Backend::Native
                 && !matches!(
                     generator.output_type,
-                    OutputType::PythonPydantic | OutputType::TypescriptNode | OutputType::Go
+                    OutputType::PythonPydantic
+                        | OutputType::TypescriptNode
+                        | OutputType::Go
+                        | OutputType::Rust
                 )
             {
                 anyhow::bail!(
@@ -720,6 +723,7 @@ impl BridgeBuildArgs {
             }
 
             let mut identifier_renames = Vec::new();
+            let mut rust_renames: Vec<sdkgen_rust::Rename> = Vec::new();
             let generated: Vec<(PathBuf, Vec<u8>)> = match generator.output_type {
                 OutputType::PythonPydantic | OutputType::PythonPydanticV1 => {
                     let generated = match generator.backend {
@@ -799,10 +803,10 @@ impl BridgeBuildArgs {
                         .package_name
                         .as_deref()
                         .unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
-                    let generated = sdkgen_rust::to_source_code_with_bytecode_and_metadata(
+                    let generated = sdkgen_rust::to_source_code_for_backend(
                         &pool,
                         &baml_bytecode,
-                        &embedded_baml_toml,
+                        Some(&embedded_baml_toml),
                         &sdkgen_rust::RustGenOptions {
                             naming_convention: generator.naming_convention,
                             package_name: crate_name.to_string(),
@@ -811,8 +815,10 @@ impl BridgeBuildArgs {
                             manifest_extra: None,
                             edition: "2024".to_string(),
                         },
+                        generator.backend,
                     );
                     report_skipped(reporter, "Rust", &generated.warnings, self.show_all_skips);
+                    rust_renames = generated.renames;
                     generated
                         .files
                         .into_iter()
@@ -904,10 +910,19 @@ impl BridgeBuildArgs {
                 generated_status(
                     &generator.name,
                     count,
-                    identifier_renames.len(),
+                    identifier_renames.len() + rust_renames.len(),
                     &output_dir,
                 ),
             );
+            for rename in &rust_renames {
+                reporter.status(
+                    "Renamed",
+                    format!(
+                        "function `{}`: `{}` → `{}` ({})",
+                        rename.fqn, rename.original, rename.generated, rename.reason,
+                    ),
+                );
+            }
             for rename in &identifier_renames {
                 reporter.status(
                     "Renamed",

@@ -1478,71 +1478,88 @@ jobs:
         with:
           name: rust-sdk-crate
           path: dist/rust
-      - name: Repackage and prove bytes match the verified crate
+      - name: Repackage and prove bytes match verified crates
         id: crate
         working-directory: baml_language
         run: |
           set -euo pipefail
-          verified="$(find "$GITHUB_WORKSPACE/dist/rust" -name 'baml_bridge-*.crate' | head -n1)"
-          if [[ -z "$verified" ]]; then
-            echo "::error::verified crate not found under dist/rust"
-            find "$GITHUB_WORKSPACE/dist/rust" -type f || true
-            exit 1
-          fi
-          # Repackage from the stamped source (no rebuild: --no-verify) and prove
-          # the bytes are identical to the crate the verifier already smoked.
-          # crates.io forces repackaging, so this is the contract's "prove the
-          # package inputs match the verified artifact" step; if cargo ever stops
-          # producing a reproducible `.crate` here it fails closed rather than
-          # publishing unverified bytes.
-          rm -f target/package/baml_bridge-*.crate
-          cargo package -p baml_bridge --no-verify --allow-dirty
-          repacked="$(find target/package -name 'baml_bridge-*.crate' | head -n1)"
-          have="$(sha256sum "$repacked" | cut -d' ' -f1)"
-          want="$(sha256sum "$verified" | cut -d' ' -f1)"
-          if [[ "$have" != "$want" ]]; then
-            echo "::error::repackaged crate ($have) != verified crate ($want)"
-            exit 1
-          fi
-          echo "sha256=$have" >> "$GITHUB_OUTPUT"
-          echo "crate matches verified artifact ($have)"
-      - name: Skip if this exact version is already on crates.io
+          for pkg in baml_bridge baml_native; do
+            verified="$(find "$GITHUB_WORKSPACE/dist/rust" -name "${pkg}-*.crate" | head -n1)"
+            if [[ -z "$verified" ]]; then
+              echo "::error::verified ${pkg} crate not found under dist/rust"
+              find "$GITHUB_WORKSPACE/dist/rust" -type f || true
+              exit 1
+            fi
+            # Repackage from the stamped source (no rebuild: --no-verify) and prove
+            # the bytes are identical to the crate the verifier already smoked.
+            # crates.io forces repackaging, so this is the contract's "prove the
+            # package inputs match the verified artifact" step; if cargo ever stops
+            # producing a reproducible `.crate` here it fails closed rather than
+            # publishing unverified bytes.
+            rm -f target/package/${pkg}-*.crate
+            cargo package -p "$pkg" --no-verify --allow-dirty
+            repacked="$(find target/package -name "${pkg}-*.crate" | head -n1)"
+            have="$(sha256sum "$repacked" | cut -d' ' -f1)"
+            want="$(sha256sum "$verified" | cut -d' ' -f1)"
+            if [[ "$have" != "$want" ]]; then
+              echo "::error::repackaged ${pkg} crate ($have) != verified crate ($want)"
+              exit 1
+            fi
+            echo "${pkg}_sha256=$have" >> "$GITHUB_OUTPUT"
+            echo "${pkg} crate matches verified artifact ($have)"
+          done
+      - name: Skip crates whose exact version is already on crates.io
         id: exists
         env:
           VERSION: ${{ needs.plan.outputs.crates_io_version }}
-          WANT_CKSUM: ${{ steps.crate.outputs.sha256 }}
+          BRIDGE_CKSUM: ${{ steps.crate.outputs.baml_bridge_sha256 }}
+          NATIVE_CKSUM: ${{ steps.crate.outputs.baml_native_sha256 }}
         run: |
           set -euo pipefail
-          # Sparse-index path for a 4+ char name is <first2>/<next2>/<name>.
-          index="$(curl -fsSL "https://index.crates.io/ba/ml/baml_bridge" || true)"
-          entry="$(printf '%s\n' "$index" | jq -c "select(.vers == \"$VERSION\")" 2>/dev/null || true)"
-          if [[ -z "$entry" ]]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "baml_bridge $VERSION not yet on crates.io; will publish"
-          else
-            have="$(printf '%s' "$entry" | jq -r .cksum)"
-            if [[ "$have" == "$WANT_CKSUM" ]]; then
-              echo "publish=false" >> "$GITHUB_OUTPUT"
-              echo "baml_bridge $VERSION already published with identical bytes; skipping"
+          check_crate() {
+            local pkg="$1"
+            local want_cksum="$2"
+            # Sparse-index path for a 4+ char name is <first2>/<next2>/<name>.
+            local index entry have
+            index="$(curl -fsSL "https://index.crates.io/ba/ml/${pkg}" || true)"
+            entry="$(printf '%s\n' "$index" | jq -c "select(.vers == \"$VERSION\")" 2>/dev/null || true)"
+            if [[ -z "$entry" ]]; then
+              echo "publish_${pkg}=true" >> "$GITHUB_OUTPUT"
+              echo "${pkg} $VERSION not yet on crates.io; will publish"
             else
-              echo "::error::baml_bridge $VERSION exists on crates.io with different content"
-              exit 1
+              have="$(printf '%s' "$entry" | jq -r .cksum)"
+              if [[ "$have" == "$want_cksum" ]]; then
+                echo "publish_${pkg}=false" >> "$GITHUB_OUTPUT"
+                echo "${pkg} $VERSION already published with identical bytes; skipping"
+              else
+                echo "::error::${pkg} $VERSION exists on crates.io with different content"
+                exit 1
+              fi
             fi
-          fi
+          }
+          check_crate baml_bridge "$BRIDGE_CKSUM"
+          check_crate baml_native "$NATIVE_CKSUM"
       - name: Mint crates.io trusted-publishing token
-        if: ${{ steps.exists.outputs.publish == 'true' }}
+        if: ${{ steps.exists.outputs.publish_baml_bridge == 'true' || steps.exists.outputs.publish_baml_native == 'true' }}
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
-      - name: Publish baml_bridge to crates.io
-        if: ${{ steps.exists.outputs.publish == 'true' }}
+      - name: Publish Rust SDK crates to crates.io
+        if: ${{ steps.exists.outputs.publish_baml_bridge == 'true' || steps.exists.outputs.publish_baml_native == 'true' }}
         working-directory: baml_language
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          PUBLISH_BRIDGE: ${{ steps.exists.outputs.publish_baml_bridge }}
+          PUBLISH_NATIVE: ${{ steps.exists.outputs.publish_baml_native }}
         run: |
           set -euo pipefail
-          # Publish the already-verified crate; --no-verify skips a rebuild (the
-          # verifier already smoked it). No cargo-release, no git tags.
-          cargo publish -p baml_bridge --no-verify --allow-dirty
+          # Publish the already-verified crates; --no-verify skips a rebuild (the
+          # verifier already smoked them). No cargo-release, no git tags.
+          if [[ "$PUBLISH_BRIDGE" == "true" ]]; then
+            cargo publish -p baml_bridge --no-verify --allow-dirty
+          fi
+          if [[ "$PUBLISH_NATIVE" == "true" ]]; then
+            cargo publish -p baml_native --no-verify --allow-dirty
+          fi
 
   release-prerequisites-complete:
     name: All pre-manifest publishers complete

@@ -76,11 +76,13 @@ jobs:
           # default: it relocates the `.crate` output too (to
           # <dir>/package/), so overriding it would move the artifact away
           # from the upload path below.
-          cargo package -p baml_bridge --allow-dirty
-          crate="$(ls target/package/baml_bridge-*.crate)"
-          (cd "$(dirname "$crate")" && sha256sum "$(basename "$crate")" > "$(basename "$crate").sha256")
-          echo "Packaged ${crate}"
-          cat "${crate}.sha256"
+          for pkg in baml_bridge baml_native; do
+            cargo package -p "$pkg" --allow-dirty
+            crate="$(ls target/package/${pkg}-*.crate)"
+            (cd "$(dirname "$crate")" && sha256sum "$(basename "$crate")" > "$(basename "$crate").sha256")
+            echo "Packaged ${crate}"
+            cat "${crate}.sha256"
+          done
 
       - name: Upload crate artifact
         uses: actions/upload-artifact@v7
@@ -89,4 +91,6 @@ jobs:
           path: |
             baml_language/target/package/baml_bridge-*.crate
             baml_language/target/package/baml_bridge-*.crate.sha256
+            baml_language/target/package/baml_native-*.crate
+            baml_language/target/package/baml_native-*.crate.sha256
           if-no-files-found: error

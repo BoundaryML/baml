@@ -7,8 +7,8 @@
 // around the enum.
 use baml_sdk::baml_bridge::Map;
 use baml_sdk::complex_models::{
-    AccountTier, AuditEvent, CardPayment, CardPaymentOrWirePayment, ComplexProfile, ContactMethod,
-    CreatedOrUpdatedOrApproved, DraftOrSentOrPaid, GeoPoint, IntOrStringOrBool, Invoice,
+    AccountTier, ApprovedOrCreatedOrUpdated, AuditEvent, BoolOrIntOrString, CardPayment,
+    CardPaymentOrWirePayment, ComplexProfile, ContactMethod, DraftOrPaidOrSent, GeoPoint, Invoice,
     InvoiceOrPostalAddressOrString, LineItem, PostalAddress, ProfileOwner, WirePayment,
     round_trip_complex_profile_sync,
 };
@@ -46,7 +46,7 @@ fn test_complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_
     };
     let invoice = Invoice {
         id: "inv-001".to_string(),
-        status: DraftOrSentOrPaid::Sent,
+        status: DraftOrPaidOrSent::Sent,
         items: vec![LineItem {
             sku: "sdk-pro".to_string(),
             quantity: 2,
@@ -66,7 +66,7 @@ fn test_complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_
     };
     let wire_invoice = Invoice {
         id: "inv-002".to_string(),
-        status: DraftOrSentOrPaid::Paid,
+        status: DraftOrPaidOrSent::Paid,
         items: vec![LineItem {
             sku: "sdk-enterprise".to_string(),
             quantity: 1,
@@ -100,12 +100,12 @@ fn test_complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_
         audit_trail: vec![
             AuditEvent {
                 actor: "system".to_string(),
-                action: CreatedOrUpdatedOrApproved::Created,
+                action: ApprovedOrCreatedOrUpdated::Created,
                 context: Map::from([("source".to_string(), "fixture".to_string())]),
             },
             AuditEvent {
                 actor: "reviewer".to_string(),
-                action: CreatedOrUpdatedOrApproved::Approved,
+                action: ApprovedOrCreatedOrUpdated::Approved,
                 context: Map::from([
                     ("level".to_string(), "2".to_string()),
                     ("region".to_string(), "us".to_string()),
@@ -118,9 +118,9 @@ fn test_complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_
         ]),
         featured: Some(InvoiceOrPostalAddressOrString::Invoice(invoice)),
         flags: vec![
-            IntOrStringOrBool::Int(7),
-            IntOrStringOrBool::String("manual-review".to_string()),
-            IntOrStringOrBool::Bool(true),
+            BoolOrIntOrString::Int(7),
+            BoolOrIntOrString::String("manual-review".to_string()),
+            BoolOrIntOrString::Bool(true),
         ],
     };
 
