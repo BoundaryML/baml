@@ -36,7 +36,8 @@ use bex2_heap_types::{
 };
 use bex2_scheduler::{
     AwaitAnyGroup, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner, ChaseLevDeque,
-    DEQUE_CAPACITY, MAX_POOLED_STACKS, RUNTIME_STACK_RESERVE, Scheduler, StackPool, TaskIdInner,
+    DEQUE_CAPACITY, IDLE_EMPTY, MAX_POOLED_STACKS, OSWorkerParker, PushIdleOutcome,
+    RUNTIME_STACK_RESERVE, Scheduler, SchedulerParkState, StackPool, TaskIdInner,
     WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE, WaiterPool, baml_rt_channel_deadline_ns,
     baml_rt_channel_new, baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast,
     baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq, extract_atomic_key_ids,
@@ -2754,6 +2755,58 @@ fn huge_finite_channel_timeout_does_not_collide_with_infinite_sentinel() {
             "huge finite timeout {raw} must stay finite (< u64::MAX), got {dl}"
         );
     }
+}
+
+/// Workers that find nothing to do park again right away, as background workers do
+/// between the end of the root task and `shutdown`. One `wake_all_idle` call wakes
+/// each of them once. It used to pop them until none was left, and so chased them
+/// for seconds or minutes on an idle machine with many cores.
+#[test]
+fn wake_all_idle_wakes_each_worker_once() {
+    const WORKERS: usize = 8;
+    const CALLS: usize = 500;
+
+    let park_state = SchedulerParkState::new();
+    let parkers: Vec<OSWorkerParker> = (0..WORKERS).map(|_| OSWorkerParker::new()).collect();
+    let done = AtomicBool::new(false);
+    let pushed = AtomicUsize::new(0);
+
+    std::thread::scope(|scope| {
+        for slot in 0..WORKERS {
+            let (park_state, parkers, done, pushed) = (&park_state, &parkers, &done, &pushed);
+            scope.spawn(move || {
+                while !done.load(Ordering::SeqCst) {
+                    let outcome = park_state.push_idle(slot, parkers);
+                    assert_eq!(outcome, PushIdleOutcome::PushedIdle);
+                    pushed.fetch_add(1, Ordering::SeqCst);
+                    // As in `park_worker`, for a worker that `wake_all_idle` missed.
+                    if done.load(Ordering::SeqCst) {
+                        park_state.wake_all_idle(parkers, || {});
+                    }
+                    parkers[slot].park();
+                }
+            });
+        }
+        // Each worker pushes itself once at the start and once after each wakeup.
+        let mut most = 0;
+        for call in 1..=CALLS {
+            while pushed.load(Ordering::SeqCst) < call * WORKERS {
+                thread::yield_now();
+            }
+            park_state.wake_all_idle(&parkers, || {});
+            most = most.max(pushed.load(Ordering::SeqCst).saturating_sub(call * WORKERS));
+            if most > WORKERS {
+                break;
+            }
+        }
+        done.store(true, Ordering::SeqCst);
+        park_state.wake_all_idle(&parkers, || {});
+        assert!(
+            most <= WORKERS,
+            "one call woke {WORKERS} workers at least {most} times"
+        );
+    });
+    assert_eq!(park_state.load(Ordering::SeqCst).idle_head, IDLE_EMPTY);
 }
 
 /// Four tasks that each stay on their worker for a while: on a
