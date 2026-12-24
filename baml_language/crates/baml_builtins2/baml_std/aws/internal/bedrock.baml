@@ -1,11 +1,9 @@
 // The AWS Bedrock Converse API (`POST /model/{modelId}/converse`), modeled as
 // typed wire classes on both sides — PLAN §1.5.
 //
-// This is the pure-BAML replacement for `crates/sys_llm/src/build_request/
-// bedrock.rs`, `crates/sys_llm/src/parse_response/bedrock.rs` and the
-// `forks/aws-bedrock` serde model. Only the SigV4 signature stays Rust
-// (`root.internal.sign_request`, see auth.baml) because the stdlib has no
-// HMAC-SHA256.
+// This is the pure-BAML replacement for the former `sys_llm` Bedrock request
+// builder / response parser and `aws-bedrock` serde model. SigV4 signing is
+// also pure BAML (see `auth.baml` / `ai/internal/auth_aws.baml`).
 //
 // Two things about the Converse wire format shape the classes below:
 //
