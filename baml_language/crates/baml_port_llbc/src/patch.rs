@@ -2563,7 +2563,19 @@ mod tests {
         std::fs::create_dir(to.join("target")).unwrap();
         let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000);
         for kept in ["sub", "sub/b.rs"] {
-            let kept = std::fs::File::open(to.join(kept)).unwrap();
+            let mut open = std::fs::OpenOptions::new();
+            open.read(true);
+            // Windows sets a time only through a handle that may write
+            // attributes, and opens a directory only when asked to.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt as _;
+                const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+                const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                open.access_mode(FILE_WRITE_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            let kept = open.open(to.join(kept)).unwrap();
             kept.set_modified(then).unwrap();
         }
         std::fs::write(from.join("target/built"), "again").unwrap();
