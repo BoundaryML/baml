@@ -158,6 +158,7 @@ impl ElemsPtr {
     ///
     /// `storage` is a live [`ArrayStorageObject`].
     #[inline]
+    #[expect(clippy::cast_ptr_alignment, reason = "an object is aligned to 16")]
     pub const unsafe fn new(storage: *mut u8) -> Self {
         // SAFETY: the caller's contract, and nothing writes `elem_tag` after the
         // object is made.
