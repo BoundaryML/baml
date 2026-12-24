@@ -349,34 +349,13 @@ fn simplify_boolean_diamonds(body: &mut MirFunctionBody) -> bool {
 /// reusable scratch buffers so the fixpoint loop performs zero per-block heap
 /// allocations and unions 64 locals per bitwise OR.
 pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, opt: OptLevel) {
-    let n = body.locals.len();
-    let words = n.div_ceil(64);
+    let words = body.locals.len().div_ceil(64);
     if words == 0 {
         return;
     }
-    let mut live_in = vec![0u64; body.blocks.len() * words];
+    let live_in = live_in(body, words);
     let mut live = vec![0u64; words];
     let mut exceptional = vec![0u64; words];
-    let order = backward_order(body);
-    loop {
-        let mut changed = false;
-        for &index in &order {
-            let block = &body.blocks[index];
-            live_out(block, &live_in, words, &mut live, &mut exceptional);
-            for statement in block.statements.iter().rev() {
-                transfer(statement, &mut live, &exceptional);
-            }
-            let start = block.id.0 * words;
-            let slot = &mut live_in[start..start + words];
-            if live.as_slice() != slot {
-                slot.copy_from_slice(&live);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
     // Compute `effects::Analysis` lazily only when a dead store has an RHS that
     // is not unconditionally discardable; keep `body` unmodified until after
     // the sweep so a lazy `Analysis::new(body)` sees the exact original IR.
@@ -437,6 +416,68 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, op
             block
                 .statements
                 .retain(|statement| !matches!(statement.kind, StatementKind::Nop));
+        }
+    }
+}
+
+/// Which locals may still be read, per block and local.
+pub(crate) struct Liveness {
+    words: usize,
+    on_entry: Vec<u64>,
+    before_terminator: Vec<u64>,
+}
+
+impl Liveness {
+    pub(crate) fn of(body: &MirFunctionBody) -> Self {
+        let words = body.locals.len().div_ceil(64);
+        let on_entry = live_in(body, words);
+        let mut before_terminator = Vec::with_capacity(on_entry.len());
+        let mut live = vec![0u64; words];
+        let mut exceptional = vec![0u64; words];
+        for block in &body.blocks {
+            live_out(block, &on_entry, words, &mut live, &mut exceptional);
+            before_terminator.extend_from_slice(&live);
+        }
+        Self {
+            words,
+            on_entry,
+            before_terminator,
+        }
+    }
+
+    pub(crate) fn on_entry(&self, block: usize, local: usize) -> bool {
+        bitset_get(&self.on_entry[block * self.words..], local)
+    }
+
+    /// Just before the block's terminator, whose own reads count.
+    pub(crate) fn before_terminator(&self, block: usize, local: usize) -> bool {
+        bitset_get(&self.before_terminator[block * self.words..], local)
+    }
+}
+
+/// The locals live on entry to each block, `words` words per block.
+fn live_in(body: &MirFunctionBody, words: usize) -> Vec<u64> {
+    let mut live_in = vec![0u64; body.blocks.len() * words];
+    let mut live = vec![0u64; words];
+    let mut exceptional = vec![0u64; words];
+    let order = backward_order(body);
+    loop {
+        let mut changed = false;
+        for &index in &order {
+            let block = &body.blocks[index];
+            live_out(block, &live_in, words, &mut live, &mut exceptional);
+            for statement in block.statements.iter().rev() {
+                transfer(statement, &mut live, &exceptional);
+            }
+            let start = block.id.0 * words;
+            let slot = &mut live_in[start..start + words];
+            if live.as_slice() != slot {
+                slot.copy_from_slice(&live);
+                changed = true;
+            }
+        }
+        if !changed {
+            return live_in;
         }
     }
 }

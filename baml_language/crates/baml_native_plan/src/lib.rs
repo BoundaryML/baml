@@ -16,6 +16,7 @@ pub mod safepoint;
 pub mod scion_plan;
 pub mod static_meta;
 pub mod symbol_names;
+pub mod threads;
 
 use baml_bcu::{FuncId, FuncKey, GlobalId, TypeDefId, mir::MirFunctionKind};
 use baml_mir_linker::LinkedMirProgram;
