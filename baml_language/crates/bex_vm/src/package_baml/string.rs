@@ -96,6 +96,20 @@ impl BamlClassString for PackageBamlImpl {
         BexStr::from(string.as_str().to_uppercase())
     }
 
+    fn _normalize(string: &BexStr, form: &BexStr) -> BexStr {
+        use unicode_normalization::UnicodeNormalization;
+
+        let text = string.as_str();
+        let normalized: String = match form.as_str() {
+            "NFC" => text.nfc().collect(),
+            "NFD" => text.nfd().collect(),
+            "NFKC" => text.nfkc().collect(),
+            "NFKD" => text.nfkd().collect(),
+            _ => unreachable!("the type checker only allows the four forms"),
+        };
+        BexStr::from(normalized)
+    }
+
     // Zero-copy: returns a Slice into the original string when whitespace is trimmed.
     fn trim(string: &BexStr) -> BexStr {
         let s = string.as_str();

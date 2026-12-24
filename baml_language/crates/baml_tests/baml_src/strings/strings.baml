@@ -107,6 +107,17 @@ test "string_to_upper_case" {
     assert.equal("hello WORLD".to_upper_case(), "HELLO WORLD")
 }
 
+test "string_normalize_canonical" {
+    assert.equal("e\u{0301}".normalize("NFC"), "\u{00E9}");
+    assert.equal("\u{00E9}".normalize("NFD"), "e\u{0301}")
+}
+
+test "string_normalize_compatibility" {
+    assert.equal("\u{FB01}".normalize("NFC"), "\u{FB01}");
+    assert.equal("\u{FB01}".normalize("NFKC"), "fi");
+    assert.equal("\u{FB01}\u{00E9}".normalize("NFKD"), "fie\u{0301}");
+}
+
 test "string_trim" {
     assert.equal("  hello world  ".trim(), "hello world")
 }

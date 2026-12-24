@@ -116,6 +116,7 @@ pub mod String {
     pub trait Rust {
         fn to_lower_case(this: &str) -> ::std::string::String;
         fn to_upper_case(this: &str) -> ::std::string::String;
+        fn _normalize(this: &str, form: &str) -> ::std::string::String;
         fn trim(this: &str) -> ::std::string::String;
         fn trim_start(this: &str) -> ::std::string::String;
         fn trim_end(this: &str) -> ::std::string::String;

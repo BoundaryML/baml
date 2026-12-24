@@ -6228,6 +6228,8 @@ rwe g0 streaming_sse_primitives/streaming_sse_primitives.baml::test:"streaming_s
 --- g0 strings/strings.baml::test:"string_lines_just_newline"
 --- g0 strings/strings.baml::test:"string_lines_lf"
 --- g0 strings/strings.baml::test:"string_lines_trailing_newline_no_empty"
+--- g0 strings/strings.baml::test:"string_normalize_canonical"
+--- g0 strings/strings.baml::test:"string_normalize_compatibility"
 --- g0 strings/strings.baml::test:"string_not_equal_true"
 --- g0 strings/strings.baml::test:"string_repeat"
 --- g0 strings/strings.baml::test:"string_repeat_negative"

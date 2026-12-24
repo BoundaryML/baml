@@ -416,6 +416,27 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_15_to_uupper_ucase(
     }
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_M_4_baml_0_6_String_11__unormalize(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+    out: *mut RawVal,
+) {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let val_0: ::baml_native_rt::SmallStr =
+                __glue::snapshot_small_str(__glue::arg(argv, 0usize));
+            let val_1: ::baml_native_rt::SmallStr =
+                __glue::snapshot_small_str(__glue::arg(argv, 1usize));
+            let res = {
+                let _native = __glue::NativeGuard::enter(ctx);
+                <crate::Natives as crate::bindings::String::Rust>::_normalize(&*val_0, &*val_1)
+            };
+            __glue::write_owned(ctx, out, res);
+        });
+    }
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_0_6_String_4_trim(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
