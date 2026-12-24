@@ -381,7 +381,14 @@ fn open_stream(fake: &FakeHost) -> (OpId, Arc<Mutex<SseInner>>) {
     let Poll::Ready(Ok(resp)) = poll_once(fut.as_mut()) else {
         panic!("expected the stream to open");
     };
-    (op, Arc::new(Mutex::new(SseInner::new(resp.body))))
+    let content_type = crate::sse::content_type_header(&resp.headers).map(str::to_owned);
+    (
+        op,
+        Arc::new(Mutex::new(SseInner::new(
+            resp.body,
+            content_type.as_deref(),
+        ))),
+    )
 }
 
 #[test]
@@ -478,9 +485,10 @@ fn sse_non_success_status_is_an_io_error_with_the_body() {
 
 #[test]
 fn buffered_sse_body_is_parsed_at_once() {
-    let inner = Arc::new(Mutex::new(SseInner::new(BodyState::Buffered(
-        b"data: a\n\ndata: b".to_vec(),
-    ))));
+    let inner = Arc::new(Mutex::new(SseInner::new(
+        BodyState::Buffered(b"data: a\n\ndata: b".to_vec()),
+        None,
+    )));
     assert_eq!(
         ready(next_sse_batch(&inner)).unwrap().unwrap(),
         r#"[{"event":"message","data":"a","id":null},{"event":"message","data":"b","id":null}]"#
@@ -602,4 +610,97 @@ fn sse_parser_rejects_unbounded_line_and_event_overflow() {
     // 6. Invalid low surrogate in JSON response head fails without panic.
     let bad = br#"{"status":200,"url":"https://example.test/\uD800\u0041","headers":[]}"#;
     assert!(decode_response_head(bad).is_err());
+}
+
+#[test]
+fn fetch_sse_decodes_chunked_aws_eventstream_and_rejects_truncated_eof() {
+    let fake = install();
+    let mut fut = pin!(open_sse(
+        Method::POST,
+        "https://bedrock-runtime.us-east-1.amazonaws.com/model/test/converse-stream".to_string(),
+        Vec::new(),
+        "{}".to_string(),
+        None,
+        None,
+    ));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    let op = fake.last().0;
+    send(
+        op,
+        Status::Data,
+        &head(
+            200,
+            &[(
+                "content-type",
+                "application/vnd.amazon.eventstream; charset=utf-8",
+            )],
+        ),
+    );
+    let Poll::Ready(Ok(resp)) = poll_once(fut.as_mut()) else {
+        panic!("expected the stream to open");
+    };
+    let content_type = crate::sse::content_type_header(&resp.headers).map(str::to_owned);
+    let inner = Arc::new(Mutex::new(SseInner::new(
+        resp.body,
+        content_type.as_deref(),
+    )));
+
+    let f1 = crate::sse::encode_test_eventstream_frame(
+        &[
+            (":event-type", "contentBlockDelta"),
+            (":message-type", "event"),
+        ],
+        br#"{"delta":{"text":"hi"}}"#,
+    );
+    let f2 = crate::sse::encode_test_eventstream_frame(
+        &[
+            (":exception-type", "throttlingException"),
+            (":message-type", "exception"),
+        ],
+        br#"{"message":"slow down"}"#,
+    );
+
+    // Split frame 1 across two host Data chunks.
+    let mut next = Box::pin(next_sse_batch(&inner));
+    assert!(poll_once(next.as_mut()).is_pending());
+    send(op, Status::Data, &f1[..9]);
+    assert!(poll_once(next.as_mut()).is_pending());
+    send(op, Status::Data, &f1[9..]);
+    let Poll::Ready(Ok(Some(batch))) = poll_once(next.as_mut()) else {
+        panic!("expected decoded eventstream batch");
+    };
+    drop(next);
+    assert_eq!(
+        batch,
+        r#"[{"event":"contentBlockDelta","data":"{\"delta\":{\"text\":\"hi\"}}","id":null}]"#
+    );
+
+    // Deliver frame 2 followed by a truncated trailing frame and End.
+    let mut tail = f2;
+    tail.extend_from_slice(&f1[..6]);
+    send(op, Status::Data, &tail);
+    send(op, Status::End, b"");
+    // Valid preceding frame is delivered first.
+    assert_eq!(
+        ready(next_sse_batch(&inner)).unwrap().unwrap(),
+        r#"[{"event":"exception:throttlingException","data":"{\"message\":\"slow down\"}","id":null}]"#
+    );
+    // Then the truncation error surfaces cleanly.
+    let err = ready(next_sse_batch(&inner)).unwrap_err();
+    assert!(
+        matches!(err, HttpRequestError::Io(ref msg) if msg.contains("ended inside a frame")),
+        "expected truncated stream error, got {err:?}"
+    );
+    assert_eq!(ready(next_sse_batch(&inner)).unwrap(), None);
+
+    // Buffered EventStream body also decodes when Content-Type matches.
+    let buffered = Arc::new(Mutex::new(SseInner::new(
+        BodyState::Buffered(f1),
+        Some(crate::sse::AWS_EVENTSTREAM_CONTENT_TYPE),
+    )));
+    assert_eq!(
+        ready(next_sse_batch(&buffered)).unwrap().unwrap(),
+        r#"[{"event":"contentBlockDelta","data":"{\"delta\":{\"text\":\"hi\"}}","id":null}]"#
+    );
+    assert_eq!(ready(next_sse_batch(&buffered)).unwrap(), None);
 }

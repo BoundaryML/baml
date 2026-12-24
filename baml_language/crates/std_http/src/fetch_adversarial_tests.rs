@@ -288,9 +288,13 @@ impl Wake for CountingWaker {
 
 fn open_stream(fake: &FakeHost) -> (OpId, Arc<Mutex<SseInner>>) {
     let resp = response_after(fake, &[(Status::Data, head(serde_json::json!(200)))]).unwrap();
+    let content_type = crate::sse::content_type_header(&resp.headers).map(str::to_owned);
     (
         last_op(fake),
-        Arc::new(Mutex::new(SseInner::new(resp.body))),
+        Arc::new(Mutex::new(SseInner::new(
+            resp.body,
+            content_type.as_deref(),
+        ))),
     )
 }
 

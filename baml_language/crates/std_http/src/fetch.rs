@@ -22,7 +22,9 @@ use baml_native_rt::{
     host::{self, HostOp, Message, Status},
 };
 
-pub(crate) use crate::sse::{SseEvent, SseParser, encode_sse_batch, write_json_str};
+#[cfg(test)]
+pub(crate) use crate::sse::SseParser;
+pub(crate) use crate::sse::{SseEvent, StreamDecoder, encode_sse_batch, write_json_str};
 use crate::{
     bindings::{
         AsyncGcThrow, AsyncPanic, OwnedThrow,
@@ -839,13 +841,13 @@ pub(crate) struct SseInner {
     op: Option<HostOp>,
     total_timeout: Option<Duration>,
     phase: SsePhase,
-    parser: SseParser,
+    parser: StreamDecoder,
     pending: Vec<SseEvent>,
     error: Option<HttpRequestError>,
 }
 
 impl SseInner {
-    pub(crate) fn new(body: BodyState) -> Self {
+    pub(crate) fn new(body: BodyState, content_type: Option<&str>) -> Self {
         match body {
             BodyState::Live { op, total_timeout } => Self {
                 op: Some(op),
@@ -854,12 +856,12 @@ impl SseInner {
                     pulled: false,
                     has_more: false,
                 },
-                parser: SseParser::default(),
+                parser: StreamDecoder::for_content_type(content_type),
                 pending: Vec::new(),
                 error: None,
             },
             BodyState::Buffered(bytes) => {
-                let mut parser = SseParser::default();
+                let mut parser = StreamDecoder::for_content_type(content_type);
                 let res = parser.feed_chunk(&bytes, true);
                 let has_more = res.has_more && res.error.is_none();
                 if !has_more {
@@ -882,7 +884,7 @@ impl SseInner {
                 op: None,
                 total_timeout: None,
                 phase: SsePhase::Done,
-                parser: SseParser::default(),
+                parser: StreamDecoder::for_content_type(None),
                 pending: Vec::new(),
                 error: None,
             },
@@ -1049,8 +1051,12 @@ fn alloc_sse_stream<'s>(
     }
     let r_headers = builder.finish();
     let r_url = gc.alloc_str(&resp.url);
+    let content_type = crate::sse::content_type_header(&resp.headers).map(str::to_owned);
     let state = http::_SseState {
-        inner: Arc::new(Mutex::new(SseInner::new(resp.body))),
+        inner: Arc::new(Mutex::new(SseInner::new(
+            resp.body,
+            content_type.as_deref(),
+        ))),
     };
     let r_state = SseStateBindings::instance(gc, state);
     let local = SseStream::alloc(gc, r_url, resp.status_code, r_headers, r_state);

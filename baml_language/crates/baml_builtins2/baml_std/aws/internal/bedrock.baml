@@ -1683,9 +1683,8 @@ function invoke(client: root.BedrockClient, input: ai.ModelTurnInput) -> ai.Mode
 // `baml.http.send_sse` decodes the binary event stream and hands over one SSE
 // event per frame: `event` is the `:event-type` header and `data` the JSON
 // payload. A modeled exception frame arrives as `exception:<type>` and an
-// unmodeled error as `error:<code>` (see `StreamDecoder` in sys_types/src/sse.rs;
-// the frame codec is the `aws-smithy-eventstream` fork,
-// forks/aws-smithy-eventstream).
+// unmodeled error as `error:<code>` (see `StreamDecoder` in
+// `std_http/src/lib.rs` and `sys_types/src/sse.rs`).
 //
 // Event order: messageStart, then per content block contentBlockStart? /
 // contentBlockDelta* / contentBlockStop, then messageStop (stopReason), then
