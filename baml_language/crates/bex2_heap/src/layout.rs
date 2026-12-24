@@ -144,10 +144,10 @@ pub const fn rust_instance_alloc_size(type_args: usize) -> usize {
     }
 }
 
-/// Exact 16-byte-aligned byte size of an [`ArrayStorageObject`] with `capacity` elements.
+/// Exact 16-byte-aligned byte size of an [`ArrayStorageObject`] with `slots` slots.
 #[inline]
-pub const fn array_storage_alloc_size(capacity: usize) -> usize {
-    match ArrayStorageObject::alloc_size(capacity) {
+pub const fn array_storage_alloc_size(slots: usize) -> usize {
+    match ArrayStorageObject::alloc_size(slots) {
         Some(n) => match checked_align_up_16(n) {
             Some(aligned) => aligned,
             None => panic!("ArrayStorageObject allocation size overflow"),

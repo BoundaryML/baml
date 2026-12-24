@@ -854,7 +854,7 @@ pub(crate) fn read_array_elements(arr_val: Value) -> Option<Vec<Value>> {
     }
     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
     for i in 0..len {
-        out.push(unsafe { (*data.add(i)).get_relaxed() });
+        out.push(unsafe { data.get(i) });
     }
     Some(out)
 }

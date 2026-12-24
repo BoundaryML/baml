@@ -29,15 +29,15 @@ use baml_native_plan::{
 };
 use baml_type::{Literal, typetag};
 use bex2_abi::{
-    ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
-    BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET,
-    CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
-    FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
-    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
-    HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
-    HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
-    INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
-    LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
+    ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, ARRAY_STORAGE_ELEM_TAG_OFFSET,
+    BOUND_METHOD_ENTRY_OFFSET, BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, BigintOp,
+    CARD_SHIFT, CELL_VALUE_OFFSET, CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET,
+    ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET, FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET,
+    HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE,
+    HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL,
+    HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET,
+    INSTANCE_IDENTITY_ID_OFFSET, INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET,
+    INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
     OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET,
     OS_WORKER_ASYNC_FAST_RESULT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
     OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
@@ -344,15 +344,16 @@ enum LocalVar {
 ///   payload with [`crate::gc_verify::verify_gc_safepoints`].
 mod gc_guard {
     use super::{
-        ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, CARD_SHIFT, Called,
-        FreshNurseryPtr, FuncLowerer, FunctionBuilder, HOOK_STEP_ARGC_OFFSET,
-        HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE,
-        HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL,
-        HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET, InstBuilder, IntCC,
-        LoweredVal, MemFlagsData, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
-        ObjectLayout, PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, TYPE_ID_MASK,
-        TruncatedTypeTag, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, Variable, imm, ir,
-        off, trampoline_sig, types,
+        ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET,
+        ARRAY_STORAGE_ELEM_TAG_OFFSET, CARD_SHIFT, Called, FreshNurseryPtr, FuncLowerer,
+        FunctionBuilder, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
+        HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
+        HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
+        HOOK_STEP_TYPE_ARGS_ARR_OFFSET, InstBuilder, IntCC, LoweredVal, MemFlagsData,
+        OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET, ObjectLayout,
+        PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, TYPE_ID_MASK, TruncatedTypeTag,
+        VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, Variable, imm, ir, off,
+        trampoline_sig, types,
     };
 
     /// Zero-cost newtype wrapping a GC-tracked 16-byte `Value` (`types::I128`).
@@ -992,20 +993,55 @@ mod gc_guard {
             (len, storage)
         }
 
-        /// Atomically loads element `idx` of an array storage.
+        /// Loads element `idx` of an array storage. `header` is the header of every
+        /// element, if the static type fixes it. The storage says whether it is
+        /// packed: `T[]` may be an `int[]`, and an array made where its element
+        /// type was not known is not packed.
         pub(super) fn load_array_elem(
             &mut self,
             storage_ptr: ir::Value,
             idx: ir::Value,
             header: Option<u64>,
         ) -> GcVal {
-            let byte_off = self.builder.ins().ishl_imm_u(idx, 4);
-            let elem_base = self
-                .builder
+            let mem = MemFlagsData::trusted();
+            let data = self
                 .ins()
                 .iadd_imm_s(storage_ptr, imm(ARRAY_STORAGE_DATA_OFFSET));
-            let elem_addr = self.builder.ins().iadd(elem_base, byte_off);
-            self.load_slot_value(elem_addr, header)
+            let slot = |ns: &mut Self| {
+                let byte_off = ns.ins().ishl_imm_u(idx, 4);
+                let addr = ns.ins().iadd(data, byte_off);
+                ns.load_slot_value(addr, header)
+            };
+            if header.is_some_and(|h| h > u64::from(TruncatedTypeTag::OMITTED.raw())) {
+                return slot(self);
+            }
+
+            let packed_bb = self.create_block();
+            let slot_bb = self.create_block();
+            let merge_bb = self.create_block();
+            let merge_val = self.append_gc_block_param(merge_bb);
+            let elem_tag = self
+                .ins()
+                .uload32(mem, storage_ptr, off(ARRAY_STORAGE_ELEM_TAG_OFFSET));
+            self.ins().brif(elem_tag, packed_bb, &[], slot_bb, &[]);
+
+            self.switch_to_block(packed_bb);
+            let byte_off = self.ins().ishl_imm_u(idx, 3);
+            let addr = self.ins().iadd(data, byte_off);
+            let pay = self.ins().load(types::I64, mem, addr, 0);
+            let hdr = match header {
+                Some(header) => self.ins().iconst(types::I64, header.cast_signed()),
+                None => elem_tag,
+            };
+            let val = self.pack_val(hdr, pay);
+            self.ins().jump(merge_bb, &[val.as_block_arg()]);
+
+            self.switch_to_block(slot_bb);
+            let val = slot(self);
+            self.ins().jump(merge_bb, &[val.as_block_arg()]);
+
+            self.switch_to_block(merge_bb);
+            merge_val
         }
 
         pub(super) fn emit_is_object_with_layout(

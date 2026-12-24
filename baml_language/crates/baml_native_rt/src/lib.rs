@@ -2358,8 +2358,8 @@ pub mod __glue {
     };
 
     use bex2_heap_types::{
-        ArrayObject, ArrayStorageObject, BigIntObject, BytesObject, ClassObject, EnumObject,
-        EnumVariantObject, InstanceObject, LangPackage, MapEntries, MapObject, Object,
+        ArrayObject, ArrayStorageObject, BigIntObject, BytesObject, ClassObject, ElemsPtr,
+        EnumObject, EnumVariantObject, InstanceObject, LangPackage, MapEntries, MapObject, Object,
         ObjectHeader, PackageKind, RustInstanceObject, RustPayloadVTable, SharedValue,
         SmallStringObject, StringObject, StringSliceObject, TAG_TRUNC_ENUM, ThinPtr,
         TombstoneObject, TruncatedTypeTag, TupleObject, TupleSlot, TypeObject, arc_payload_vtable,
@@ -2400,7 +2400,6 @@ pub mod __glue {
 
     pub use bex2_heap_types::ObjectLayout;
 
-    pub(crate) const ARRAY_STORAGE_DATA_OFFSET: usize = ArrayStorageObject::DATA_OFFSET;
     pub(crate) const TUPLE_DATA_OFFSET: usize = tail_offset_of!(TupleObject, data);
     pub(crate) const INSTANCE_SLOTS_OFFSET: usize = tail_offset_of!(InstanceObject, slots);
     pub(crate) const BIGINT_LIMBS_OFFSET: usize = tail_offset_of!(BigIntObject, limbs);
@@ -3290,8 +3289,8 @@ pub mod __glue {
     }
 
     #[inline]
-    pub(crate) unsafe fn array_storage_data_ptr(raw: *mut u8) -> *mut SharedValue {
-        unsafe { raw.add(ARRAY_STORAGE_DATA_OFFSET).cast::<SharedValue>() }
+    pub(crate) unsafe fn array_storage_data_ptr(raw: *mut u8) -> ElemsPtr {
+        unsafe { ElemsPtr::new(raw) }
     }
 
     #[inline]
@@ -3519,17 +3518,17 @@ pub mod __glue {
         }
         let st = storage?;
         let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-        Some(unsafe { (*data.add(idx)).get_relaxed() })
+        Some(unsafe { data.get(idx) })
     }
 
     /// The first item of a list and how many there are, at one moment.
-    pub(crate) unsafe fn array_items(raw: RawVal) -> (*const SharedValue, usize) {
+    pub(crate) unsafe fn array_items(raw: RawVal) -> (Option<ElemsPtr>, usize) {
         match unsafe { snapshot_array(raw) } {
             (len, Some(storage)) => {
                 let storage = storage.addr().as_ptr().cast::<u8>();
-                (unsafe { array_storage_data_ptr(storage) }, len)
+                (Some(unsafe { array_storage_data_ptr(storage) }), len)
             }
-            (_, None) => (ptr::null(), 0),
+            (_, None) => (None, 0),
         }
     }
 
@@ -3579,7 +3578,7 @@ pub mod __glue {
         let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
         let mut out = Vec::with_capacity(len);
         for i in 0..len {
-            let elem = unsafe { (*data.add(i)).get_relaxed() };
+            let elem = unsafe { data.get(i) };
             out.push(f(ctx, elem));
         }
         out
@@ -5036,7 +5035,7 @@ mod tests {
         let dummy_ty = unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::dangling()) };
 
         // ArrayObject + ArrayStorageObject
-        let st_size = align_up_16(__glue::ARRAY_STORAGE_DATA_OFFSET + 3 * size_of::<SharedValue>());
+        let st_size = align_up_16(ArrayStorageObject::DATA_OFFSET + 3 * size_of::<SharedValue>());
         let st_layout = Layout::from_size_align(st_size, 16).unwrap();
         let st_raw = unsafe { alloc_zeroed(st_layout) };
         unsafe {
@@ -5045,9 +5044,9 @@ mod tests {
                 as *mut ArrayStorageObject;
             (&raw mut (*prefix).capacity).write(3);
             let data = __glue::array_storage_data_ptr(st_raw);
-            (*data.add(0)).store_pub_unbarriered(Value::int(10));
-            (*data.add(1)).store_pub_unbarriered(Value::int(20));
-            (*data.add(2)).store_pub_unbarriered(Value::int(30));
+            data.set_unbarriered(0, Value::int(10));
+            data.set_unbarriered(1, Value::int(20));
+            data.set_unbarriered(2, Value::int(30));
         }
         let st_ptr = unsafe {
             ThinPtr::<ArrayStorageObject>::from_addr(NonNull::new_unchecked(st_raw.cast()))

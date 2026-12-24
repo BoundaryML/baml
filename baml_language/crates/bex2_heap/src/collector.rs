@@ -31,7 +31,8 @@ use bex2_heap_types::{
     ImplRuleTableObject, InstanceObject, MapEntriesObject, MapEntry, MapIndexObject, MapObject,
     Object, ObjectHeader, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject,
     RustInstanceData, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
-    ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value, write_header,
+    ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject, TypeObject, Value,
+    write_header,
 };
 
 #[cfg(feature = "gc_verifier")]
@@ -757,7 +758,8 @@ unsafe fn scan_object_slots(
                 let len = (*arr).len as usize;
                 #[allow(clippy::cast_possible_truncation)]
                 let cap = *storage.as_ref().capacity() as usize;
-                if len < cap {
+                // A packed storage points at nothing, used or not.
+                if len < cap && *storage.as_ref().elem_tag() == TruncatedTypeTag::NULL {
                     let mut storage_mut = storage.as_mut();
                     for slot in &mut storage_mut.data_mut()[len..cap] {
                         *slot.get_mut() = Value::NULL;
@@ -766,6 +768,9 @@ unsafe fn scan_object_slots(
             }
         },
         ObjectLayout::ArrayStorage => unsafe {
+            if *obj_ptr.cast::<ArrayStorageObject>().as_ref().elem_tag() != TruncatedTypeTag::NULL {
+                return size;
+            }
             let mut storage = obj_ptr.cast::<ArrayStorageObject>().as_mut();
             let data = storage.data_mut();
             let data_start = addr + ARRAY_STORAGE_DATA_OFFSET;

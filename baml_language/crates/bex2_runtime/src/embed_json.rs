@@ -1141,7 +1141,7 @@ unsafe fn encode_value_json_depth(
                     out.push(',');
                 }
                 let st_raw = value_as_raw_ptr(w.get_root(r_st));
-                let elem = unsafe { (*array_storage_data_ptr(st_raw).add(i)).get_relaxed() };
+                let elem = unsafe { array_storage_data_ptr(st_raw).get(i) };
                 if let Err(e) =
                     unsafe { encode_value_json_depth(w, elem, active, nodes, depth + 1, out) }
                 {
@@ -1468,7 +1468,7 @@ unsafe fn format_display_depth(
                     out.push_str(", ");
                 }
                 let st_raw = value_as_raw_ptr(w.get_root(r_st));
-                let elem = unsafe { (*array_storage_data_ptr(st_raw).add(i)).get_relaxed() };
+                let elem = unsafe { array_storage_data_ptr(st_raw).get(i) };
                 unsafe { format_display_depth(w, elem, true, active, depth + 1, budget, out) };
             }
             out.push(']');

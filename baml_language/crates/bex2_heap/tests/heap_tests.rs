@@ -23,13 +23,13 @@ use bex2_heap::{
 };
 use bex2_heap_types::{
     ArenaList, ArenaMap, ArenaOption, ArrayObject, BigIntObject, BoundMethodObject, BytesObject,
-    CalleeLayout, CellObject, ClassAttributes, ClassKind, ClassObject, ClosureObject, EntryPoint,
-    FunctionIdentity, FutureObject, HostClosureObject, InstanceObject, LocalName, MapEntry,
-    MapObject, Object, ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
-    RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
-    RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject, StringObject,
-    StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag,
-    TupleObject, TypeObject, TypeTag, Value, write_header,
+    CalleeLayout, CellObject, ClassAttributes, ClassKind, ClassObject, ClosureObject, ElemsPtr,
+    EntryPoint, FunctionIdentity, FutureObject, HostClosureObject, InstanceObject, LocalName,
+    MapEntry, MapObject, Object, ObjectLayout, PackageArena, PackageKind, PackageObject,
+    RawFunctionObject, RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData,
+    RustInstanceObject, RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject,
+    StringObject, StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject,
+    TruncatedTypeTag, TupleObject, TypeObject, TypeTag, Value, write_header,
 };
 
 /// Test helper: dummy non-null `EntryPoint` (never called in heap tests).
@@ -1486,7 +1486,8 @@ fn eight_thread_concurrent_tlab_and_stw_gc_stress() {
                     rooted.push((slot, text));
                 }
                 if i % 50 == 0 {
-                    let _oversized = mutator.alloc_array_storage(1300);
+                    let _oversized =
+                        mutator.alloc_array_storage(1300, mutator.sentinels().unknown_type);
                 }
                 if i % 10 == 0 {
                     for &(slot, ref expected) in &rooted {
@@ -2376,7 +2377,7 @@ fn large_object_bytes_since_major_proactively_triggers_major_gc() {
     // Allocate 16 dead ~16 KiB LOS ArrayStorageObjects (~256 KiB total >> 64 KiB trigger)
     // WITHOUT manually calling `collect()`. `large_object_bytes_since_major` must trigger Major GC!
     for _ in 0..16 {
-        let storage = mutator.alloc_array_storage(1024);
+        let storage = mutator.alloc_array_storage(1024, mutator.sentinels().unknown_type);
         assert!(
             mutator
                 .heap()
@@ -2395,4 +2396,42 @@ fn large_object_bytes_since_major_proactively_triggers_major_gc() {
         "expected dead LOS extents to be reclaimed by triggered Major GCs, got {} live bytes",
         mutator.heap().large_object_live_bytes()
     );
+}
+
+/// An `int[]` keeps its tag once and takes eight bytes an element, before and
+/// after it is moved. An `unknown[]` of the same values does not.
+#[test]
+fn arrays_of_one_immediate_type_are_packed() {
+    let mut mutator = Mutator::standalone(256 * 1024);
+    let (int_ty, unknown_ty) = {
+        let sentinels = mutator.sentinels();
+        (sentinels.int_type, sentinels.unknown_type)
+    };
+    let values: Vec<Value> = (0..101).map(Value::int).collect();
+    let roots = [int_ty, unknown_ty].map(|ty| {
+        let arr = mutator.alloc_array(ty, &values);
+        mutator.push_root(unsafe { Value::object(TruncatedTypeTag::from_raw(8), arr.cast()) })
+    });
+    for _ in 0..2 {
+        // The header and capacity, then the elements, in units of 16 bytes.
+        for (root, size) in roots.into_iter().zip([16 + 51 * 16, 16 + 101 * 16]) {
+            let arr = mutator.get_root(root).as_ptr().expect("an array");
+            let storage = unsafe { arr.cast::<ArrayObject>().as_ref() }.ptr;
+            let object = unsafe { storage.cast::<Object>() };
+            assert_eq!(unsafe { object.as_ref() }.size_in_bytes(), size);
+            let elems = unsafe { ElemsPtr::new(storage.addr().as_ptr().cast()) };
+            for i in 0..101 {
+                assert_eq!(unsafe { elems.get(i) }.as_int(), i64::try_from(i).ok());
+            }
+        }
+        mutator.collect_major(0);
+    }
+}
+
+#[test]
+#[should_panic(expected = "stored another type in a packed array")]
+fn a_packed_array_rejects_a_value_of_another_type() {
+    let mut mutator = Mutator::standalone(256 * 1024);
+    let int_ty = mutator.sentinels().int_type;
+    mutator.alloc_array(int_ty, &[Value::int(1), Value::float(2.0)]);
 }

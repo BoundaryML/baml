@@ -459,24 +459,10 @@ pub const fn fnv1a_32(bytes: &[u8]) -> u32 {
     if h == 0 { 1 } else { h }
 }
 
-/// Returns a raw pointer to the first [`bex2_heap_types::SharedValue`] slot of an [`bex2_heap_types::ArrayStorageObject`].
+/// Returns a pointer to the first element of an [`bex2_heap_types::ArrayStorageObject`].
 #[inline]
-pub const unsafe fn array_storage_data_ptr(raw: *mut u8) -> *mut bex2_heap_types::SharedValue {
-    unsafe { raw.add(bex2_heap::ARRAY_STORAGE_DATA_OFFSET).cast() }
-}
-
-/// Lifetime-bound [`bex2_heap::NoGc`] view of an [`bex2_heap_types::ArrayStorageObject`]'s
-/// element slice (`0..len`). Because the returned slice borrows `'h` from `NoGc<'h>`,
-/// Rust's borrow checker forbids calling any `&mut Mutator` allocator or GC while
-/// this slice is live.
-#[inline]
-pub unsafe fn array_storage_data(
-    _no_gc: bex2_heap::NoGc<'_>,
-    raw: *const u8,
-    len: usize,
-) -> &[bex2_heap_types::SharedValue] {
-    let ptr = unsafe { raw.add(bex2_heap::ARRAY_STORAGE_DATA_OFFSET).cast() };
-    unsafe { std::slice::from_raw_parts(ptr, len) }
+pub const unsafe fn array_storage_data_ptr(raw: *mut u8) -> bex2_heap_types::ElemsPtr {
+    unsafe { bex2_heap_types::ElemsPtr::new(raw) }
 }
 
 /// Returns a raw pointer to the first [`bex2_heap_types::SharedValue`] slot of an [`InstanceObject`].

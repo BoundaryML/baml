@@ -168,7 +168,7 @@ impl JsonNode {
                         break;
                     }
                     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                    let elem = unsafe { (*data.add(i)).get_relaxed() };
+                    let elem = unsafe { data.get(i) };
                     match unsafe { Self::from_baml_json_depth(w, elem, active, depth + 1) } {
                         Ok(n) => out.push(n),
                         Err(e) => {
@@ -2300,7 +2300,7 @@ pub(crate) unsafe fn value_to_json_node_depth_fast(
                     break;
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
+                let elem = unsafe { data.get(i) };
                 match unsafe {
                     value_to_json_node_depth_fast(worker, elem, active, depth + 1, child_opts)
                 } {
