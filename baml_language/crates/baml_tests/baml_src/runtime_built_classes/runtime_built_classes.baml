@@ -30,7 +30,7 @@ function json_to_semaphore() -> string {
 }
 
 function parsed_hasher() -> string {
-    let built = baml.sap.parse<baml.hash.DefaultHasher>("{}") catch (e) {
+    let built = sap.parse<baml.hash.DefaultHasher>("{}") catch (e) {
         _ => {
             return "refused";
         },
@@ -39,7 +39,7 @@ function parsed_hasher() -> string {
 }
 
 function coerced_regex() -> string {
-    let built = baml.sap.coerce<baml.regex.Regex>({}) catch (e) {
+    let built = sap.coerce<baml.regex.Regex>({}) catch (e) {
         _ => {
             return "refused";
         },
@@ -83,7 +83,7 @@ test "parsers refuse a class only the runtime builds" {
 }
 
 test "a parse picks the arm JSON can build" {
-    let parsed: baml.regex.Regex | string = baml.sap.parse<baml.regex.Regex | string>("{}");
+    let parsed: baml.regex.Regex | string = sap.parse<baml.regex.Regex | string>("{}");
     assert.equal(parsed is string, true)
 }
 
@@ -102,14 +102,14 @@ test "a schema refuses a class only the runtime builds" {
 
 function cache_arm(u: unknown) -> string {
     match (u) {
-        let c: baml.sap._ParseCache<string> => "string cache",
-        let c: baml.sap._ParseCache<int> => "int cache",
+        let c: sap._ParseCache<string> => "string cache",
+        let c: sap._ParseCache<int> => "int cache",
         _ => "other",
     }
 }
 
 test "a generic rust_type instance is a member of its own type" {
-    let cache = baml.sap._new_parse_cache<int>();
+    let cache = sap._new_parse_cache<int>();
     assert.equal(cache_arm(cache), "int cache");
     assert.equal(cache_arm(baml.deep_copy(cache)), "int cache");
     assert.equal(cache_arm(1), "other");

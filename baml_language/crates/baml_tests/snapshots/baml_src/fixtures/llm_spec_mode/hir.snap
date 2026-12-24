@@ -12,7 +12,7 @@ function user.fixtures.llm_spec_mode.NamedTools@build_request(q: string, client:
   NamedTools@spec(q).build_request(client = client)
 }
 function user.fixtures.llm_spec_mode.NamedTools@parse(json: string) -> user.fixtures.llm_spec_mode.Answer  [expr] {
-  baml.sap.parse(json)
+  sap.parse(json)
 }
 function user.fixtures.llm_spec_mode.NamedTools@render_prompt(q: string) -> ai.Prompt  [expr] {
   NamedTools@spec(q).prompt()
@@ -27,7 +27,7 @@ function user.fixtures.llm_spec_mode.PlainChat@build_request(q: string, client: 
   PlainChat@spec(q).build_request(client = client)
 }
 function user.fixtures.llm_spec_mode.PlainChat@parse(json: string) -> string  [expr] {
-  baml.sap.parse(json)
+  sap.parse(json)
 }
 function user.fixtures.llm_spec_mode.PlainChat@render_prompt(q: string) -> ai.Prompt  [expr] {
   PlainChat@spec(q).prompt()
@@ -45,7 +45,7 @@ function user.fixtures.llm_spec_mode.SpecAgent@build_request(q: string, client: 
   SpecAgent@spec(q).build_request(client = client)
 }
 function user.fixtures.llm_spec_mode.SpecAgent@parse(json: string) -> user.fixtures.llm_spec_mode.Answer  [expr] {
-  baml.sap.parse(json)
+  sap.parse(json)
 }
 function user.fixtures.llm_spec_mode.SpecAgent@render_prompt(q: string) -> ai.Prompt  [expr] {
   SpecAgent@spec(q).prompt()

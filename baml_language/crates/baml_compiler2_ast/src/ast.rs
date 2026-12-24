@@ -13,21 +13,54 @@ pub use baml_syntax::nodes::{DispatchMethods, EffectTag, EffectTags};
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
-// ── Attributes ──────────────────────────────────────────────────
+// ── Attributes / Typed Tags ─────────────────────────────────────
 
-/// Raw attribute from CST — not yet validated.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RawAttribute {
-    pub name: Name,
-    pub args: Vec<RawAttributeArg>,
+/// Lowered argument expressions for all `@` / `@@` tags on a declaration
+/// (a class and its fields, or an enum and its variants).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagExprs {
+    pub exprs: ExprBody,
+    pub source_map: AstSourceMap,
+}
+
+impl TagExprs {
+    pub fn empty() -> Self {
+        Self {
+            exprs: ExprBody::default(),
+            source_map: AstSourceMap::default(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.exprs.exprs.is_empty()
+    }
+}
+
+/// A `@Path(...)` or `@@Path(...)` tag attachment lowered from the CST.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagAttr {
+    /// Dotted path segments as written (`baml.json.Rename`).
+    pub path: Path,
+    /// Span of the dotted path itself.
+    pub path_span: TextRange,
+    /// Call arguments (`positional` or `label = expr`), indexing into the
+    /// owning declaration's [`TagExprs`].
+    pub args: Vec<CallArg>,
+    /// Label spans for named arguments (`(arg_expr_id, label_span)`).
+    pub label_spans: Vec<(ExprId, TextRange)>,
+    /// Full span of `@Path(...)` or `@@Path(...)`.
     pub span: TextRange,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RawAttributeArg {
-    pub key: Option<Name>,
-    pub value: String,
-    pub span: TextRange,
+impl TagAttr {
+    /// Dotted path joined with `.`, e.g. `"baml.json.Rename"`.
+    pub fn dotted_name(&self) -> std::string::String {
+        self.path
+            .iter()
+            .map(Name::as_str)
+            .collect::<Vec<_>>()
+            .join(".")
+    }
 }
 
 // ── Type Expressions ────────────────────────────────────────────
@@ -2047,7 +2080,8 @@ pub struct ClassDef {
     pub generic_params: Vec<GenericParam>,
     pub fields: Vec<FieldDef>,
     pub methods: Vec<FunctionDef>,
-    pub attributes: Vec<RawAttribute>,
+    pub attributes: Vec<TagAttr>,
+    pub tag_exprs: TagExprs,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<std::string::String>,
     pub span: TextRange,
@@ -2078,7 +2112,7 @@ pub struct InterfaceDef {
     /// True when this interface is preceded by `//baml:in_class_only`,
     /// forbidding out-of-body `implement` blocks.
     pub in_class_only: bool,
-    pub attributes: Vec<RawAttribute>,
+    pub attributes: Vec<TagAttr>,
     pub docstring: Option<std::string::String>,
     pub span: TextRange,
     pub name_span: TextRange,
@@ -2228,7 +2262,7 @@ pub struct FieldDef {
     /// recovers as [`TypeExprKind::Error`] — "no type" is not a kind of type, so it is
     /// not representable here.
     pub type_expr: TypeExpr,
-    pub attributes: Vec<RawAttribute>,
+    pub attributes: Vec<TagAttr>,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<std::string::String>,
     pub span: TextRange,
@@ -2239,7 +2273,8 @@ pub struct FieldDef {
 pub struct EnumDef {
     pub name: Name,
     pub variants: Vec<VariantDef>,
-    pub attributes: Vec<RawAttribute>,
+    pub attributes: Vec<TagAttr>,
+    pub tag_exprs: TagExprs,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<std::string::String>,
     pub span: TextRange,
@@ -2249,7 +2284,7 @@ pub struct EnumDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VariantDef {
     pub name: Name,
-    pub attributes: Vec<RawAttribute>,
+    pub attributes: Vec<TagAttr>,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<std::string::String>,
     pub span: TextRange,

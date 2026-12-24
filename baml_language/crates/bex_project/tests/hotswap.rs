@@ -9,10 +9,12 @@ use std::{
     sync::Arc,
 };
 
+use baml_test_support::OptLevel;
 use bex_engine::{
     BexEngine, BexExternalValue, CallId, EngineConfig, FunctionCallContext,
     FunctionCallContextBuilder, HotswapError, WireTy,
 };
+use bex_vm_types::Program;
 use indexmap::IndexMap;
 use sys_native::SysOpsExt;
 
@@ -113,7 +115,11 @@ fn engine(source: &str) -> Arc<BexEngine> {
 fn engine_files(files: &[(&str, &str)]) -> Arc<BexEngine> {
     // As `baml run --hot` does before it compiles.
     baml_env::set_hotswap_enabled();
-    let program = baml_test_support::compile_multi_file(files);
+    engine_running(baml_test_support::compile_multi_file(files), files)
+}
+
+/// An engine running `program`, compiled from `files`.
+fn engine_running(program: Program, files: &[(&str, &str)]) -> Arc<BexEngine> {
     let baseline =
         bex_project::hotswap_fingerprint::declaration_fingerprints(files.iter().copied());
     Arc::new(
@@ -728,4 +734,49 @@ function inits() -> int { InitLog.inits }
     names.sort();
     assert_eq!(names, ["Ask", "AskOther"]);
     assert_eq!(int(&engine, "inits", None).await, 5);
+}
+
+/// The optimizer may keep a field in a local across a call it knows leaves the
+/// object alone. A patch can change what the callee does, so it must not rely
+/// on the body it saw.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_patched_callee_may_start_sharing_its_argument() {
+    let source = r#"
+class Flag { n: int }
+
+function watch(f: Flag) -> int { 0 }
+
+function probe() -> string {
+    let f = Flag { n: 1 };
+    watch(f);
+    let i = 0;
+    while (f.n != 0) {
+        i += 1;
+        if (i > 20000000) { return "never saw the write"; }
+    }
+    "saw the write"
+}
+"#;
+    baml_env::set_hotswap_enabled();
+    // Only the whole-program optimizer, which `baml run` uses, sees through calls.
+    let program = baml_test_support::compile_linked(source, OptLevel::Two);
+    let engine = engine_running(program, &[("test.baml", source)]);
+    let patched = edit(
+        source,
+        "{ 0 }",
+        "{
+    spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(20));
+        f.n = 0;
+    };
+    0
+}",
+    );
+    assert_eq!(
+        patch_files(&engine, &[("test.baml", &patched)])
+            .await
+            .unwrap(),
+        ["watch"]
+    );
+    assert_eq!(text(&engine, "probe").await, "saw the write");
 }

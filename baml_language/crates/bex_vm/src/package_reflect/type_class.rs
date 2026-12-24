@@ -183,6 +183,61 @@ impl BamlClassType for PackageReflectImpl {
             ),
         )
     }
+
+    fn _associated_type(
+        vm: &mut BexVm,
+        self_value: &Value,
+        iface: &Value,
+        name: &bex_str::BexStr,
+    ) -> Result<Option<Value>, VmRustFnError> {
+        let Some(self_ty) = type_value_ty(vm, *self_value) else {
+            return Ok(None);
+        };
+        if matches!(
+            self_ty,
+            bex_vm_types::RealizedTy::Interface(..) | bex_vm_types::RealizedTy::Unknown
+        ) {
+            return Ok(None);
+        }
+        let Some((iface_head, iface_args, _iface_assoc)) = reflected_interface(vm, *iface) else {
+            return Ok(None);
+        };
+        if vm
+            .lang_head(baml_type::normalize::WellKnownHead::AnyFunction.item())
+            .is_some_and(|head| head == iface_head)
+        {
+            if !iface_args.is_empty() {
+                return Ok(None);
+            }
+            let bex_vm_types::RealizedTy::Function { ret, throws, .. } = &self_ty else {
+                return Ok(None);
+            };
+            let assoc = match name.as_str() {
+                "Returns" => Some((**ret).clone()),
+                "Throws" => Some((**throws).clone()),
+                _ => None,
+            };
+            return Ok(assoc.map(|ty| Value::object(vm.tlab.alloc_type(TypeValue::new(ty)))));
+        }
+        let Some((rule, bound_args)) = resolve::ImplResolver::for_value(vm, *self_value)
+            .resolve_implements_rule(&self_ty, iface_head, &iface_args)
+        else {
+            return Ok(None);
+        };
+        let Some((_, template)) = rule
+            .interface_assoc
+            .iter()
+            .find(|(assoc_name, _)| assoc_name.as_str() == name.as_str())
+        else {
+            return Ok(None);
+        };
+        let Ok(realized) = template.substitute(&bound_args, vm) else {
+            return Ok(None);
+        };
+        Ok(Some(Value::object(
+            vm.tlab.alloc_type(TypeValue::new(realized)),
+        )))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -994,12 +1049,12 @@ fn quoted(value: &str) -> String {
 fn render_meta_suffix(alias: Option<&str>, description: Option<&str>) -> String {
     let mut out = String::new();
     if let Some(alias) = alias {
-        out.push_str(" @alias(");
+        out.push_str(" @sap.Alias(");
         out.push_str(&quoted(alias));
         out.push(')');
     }
     if let Some(description) = description {
-        out.push_str(" @description(");
+        out.push_str(" @sap.Description(");
         out.push_str(&quoted(description));
         out.push(')');
     }
@@ -1272,12 +1327,12 @@ fn render_type_value_source(vm: &BexVm, type_value: &TypeValue) -> String {
             ));
         }
         if let Some(alias) = enm.alias.as_deref() {
-            source.push_str("\n  @@alias(");
+            source.push_str("\n  @@sap.Alias(");
             source.push_str(&quoted(alias));
             source.push(')');
         }
         if let Some(description) = enm.description.as_deref() {
-            source.push_str("\n  @@description(");
+            source.push_str("\n  @@sap.Description(");
             source.push_str(&quoted(description));
             source.push(')');
         }
@@ -1319,12 +1374,12 @@ fn render_type_value_source(vm: &BexVm, type_value: &TypeValue) -> String {
         }
         render_witness_sources(vm, &mut source, *ptr, &spellings);
         if let Some(alias) = class.alias.as_deref() {
-            source.push_str("\n  @@alias(");
+            source.push_str("\n  @@sap.Alias(");
             source.push_str(&quoted(alias));
             source.push(')');
         }
         if let Some(description) = class.description.as_deref() {
-            source.push_str("\n  @@description(");
+            source.push_str("\n  @@sap.Description(");
             source.push_str(&quoted(description));
             source.push(')');
         }
@@ -1414,6 +1469,7 @@ mod renderability_tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::Package(owner),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         })));
         (ptr, type_tag)

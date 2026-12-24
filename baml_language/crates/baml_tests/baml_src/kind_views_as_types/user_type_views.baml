@@ -65,8 +65,7 @@ test "a class field takes a user view" {
     let fields = row.fields();
     assert.equal(fields[0].type, int.type());
     assert.equal(fields[1].type, string.type());
-    assert.equal(fields[2].type, string.type());
-    assert.equal(fields[2].meta.description, "a note")
+    assert.equal(fields[2].type, string.type())
 }
 
 test "extends takes a user view for a field" {

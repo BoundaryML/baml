@@ -5,8 +5,8 @@
 //
 // The schema is `baml.json.schema` under aliased names, rewritten to the
 // subset strict mode accepts. The answer must be JSON. It is then aligned
-// leniently, as tool arguments are, with `baml.sap.coerce`, under the same
-// names. Both treat a type that implements `baml.FromLlmOutput` as its
+// leniently, as tool arguments are, with `sap.coerce`, under the same
+// names. Both treat a type that implements `sap.FromLlmOutput` as its
 // `Shape`, so the schema asks for what the reader reads. A type strict mode
 // cannot hold is rejected before anything is sent.
 
@@ -29,7 +29,7 @@ class StructuredOutput {
     ///
     /// The answer must be JSON: a fence or prose around it is
     /// `ai.errors.ParseFailed`. The JSON is then aligned leniently, as tool
-    /// arguments are (`baml.sap.coerce`), under the names the schema uses. A
+    /// arguments are (`sap.coerce`), under the names the schema uses. A
     /// value that does not fit is `ai.errors.ParseFailed` too, and its
     /// message says where the value is: `... at .meeting.at`.
     function decode(self, provider: string, text: string) -> ai.ParsedOutput {
@@ -57,7 +57,7 @@ class StructuredOutput {
             parsed
         };
         let type T = self.output_type;
-        let value = baml.sap.coerce<T>(body) catch (e) {
+        let value = sap.coerce<T>(body) catch (e) {
             let err: baml.errors.ParseError => {
                 throw failed(err.message);
             },

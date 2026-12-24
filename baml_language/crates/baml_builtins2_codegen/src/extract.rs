@@ -364,7 +364,7 @@ fn extract_from_class(
 
         // Always set receiver for class methods — even static methods (no `self`)
         // need it for dispatch routing. The runtime path is
-        // "baml.sap._ParseCache._new" which dispatches via class name.
+        // "sap._ParseCache._new" which dispatches via class name.
         let receiver_type = if has_self {
             ReceiverType::RefSelf
         } else {
@@ -1190,12 +1190,12 @@ mod tests {
     /// Schema-aligned parsing does no IO, so its entry points are VM natives.
     #[test]
     fn test_sap_parse_is_a_vm_builtin() {
-        let (vm_builtins, io_builtins, _class_defs) = extract_native_builtins().unwrap();
+        let (vm_builtins, io_builtins, _class_defs) = extract_native_builtins_for("sap").unwrap();
 
-        assert!(!io_builtins.iter().any(|b| b.path.starts_with("baml.sap.")));
+        assert!(io_builtins.is_empty());
         let sap_final = vm_builtins
             .iter()
-            .find(|b| b.path == "baml.sap._ParseCache._parse_final")
+            .find(|b| b.path == "sap._ParseCache._parse_final")
             .unwrap();
         assert_eq!(sap_final.throws, throws(&["LlmClient"]));
     }

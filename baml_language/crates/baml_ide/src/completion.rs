@@ -1354,15 +1354,15 @@ function f() -> int throws <[CURSOR]
         let items = complete(&test);
         let labels = labels(&items);
         for name in [
-            "alias",
-            "description",
-            "skip",
-            "stream.done",
-            "stream.must_exist",
-            "json.rename",
-            "json.flatten",
-            "json.fallback",
-            "trace.redact",
+            "sap.Alias",
+            "sap.Description",
+            "sap.Skip",
+            "sap.stream.Done",
+            "sap.stream.MustExist",
+            "baml.json.Rename",
+            "baml.json.Flatten",
+            "baml.json.Fallback",
+            "trace.Redact",
         ] {
             assert!(labels.contains(&name), "missing `{name}`: {labels:?}");
         }
@@ -1376,26 +1376,31 @@ function f() -> int throws <[CURSOR]
     #[test]
     fn an_attribute_position_offers_only_what_has_meaning_there() {
         // The menu is the schema table filtered to the position: the
-        // streaming attributes belong to class fields and classes, `skip` to
+        // streaming tags belong to class fields and classes, `sap.Skip` to
         // members, and an interface, its fields, and a function take none.
         let cases: [(&str, &[&str]); 6] = [
             (
                 "enum E {\n    A @<[CURSOR]\n}\n",
-                &["alias", "description", "json.rename", "skip"],
+                &[
+                    "baml.json.Rename",
+                    "sap.Alias",
+                    "sap.Description",
+                    "sap.Skip",
+                ],
             ),
             (
                 "class C {\n    x: int\n    @@<[CURSOR]\n}\n",
                 &[
-                    "alias",
-                    "description",
-                    "json.omit_nulls",
-                    "stream.done",
-                    "trace.redact",
+                    "baml.json.OmitNulls",
+                    "sap.Alias",
+                    "sap.Description",
+                    "sap.stream.Done",
+                    "trace.Redact",
                 ],
             ),
             (
                 "enum E {\n    A\n    @@<[CURSOR]\n}\n",
-                &["alias", "description"],
+                &["sap.Alias", "sap.Description"],
             ),
             ("interface I {\n    x: int @<[CURSOR]\n}\n", &[]),
             ("interface I {\n    @@<[CURSOR]\n}\n", &[]),
@@ -1412,16 +1417,16 @@ function f() -> int throws <[CURSOR]
 
     #[test]
     fn a_dotted_attribute_fragment_replaces_the_whole_name() {
-        // `@stream.⎸` is ONE dotted attribute name: accepting `stream.done`
-        // must replace `stream.` too, not splice `stream.stream.done`.
-        let test = CursorTest::new("class C {\n    x: int @stream.<[CURSOR]\n}\n");
+        // `@sap.stream.⎸` is ONE dotted attribute name: accepting `sap.stream.Done`
+        // must replace `sap.stream.` too, not splice `sap.stream.sap.stream.Done`.
+        let test = CursorTest::new("class C {\n    x: int @sap.stream.<[CURSOR]\n}\n");
         let items = complete(&test);
         let done = items
             .iter()
-            .find(|item| item.label == "stream.done")
+            .find(|item| item.label == "sap.stream.Done")
             .unwrap_or_else(|| unreachable!("the dotted names are offered"));
         let text = test.cursor.file.text(&test.db);
-        assert_eq!(&text[done.source_range], "stream.");
+        assert_eq!(&text[done.source_range], "sap.stream.");
     }
 
     #[test]

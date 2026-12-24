@@ -149,7 +149,7 @@ pub trait JsonDefs<H: Head> {
     }
 
     /// The type JSON holds in place of `ty`, a class or enum type: its
-    /// `baml.FromLlmOutput` `Shape`, for a reader of a model's answer. The
+    /// `sap.FromLlmOutput` `Shape`, for a reader of a model's answer. The
     /// analysis then gives `ty` the status of that type, and never looks at
     /// the fields or variants of `ty`. `None` by default: the type is read by
     /// its fields or variants.
@@ -831,7 +831,7 @@ impl<H: Head + HeadDisplay> Witness<'_, H> {
         match &self.cause {
             WitnessCause::Leaf(ty) => out.push_str(&format!("`{ty}` has no JSON form")),
             WitnessCause::Unfillable { class, field, .. } => out.push_str(&format!(
-                "field `{}.{field}` is `@skip`, so JSON leaves it out, and its type has no \
+                "field `{}.{field}` is `@sap.Skip`, so JSON leaves it out, and its type has no \
                  empty value to hold",
                 class.head_display_name()
             )),
@@ -1174,7 +1174,7 @@ mod tests {
         );
         assert_eq!(
             reason(&defs, &class("Tagged")),
-            "field `Tagged.kind` is `@skip`, so JSON leaves it out, and its type has no empty \
+            "field `Tagged.kind` is `@sap.Skip`, so JSON leaves it out, and its type has no empty \
              value to hold"
         );
         assert_eq!(

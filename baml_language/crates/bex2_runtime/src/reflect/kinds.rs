@@ -6,25 +6,26 @@
 use std::ptr::NonNull;
 
 use baml_type::{
-    Freshness, Literal, RealizedTy, accepts_null::accepts_null, normalize::TypeContext,
-    type_kind::TypeKind,
+    Freshness, HeadDisplay, Literal, RealizedTy, accepts_null::accepts_null,
+    normalize::TypeContext, type_kind::TypeKind,
 };
 use bex2_abi::{
     OSWorker, enum_variant_to_value, instance_slots_ptr, tuple_data_ptr, value_as_raw_ptr,
     value_layout,
 };
 use bex2_heap_types::{
-    ClassKind, EnumVariantObject, InstanceObject, Object, ObjectLayout, ThinPtr, TupleObject,
-    TypeHead, TypeObject, Value,
+    ClassKind, ClassObject, EnumVariantObject, InstanceObject, Object, ObjectLayout, TagEntry,
+    ThinPtr, TupleObject, TypeHead, TypeObject, Value,
 };
 
 use crate::{
     ops::{alloc_num_bigint, array_push, bigint_to_num, read_str},
     reflect::{
-        alloc_instance_with_fields, alloc_kind_view, alloc_meta, alloc_type_val, kind_class_name,
-        program_of, read_array_elements, read_string_map_entries, read_type_ty,
+        alloc_instance_with_fields, alloc_kind_view, alloc_type_val,
+        callable::alloc_realized_fn_val,
+        kind_class_name, program_of, read_array_elements, read_string_map_entries, read_type_ty,
         throw_compilation_error, throw_invalid_argument,
-        type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr},
+        type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
         type_val_to_ptr, value_concrete_ty, value_fits_ty, view_type_val,
     },
 };
@@ -154,7 +155,7 @@ macro_rules! export_dynamic_panic_stub {
 }
 
 // ============================================================================
-// `_as_type` for all 10 kind views
+// `_as_type` for all 11 kind views
 // ============================================================================
 
 export_as_type!(
@@ -207,6 +208,11 @@ export_as_type!(
     "__baml_rust_M_7_reflect_0_5_Tuple_10__uas_utype",
     Tuple
 );
+export_as_type!(
+    reflect_type_alias_as_type,
+    "__baml_rust_M_7_reflect_0_9_TypeAlias_10__uas_utype",
+    TypeAlias
+);
 
 // ============================================================================
 // `reflect.Class`
@@ -232,19 +238,6 @@ export_dynamic_panic_stub!(
 struct FieldSpec {
     name: String,
     ty: RealizedTy<TypeHead>,
-    alias: Option<String>,
-    desc: Option<String>,
-    doc: Option<String>,
-    skip: bool,
-}
-
-#[derive(Debug)]
-struct VariantSpec {
-    name: String,
-    alias: Option<String>,
-    desc: Option<String>,
-    doc: Option<String>,
-    skip: bool,
 }
 
 /// `reflect.Class.fields(self) -> reflect.class.Field[] throws never`
@@ -259,7 +252,7 @@ pub unsafe extern "C" fn reflect_class_fields(
     }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
-    let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Class) else {
+    let Some((ty_val, ty)) = view_type_val(w, self_val, TypeKind::Class) else {
         return;
     };
     let RealizedTy::Class(head, type_args) = ty else {
@@ -282,15 +275,12 @@ pub unsafe extern "C" fn reflect_class_fields(
             FieldSpec {
                 name: (*f.name).to_owned(),
                 ty: fty,
-                alias: f.attrs.alias.as_deref().map(str::to_owned),
-                desc: f.attrs.description.as_deref().map(str::to_owned),
-                doc: f.docstring.as_deref().map(str::to_owned),
-                skip: f.attrs.skip,
             }
         })
         .collect();
 
     let mark = w.root_mark();
+    let r_owner_ty = w.push_root(ty_val);
     let elem_ty = {
         let fcls_ref = unsafe { field_cls.as_ref() };
         let fhead = unsafe { TypeHead::new(*fcls_ref.type_tag(), field_cls.cast::<Object>()) };
@@ -299,25 +289,18 @@ pub unsafe extern "C" fn reflect_class_fields(
     let arr = w.alloc_array_val(field_specs.len(), elem_ty);
     let r_arr = w.push_root(arr);
 
-    for spec in field_specs {
+    for (idx, spec) in field_specs.into_iter().enumerate() {
         let iter_mark = w.root_mark();
         let name_v = w.alloc_string_val(&spec.name);
         let r_name = w.push_root(name_v);
         let ty_v = alloc_type_val(w, spec.ty);
         let r_ty = w.push_root(ty_v);
-        let meta_v = alloc_meta(
-            w,
-            spec.alias.as_deref(),
-            spec.desc.as_deref(),
-            spec.doc.as_deref(),
-            spec.skip,
-        );
-        let r_meta = w.push_root(meta_v);
         let fields = [
             w.get_root(r_name),
             w.get_root(r_ty),
-            w.get_root(r_meta),
             Value::NULL, // `_owner`: ownerless type-side descriptor
+            w.get_root(r_owner_ty),
+            Value::int(i64::try_from(idx).unwrap_or(i64::MAX)),
         ];
         let field_inst = alloc_instance_with_fields(w, field_cls, &[], &fields);
         let r_inst = w.push_root(field_inst);
@@ -332,9 +315,9 @@ pub unsafe extern "C" fn reflect_class_fields(
     }
 }
 
-/// `reflect.Class.metadata(self) -> reflect.Meta throws never`
-#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_8_metadata")]
-pub unsafe extern "C" fn reflect_class_metadata(
+/// `reflect.Class.class_kind(self) -> reflect.class.Kind throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_11_class_ukind")]
+pub unsafe extern "C" fn reflect_class_class_kind(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
@@ -351,17 +334,112 @@ pub unsafe extern "C" fn reflect_class_metadata(
         unreachable!("Class-kind type must be RealizedTy::Class");
     };
     let cls_ptr = as_class_ptr(head).expect("Class head must point to ClassObject");
-    let (alias, desc, doc) = {
-        let cls = unsafe { cls_ptr.as_ref() };
-        (
-            cls.attrs().alias.as_deref().map(str::to_owned),
-            cls.attrs().description.as_deref().map(str::to_owned),
-            cls.docstring().as_deref().map(str::to_owned),
-        )
-    };
-    let meta = alloc_meta(w, alias.as_deref(), desc.as_deref(), doc.as_deref(), false);
+    let is_rust = unsafe { cls_ptr.as_ref().kind().contains(ClassKind::RUST) };
+    let variant_name = if is_rust { "Rust" } else { "Baml" };
+    let kind_enum = program_of(w)
+        .and_then(|p| p.find_reflect_enum("class", "Kind"))
+        .expect("reflect.class.Kind enum missing from static metadata");
+    let enum_ref = unsafe { kind_enum.as_ref() };
+    let vptr = enum_ref
+        .variants()
+        .iter()
+        .copied()
+        .find(|v| {
+            let vr = unsafe { v.as_ref() };
+            &*vr.name == variant_name
+        })
+        .unwrap_or_else(|| panic!("reflect.class.Kind.{variant_name} variant missing"));
+    let res = unsafe { enum_variant_to_value(vptr) };
     if !out.is_null() {
-        unsafe { *out = meta };
+        unsafe { *out = res };
+    }
+}
+
+/// `reflect.Class.type_args(self) -> reflect.Type[] throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_10_type_uargs")]
+pub unsafe extern "C" fn reflect_class_type_args(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let self_val = unsafe { arg_at(argv, 0) };
+    let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Class) else {
+        return;
+    };
+    let RealizedTy::Class(_, args) = ty else {
+        unreachable!("Class-kind type must be RealizedTy::Class");
+    };
+    let mark = w.root_mark();
+    let type_elem_ty = w.sentinels().type_type;
+    let arr = w.alloc_array_val(args.len(), type_elem_ty);
+    let r_arr = w.push_root(arr);
+    for arg_ty in args {
+        let iter_mark = w.root_mark();
+        let arg_val = alloc_type_val(w, arg_ty);
+        let r_arg = w.push_root(arg_val);
+        unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_arg)) };
+        w.pop_roots_to(iter_mark);
+    }
+    let res = w.get_root(r_arr);
+    w.pop_roots_to(mark);
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
+/// `reflect.Class.same_declaration(self, other: reflect.Class) -> bool throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_17_same_udeclaration")]
+pub unsafe extern "C" fn reflect_class_same_declaration(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let self_val = unsafe { arg_at(argv, 0) };
+    let other_val = unsafe { arg_at(argv, 1) };
+    let Some((_, self_ty)) = view_type_val(w, self_val, TypeKind::Class) else {
+        return;
+    };
+    let Some((_, other_ty)) = view_type_val(w, other_val, TypeKind::Class) else {
+        return;
+    };
+    let (RealizedTy::Class(head_a, _), RealizedTy::Class(head_b, _)) = (self_ty, other_ty) else {
+        unreachable!("Class-kind type must be RealizedTy::Class");
+    };
+    if !out.is_null() {
+        unsafe { *out = Value::boolean(head_a == head_b) };
+    }
+}
+
+/// `reflect.Class.declaration_name(self) -> string throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_17_declaration_uname")]
+pub unsafe extern "C" fn reflect_class_declaration_name(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let self_val = unsafe { arg_at(argv, 0) };
+    let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Class) else {
+        return;
+    };
+    let RealizedTy::Class(head, _) = ty else {
+        unreachable!("Class-kind type must be RealizedTy::Class");
+    };
+    let display = head.head_display_name();
+    let s = w.alloc_string_val(&display);
+    if !out.is_null() {
+        unsafe { *out = s };
     }
 }
 
@@ -713,7 +791,7 @@ pub unsafe extern "C" fn reflect_enum_values(
     }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
-    let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Enum) else {
+    let Some((ty_val, ty)) = view_type_val(w, self_val, TypeKind::Enum) else {
         return;
     };
     let RealizedTy::Enum(head) = ty else {
@@ -725,44 +803,43 @@ pub unsafe extern "C" fn reflect_enum_values(
         .expect("reflect.enum.Value missing from static metadata");
 
     let en_ref = unsafe { en_ptr.as_ref() };
-    let specs: Vec<VariantSpec> = en_ref
+    let variant_names: Vec<String> = en_ref
         .variants()
         .iter()
         .map(|&vptr| {
             let vr = unsafe { vptr.as_ref() };
-            VariantSpec {
-                name: (*vr.name).to_owned(),
-                alias: vr.attrs.alias.as_deref().map(str::to_owned),
-                desc: vr.attrs.description.as_deref().map(str::to_owned),
-                doc: vr.docstring.as_deref().map(str::to_owned),
-                skip: vr.attrs.skip,
-            }
+            (*vr.name).to_owned()
         })
         .collect();
 
     let mark = w.root_mark();
+    let r_owner_ty = w.push_root(ty_val);
     let elem_ty = {
         let vcls_ref = unsafe { val_cls.as_ref() };
         let vhead = unsafe { TypeHead::new(*vcls_ref.type_tag(), val_cls.cast::<Object>()) };
         w.alloc_type(None, RealizedTy::Class(vhead, Box::new([])))
     };
-    let arr = w.alloc_array_val(specs.len(), elem_ty);
+    let arr = w.alloc_array_val(variant_names.len(), elem_ty);
     let r_arr = w.push_root(arr);
 
-    for spec in specs {
+    for (idx, vname) in variant_names.into_iter().enumerate() {
         let iter_mark = w.root_mark();
-        let name_v = w.alloc_string_val(&spec.name);
+        let name_v = w.alloc_string_val(&vname);
         let r_name = w.push_root(name_v);
-        let meta_v = alloc_meta(
+        let row = alloc_instance_with_fields(
             w,
-            spec.alias.as_deref(),
-            spec.desc.as_deref(),
-            spec.doc.as_deref(),
-            spec.skip,
+            val_cls,
+            &[],
+            &[
+                w.get_root(r_name),
+                w.get_root(r_owner_ty),
+                Value::int(i64::try_from(idx).unwrap_or(i64::MAX)),
+                Value::NULL,
+                Value::NULL,
+                Value::NULL,
+                Value::NULL,
+            ],
         );
-        let r_meta = w.push_root(meta_v);
-        let row =
-            alloc_instance_with_fields(w, val_cls, &[], &[w.get_root(r_name), w.get_root(r_meta)]);
         let r_row = w.push_root(row);
         unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_row)) };
         w.pop_roots_to(iter_mark);
@@ -775,9 +852,115 @@ pub unsafe extern "C" fn reflect_enum_values(
     }
 }
 
-/// `reflect.Enum.metadata(self) -> reflect.Meta throws never`
-#[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_8_metadata")]
-pub unsafe extern "C" fn reflect_enum_metadata(
+// ============================================================================
+// Typed Tags & Docstrings (`Class`, `class.Field`, `Enum`, `enum.Value`)
+// ============================================================================
+
+const FIELD_SLOT_OWNER_TY: usize = 3;
+const FIELD_SLOT_INDEX: usize = 4;
+const VALUE_SLOT_OWNER_TY: usize = 1;
+const VALUE_SLOT_INDEX: usize = 2;
+
+fn alloc_opt_docstring(w: &mut OSWorker, doc: Option<&str>) -> Value {
+    match doc {
+        Some(s) => w.alloc_string_val(s),
+        None => Value::NULL,
+    }
+}
+
+/// Extract the target tag class's `TypeTag` from a `reflect.Type` value `T`.
+fn target_tag_class_type_tag(tag_ty_val: Value) -> Option<bex2_heap_types::TypeTag> {
+    let RealizedTy::Class(head, _) = read_type_ty(tag_ty_val)? else {
+        return None;
+    };
+    Some(head.type_tag())
+}
+
+fn find_tag_entry(tags: &[TagEntry], tag_ty_val: Value) -> Option<&TagEntry> {
+    let target = target_tag_class_type_tag(tag_ty_val)?;
+    tags.iter()
+        .find(|entry| unsafe { *entry.tag_class.as_ref().type_tag() } == target)
+}
+
+fn alloc_tag_builder(w: &mut OSWorker, entry: &TagEntry) -> Value {
+    let raw_fn = entry.build;
+    let entry_point = unsafe { raw_fn.as_ref().entry };
+    unsafe { alloc_realized_fn_val(w, entry_point, raw_fn, &[], 0) }
+}
+
+fn alloc_tag_builders_array(w: &mut OSWorker, tags: &[TagEntry], pos_iface_name: &str) -> Value {
+    let mark = w.root_mark();
+    let ret_ty = program_of(w)
+        .and_then(|p| p.find_reflect_interface("", pos_iface_name))
+        .map_or(RealizedTy::Unknown, |iface| {
+            let head = unsafe { TypeHead::new(*iface.as_ref().type_tag(), iface.cast::<Object>()) };
+            RealizedTy::Interface(head, Box::new([]), Box::new([]))
+        });
+    let elem_ty = w.alloc_type(
+        None,
+        RealizedTy::Function {
+            params: Box::new([]),
+            ret: Box::new(ret_ty),
+            throws: Box::new(RealizedTy::Never),
+        },
+    );
+    let arr = w.alloc_array_val(tags.len(), elem_ty);
+    let r_arr = w.push_root(arr);
+    for entry in tags {
+        let iter_mark = w.root_mark();
+        let fn_val = alloc_tag_builder(w, entry);
+        let r_fn = w.push_root(fn_val);
+        unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_fn)) };
+        w.pop_roots_to(iter_mark);
+    }
+    let res = w.get_root(r_arr);
+    w.pop_roots_to(mark);
+    res
+}
+
+fn read_instance_slot(inst_val: Value, slot: usize) -> Option<Value> {
+    if unsafe { value_layout(inst_val) } != Some(ObjectLayout::Instance) {
+        return None;
+    }
+    let raw = value_as_raw_ptr(inst_val);
+    let slots = unsafe { instance_slots_ptr(raw) };
+    Some(unsafe { (*slots.add(slot)).get_relaxed() })
+}
+
+fn read_field_owner(field_val: Value) -> Option<(ThinPtr<ClassObject>, usize)> {
+    let owner_ty_val = read_instance_slot(field_val, FIELD_SLOT_OWNER_TY)?;
+    let idx = read_instance_slot(field_val, FIELD_SLOT_INDEX)?.as_int()?;
+    if idx < 0 {
+        return None;
+    }
+    let RealizedTy::Class(head, _) = read_type_ty(owner_ty_val)? else {
+        return None;
+    };
+    let cls_ptr = as_class_ptr(head)?;
+    let idx = usize::try_from(idx).ok()?;
+    let count = usize::from(unsafe { *cls_ptr.as_ref().field_count() });
+    (idx < count).then_some((cls_ptr, idx))
+}
+
+fn read_variant_owner(variant_val: Value) -> Option<ThinPtr<EnumVariantObject>> {
+    let owner_ty_val = read_instance_slot(variant_val, VALUE_SLOT_OWNER_TY)?;
+    let idx = read_instance_slot(variant_val, VALUE_SLOT_INDEX)?.as_int()?;
+    if idx < 0 {
+        return None;
+    }
+    let RealizedTy::Enum(head) = read_type_ty(owner_ty_val)? else {
+        return None;
+    };
+    let en_ptr = as_enum_ptr(head)?;
+    let idx = usize::try_from(idx).ok()?;
+    let en = unsafe { en_ptr.as_ref() };
+    let variants = en.variants();
+    variants.get(idx).copied()
+}
+
+/// `reflect.Class.docstring(self) -> string? throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_9_docstring")]
+pub unsafe extern "C" fn reflect_class_docstring(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
@@ -786,25 +969,352 @@ pub unsafe extern "C" fn reflect_enum_metadata(
         unsafe { *out = Value::NULL };
     }
     let w = unsafe { &mut *worker };
-    let self_val = unsafe { arg_at(argv, 0) };
-    let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Enum) else {
+    let Some((_, RealizedTy::Class(head, _))) =
+        view_type_val(w, unsafe { arg_at(argv, 0) }, TypeKind::Class)
+    else {
         return;
     };
-    let RealizedTy::Enum(head) = ty else {
-        unreachable!("Enum-kind type must be RealizedTy::Enum");
+    let cls_ptr = as_class_ptr(head).expect("Class head must point to ClassObject");
+    let doc = unsafe { cls_ptr.as_ref().docstring().as_deref().map(str::to_owned) };
+    let res = alloc_opt_docstring(w, doc.as_deref());
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
+/// `reflect.Class.has_tag<T extends reflect.ClassTag>(self) -> bool throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_8_has_utag")]
+pub unsafe extern "C" fn reflect_class_has_tag(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let Some((_, RealizedTy::Class(head, _))) =
+        view_type_val(w, unsafe { arg_at(argv, 0) }, TypeKind::Class)
+    else {
+        if !out.is_null() {
+            unsafe { *out = Value::boolean(false) };
+        }
+        return;
+    };
+    let cls_ptr = as_class_ptr(head).expect("Class head must point to ClassObject");
+    let tags = unsafe { cls_ptr.as_ref().tags().as_slice_unchecked() };
+    let found = find_tag_entry(tags, unsafe { arg_at(argv, 1) }).is_some();
+    if !out.is_null() {
+        unsafe { *out = Value::boolean(found) };
+    }
+}
+
+/// `reflect.Class._tag_builder<T extends reflect.ClassTag>(self) -> (() -> T throws never)? throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_14__utag_ubuilder")]
+pub unsafe extern "C" fn reflect_class_tag_builder(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let Some((_, RealizedTy::Class(head, _))) =
+        view_type_val(w, unsafe { arg_at(argv, 0) }, TypeKind::Class)
+    else {
+        return;
+    };
+    let cls_ptr = as_class_ptr(head).expect("Class head must point to ClassObject");
+    let tags = unsafe { cls_ptr.as_ref().tags().as_slice_unchecked() };
+    if let Some(entry) = find_tag_entry(tags, unsafe { arg_at(argv, 1) }) {
+        let res = alloc_tag_builder(w, entry);
+        if !out.is_null() {
+            unsafe { *out = res };
+        }
+    }
+}
+
+/// `reflect.Class._tag_builders(self) -> (() -> reflect.ClassTag throws never)[] throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_15__utag_ubuilders")]
+pub unsafe extern "C" fn reflect_class_tag_builders(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let Some((_, RealizedTy::Class(head, _))) =
+        view_type_val(w, unsafe { arg_at(argv, 0) }, TypeKind::Class)
+    else {
+        return;
+    };
+    let cls_ptr = as_class_ptr(head).expect("Class head must point to ClassObject");
+    let tags = unsafe { cls_ptr.as_ref().tags().as_slice_unchecked() };
+    let res = alloc_tag_builders_array(w, tags, "ClassTag");
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
+/// `reflect.class.Field.docstring(self) -> string? throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_1_5_class_5_Field_9_docstring")]
+pub unsafe extern "C" fn reflect_field_docstring(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let Some((cls_ptr, idx)) = read_field_owner(unsafe { arg_at(argv, 0) }) else {
+        return;
+    };
+    let doc = unsafe {
+        cls_ptr.as_ref().fields()[idx]
+            .docstring
+            .as_deref()
+            .map(str::to_owned)
+    };
+    let res = alloc_opt_docstring(w, doc.as_deref());
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
+/// `reflect.class.Field.has_tag<T extends reflect.FieldTag>(self) -> bool throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_1_5_class_5_Field_8_has_utag")]
+pub unsafe extern "C" fn reflect_field_has_tag(
+    _worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    let found = read_field_owner(unsafe { arg_at(argv, 0) }).is_some_and(|(cls_ptr, idx)| {
+        let tags = unsafe { cls_ptr.as_ref().fields()[idx].tags.as_slice_unchecked() };
+        find_tag_entry(tags, unsafe { arg_at(argv, 1) }).is_some()
+    });
+    if !out.is_null() {
+        unsafe { *out = Value::boolean(found) };
+    }
+}
+
+/// `reflect.class.Field._tag_builder<T extends reflect.FieldTag>(self) -> (() -> T throws never)? throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_1_5_class_5_Field_14__utag_ubuilder")]
+pub unsafe extern "C" fn reflect_field_tag_builder(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let Some((cls_ptr, idx)) = read_field_owner(unsafe { arg_at(argv, 0) }) else {
+        return;
+    };
+    let tags = unsafe { cls_ptr.as_ref().fields()[idx].tags.as_slice_unchecked() };
+    if let Some(entry) = find_tag_entry(tags, unsafe { arg_at(argv, 1) }) {
+        let res = alloc_tag_builder(w, entry);
+        if !out.is_null() {
+            unsafe { *out = res };
+        }
+    }
+}
+
+/// `reflect.class.Field._tag_builders(self) -> (() -> reflect.FieldTag throws never)[] throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_1_5_class_5_Field_15__utag_ubuilders")]
+pub unsafe extern "C" fn reflect_field_tag_builders(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let tags = read_field_owner(unsafe { arg_at(argv, 0) })
+        .map(|(cls_ptr, idx)| unsafe { cls_ptr.as_ref().fields()[idx].tags.as_slice_unchecked() })
+        .unwrap_or(&[]);
+    let res = alloc_tag_builders_array(w, tags, "FieldTag");
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
+/// `reflect.Enum.docstring(self) -> string? throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_9_docstring")]
+pub unsafe extern "C" fn reflect_enum_docstring(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let Some((_, RealizedTy::Enum(head))) =
+        view_type_val(w, unsafe { arg_at(argv, 0) }, TypeKind::Enum)
+    else {
+        return;
     };
     let en_ptr = as_enum_ptr(head).expect("Enum head must point to EnumObject");
-    let (alias, desc, doc) = {
-        let en = unsafe { en_ptr.as_ref() };
-        (
-            en.attrs().alias.as_deref().map(str::to_owned),
-            en.attrs().description.as_deref().map(str::to_owned),
-            en.docstring().as_deref().map(str::to_owned),
-        )
-    };
-    let meta = alloc_meta(w, alias.as_deref(), desc.as_deref(), doc.as_deref(), false);
+    let doc = unsafe { en_ptr.as_ref().docstring().as_deref().map(str::to_owned) };
+    let res = alloc_opt_docstring(w, doc.as_deref());
     if !out.is_null() {
-        unsafe { *out = meta };
+        unsafe { *out = res };
+    }
+}
+
+/// `reflect.Enum.has_tag<T extends reflect.EnumTag>(self) -> bool throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_8_has_utag")]
+pub unsafe extern "C" fn reflect_enum_has_tag(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let Some((_, RealizedTy::Enum(head))) =
+        view_type_val(w, unsafe { arg_at(argv, 0) }, TypeKind::Enum)
+    else {
+        if !out.is_null() {
+            unsafe { *out = Value::boolean(false) };
+        }
+        return;
+    };
+    let en_ptr = as_enum_ptr(head).expect("Enum head must point to EnumObject");
+    let tags = unsafe { en_ptr.as_ref().tags().as_slice_unchecked() };
+    let found = find_tag_entry(tags, unsafe { arg_at(argv, 1) }).is_some();
+    if !out.is_null() {
+        unsafe { *out = Value::boolean(found) };
+    }
+}
+
+/// `reflect.Enum._tag_builder<T extends reflect.EnumTag>(self) -> (() -> T throws never)? throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_14__utag_ubuilder")]
+pub unsafe extern "C" fn reflect_enum_tag_builder(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let Some((_, RealizedTy::Enum(head))) =
+        view_type_val(w, unsafe { arg_at(argv, 0) }, TypeKind::Enum)
+    else {
+        return;
+    };
+    let en_ptr = as_enum_ptr(head).expect("Enum head must point to EnumObject");
+    let tags = unsafe { en_ptr.as_ref().tags().as_slice_unchecked() };
+    if let Some(entry) = find_tag_entry(tags, unsafe { arg_at(argv, 1) }) {
+        let res = alloc_tag_builder(w, entry);
+        if !out.is_null() {
+            unsafe { *out = res };
+        }
+    }
+}
+
+/// `reflect.Enum._tag_builders(self) -> (() -> reflect.EnumTag throws never)[] throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_15__utag_ubuilders")]
+pub unsafe extern "C" fn reflect_enum_tag_builders(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let Some((_, RealizedTy::Enum(head))) =
+        view_type_val(w, unsafe { arg_at(argv, 0) }, TypeKind::Enum)
+    else {
+        return;
+    };
+    let en_ptr = as_enum_ptr(head).expect("Enum head must point to EnumObject");
+    let tags = unsafe { en_ptr.as_ref().tags().as_slice_unchecked() };
+    let res = alloc_tag_builders_array(w, tags, "EnumTag");
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
+/// `reflect.enum.Value.docstring(self) -> string? throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_1_4_enum_5_Value_9_docstring")]
+pub unsafe extern "C" fn reflect_variant_docstring(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let Some(vptr) = read_variant_owner(unsafe { arg_at(argv, 0) }) else {
+        return;
+    };
+    let doc = unsafe { vptr.as_ref().docstring.as_deref().map(str::to_owned) };
+    let res = alloc_opt_docstring(w, doc.as_deref());
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
+/// `reflect.enum.Value.has_tag<T extends reflect.VariantTag>(self) -> bool throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_1_4_enum_5_Value_8_has_utag")]
+pub unsafe extern "C" fn reflect_variant_has_tag(
+    _worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    let found = read_variant_owner(unsafe { arg_at(argv, 0) }).is_some_and(|vptr| {
+        let vref = unsafe { vptr.as_ref() };
+        let tags = unsafe { vref.tags.as_slice_unchecked() };
+        find_tag_entry(tags, unsafe { arg_at(argv, 1) }).is_some()
+    });
+    if !out.is_null() {
+        unsafe { *out = Value::boolean(found) };
+    }
+}
+
+/// `reflect.enum.Value._tag_builder<T extends reflect.VariantTag>(self) -> (() -> T throws never)? throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_1_4_enum_5_Value_14__utag_ubuilder")]
+pub unsafe extern "C" fn reflect_variant_tag_builder(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let Some(vptr) = read_variant_owner(unsafe { arg_at(argv, 0) }) else {
+        return;
+    };
+    let vref = unsafe { vptr.as_ref() };
+    let tags = unsafe { vref.tags.as_slice_unchecked() };
+    if let Some(entry) = find_tag_entry(tags, unsafe { arg_at(argv, 1) }) {
+        let res = alloc_tag_builder(w, entry);
+        if !out.is_null() {
+            unsafe { *out = res };
+        }
+    }
+}
+
+/// `reflect.enum.Value._tag_builders(self) -> (() -> reflect.VariantTag throws never)[] throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_1_4_enum_5_Value_15__utag_ubuilders")]
+pub unsafe extern "C" fn reflect_variant_tag_builders(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let res = if let Some(vptr) = read_variant_owner(unsafe { arg_at(argv, 0) }) {
+        let vref = unsafe { vptr.as_ref() };
+        let tags = unsafe { vref.tags.as_slice_unchecked() };
+        alloc_tag_builders_array(w, tags, "VariantTag")
+    } else {
+        alloc_tag_builders_array(w, &[], "VariantTag")
+    };
+    if !out.is_null() {
+        unsafe { *out = res };
     }
 }
 
@@ -1394,6 +1904,36 @@ pub unsafe extern "C" fn reflect_tuple_element_types(
     }
     let res = w.get_root(r_arr);
     w.pop_roots_to(mark);
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
+// ============================================================================
+// `reflect.TypeAlias`
+// ============================================================================
+
+/// `reflect.TypeAlias.target(self) -> reflect.Type throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_TypeAlias_6_target")]
+pub unsafe extern "C" fn reflect_type_alias_target(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let self_val = unsafe { arg_at(argv, 0) };
+    let Some((_, ty)) = view_type_val(w, self_val, TypeKind::TypeAlias) else {
+        return;
+    };
+    let RealizedTy::TypeAlias(head) = ty else {
+        unreachable!("TypeAlias-kind type must be RealizedTy::TypeAlias");
+    };
+    let alias = as_type_alias_ref(head).expect("TypeAlias head must point to TypeAliasObject");
+    let target = alias.definition.clone();
+    let res = alloc_type_val(w, target);
     if !out.is_null() {
         unsafe { *out = res };
     }

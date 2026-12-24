@@ -2,7 +2,7 @@
 
 /// (internal) One JSON Schema object for a function's parameters, derived from the
 /// signature: every parameter typed via baml.json.schema, under the aliased
-/// names `baml.sap.coerce` reads the arguments by (`ai.tools._typed_arguments`).
+/// names `sap.coerce` reads the arguments by (`ai.tools._typed_arguments`).
 ///
 /// An `unknown` parameter receives its argument as the model sent it, which is
 /// parsed JSON (`ai.tools._typed_arguments`), so its schema is that of

@@ -774,25 +774,34 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             errors.extend(baml_compiler2_hir_ty::json_attrs::class_errors(
                 db, class_loc, &head, overrides,
             ));
+            errors.extend(
+                baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc)
+                    .diagnostics
+                    .iter()
+                    .cloned(),
+            );
             let source_map = baml_compiler2_hir::item_data::class_source_map(db, class_loc);
             let fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
-            for (field, (_, ty, _)) in data.fields.iter().zip(fields.iter()) {
+            for (field, (_, ty)) in data.fields.iter().zip(fields.iter()) {
                 if let Some(error) = baml_compiler2_hir_ty::json_attrs::union_error(db, ty) {
                     errors.push((source_map.type_refs.span(field.type_ref), error));
                 }
             }
         }
         for &enum_loc in baml_compiler2_hir::item_data::file_enums(db, file) {
+            let checked_enum = baml_compiler2_hir_ty::tags::checked_enum_tags(db, enum_loc);
+            errors.extend(checked_enum.diagnostics.iter().cloned());
             let data = baml_compiler2_hir::item_data::enum_data(db, enum_loc);
             let head = baml_compiler2_hir_ty::lower::qualify_def(
                 db,
                 baml_compiler2_hir::contributions::Definition::Enum(enum_loc),
                 &data.name,
             );
-            let renames = data
-                .variants
-                .iter()
-                .any(|variant| variant.attrs.json_rename.is_some());
+            let renames = checked_enum.variant_tags.iter().any(|tags| {
+                baml_compiler2_hir_ty::tags::stdlib_variant_tags(db, tags)
+                    .json_rename
+                    .is_some()
+            });
             if renames
                 && let Some(interface) =
                     baml_compiler2_hir_ty::json_attrs::override_of(overrides, &head)
@@ -2420,6 +2429,20 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::JsonFallbackNoTag { .. }
         | TirTypeError::JsonFallbackUntaggedMember { .. }
         | TirTypeError::JsonFallbackOverlap { .. } => DiagnosticId::InvalidJsonAttribute,
+        TirTypeError::UnknownTag { .. } => DiagnosticId::UnknownAttribute,
+        TirTypeError::TagNotAClass { .. }
+        | TirTypeError::TagGenericClassNotAllowed { .. }
+        | TirTypeError::TagWrongPosition { .. } => DiagnosticId::InvalidAttributeContext,
+        TirTypeError::DuplicateTag { .. } => DiagnosticId::DuplicateAttribute,
+        TirTypeError::TagBuildNotPure { .. }
+        | TirTypeError::TagArgNotConstant
+        | TirTypeError::TagUnknownKeywordArg { .. }
+        | TirTypeError::TagDuplicateKeywordArg { .. }
+        | TirTypeError::TagPositionalAfterNamed { .. }
+        | TirTypeError::TagTooManyArgs { .. }
+        | TirTypeError::TagMissingRequiredArg { .. }
+        | TirTypeError::TagArgTypeMismatch { .. } => DiagnosticId::InvalidAttributeArg,
+        TirTypeError::DuplicateSerializedKey { .. } => DiagnosticId::DuplicateFieldAlias,
         // Global variables.
         TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
         TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,

@@ -1,5 +1,5 @@
 //! `serde_json::Value` and VM values, both ways, for the callers that speak
-//! `serde_json`: `baml.sap` and the prompt renderer. `baml.json` itself reads and
+//! `serde_json`: `sap` and the prompt renderer. `baml.json` itself reads and
 //! writes text without a `serde_json` tree in between.
 
 use std::sync::Arc;
@@ -120,7 +120,7 @@ enum ValueToSerdeError {
 
 /// A `json` value that `serde_json`, like JSON text, cannot hold.
 #[derive(Debug)]
-pub(in crate::package_baml) enum Unrepresentable {
+pub(crate) enum Unrepresentable {
     /// A float that is NaN or infinite, at `path`.
     NonFinite { value: f64, path: String },
     /// A list or map that contains itself, met again at `path`.
@@ -147,7 +147,7 @@ impl std::fmt::Display for Unrepresentable {
 /// Convert a statically checked `json` value. Only a value `serde_json`
 /// cannot hold is an error; anything that is not `json` broke the caller's
 /// typing.
-pub(in crate::package_baml) fn json_value_to_serde(
+pub(crate) fn json_value_to_serde(
     vm: &BexVm,
     v: Value,
 ) -> Result<serde_json::Value, Unrepresentable> {

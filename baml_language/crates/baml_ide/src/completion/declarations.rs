@@ -1,11 +1,6 @@
-//! Item declarations and attributes: what opens a declaration where the
-//! cursor stands, and which `@attribute` names the compiler accepts there.
-//!
-//! Both lists are the compiler's own: the keyword sets mirror the item
-//! forms the grammar parses in each container, and the attribute names are
-//! the SAME table validation reads
-//! ([`SCHEMA_ATTRIBUTE_SPECS`](baml_base::SCHEMA_ATTRIBUTE_SPECS)), filtered
-//! to the position — what is offered is what checks.
+//! Item declarations and typed tags: what opens a declaration where the
+//! cursor stands, and which built-in stdlib tag classes apply at an `@` / `@@`
+//! position.
 
 use baml_base::AttributePosition;
 
@@ -70,10 +65,37 @@ pub(crate) fn complete_items(container: ItemContainer, out: &mut Completions<'_>
 }
 
 pub(crate) fn complete_attributes(position: AttributePosition, out: &mut Completions<'_>) {
-    // Unknown `@` names are legal user schema annotations (hoisted for
-    // reflection read-back), so this list is a menu of the names the compiler
-    // gives meaning to at this position, not a closed set.
-    for spec in baml_base::schema_attribute_specs_at(position) {
-        out.add_attribute(spec.name);
+    let stdlib_tags: &[&str] = match position {
+        AttributePosition::Class => &[
+            "sap.Alias",
+            "sap.Description",
+            "sap.stream.Done",
+            "baml.json.OmitNulls",
+            "trace.Redact",
+        ],
+        AttributePosition::ClassField => &[
+            "sap.Alias",
+            "sap.Description",
+            "sap.Skip",
+            "sap.stream.Done",
+            "sap.stream.MustExist",
+            "baml.json.Rename",
+            "baml.json.Flatten",
+            "baml.json.Fallback",
+            "trace.Redact",
+        ],
+        AttributePosition::Enum => &["sap.Alias", "sap.Description"],
+        AttributePosition::EnumVariant => &[
+            "sap.Alias",
+            "sap.Description",
+            "sap.Skip",
+            "baml.json.Rename",
+        ],
+        AttributePosition::Interface
+        | AttributePosition::InterfaceField
+        | AttributePosition::Function => &[],
+    };
+    for name in stdlib_tags {
+        out.add_attribute(name);
     }
 }

@@ -184,6 +184,8 @@ pub enum LangPackage {
     ClaudeCode,
     /// See [`Self::Openai`].
     Codex,
+    /// Schema-aligned parsing (`sap.parse`, `sap.coerce`, `sap.FromLlmOutput`).
+    Sap,
 }
 
 impl LangPackage {
@@ -205,6 +207,7 @@ impl LangPackage {
             Self::Vercel => "vercel",
             Self::ClaudeCode => "claude_code",
             Self::Codex => "codex",
+            Self::Sap => "sap",
         }
     }
 }

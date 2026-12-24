@@ -7,8 +7,8 @@
 class Item {
     label: string,
 
-    @@alias("Entry")
-    @@description("One item")
+    @@sap.Alias("Entry")
+    @@sap.Description("One item")
 }
 
 class Note {
@@ -73,7 +73,6 @@ test "a class kind and an array of it are field types" {
     let fields = tags.fields();
     assert.equal(fields[0].type, reflect.Type.of<Item[]>());
     assert.equal(fields[1].type, Item.type());
-    assert.equal(fields[1].meta.description, "the first item");
     assert.equal(fields[2].type, reflect.Type.of<Mood?>())
 }
 
@@ -122,11 +121,13 @@ test "implements and implemented_by take kinds on both sides" {
 }
 
 test "class and enum kinds read their metadata" {
-    let meta = item_class().metadata();
-    assert.equal(meta.alias, "Entry");
-    assert.equal(meta.description, "One item");
-    assert.equal(meta.docstring, "An item of a tag list.");
-    assert.equal(mood_enum().metadata().skip, false)
+    let cls = item_class();
+    let alias_tag = cls.tag<sap.Alias>();
+    let desc_tag = cls.tag<sap.Description>();
+    assert.equal(if (alias_tag != null) { alias_tag.name } else { null }, "Entry");
+    assert.equal(if (desc_tag != null) { desc_tag.text } else { null }, "One item");
+    assert.equal(cls.docstring(), "An item of a tag list.");
+    assert.equal(mood_enum().tags().length(), 0)
 }
 
 test "class and enum kinds are named like their type" {

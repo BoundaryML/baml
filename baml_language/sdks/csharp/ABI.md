@@ -121,7 +121,7 @@ or to a raw package is refused. Media and `ai.Prompt` cross as the media and
 the prompt themselves.
 
 A reference's `ty` is the engine's statement of the object's type, the class
-with every type argument (`baml.sap._ParseCache<int>`), and it flows one way.
+with every type argument (`sap._ParseCache<int>`), and it flows one way.
 A host may pick a compiled class's wrapper by it and keep its type arguments
 to state a generic receiver's type in later calls. No host checks them against
 the type it declared. A handle a host sends back carries no statement: the

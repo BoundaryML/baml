@@ -15,7 +15,7 @@ use bex2_abi::OSWorker;
 use bex2_heap_types::{ClassKind, TypeHead, Value};
 
 use crate::reflect::{
-    alloc_kind_view, alloc_type_val, read_type_ty, throw_compilation_error,
+    alloc_kind_view, alloc_type_val, read_string_arg, read_type_ty, throw_compilation_error,
     type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
     value_concrete_ty,
 };
@@ -165,6 +165,40 @@ pub unsafe extern "C" fn reflect_type_implements(
     };
     if !out.is_null() {
         unsafe { *out = Value::boolean(result) };
+    }
+}
+
+/// `reflect.Type._associated_type(self, iface: reflect.Type, name: string) -> reflect.Type? throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_18__uassociated_utype")]
+pub unsafe extern "C" fn reflect_type_associated_type(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let self_val = unsafe { arg_at(argv, 0) };
+    let iface_val = unsafe { arg_at(argv, 1) };
+    let name_val = unsafe { arg_at(argv, 2) };
+    let resolved = match (
+        read_type_ty(self_val),
+        read_type_ty(iface_val),
+        read_string_arg(name_val),
+    ) {
+        (Some(self_ty), Some(RealizedTy::Interface(iface_head, iface_args, _)), Some(name)) => {
+            let ctx = RuntimeTypeContext::from_worker(w);
+            ctx.associated_type(&self_ty, iface_head, &iface_args, &name)
+        }
+        _ => None,
+    };
+    let result = match resolved {
+        Some(ty) => alloc_type_val(w, ty),
+        None => Value::NULL,
+    };
+    if !out.is_null() {
+        unsafe { *out = result };
     }
 }
 

@@ -16,10 +16,11 @@ SourceFile@0..124
       path: DottedName@24..29
         head: Name@24..29
           token: Word "alias" @24..29
-      args: AttrArgs@29..34
+      args: ArgList@29..34
         l: LParen "(" @29..30
-        args: StringLit@30..33
-          token: String "\"c\"" @30..33
+        args: Arg@30..33
+          value: StringLit@30..33
+            token: String "\"c\"" @30..33
         r: RParen ")" @33..34
     members: FunctionDef@37..66
       kw: Function "function" @37..45

@@ -23,10 +23,11 @@ pub enum TypeKind {
     Primitive,
     Function,
     Tuple,
+    TypeAlias,
 }
 
 impl TypeKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Class,
         Self::Enum,
         Self::Union,
@@ -37,6 +38,7 @@ impl TypeKind {
         Self::Primitive,
         Self::Function,
         Self::Tuple,
+        Self::TypeAlias,
     ];
 
     /// The kind's lowercase name, as messages spell it (`class-kind`).
@@ -52,6 +54,7 @@ impl TypeKind {
             Self::Primitive => "primitive",
             Self::Function => "function",
             Self::Tuple => "tuple",
+            Self::TypeAlias => "type-alias",
         }
     }
 
@@ -70,6 +73,7 @@ impl TypeKind {
             Self::Primitive => lang_item!(Reflect: Primitive),
             Self::Function => lang_item!(Reflect: Function),
             Self::Tuple => lang_item!(Reflect: Tuple),
+            Self::TypeAlias => lang_item!(Reflect: TypeAlias),
         }
     }
 
@@ -100,6 +104,7 @@ pub fn classify_type<N: Clone>(ty: &RealizedTy<N>) -> TypeKind {
         RealizedTy::Interface(..) => TypeKind::Interface,
         RealizedTy::Function { .. } => TypeKind::Function,
         RealizedTy::Tuple(..) => TypeKind::Tuple,
+        RealizedTy::TypeAlias(..) => TypeKind::TypeAlias,
         RealizedTy::Int
         | RealizedTy::Bigint
         | RealizedTy::Float
@@ -111,7 +116,6 @@ pub fn classify_type<N: Clone>(ty: &RealizedTy<N>) -> TypeKind {
         | RealizedTy::Type
         | RealizedTy::Resource
         | RealizedTy::PromptAst
-        | RealizedTy::TypeAlias(..)
         | RealizedTy::Unknown
         | RealizedTy::Never => TypeKind::Primitive,
     }
@@ -236,6 +240,12 @@ mod tests {
                 "{path} is not a kind view"
             );
         }
+        assert_eq!(
+            classify_type(&RealizedTy::TypeAlias(QualifiedTypeName::from_dotted_path(
+                "user.JsonValue"
+            ))),
+            TypeKind::TypeAlias
+        );
     }
 
     #[test]

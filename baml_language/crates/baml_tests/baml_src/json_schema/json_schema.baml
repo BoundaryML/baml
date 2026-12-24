@@ -199,21 +199,21 @@ test "two classes with one name get distinct definitions" {
 // ─── Naming ───────────────────────────────────────────────────────────────────
 
 enum SchemaTone {
-    Calm @alias("calm")
+    Calm @sap.Alias("calm")
     Loud
-    Hidden @skip
+    Hidden @sap.Skip
 }
 
 class SchemaNamed {
-    title: string @alias("headline"),
+    title: string @sap.Alias("headline"),
     tone: SchemaTone,
-    note: string @skip,
-    extra: string? @skip,
+    note: string @sap.Skip,
+    extra: string? @sap.Skip,
 }
 
 class SchemaSkipsImage {
     label: string,
-    picture: image @skip,
+    picture: image @sap.Skip,
 }
 
 test "declared names ignore alias and skip" {
@@ -238,7 +238,7 @@ test "a skipped field with no empty value has no aliased schema" {
         } catch (e) {
             let err: baml.errors.Unsupported => err.message,
         },
-        "field `json_schema.SchemaSkipsImage.picture` is `@skip`",
+        "field `json_schema.SchemaSkipsImage.picture` is `@sap.Skip`",
     )
     // Declared names carry the field, so the image is read as JSON.
     assert.equal(
@@ -305,7 +305,7 @@ function decode_skips_image() -> string {
 }
 
 test "aliased decoding rejects a skipped field with no empty value" {
-    assert.contains(decode_skips_image(), "field `json_schema.SchemaSkipsImage.picture` is `@skip`")
+    assert.contains(decode_skips_image(), "field `json_schema.SchemaSkipsImage.picture` is `@sap.Skip`")
 }
 
 // ─── Decoding recursive aliases, functions and null fields ────────────────────

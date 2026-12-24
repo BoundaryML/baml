@@ -105,8 +105,8 @@ test "sap_parse_shape_failures_are_catchable_as_parse_errors" {
 // field and in every element of a list alike.
 
 enum ParseCompanionsDay {
-    ONE @description("MONDAY"),
-    TWO @description("TUESDAY"),
+    ONE @sap.Description("MONDAY"),
+    TWO @sap.Description("TUESDAY"),
 }
 
 class ParseCompanionsDayEntry {
@@ -115,20 +115,20 @@ class ParseCompanionsDayEntry {
 }
 
 test "sap_parse_matches_an_enum_variant_by_its_description" {
-    let parsed = baml.sap.parse<ParseCompanionsDayEntry>(`{"day": "MONDAY", "note": "rest"}`);
+    let parsed = sap.parse<ParseCompanionsDayEntry>(`{"day": "MONDAY", "note": "rest"}`);
     assert.equal(parsed, ParseCompanionsDayEntry { day: ParseCompanionsDay.ONE, note: "rest" })
 }
 
 test "sap_parse_matches_an_enum_description_case_insensitively" {
-    assert.equal(baml.sap.parse<ParseCompanionsDay>(`Tuesday`), ParseCompanionsDay.TWO)
+    assert.equal(sap.parse<ParseCompanionsDay>(`Tuesday`), ParseCompanionsDay.TWO)
 }
 
 test "sap_parse_matches_a_rendered_enum_line" {
-    assert.equal(baml.sap.parse<ParseCompanionsDay>(`ONE: MONDAY`), ParseCompanionsDay.ONE)
+    assert.equal(sap.parse<ParseCompanionsDay>(`ONE: MONDAY`), ParseCompanionsDay.ONE)
 }
 
 test "sap_parse_keeps_list_elements_whose_enum_is_named_by_description" {
-    let parsed = baml.sap.parse<ParseCompanionsDayEntry[]>(
+    let parsed = sap.parse<ParseCompanionsDayEntry[]>(
         `[{"day": "MONDAY", "note": "rest"}, {"day": "TWO", "note": "run"}]`,
     );
     assert.equal(
@@ -147,7 +147,7 @@ enum ParseCompanionsMeal {
     /// eaten in the morning
     A,
     /// eaten at noon
-    B @description("LUNCH"),
+    B @sap.Description("LUNCH"),
 }
 
 function ParseCompanionsParseMeal() -> ParseCompanionsMeal {
@@ -156,13 +156,13 @@ function ParseCompanionsParseMeal() -> ParseCompanionsMeal {
 }
 
 test "sap_parse_matches_an_enum_variant_by_its_docstring" {
-    assert.equal(baml.sap.parse<ParseCompanionsMeal>(`eaten in the morning`), ParseCompanionsMeal.A)
+    assert.equal(sap.parse<ParseCompanionsMeal>(`eaten in the morning`), ParseCompanionsMeal.A)
 }
 
 test "sap_parse_matches_the_description_and_docstring_as_rendered" {
-    assert.equal(baml.sap.parse<ParseCompanionsMeal>(`LUNCH eaten at noon`), ParseCompanionsMeal.B);
+    assert.equal(sap.parse<ParseCompanionsMeal>(`LUNCH eaten at noon`), ParseCompanionsMeal.B);
     assert.equal(
-        baml.sap.parse<ParseCompanionsMeal>(`B: LUNCH eaten at noon`),
+        sap.parse<ParseCompanionsMeal>(`B: LUNCH eaten at noon`),
         ParseCompanionsMeal.B,
     )
 }
@@ -173,9 +173,9 @@ test "sap_parse_matches_the_enum_lines_the_prompt_renders" {
     assert.is_true(prompt.includes("- B: LUNCH eaten at noon"))
 }
 
-// ─── @skip fields ────────────────────────────────────────────────────────────
+// ─── @sap.Skip fields ────────────────────────────────────────────────────────────
 //
-// The parser never reads a `@skip` field (the prompt does not show it), so a
+// The parser never reads a `@sap.Skip` field (the prompt does not show it), so a
 // parsed instance holds its type's empty value: "" for a string, the zero of a
 // number, false, an empty list, null for an optional field, an enum's first
 // variant, and a class of its fields' empty values.
@@ -192,17 +192,17 @@ class ParseCompanionsSkipInner {
 
 class ParseCompanionsSkipPerson {
     name: string,
-    age: int @skip,
-    score: float @skip,
-    active: bool @skip,
-    tags: string[] @skip,
-    nick: string? @skip,
-    color: ParseCompanionsSkipColor @skip,
-    inner: ParseCompanionsSkipInner @skip,
+    age: int @sap.Skip,
+    score: float @sap.Skip,
+    active: bool @sap.Skip,
+    tags: string[] @sap.Skip,
+    nick: string? @sap.Skip,
+    color: ParseCompanionsSkipColor @sap.Skip,
+    inner: ParseCompanionsSkipInner @sap.Skip,
 }
 
 function parse_companions_skipped_fields_fn() -> bool {
-    let parsed = baml.sap.parse<ParseCompanionsSkipPerson>("{\"name\": \"Ada\", \"age\": 37}");
+    let parsed = sap.parse<ParseCompanionsSkipPerson>("{\"name\": \"Ada\", \"age\": 37}");
     parsed == ParseCompanionsSkipPerson {
         name: "Ada",
         age: 0,

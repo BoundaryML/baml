@@ -1,7 +1,7 @@
-// `baml.FromLlmOutput`: a type a model writes as another type, its `Shape`.
+// `sap.FromLlmOutput`: a type a model writes as another type, its `Shape`.
 //
 // What a model is shown (the output format, `baml.json.schema`) and how its
-// answer is read (`baml.sap.parse`, `baml.sap.coerce`, an LLM function) agree:
+// answer is read (`sap.parse`, `sap.coerce`, an LLM function) agree:
 // both use the shape. A type's `@@description` is the hint the model sees.
 // Structured outputs and tool arguments are covered in their own namespaces
 // (`llm_openai_structured`, `llm_tool_arguments`).
@@ -84,7 +84,7 @@ function llm_output_reads<T>(written: string) -> string {
     let fenced = "Here it is:\n```json\n\"" + written + "\"\n```";
     [written, `"${written}"`, fenced]
         .map((text: string) -> string {
-            string.from(baml.sap.parse<T>(text))
+            string.from(sap.parse<T>(text))
         })
         .join("|")
 }
@@ -180,7 +180,7 @@ class LlmOutputMoney {
         }
     }
 
-    implements baml.FromLlmOutput {
+    implements sap.FromLlmOutput {
         type Shape = string;
 
         function from_llm_output(shape: string) -> Self throws baml.json.DecodeError {
@@ -195,7 +195,7 @@ class LlmOutputMoney {
         }
     }
 
-    @@description("An amount and an ISO 4217 currency code, for example 12.50 USD")
+    @@sap.Description("An amount and an ISO 4217 currency code, for example 12.50 USD")
 }
 
 class LlmOutputOrder {
@@ -223,7 +223,7 @@ function llm_output_money_from_model() -> string {
 test "code's JSON goes through FromJson and a model's answer through FromLlmOutput" {
     assert.equal(llm_output_money_from_code(), "1250 USD");
     assert.equal(llm_output_money_from_model(), "1250 USD");
-    assert.equal(llm_output_money(baml.sap.coerce<LlmOutputMoney>("7.25 EUR")), "725 EUR")
+    assert.equal(llm_output_money(sap.coerce<LlmOutputMoney>("7.25 EUR")), "725 EUR")
 }
 
 test "the schema and the output format show the shape and the description only" {
@@ -240,14 +240,14 @@ test "the schema and the output format show the shape and the description only" 
 // ─── when from_llm_output throws ─────────────────────────────────────────────
 
 function llm_output_money_or_text(text: string) -> string {
-    match (baml.sap.parse<LlmOutputMoney | string>(text)) {
+    match (sap.parse<LlmOutputMoney | string>(text)) {
         let money: LlmOutputMoney => `money: ${llm_output_money(money)}`,
         let other: string => `string: ${other}`,
     }
 }
 
 function llm_output_instant_or_text(text: string) -> string {
-    match (baml.sap.parse<baml.time.Instant | string>(text)) {
+    match (sap.parse<baml.time.Instant | string>(text)) {
         let instant: baml.time.Instant => `instant: ${instant.to_string()}`,
         let other: string => `string: ${other}`,
     }
@@ -261,14 +261,14 @@ test "a refused value moves a union on to its next member" {
 }
 
 function llm_output_refused_parse() -> string {
-    let money = baml.sap.parse<LlmOutputMoney>("twelve bucks") catch (e) {
+    let money = sap.parse<LlmOutputMoney>("twelve bucks") catch (e) {
         baml.errors.ParseError => return e.message,
     };
     llm_output_money(money)
 }
 
 function llm_output_refused_coerce() -> string {
-    let instant = baml.sap.coerce<baml.time.Instant>("next tuesday") catch (e) {
+    let instant = sap.coerce<baml.time.Instant>("next tuesday") catch (e) {
         baml.errors.ParseError => return e.message,
     };
     instant.to_string()
@@ -294,7 +294,7 @@ function llm_output_instants_or_texts(items: (baml.time.Instant | string)[]) -> 
 // Several refused values in one answer, one of them twice: the parse collects
 // every refusal, then reads the answer again once with all of them.
 function llm_output_mixed_instants() -> string {
-    baml.sap.parse<baml.time.Instant[]>(
+    sap.parse<baml.time.Instant[]>(
         `["2026-01-01T00:00:00Z", "next tuesday", "2026-01-02T00:00:00Z", "someday", "2026-01-03T00:00:00Z", "next tuesday"]`,
     )
         .map((instant: baml.time.Instant) -> string { instant.to_string() })
@@ -303,7 +303,7 @@ function llm_output_mixed_instants() -> string {
 
 function llm_output_mixed_instants_or_texts() -> string {
     llm_output_instants_or_texts(
-        baml.sap.parse<(baml.time.Instant | string)[]>(
+        sap.parse<(baml.time.Instant | string)[]>(
             `["2026-01-01T00:00:00Z", "next tuesday", "2026-01-02T00:00:00Z", "someday", "next tuesday"]`,
         ),
     )
@@ -331,7 +331,7 @@ test "a refused item in a list of a union falls to string, and so do the items a
 class LlmOutputCode {
     text: string,
 
-    implements baml.FromLlmOutput {
+    implements sap.FromLlmOutput {
         type Shape = bigint | string;
 
         function from_llm_output(shape: bigint | string) -> Self throws baml.json.DecodeError {
@@ -344,7 +344,7 @@ class LlmOutputCode {
 }
 
 function llm_output_codes(text: string) -> string {
-    baml.sap.parse<LlmOutputCode[]>(text).map((code: LlmOutputCode) -> string { code.text }).join(",")
+    sap.parse<LlmOutputCode[]>(text).map((code: LlmOutputCode) -> string { code.text }).join(",")
 }
 
 test "refusing the number 123 does not refuse the string 123" {
@@ -428,7 +428,7 @@ class LlmOutputTree {
     label: string,
     kids: LlmOutputTree[],
 
-    implements baml.FromLlmOutput {
+    implements sap.FromLlmOutput {
         type Shape = LlmOutputTreeShape;
 
         function from_llm_output(shape: LlmOutputTreeShape) -> Self throws never {
@@ -436,7 +436,7 @@ class LlmOutputTree {
         }
     }
 
-    @@description("A tree of labels")
+    @@sap.Description("A tree of labels")
 }
 
 function LlmOutputExtractTree(text: string) -> LlmOutputTree {
@@ -480,7 +480,7 @@ test "a shape that holds its own type through a class is built inside out" {
 class LlmOutputLoop {
     text: string,
 
-    implements baml.FromLlmOutput {
+    implements sap.FromLlmOutput {
         type Shape = LlmOutputLoop | string;
 
         function from_llm_output(shape: LlmOutputLoop | string) -> Self throws never {
@@ -500,14 +500,14 @@ function llm_output_loop_schema() -> string {
 }
 
 function llm_output_loop_parse() -> string {
-    let looped = baml.sap.parse<LlmOutputLoop>("hello") catch (e) {
+    let looped = sap.parse<LlmOutputLoop>("hello") catch (e) {
         baml.errors.ParseError => return e.message,
     };
     looped.text
 }
 
 function llm_output_loop_coerce() -> string {
-    let looped = baml.sap.coerce<LlmOutputLoop[]>(["hello"]) catch (e) {
+    let looped = sap.coerce<LlmOutputLoop[]>(["hello"]) catch (e) {
         baml.errors.ParseError => return e.message,
     };
     looped.length().to_string()
@@ -516,12 +516,12 @@ function llm_output_loop_coerce() -> string {
 test "a shape that holds its own type with no class in between is refused" {
     assert.equal(
         llm_output_loop_parse(),
-        "schema-aligned parsing cannot model this type: The baml.FromLlmOutput shape of 'from_llm_output.LlmOutputLoop' holds 'from_llm_output.LlmOutputLoop' itself",
+        "schema-aligned parsing cannot model this type: The sap.FromLlmOutput shape of 'from_llm_output.LlmOutputLoop' holds 'from_llm_output.LlmOutputLoop' itself",
     );
     assert.contains(llm_output_loop_coerce(), "shape of 'from_llm_output.LlmOutputLoop' holds 'from_llm_output.LlmOutputLoop' itself");
     assert.equal(
         llm_output_loop_schema(),
-        "Unsupported: json_schema: the `baml.FromLlmOutput` shape of `from_llm_output.LlmOutputLoop` holds `from_llm_output.LlmOutputLoop` itself",
+        "Unsupported: json_schema: the `sap.FromLlmOutput` shape of `from_llm_output.LlmOutputLoop` holds `from_llm_output.LlmOutputLoop` itself",
     )
 }
 
@@ -532,7 +532,7 @@ enum LlmOutputPriority {
     High
 }
 
-implement baml.FromLlmOutput for LlmOutputPriority {
+implement sap.FromLlmOutput for LlmOutputPriority {
     type Shape = int;
 
     function from_llm_output(shape: int) -> Self throws never {
@@ -571,7 +571,7 @@ class LlmOutputPair<T> {
     first: T,
     second: T,
 
-    implements baml.FromLlmOutput {
+    implements sap.FromLlmOutput {
         type Shape = T[];
 
         function from_llm_output(shape: T[]) -> Self throws baml.json.DecodeError {
@@ -582,7 +582,7 @@ class LlmOutputPair<T> {
         }
     }
 
-    @@description("Two items, written as a list")
+    @@sap.Description("Two items, written as a list")
 }
 
 // A generic class with a shaped field.

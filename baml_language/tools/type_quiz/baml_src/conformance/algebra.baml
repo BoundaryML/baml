@@ -502,6 +502,7 @@ function kinds_never_seen() -> string[] throws never {
         root.algebra.Kind.Interface,
         root.algebra.Kind.Primitive,
         root.algebra.Kind.Function,
+        root.algebra.Kind.TypeAlias,
     ]
     .filter_map((k) -> {
         if (seen.includes(k)) {

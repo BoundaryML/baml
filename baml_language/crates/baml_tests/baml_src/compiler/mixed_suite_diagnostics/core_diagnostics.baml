@@ -157,7 +157,7 @@ test "runtime duplicate serialized key matches the static diagnostic" {
             "main.baml": `
                 class Collision {
                     wire string
-                    internal int @alias("wire")
+                    internal int @sap.Alias("wire")
                 }
             `,
         },

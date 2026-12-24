@@ -318,19 +318,6 @@ name = "tools"
 # Allow tools_stow folder to have package name "cargo-stow" for cargo subcommand convention
 name_exceptions = { "tools_stow" = "cargo-stow", "tools_size_gate" = "cargo-size-gate" }
 
-# forked AWS crates retain the upstream folder names while publishing
-# package names that cannot collide with the real crates.
-[[namespaces]]
-name = "forked_aws"
-approved_prefixes = ["smithy"]
-name_exceptions = { "aws-config" = "forked_aws_config", "aws-sigv4" = "forked_aws_sigv4", "aws-smithy-eventstream" = "forked_aws_smithy_eventstream" }
-
-# forked Google crates follow the same package-name convention.
-[[namespaces]]
-name = "forked_google"
-approved_prefixes = ["cloud"]
-name_exceptions = { "google-cloud-auth" = "forked_google_cloud_auth" }
-
 # bex namespace configuration
 [[namespaces]]
 name = "bex"

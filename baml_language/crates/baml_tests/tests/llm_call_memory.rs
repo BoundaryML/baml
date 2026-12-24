@@ -272,17 +272,17 @@ class Item {{
 }}
 
 function final_parse() -> int {{
-    baml.sap.parse<Item[]>({text}).length()
+    sap.parse<Item[]>({text}).length()
 }}
 
 function stream_parse() -> int {{
     let text = {text};
-    let cache = baml.sap._new_parse_cache<Item[]>();
+    let cache = sap._new_parse_cache<Item[]>();
     let yielded = 0;
     let end = {STREAM_STEP};
     while (end < text.length() + {STREAM_STEP}) {{
         let upto = if (end > text.length()) {{ text.length() }} else {{ end }};
-        let parsed: Item[] | baml.sap._NoYield = cache._parse_partial(text.slice(0, upto));
+        let parsed: Item[] | sap._NoYield = cache._parse_partial(text.slice(0, upto));
         match (parsed) {{
             let items: Item[] => {{
                 // Only a prefix shorter than the reply shows a partial value.
@@ -418,10 +418,10 @@ async fn call_cost_does_not_grow_with_types_only_skipped_fields_name() {
         unrelated_classes(400),
         PICK_TOOL.replace(
             "class Choice {\n    tool string\n}",
-            "class Choice {\n    tool string\n    extra Unrelated399 @skip\n}",
+            "class Choice {\n    tool string\n    extra Unrelated399 @sap.Skip\n}",
         )
     );
-    assert!(skipping_program.contains("extra Unrelated399 @skip"));
+    assert!(skipping_program.contains("extra Unrelated399 @sap.Skip"));
     let (_skipping_server, skipping) = engine_for(&skipping_program, r#"{"tool": "search"}"#).await;
     let small_bytes = bytes_per_call(&small, "main").await;
     let skipping_bytes = bytes_per_call(&skipping, "main").await;

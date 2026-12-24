@@ -37,7 +37,7 @@ const fn bound_tas_from_layout(layout: CalleeLayout) -> Option<usize> {
     }
 }
 
-unsafe fn alloc_realized_fn_val(
+pub(crate) unsafe fn alloc_realized_fn_val(
     w: &mut OSWorker,
     entry: bex2_heap_types::EntryPoint,
     raw_fn: ThinPtr<RawFunctionObject>,

@@ -19,10 +19,11 @@ SourceFile@155..659
         path: DottedName@185..191
           head: Name@185..191
             token: Word "custom" @185..191
-        args: AttrArgs@191..206
+        args: ArgList@191..206
           l: LParen "(" @191..192
-          args: StringLit@192..205
-            token: String "\"field-extra\"" @192..205
+          args: Arg@192..205
+            value: StringLit@192..205
+              token: String "\"field-extra\"" @192..205
           r: RParen ")" @205..206
     members: BlockAttr@209..221
       at: AtAt "@@" @209..211
@@ -46,20 +47,22 @@ SourceFile@155..659
         path: DottedName@245..251
           head: Name@245..251
             token: Word "custom" @245..251
-        args: AttrArgs@251..268
+        args: ArgList@251..268
           l: LParen "(" @251..252
-          args: StringLit@252..267
-            token: String "\"variant-extra\"" @252..267
+          args: Arg@252..267
+            value: StringLit@252..267
+              token: String "\"variant-extra\"" @252..267
           r: RParen ")" @267..268
     members: BlockAttr@271..293
       at: AtAt "@@" @271..273
       path: DottedName@273..279
         head: Name@273..279
           token: Word "custom" @273..279
-      args: AttrArgs@279..293
+      args: ArgList@279..293
         l: LParen "(" @279..280
-        args: StringLit@280..292
-          token: String "\"enum-extra\"" @280..292
+        args: Arg@280..292
+          value: StringLit@280..292
+            token: String "\"enum-extra\"" @280..292
         r: RParen ")" @292..293
     r: RBrace "}" @294..295
   items: InterfaceDef@360..415
@@ -146,10 +149,12 @@ SourceFile@155..659
         path: DottedName@612..623
           head: Name@612..623
             token: Word "description" @612..623
-        args: AttrArgs@623..633
+        args: ArgList@623..633
           l: LParen "(" @623..624
-          args: Name@624..632
-            token: Word "unquoted" @624..632
+          args: Arg@624..632
+            value: PathExpr@624..632
+              head: Name@624..632
+                token: Word "unquoted" @624..632
           r: RParen ")" @632..633
     members: Field@636..657
       name: Name@636..637
@@ -162,10 +167,11 @@ SourceFile@155..659
         path: DottedName@646..650
           head: Name@646..650
             token: Word "skip" @646..650
-        args: AttrArgs@650..657
+        args: ArgList@650..657
           l: LParen "(" @650..651
-          args: StringLit@651..656
-            token: String "\"why\"" @651..656
+          args: Arg@651..656
+            value: StringLit@651..656
+              token: String "\"why\"" @651..656
           r: RParen ")" @656..657
     r: RBrace "}" @658..659
 error @417..436: a `@@` attribute is written inside the body of the class, enum or interface it describes

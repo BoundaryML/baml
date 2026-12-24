@@ -6,17 +6,17 @@
 //! union whose members can't be told apart by their tags.
 
 use baml_base::{Literal, Name, SourceRoot};
-use baml_compiler2_hir::{
-    item_tree::ClassFieldAttrs,
-    loc::{ClassLoc, DeclRef},
-};
+use baml_compiler2_hir::loc::{ClassLoc, DeclRef};
 use baml_type::{
     DeclName, StructuralInterface, Ty,
     json_tags::{Untagged, tag_tree},
 };
 use text_size::TextRange;
 
-use crate::diagnostics::TirTypeError;
+use crate::{
+    diagnostics::TirTypeError,
+    tags::{StdlibFieldTags, checked_class_tags, stdlib_class_tags, stdlib_field_tags},
+};
 
 /// The interface each class or enum in `package` overrides, by its name and
 /// sorted by it: `baml.ToJson` or `baml.FromJson`, when an impl provides the
@@ -77,7 +77,20 @@ pub fn class_errors<'db>(
 ) -> Vec<(TextRange, TirTypeError)> {
     let data = baml_compiler2_hir::item_data::class_data(db, class);
     let source_map = baml_compiler2_hir::item_data::class_source_map(db, class);
-    let fields = crate::lower::resolve_class_fields(db, class);
+    let checked = checked_class_tags(db, class);
+    let class_st = stdlib_class_tags(db, &checked.class_tags);
+    let fields: Vec<(Name, Ty, StdlibFieldTags)> = crate::lower::resolve_class_fields(db, class)
+        .iter()
+        .enumerate()
+        .map(|(idx, (name, ty))| {
+            let st = checked
+                .field_tags
+                .get(idx)
+                .map(|tags| stdlib_field_tags(db, tags))
+                .unwrap_or_default();
+            (name.clone(), ty.clone(), st)
+        })
+        .collect();
     let mut errors = Vec::new();
 
     let mut held_rest = false;
@@ -158,7 +171,7 @@ pub fn class_errors<'db>(
         }
     }
 
-    let uses_attributes = data.attrs.json_omit_nulls
+    let uses_attributes = class_st.json_omit_nulls
         || fields.iter().any(|(_, _, attrs)| {
             attrs.json_rename.is_some() || attrs.json_flatten || attrs.json_fallback
         });
@@ -174,11 +187,11 @@ pub fn class_errors<'db>(
     errors
 }
 
-fn rest_attribute(attrs: &ClassFieldAttrs) -> &'static str {
+fn rest_attribute(attrs: &StdlibFieldTags) -> &'static str {
     if attrs.json_fallback {
-        "@json.fallback"
+        "@baml.json.Fallback"
     } else {
-        "@json.flatten"
+        "@baml.json.Flatten"
     }
 }
 
@@ -330,9 +343,25 @@ fn members_of(
 fn source_fields(
     db: &dyn baml_compiler2_hir::Db,
     head: &DeclName,
-) -> Option<Vec<(Name, Ty, ClassFieldAttrs)>> {
+) -> Option<Vec<(Name, Ty, StdlibFieldTags)>> {
     match crate::layout::class_ref_of(db, head)? {
-        DeclRef::Source(class) => Some(crate::lower::resolve_class_fields(db, class).clone()),
+        DeclRef::Source(class) => {
+            let checked = checked_class_tags(db, class);
+            Some(
+                crate::lower::resolve_class_fields(db, class)
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, (name, ty))| {
+                        let st = checked
+                            .field_tags
+                            .get(idx)
+                            .map(|tags| stdlib_field_tags(db, tags))
+                            .unwrap_or_default();
+                        (name.clone(), ty.clone(), st)
+                    })
+                    .collect(),
+            )
+        }
         DeclRef::External(_) => None,
     }
 }
@@ -341,14 +370,14 @@ fn source_fields(
 /// aliased names.
 fn literals(
     db: &dyn baml_compiler2_hir::Db,
-    fields: &[(Name, Ty, ClassFieldAttrs)],
+    fields: &[(Name, Ty, StdlibFieldTags)],
     aliased: bool,
 ) -> Vec<(String, Literal)> {
     fields
         .iter()
         .filter(|(_, _, attrs)| !attrs.skip)
         .filter_map(|(name, ty, attrs)| {
-            let alias = attrs.schema.alias.as_deref().filter(|_| aliased);
+            let alias = attrs.alias.as_deref().filter(|_| aliased);
             let key = attrs
                 .json_rename
                 .as_deref()

@@ -382,6 +382,7 @@ pub fn class_field(name: &str, ty: RuntimeTy, template: TyTemplate) -> LocalClas
         json_fallback: false,
         json_omit_null: false,
         redact: false,
+        tags: Vec::new(),
     }
 }
 
@@ -410,6 +411,7 @@ pub fn class_decl(fields: Vec<LocalClassField>) -> LocalClassDecl {
         generic_param_count: 0,
         methods: Vec::new(),
         cleanup: None,
+        tags: Vec::new(),
     }
 }
 
@@ -464,11 +466,13 @@ pub fn enumeration(variants: &[&str]) -> LocalTypeDecl {
                 docstring: None,
                 skip: false,
                 json_rename: None,
+                tags: Vec::new(),
             })
             .collect(),
         description: None,
         alias: None,
         docstring: None,
+        tags: Vec::new(),
     })
 }
 

@@ -50,7 +50,7 @@ pub enum RenderError {
         first: String,
         second: String,
     },
-    #[error("The baml.FromLlmOutput shape of '{0}' holds '{0}' itself")]
+    #[error("The sap.FromLlmOutput shape of '{0}' holds '{0}' itself")]
     ShapeHoldsItself(String),
 }
 
@@ -83,7 +83,7 @@ pub struct ClassField {
     pub docstring: Option<String>,
 }
 
-/// A type a model writes as its `baml.FromLlmOutput` shape: what is rendered
+/// A type a model writes as its `sap.FromLlmOutput` shape: what is rendered
 /// in its place, and the hint shown beside it.
 #[derive(Clone, Debug)]
 pub struct Shaped {
@@ -117,7 +117,7 @@ pub struct OutputFormatContent {
     /// Recursive type aliases: alias name → target type.
     pub recursive_type_aliases: IndexMap<String, SapTy>,
     /// Each class instantiation (its arguments flat) or enum a model writes
-    /// as its `baml.FromLlmOutput` shape. It renders as the shape, and its
+    /// as its `sap.FromLlmOutput` shape. It renders as the shape, and its
     /// fields or variants are not collected.
     pub shapes: IndexMap<SapTy, Shaped>,
     /// Each class the target reaches that implements `baml.media.Media`, with

@@ -291,7 +291,8 @@ impl MirVisitorMut for Renumber<'_> {
             | FuncKey::InterfaceDefault { .. }
             | FuncKey::GlobalInit(_)
             | FuncKey::PackageInit
-            | FuncKey::TestInit => {}
+            | FuncKey::TestInit
+            | FuncKey::TagThunk { .. } => {}
         }
         self.super_func_key(key);
     }

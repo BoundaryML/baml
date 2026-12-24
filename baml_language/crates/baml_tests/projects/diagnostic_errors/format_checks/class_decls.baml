@@ -24,20 +24,20 @@ class ColonFields {
 
 // ===== Field with single attribute =====
 class SingleAttrField {
-    name string @description("The user's name")
+    name string @sap.Description("The user's name")
 }
 
 // ===== Field with multiple attributes =====
 class MultiAttrField {
-    name: string @description("The user's name") @alias("user_name")
-    summary string? @description("A summary") @alias("sum") @stream.done @stream.not_null
+    name: string @sap.Description("The user's name") @sap.Alias("user_name")
+    summary string? @sap.Description("A summary") @sap.Alias("sum") @sap.stream.Done @stream.not_null
 }
 
 // ===== Field type + attr exceeding limit =====
 class LongAttrField {
-    name string @description("This is an extremely long description attribute value that should push the field definition well past the default line width limit of one hundred columns")
-    data map<string, int | string | bool> @description("complex data") @alias("payload") @stream.done
-    config map<string, map<string, int | string | bool | null>> @description("deeply nested config structure for testing wrapping")
+    name string @sap.Description("This is an extremely long description attribute value that should push the field definition well past the default line width limit of one hundred columns")
+    data map<string, int | string | bool> @sap.Description("complex data") @sap.Alias("payload") @sap.stream.Done
+    config map<string, map<string, int | string | bool | null>> @sap.Description("deeply nested config structure for testing wrapping")
 }
 
 // ===== Field name + long union type exceeding limit =====
@@ -243,7 +243,7 @@ class TriviaMultiAttr {
     "user_name" // 17 arg trailing
     ) // 18 second attr close trailing
     // 19 third attr leading    
-    @stream.done // 20 third attr trailing
+    @sap.stream.Done // 20 third attr trailing
 }
 
 // ===== Trivia on field with multiple attributes (block comments) =====
@@ -267,7 +267,7 @@ class TriviaMultiAttrBlock {
     "user_name" /* 17 arg trailing */
     ) /* 18 second attr close trailing */
     /* 19 third attr leading */
-    @stream.done /* 20 third attr trailing */
+    @sap.stream.Done /* 20 third attr trailing */
 }
 
 // ===== Short class name =====
@@ -282,19 +282,19 @@ class ThisIsAnExtremelyLongClassNameThatDefinitelyExceedsTheOneHundredCharacterL
 
 // ===== Fields with various attribute types =====
 class AttributeVariety {
-    a string @skip
+    a string @sap.Skip
     b: string
     
-    @alias("alt_name")
-    c string @description("desc")
-    d string @stream.done
+    @sap.Alias("alt_name")
+    c string @sap.Description("desc")
+    d string @sap.stream.Done
     e string @stream.not_null
     f string @stream.with_state
 }
 
 // ===== Extraneous whitespace =====
 class    ExtraWhitespace    {
-    name     string     @description(  "name"  )     @alias(  "n"  )
+    name     string     @sap.Description(  "name"  )     @sap.Alias(  "n"  )
     age     int
 }
 
@@ -416,9 +416,9 @@ class NoColonDelimiters {
 
 // ===== Fields with attributes and delimiters =====
 class AttrsWithDelimiters {
-    name: string @description("name"),
-    age: int @alias("user_age");
-    active bool @stream.done
+    name: string @sap.Description("name"),
+    age: int @sap.Alias("user_age");
+    active bool @sap.stream.Done
 }
 
 // ===== Semicolon delimiter with trailing comment (trivia preservation) =====

@@ -20,6 +20,7 @@
 
 mod bind;
 pub mod dynamic;
+pub mod escape;
 mod optimize;
 mod order;
 mod relocate;

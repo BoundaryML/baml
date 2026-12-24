@@ -5,20 +5,20 @@
 
 // Case 1: two fields share the same @alias value.
 class AliasVsAlias {
-  a string @alias("x")
-  b string @alias("x")
+  a string @sap.Alias("x")
+  b string @sap.Alias("x")
 }
 
 // Case 2: a field's declared name equals another field's @alias.
 class NameVsAlias {
   x string
-  b string @alias("x")
+  b string @sap.Alias("x")
 }
 
 // Case 3: three fields collapse onto one key via a mix of the above.
 class TripleCollision {
-  first string @alias("shared")
-  second string @alias("shared")
+  first string @sap.Alias("shared")
+  second string @sap.Alias("shared")
   shared string
 }
 
@@ -26,19 +26,19 @@ class TripleCollision {
 
 // A field whose alias equals its OWN name is fine (single occupant of key `a`).
 class AliasEqualsOwnName {
-  a string @alias("a")
+  a string @sap.Alias("a")
   b string
 }
 
-// A @skip'd field is excluded from the schema, so it cannot collide.
+// A @sap.Skip'd field is excluded from the schema, so it cannot collide.
 class SkippedDoesNotCollide {
-  a string @alias("x")
-  b string @alias("x") @skip
+  a string @sap.Alias("x")
+  b string @sap.Alias("x") @sap.Skip
 }
 
 // Distinct aliases, distinct names — no collision.
 class AllDistinct {
-  a string @alias("alpha")
-  b string @alias("beta")
+  a string @sap.Alias("alpha")
+  b string @sap.Alias("beta")
   c string
 }

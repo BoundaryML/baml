@@ -48,7 +48,7 @@ macro_rules! static_lang_package {
 
 static_lang_package!(
     Baml, Reflect, Ai, Log, Trace, Testing, Assert, Openai, Anthropic, Typesafeai, Google, Aws,
-    Vercel, ClaudeCode, Codex,
+    Vercel, ClaudeCode, Codex, Sap,
 );
 
 impl From<PackageKind> for StaticPackageKind {
@@ -260,9 +260,17 @@ pub struct StaticGlobalDesc {
     pub slot: u32,
 }
 
+/// Static descriptor for one baked [`bex2_heap_types::TagEntry`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct StaticTagDesc {
+    /// Index into [`StaticProgramMetadata::classes`] for the tag class.
+    pub tag_class_idx: u32,
+    /// Index into [`StaticProgramMetadata::functions`] for the 0-arg builder thunk.
+    pub build_func_idx: u32,
+}
+
 /// Static descriptor for a [`ClassObject`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct StaticClassDesc {
     pub pkg_idx: u32,
     pub name: String,
@@ -272,16 +280,14 @@ pub struct StaticClassDesc {
     pub type_args: u16,
     pub is_rust: bool,
     pub is_panic: bool,
-    pub description: Option<String>,
-    pub alias: Option<String>,
-    pub stream_done: bool,
-    pub redact: bool,
     pub fields: Vec<StaticFieldDesc>,
     /// Named class methods (including compiled hook adapters under `$hook.*`):
     /// `(method_name, func_idx_into_StaticProgramMetadata_functions)`.
     pub methods: Vec<(String, u32)>,
     /// Optional index into [`Self::methods`] for `ClassObject::cleanup`.
     pub cleanup: Option<u32>,
+    /// Baked typed `@@` tags on this class, in declaration order.
+    pub tags: Vec<StaticTagDesc>,
 }
 
 /// Static descriptor for a [`bex2_heap_types::ClassField`].
@@ -289,18 +295,16 @@ pub struct StaticClassDesc {
 #[allow(clippy::struct_excessive_bools)]
 pub struct StaticFieldDesc {
     pub name: String,
-    pub description: Option<String>,
     pub alias: Option<String>,
     pub docstring: Option<String>,
     pub json_rename: Option<String>,
     pub skip: bool,
-    pub stream_done: bool,
-    pub must_exist: bool,
     pub json_flatten: bool,
     pub json_fallback: bool,
     pub json_omit_null: bool,
-    pub redact: bool,
     pub ty_idx: u32,
+    /// Baked typed `@` tags on this field, in declaration order.
+    pub tags: Vec<StaticTagDesc>,
 }
 
 /// Static descriptor for an [`EnumObject`].
@@ -309,11 +313,11 @@ pub struct StaticEnumDesc {
     pub pkg_idx: u32,
     pub name: String,
     pub namespace_path: Option<String>,
-    pub description: Option<String>,
-    pub alias: Option<String>,
     pub docstring: Option<String>,
     pub type_tag: u64,
     pub variants: Vec<StaticEnumVariantDesc>,
+    /// Baked typed `@@` tags on this enum, in declaration order.
+    pub tags: Vec<StaticTagDesc>,
 }
 
 /// Static descriptor for an [`EnumVariantObject`].
@@ -321,11 +325,12 @@ pub struct StaticEnumDesc {
 pub struct StaticEnumVariantDesc {
     pub index: u32,
     pub name: String,
-    pub description: Option<String>,
     pub alias: Option<String>,
     pub docstring: Option<String>,
     pub json_rename: Option<String>,
     pub skip: bool,
+    /// Baked typed `@` tags on this variant, in declaration order.
+    pub tags: Vec<StaticTagDesc>,
 }
 
 /// Static descriptor for an [`InterfaceObject`].

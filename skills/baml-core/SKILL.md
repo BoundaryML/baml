@@ -140,13 +140,13 @@ Every `baml run` and `baml test` records what ran, and `baml local recordings qu
 - **Spans and timing.** A recording keeps a call as a *span* or as *timing*. A span is one row of the `spans` table, with its parent, times, status and captured values. A timing call adds to its function's totals in `profiler` and keeps no row and no values. AI functions are spans by default, and other functions are timing. A root call and every `spawn` are spans of type `future`.
 - **Make a function a span** with a directive above its declaration: `/// baml:$trace=trace.span`. `trace.empty_span` (a span without values), `trace.timing` and `trace.hidden` are the other choices.
 - **Or choose per call.** Every function takes a hidden `$trace` parameter, passed by name: `fee(paid, $trace = trace.span())`. `trace.context(distinct_id = …, metadata = {…})` labels the call and everything it runs; `spans` serves the labels as `context_distinct_id` and `context_metadata['phase']`. Builders chain: `trace.context(…).span()`.
-- **What a span captures.** `trace.span()` captures the call's inputs and output (`input_args`, `output_value`). `inputs = false` or `output = false` leaves one out, and `trace.empty_span()` leaves out both. AI functions are the exception: they capture their inputs, output and error by default, and a call-site `false` or `trace.empty_span()` does not turn that off. To keep an AI function's values out of a recording, use `@trace.redact`, or call it with `trace.timing()` or `trace.hidden()`. When a call throws or panics, the innermost span the error escapes records it as `error_value`. An outer span records it again only with `error = true`, and `error = false` passes it to the next span out. An AI function's span is the exception: it records every error that escapes it, whatever its `error` option. A cancelled span records no error. A failed future, a failed root call included, carries the error that escaped it. `http_bodies = false` in `baml.toml` keeps every error value out, since an error can quote a response body. A timing call captures nothing.
-- **Keep a value out** with `@trace.redact` on a class field or `@@trace.redact` on a class. A recording holds a marker in its place wherever the value would be captured. Redaction does not follow copies: a value copied out of a redacted field into a plain string or another field is recorded as that copy.
+- **What a span captures.** `trace.span()` captures the call's inputs and output (`input_args`, `output_value`). `inputs = false` or `output = false` leaves one out, and `trace.empty_span()` leaves out both. AI functions are the exception: they capture their inputs, output and error by default, and a call-site `false` or `trace.empty_span()` does not turn that off. To keep an AI function's values out of a recording, use `@trace.Redact`, or call it with `trace.timing()` or `trace.hidden()`. When a call throws or panics, the innermost span the error escapes records it as `error_value`. An outer span records it again only with `error = true`, and `error = false` passes it to the next span out. An AI function's span is the exception: it records every error that escapes it, whatever its `error` option. A cancelled span records no error. A failed future, a failed root call included, carries the error that escaped it. `http_bodies = false` in `baml.toml` keeps every error value out, since an error can quote a response body. A timing call captures nothing.
+- **Keep a value out** with `@trace.Redact` on a class field or `@@trace.Redact` on a class. A recording holds a marker in its place wherever the value would be captured. Redaction does not follow copies: a value copied out of a redacted field into a plain string or another field is recorded as that copy.
 
 ```baml
 class Account {
     name: string,
-    api_key: string @trace.redact,
+    api_key: string @trace.Redact,
 }
 
 /// baml:$trace=trace.span
@@ -175,14 +175,14 @@ test "checkout charges and adds the fee" {
 }
 ```
 
-`baml describe '$trace'` / `baml describe trace` / `baml describe trace.redact`.
+`baml describe '$trace'` / `baml describe trace` / `baml describe trace.Redact`.
 
 ## LLM functions
 
 - **LLM function = typed return.** The RETURN TYPE *is* the schema the model must produce (`class`, `enum`, literal union, `string[]`, `T?`). Structured output is just a typed value; hand it to ordinary code.
 - **Prompts are backtick strings with `${...}` interpolation.** Write `prompt:` ``… ${arg} …``, and **always inject `${ctx.output_format()}`** for a structured return.
 - **Bind a client value with `const`.** `const Fast = openai.ResponsesClient.new(model = "…", api_key = env.OPENAI_API_KEY);`. Anything implementing `ai.Client` works (`openai.ResponsesClient`, `openai.ChatClient`, `anthropic.Client`, …; constructor parameters differ by provider). `api_key` and `base_url` accept `ai.Credential`: a literal string, `null` for the provider default, or a late-bound `env.NAME` reference resolved at request time. Compose reliability by **wrapping**: `ai.clients.Retry.new(inner = c, max_attempts = 3)` and `ai.clients.RoundRobin.new(members = […])` have `.new`, but `ai.clients.Fallback { members: […] }` does **not**; construct it as a class literal. Then use `client: Fast` in the function, or the shorthand `client: "openai/gpt-6-luna"`. `baml describe openai` / `baml describe ai.Credential` / `baml describe ai.clients`.
-- **Shape the schema with field attributes.** `@description("…")` adds a `///` hint the model sees in `${ctx.output_format()}`; `@alias("name")` renames the emitted JSON key. Chain: `tags: string[] @alias("labels") @description("…")`. On output types, `///` comments, `@description`, and enum names all render into `ctx.output_format()`, so editing them edits the prompt; put notes in `//` comments.
+- **Shape the schema with field attributes.** `@sap.Description("…")` adds a `///` hint the model sees in `${ctx.output_format()}`; `@sap.Alias("name")` renames the emitted JSON key. Chain: `tags: string[] @sap.Alias("labels") @sap.Description("…")`. On output types, `///` comments, `@sap.Description`, and enum names all render into `ctx.output_format()`, so editing them edits the prompt; put notes in `//` comments.
 
 ### Running AI functions
 
@@ -258,7 +258,7 @@ test "Extract parses the recorded reply" {
 ### Example 1: LLM DSL + glue (schema, attributes, client, backtick prompt, post-processing)
 
 ```baml
-// The return type IS the schema; @description/@alias shape what the model sees.
+// The return type IS the schema; @sap.Description/@sap.Alias shape what the model sees.
 enum Priority {
     High,
     Low,
@@ -271,8 +271,8 @@ class LineItem {
 }
 
 class Invoice {
-    vendor: string @alias("seller"),
-    status: "draft" | "final" @description("invoice state"),
+    vendor: string @sap.Alias("seller"),
+    status: "draft" | "final" @sap.Description("invoice state"),
     items: LineItem[],
     note: string?,
 }
@@ -384,7 +384,7 @@ function tier_counts(us: User[]) -> map<string, int> {
 }
 
 // baml.json: decode<T>(text) and to<T>(j) read, stringify(v) and from(v) -> json write.
-// Options by name: naming = baml.json.Naming.Aliased (use @alias names), indent = 2 or "\t",
+// Options by name: naming = baml.json.Naming.Aliased (use @sap.Alias names), indent = 2 or "\t",
 // omit_nulls = true (leave out class fields holding null).
 function roundtrip(u: User) -> User {
     baml.json.decode<User>(baml.json.stringify(u))
