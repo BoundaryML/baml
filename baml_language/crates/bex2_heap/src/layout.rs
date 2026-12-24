@@ -12,8 +12,8 @@ use bex2_heap_types::{
     ImplRuleObject, ImplRuleTableObject, InstanceObject, InterfaceMethod, InterfaceObject,
     MapEntriesObject, MapIndexObject, MapRecord, Object, ObjectLayout, RealizedFunctionObject,
     RustInstanceObject, SharedValue, SmallStringObject, StringObject, StringSliceObject,
-    TAG_TRUNC_CLASS, TAG_TRUNC_ENUM, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject,
-    TupleSlot, TypeObject, TypeTag, Value,
+    TAG_TRUNC_ENUM, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject, TupleSlot, TypeObject,
+    TypeTag, Value, truncate_class_tag,
 };
 
 /// Required alignment of every heap object and [`Value`] (16 bytes).
@@ -343,20 +343,6 @@ pub const fn impl_rule_table_alloc_size(len: usize) -> usize {
 // ============================================================================
 // Open-World TypeTag Truncation & Value Helpers
 // ============================================================================
-
-/// Truncates a class [`TypeTag`] into a 32-bit [`TruncatedTypeTag`] suitable for
-/// a `ValueHeader`, falling back to [`TAG_TRUNC_CLASS`] when the full 64-bit
-/// tag exceeds `u32::MAX`.
-#[inline]
-#[allow(clippy::cast_possible_truncation)]
-pub const fn truncate_class_tag(tag: TypeTag) -> TruncatedTypeTag {
-    let raw = tag.raw();
-    if raw <= u32::MAX as u64 {
-        TruncatedTypeTag::from_raw(raw as u32)
-    } else {
-        TruncatedTypeTag::from_raw(TAG_TRUNC_CLASS.raw() as u32)
-    }
-}
 
 /// Truncates an enum [`TypeTag`] into a 32-bit [`TruncatedTypeTag`] suitable for
 /// a `ValueHeader`, falling back to [`TAG_TRUNC_ENUM`] when the full 64-bit

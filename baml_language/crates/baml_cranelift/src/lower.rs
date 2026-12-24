@@ -1054,7 +1054,7 @@ mod gc_guard {
             addr
         }
 
-        fn emit_card_mark(&mut self, slot_addr: ir::Value) {
+        pub(super) fn emit_card_mark(&mut self, slot_addr: ir::Value) {
             let mem = MemFlagsData::trusted();
             let m = self.mutator();
             let ct_bias =
@@ -1170,10 +1170,6 @@ mod gc_guard {
                 let addr = ns.ins().iadd(data, byte_off);
                 ns.load_slot_value(addr, header, sharing)
             };
-            if header.is_some_and(|h| h > u64::from(TruncatedTypeTag::OMITTED.raw())) {
-                return slot(self);
-            }
-
             let packed_bb = self.create_block();
             let slot_bb = self.create_block();
             let merge_bb = self.create_block();
@@ -1187,7 +1183,17 @@ mod gc_guard {
             let pay = self.ins().load(types::I64, mem, addr, 0);
             let hdr = match header {
                 Some(header) => self.ins().iconst(types::I64, header.cast_signed()),
-                None => elem_tag,
+                // Payload 0 is `null` in an array of objects.
+                None => {
+                    let omitted = i64::from(TruncatedTypeTag::OMITTED.raw());
+                    let objects =
+                        self.ins()
+                            .icmp_imm_u(IntCC::UnsignedGreaterThan, elem_tag, omitted);
+                    let zero = self.ins().icmp_imm_u(IntCC::Equal, pay, 0);
+                    let is_null = self.ins().band(objects, zero);
+                    let null = self.ins().iconst(types::I64, 0);
+                    self.ins().select(is_null, null, elem_tag)
+                }
             };
             let val = self.pack_val(hdr, pay);
             self.ins().jump(merge_bb, &[val.as_block_arg()]);
@@ -3012,7 +3018,15 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<ir::Value, UnsupportedMir> {
         let sharing = self.access.of_operand(arr);
         let proven_local = self.access.proven_local(arr);
-        let known_list = matches!(self.static_operand_ty(arr), Some(RuntimeTy::List(_)));
+        let elem_ty = match self.static_operand_ty(arr) {
+            Some(RuntimeTy::List(elem)) => Some(&**elem),
+            _ => None,
+        };
+        let known_list = elem_ty.is_some();
+        let scalar = matches!(
+            elem_ty,
+            Some(RuntimeTy::Int | RuntimeTy::Float | RuntimeTy::Bool)
+        );
         let arr_val = self.lower_operand(arr, unwind)?;
         let item = self.lower_operand(item, unwind)?;
         if sharing == Sharing::Shared {
@@ -3060,6 +3074,9 @@ impl<'a> FuncLowerer<'a, '_> {
             let addr = ns.ins().iadd(data, byte_off);
             let (_, pay) = ns.unpack_val(item);
             ns.ins().store(MemFlagsData::trusted(), pay, addr, 0);
+            if !scalar {
+                ns.emit_card_mark(addr);
+            }
             ns.ins().jump(stored_bb, &[]);
 
             ns.switch_to_block(slot_bb);

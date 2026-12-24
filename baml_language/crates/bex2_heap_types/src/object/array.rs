@@ -3,8 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use baml_type::RealizedTy;
 
 use crate::{
-    ObjectHeader, ObjectLayout, ObjectTail, SharedValue, ThinAccess, ThinPtr, TruncatedTypeTag,
-    TypeHead, TypeObject, Value, WritableLayout,
+    ClassKind, ClassObject, ObjectHeader, ObjectLayout, ObjectTail, SharedValue, TAG_OBJ_ARRAY,
+    TAG_OBJ_MAP, TAG_OBJ_STRING, ThinAccess, ThinPtr, TruncatedTypeTag, TypeHead, TypeObject,
+    Value, WritableLayout, truncate_class_tag,
 };
 
 /// A `T[]`.
@@ -43,9 +44,10 @@ unsafe impl WritableLayout for ArrayObject {}
 
 /// The elements of an [`ArrayObject`].
 ///
-/// When the element type allows a single immediate tag (`int`, `float` or
-/// `bool`), the storage is *packed*: the tag is in `elem_tag`, and `data` holds
-/// only payloads, two to a slot. Otherwise each slot is an element.
+/// When the element type allows a single tag, the storage is *packed*: the tag
+/// is in `elem_tag`, and `data` holds only payloads, two to a slot. If the tag is
+/// that of an object, an element may also be `null`, whose payload is 0.
+/// Otherwise each slot is an element.
 #[derive(ThinAccess)]
 #[repr(C, align(16))]
 pub struct ArrayStorageObject {
@@ -81,12 +83,39 @@ impl ArrayStorageObject {
     ///
     /// Arrays are invariant, so the element type rules out any other tag for as
     /// long as the array lives. Code compiled to WebAssembly reads slots only.
-    pub const fn elem_tag_for(elem: &RealizedTy<TypeHead>) -> TruncatedTypeTag {
+    pub fn elem_tag_for(elem: &RealizedTy<TypeHead>) -> TruncatedTypeTag {
         match elem {
             _ if cfg!(target_arch = "wasm32") => TruncatedTypeTag::NULL,
             RealizedTy::Int => TruncatedTypeTag::INT,
             RealizedTy::Float => TruncatedTypeTag::FLOAT,
             RealizedTy::Bool => TruncatedTypeTag::BOOL,
+            RealizedTy::Union(members) => match &**members {
+                [elem, RealizedTy::Null] | [RealizedTy::Null, elem] => Self::object_tag_for(elem),
+                _ => TruncatedTypeTag::NULL,
+            },
+            elem => Self::object_tag_for(elem),
+        }
+    }
+
+    /// The tag of every value of type `ty`, if they are all objects and it is the
+    /// whole of their header.
+    fn object_tag_for(ty: &RealizedTy<TypeHead>) -> TruncatedTypeTag {
+        match ty {
+            RealizedTy::String => TAG_OBJ_STRING,
+            RealizedTy::List(_) => TAG_OBJ_ARRAY,
+            RealizedTy::Map { .. } => TAG_OBJ_MAP,
+            RealizedTy::Class(head, _) => {
+                // SAFETY: the head of a class type declares a class, which is live
+                // as long as the type is.
+                #[expect(unsafe_code)]
+                let class = unsafe { head.declaration().cast::<ClassObject>().as_ref() };
+                // The header of a panic also has a flag.
+                if class.kind().contains(ClassKind::PANIC) {
+                    TruncatedTypeTag::NULL
+                } else {
+                    truncate_class_tag(head.type_tag())
+                }
+            }
             _ => TruncatedTypeTag::NULL,
         }
     }
@@ -167,7 +196,12 @@ impl ElemsPtr {
         // SAFETY: the caller's contract.
         unsafe {
             if self.is_packed() {
-                Value::of(self.tag, self.payload(i).load(Ordering::Relaxed))
+                let payload = self.payload(i).load(Ordering::Relaxed);
+                if payload == 0 && self.tag.is_object() {
+                    Value::NULL
+                } else {
+                    Value::of(self.tag, payload)
+                }
             } else {
                 (*self.slots.add(i)).get_relaxed()
             }
@@ -190,13 +224,13 @@ impl ElemsPtr {
         unsafe {
             if self.is_packed() {
                 let [header, payload] = value.to_words();
-                assert_eq!(
-                    header,
-                    u64::from(self.tag.raw()),
+                assert!(
+                    header == u64::from(self.tag.raw()) || value.is_null() && self.tag.is_object(),
                     "stored another type in a packed array"
                 );
                 let slot = self.payload(i);
-                slot.store(payload, Ordering::Relaxed);
+                // Another thread that reads a pointer reads the object behind it.
+                slot.store(payload, Ordering::Release);
                 ::core::ptr::from_ref(slot).addr()
             } else {
                 let slot = self.slots.add(i);

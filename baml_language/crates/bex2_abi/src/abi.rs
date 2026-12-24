@@ -12,7 +12,7 @@ pub use bex2_heap::{
     ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
     ANCHOR_SEGMENT_SIZE, ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET, AnchorSegment,
     ROOT_IS_VALUE, STACK_MAP_VALUE, instance_alloc_size, instance_to_value, rust_instance_to_value,
-    truncate_class_tag, truncate_enum_tag,
+    truncate_enum_tag,
 };
 use bex2_heap_types::{
     AbiFn, AbiPtr, AbiUsize, ClassObject, EnumVariantObject, InstanceObject, MapEntry, Object,
@@ -349,9 +349,7 @@ pub unsafe fn lookup_class_cleanup(
 /// Used when constructing [`Value`]s for built-in heap layouts. Runtime type
 /// inspection always dispatches on `val.is_object()` + [`bex2_heap_types::ObjectHeader::layout`]
 /// (and `InstanceObject::type_tag` / `EnumVariantObject::type_tag` for nominal types).
-pub const TAG_OBJ_STRING: TruncatedTypeTag = TruncatedTypeTag::from_raw(7);
-pub const TAG_OBJ_ARRAY: TruncatedTypeTag = TruncatedTypeTag::from_raw(8);
-pub const TAG_OBJ_MAP: TruncatedTypeTag = TruncatedTypeTag::from_raw(9);
+pub use bex2_heap_types::{TAG_OBJ_ARRAY, TAG_OBJ_MAP, TAG_OBJ_STRING, truncate_class_tag};
 pub const TAG_OBJ_BYTES: TruncatedTypeTag = TruncatedTypeTag::from_raw(10);
 pub const TAG_OBJ_BIGINT: TruncatedTypeTag = TruncatedTypeTag::from_raw(11);
 pub const TAG_OBJ_TUPLE: TruncatedTypeTag = TruncatedTypeTag::from_raw(12);

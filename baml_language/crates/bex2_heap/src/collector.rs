@@ -758,19 +758,25 @@ unsafe fn scan_object_slots(
                 let len = (*arr).len as usize;
                 #[allow(clippy::cast_possible_truncation)]
                 let cap = *storage.as_ref().capacity() as usize;
-                // A packed storage points at nothing, used or not.
-                if len < cap && *storage.as_ref().elem_tag() == TruncatedTypeTag::NULL {
+                if len < cap {
+                    let tag = *storage.as_ref().elem_tag();
                     let mut storage_mut = storage.as_mut();
-                    for slot in &mut storage_mut.data_mut()[len..cap] {
-                        *slot.get_mut() = Value::NULL;
+                    let data = storage_mut.data_mut();
+                    if tag == TruncatedTypeTag::NULL {
+                        for slot in &mut data[len..cap] {
+                            *slot.get_mut() = Value::NULL;
+                        }
+                    } else if tag.is_object() {
+                        data.as_mut_ptr()
+                            .cast::<u64>()
+                            .add(len)
+                            .write_bytes(0, cap - len);
                     }
                 }
             }
         },
         ObjectLayout::ArrayStorage => unsafe {
-            if *obj_ptr.cast::<ArrayStorageObject>().as_ref().elem_tag() != TruncatedTypeTag::NULL {
-                return size;
-            }
+            let tag = *obj_ptr.cast::<ArrayStorageObject>().as_ref().elem_tag();
             let mut storage = obj_ptr.cast::<ArrayStorageObject>().as_mut();
             let data = storage.data_mut();
             let data_start = addr + ARRAY_STORAGE_DATA_OFFSET;
@@ -782,8 +788,16 @@ unsafe fn scan_object_slots(
                 range_end.saturating_sub(data_start).div_ceil(16).min(len)
             };
             if first < last {
-                for slot in &mut data[first..last] {
-                    on_slot(SlotRef::Value(slot.as_ptr()));
+                let data = &mut data[first..last];
+                if tag == TruncatedTypeTag::NULL {
+                    for slot in data {
+                        on_slot(SlotRef::Value(slot.as_ptr()));
+                    }
+                } else if tag.is_object() {
+                    let words = data.as_mut_ptr().cast::<u64>();
+                    for i in 0..2 * data.len() {
+                        on_slot(SlotRef::Word(words.add(i).cast::<usize>()));
+                    }
                 }
             }
         },

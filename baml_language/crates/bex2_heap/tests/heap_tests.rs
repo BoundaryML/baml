@@ -28,8 +28,9 @@ use bex2_heap_types::{
     MapEntry, MapObject, Object, ObjectLayout, PackageArena, PackageKind, PackageObject,
     RawFunctionObject, RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData,
     RustInstanceObject, RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject,
-    StringObject, StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject,
-    TruncatedTypeTag, TupleObject, TypeObject, TypeTag, Value, write_header,
+    StringObject, StringSliceObject, TAG_OBJ_ARRAY, TAG_OBJ_STRING, TAG_TRUNC_CLASS, ThinArc,
+    ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject, TypeObject, TypeTag, Value,
+    write_header,
 };
 
 /// Test helper: dummy non-null `EntryPoint` (never called in heap tests).
@@ -2425,6 +2426,53 @@ fn arrays_of_one_immediate_type_are_packed() {
             }
         }
         mutator.collect_major(0);
+    }
+}
+
+/// The packed pointers of a `string?[]` are followed and rewritten by every
+/// collection, from the nursery and from an old array that points into it, and
+/// `null` stays `null`.
+#[test]
+fn packed_arrays_of_objects_are_traced() {
+    let mut mutator = Mutator::standalone(256 * 1024);
+    let elem_ty = mutator.alloc_type(None, RealizedTy::optional(RealizedTy::String));
+    let text = |i: usize| format!("element {i}");
+    let check = |mutator: &Mutator, root: usize| {
+        let arr = mutator.get_root(root).as_ptr().expect("an array");
+        let storage = unsafe { arr.cast::<ArrayObject>().as_ref() }.ptr;
+        assert_eq!(*unsafe { storage.as_ref() }.elem_tag(), TAG_OBJ_STRING);
+        let elems = unsafe { ElemsPtr::new(storage.addr().as_ptr().cast()) };
+        for i in 0..101 {
+            let elem = unsafe { elems.get(i) };
+            if i % 3 == 0 {
+                assert!(elem.is_null());
+            } else {
+                let elem = elem.as_ptr().expect("a string");
+                assert_eq!(unsafe { read_string_object_str(elem) }, Some(&*text(i)));
+            }
+        }
+        elems
+    };
+    let arr = mutator.alloc_array(elem_ty, &[Value::NULL; 101]);
+    let root = mutator.push_root(unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast()) });
+    for round in 0..4 {
+        for i in (0..101).filter(|i| i % 3 != 0) {
+            let elem = mutator.alloc_string(&text(i));
+            let elem = unsafe { Value::object(TAG_OBJ_STRING, elem) };
+            let arr = mutator.get_root(root).as_ptr().unwrap();
+            let storage = unsafe { arr.cast::<ArrayObject>().as_ref() }.ptr;
+            unsafe {
+                let elems = ElemsPtr::new(storage.addr().as_ptr().cast());
+                mutator.heap().store_elem(mutator.no_gc(), elems, i, elem);
+            }
+        }
+        check(&mutator, root);
+        if round % 2 == 0 {
+            mutator.collect_minor(0);
+        } else {
+            mutator.collect_major(0);
+        }
+        check(&mutator, root);
     }
 }
 

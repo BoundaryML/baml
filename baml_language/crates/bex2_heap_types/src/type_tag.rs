@@ -33,6 +33,25 @@ pub const TAG_TRUNC_CLASS: TypeTag = TypeTag(5);
 /// Has no meaning as a [`TypeTag`]; the slot is only reserved for use as a [`TruncatedTypeTag`]
 pub const TAG_TRUNC_ENUM: TypeTag = TypeTag(6);
 
+/// The tag of a `string`, an array and a map in a [`Value`](crate::Value).
+pub const TAG_OBJ_STRING: TruncatedTypeTag = TruncatedTypeTag::from_raw(7);
+pub const TAG_OBJ_ARRAY: TruncatedTypeTag = TruncatedTypeTag::from_raw(8);
+pub const TAG_OBJ_MAP: TruncatedTypeTag = TruncatedTypeTag::from_raw(9);
+
+/// Truncates a class [`TypeTag`] into a 32-bit [`TruncatedTypeTag`] suitable for
+/// a `ValueHeader`, falling back to [`TAG_TRUNC_CLASS`] when the full 64-bit
+/// tag exceeds `u32::MAX`.
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+pub const fn truncate_class_tag(tag: TypeTag) -> TruncatedTypeTag {
+    let raw = tag.raw();
+    if raw <= u32::MAX as u64 {
+        TruncatedTypeTag::from_raw(raw as u32)
+    } else {
+        TruncatedTypeTag::from_raw(TAG_TRUNC_CLASS.raw() as u32)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct TruncatedTypeTag(u32);

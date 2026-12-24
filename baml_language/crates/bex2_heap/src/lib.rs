@@ -66,7 +66,7 @@ pub use layout::{
     map_entries_alloc_size, map_entries_hashes_offset, map_entries_hashes_ptr,
     map_index_alloc_size, read_string_bytes, read_string_object_str, read_string_str,
     realized_function_alloc_size, rust_instance_alloc_size, rust_instance_to_value,
-    truncate_class_tag, truncate_enum_tag, tuple_alloc_size,
+    truncate_enum_tag, tuple_alloc_size,
 };
 pub use package_arena::{
     ARENA_DATA_MAX_ALIGN, ArenaAlloc, ArenaCapacity, ImageSections, PackageArenaBuilder,

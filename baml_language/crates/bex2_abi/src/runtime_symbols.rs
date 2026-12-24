@@ -132,7 +132,7 @@ impl CRoutine {
 /// Increase this when compiled code has to read or write a heap object in a new
 /// way, so that a package compiled the old way is refused.
 ///
-/// 1: the storage of an `int[]`, `float[]` or `bool[]` is packed.
+/// 1: the storage of an array whose elements all have the same tag is packed.
 const HEAP_LAYOUT_REVISION: usize = 1;
 
 /// A digest of what every [`RuntimeSymbol`] number stands for: each runtime
