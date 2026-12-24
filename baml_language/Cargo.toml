@@ -589,6 +589,155 @@ lto = "fat"
 [profile.dist]
 inherits = "release"
 
+# The profile the shipped `baml-cli` binary is built with: `release`, tiered
+# for size. `release` stays the profile for everything else (SDK bridges, the
+# pack host, wasm), whose runtime code should not trade speed for size.
+#
+# Measured on aarch64-apple-darwin (2026-12-17), stripped `baml-cli`:
+#   release      71.3 MB
+#   release-cli  48.8 MB (-22.5 MB, -32%)
+# `baml check` on crates/baml_tests: about +3%; VM-bound `baml run`: no change.
+# Every crate at "s" instead: 49.0 MB but about +10% on both.
+#
+# Three tiers:
+#   * "z" (the profile default): every crate not listed below. This is the
+#     CLI surface, the LSP, SDK generators, telemetry query, HTTP/TLS, and
+#     most third-party crates; none of it is hot in `baml check`/`baml run`.
+#   * "s": compiler stages that run once per file (parse, AST, HIR, bytecode
+#     emit) and the Cranelift backend.
+#   * 3: what `baml check`/`baml run` profiles show hot: type inference, MIR,
+#     the VM, salsa, the allocator, and the small concurrency, interning and
+#     hashing crates they call into. Generic code is compiled in the crate that
+#     instantiates it, so this tier also keeps those instantiations at O3.
+#
+# Mixing levels across one fat-LTO link does not compose predictably: making
+# `baml_cli` itself (the crate the LTO pipeline runs under) "s" while the rest
+# stayed "z" produced a 68.7 MB binary. Re-measure the whole binary, not one
+# crate, when moving anything between tiers.
+[profile.release-cli]
+inherits = "release"
+opt-level = "z"
+
+[profile.release-cli.package.baml_parser]
+opt-level = "s"
+
+[profile.release-cli.package.baml_syntax]
+opt-level = "s"
+
+[profile.release-cli.package.baml_compiler2_ast]
+opt-level = "s"
+
+[profile.release-cli.package.baml_compiler2_hir]
+opt-level = "s"
+
+[profile.release-cli.package.baml_compiler2_emit]
+opt-level = "s"
+
+[profile.release-cli.package.baml_cranelift]
+opt-level = "s"
+
+[profile.release-cli.package.cranelift-codegen]
+opt-level = "s"
+
+[profile.release-cli.package.cranelift-frontend]
+opt-level = "s"
+
+[profile.release-cli.package.regalloc2]
+opt-level = "s"
+
+[profile.release-cli.package.baml_type]
+opt-level = 3
+
+[profile.release-cli.package.baml_db]
+opt-level = 3
+
+[profile.release-cli.package.baml_compiler2_hir_ty]
+opt-level = 3
+
+[profile.release-cli.package.baml_compiler2_mir]
+opt-level = 3
+
+[profile.release-cli.package.baml_mir_linker]
+opt-level = 3
+
+[profile.release-cli.package.bex_vm]
+opt-level = 3
+
+[profile.release-cli.package.bex_vm_types]
+opt-level = 3
+
+[profile.release-cli.package.bex_engine]
+opt-level = 3
+
+[profile.release-cli.package.bex_heap]
+opt-level = 3
+
+[profile.release-cli.package.bex_sap]
+opt-level = 3
+
+[profile.release-cli.package.bex_str]
+opt-level = 3
+
+[profile.release-cli.package.bex2_heap]
+opt-level = 3
+
+[profile.release-cli.package.sys_ops]
+opt-level = 3
+
+[profile.release-cli.package.sys_native]
+opt-level = 3
+
+[profile.release-cli.package.sys_types]
+opt-level = 3
+
+[profile.release-cli.package.salsa]
+opt-level = 3
+
+[profile.release-cli.package.serde_json]
+opt-level = 3
+
+[profile.release-cli.package.libmimalloc-sys]
+opt-level = 3
+
+[profile.release-cli.package.boxcar]
+opt-level = 3
+
+[profile.release-cli.package.compact_str]
+opt-level = 3
+
+[profile.release-cli.package.crossbeam-deque]
+opt-level = 3
+
+[profile.release-cli.package.crossbeam-epoch]
+opt-level = 3
+
+[profile.release-cli.package.crossbeam-queue]
+opt-level = 3
+
+[profile.release-cli.package.crossbeam-utils]
+opt-level = 3
+
+[profile.release-cli.package.lock_api]
+opt-level = 3
+
+[profile.release-cli.package.parking_lot]
+opt-level = 3
+
+[profile.release-cli.package.parking_lot_core]
+opt-level = 3
+
+[profile.release-cli.package.rayon-core]
+opt-level = 3
+
+[profile.release-cli.package.rustc-hash]
+opt-level = 3
+
+[profile.release-cli.package.smol_str]
+opt-level = 3
+
+[profile.release-cli.package.thin-vec]
+opt-level = 3
+
 # Size-optimized static archive profile for wasm32 runtime and std_* crates.
 # Keeps symbols intact for `wasm-ld --gc-sections` while stripping debuginfo.
 [profile.wasm-runtime]
