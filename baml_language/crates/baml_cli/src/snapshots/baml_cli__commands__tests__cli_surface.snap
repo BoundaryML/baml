@@ -112,6 +112,7 @@ baml build
   <target>
 baml bridge
 baml bridge build
+  --backend <BACKEND>
   --destination <PATH>
   --embed-telemetry [default: false]
   --language <LANGUAGE>

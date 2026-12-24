@@ -31,4 +31,5 @@ thiserror = { workspace = true }
 fs2 = { workspace = true }
 
 [dev-dependencies]
+num-bigint = { workspace = true }
 tempfile = { workspace = true }

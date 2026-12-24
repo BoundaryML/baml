@@ -130,6 +130,15 @@ pub struct BridgeBuildArgs {
     #[arg(long, value_name = "IMPORT_PATH", help_heading = "Bridge options")]
     pub sdk_import_path: Option<String>,
 
+    /// Runtime backend for an ad-hoc `--language` bridge (`bridge` or `native`).
+    #[arg(
+        long,
+        value_name = "BACKEND",
+        requires = "language",
+        help_heading = "Bridge options"
+    )]
+    pub backend: Option<baml_sdkgen_types::Backend>,
+
     /// List every symbol a bridge skips, including the standard library's,
     /// instead of summarizing those in one line.
     #[arg(long, help_heading = "Bridge options")]
@@ -179,6 +188,7 @@ struct LanguageBridgeDef {
     /// another. Other bridges leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
+    backend: baml_sdkgen_types::Backend,
 }
 
 struct LanguageBridgeBuild<'a> {
@@ -553,6 +563,12 @@ impl BridgeBuildArgs {
             None => project_root.to_path_buf(),
         };
         let output_dir = output_root.join(package_name::relative_directory(output_type, None));
+        let backend = self.backend.unwrap_or(baml_sdkgen_types::Backend::Bridge);
+        if backend == baml_sdkgen_types::Backend::Native && !output_type.supports_native_backend() {
+            crate::usage_bail!(
+                "`--backend native` is supported for python, typescript, go, and rust bridges only (got `{output_type}`)"
+            );
+        }
         Ok(LanguageBridgeDef {
             name: output_type.to_string(),
             output_type,
@@ -562,6 +578,7 @@ impl BridgeBuildArgs {
             naming_convention: generator.naming_convention,
             sdk_import_path,
             max_typed_union_arity: sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY,
+            backend,
         })
     }
 
@@ -649,6 +666,13 @@ impl BridgeBuildArgs {
             .collect::<Result<Vec<PathBuf>>>()?;
 
         for (generator, output_dir) in generators.iter().zip(&destinations) {
+            if generator.backend == baml_sdkgen_types::Backend::Native {
+                anyhow::bail!(
+                    "bridge `{}` requested `backend = \"native\"`, which is not yet implemented for `{}`",
+                    generator.name,
+                    generator.output_type
+                );
+            }
             if generator.package_name.is_some() {
                 package_name::ensure_claimable(&generator.name, output_dir)?;
             }
@@ -1134,6 +1158,53 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             continue;
         }
 
+        let backend = match entry.backend.as_ref() {
+            None => baml_sdkgen_types::Backend::Bridge,
+            Some(value) => match value.get_ref().parse::<baml_sdkgen_types::Backend>() {
+                Ok(baml_sdkgen_types::Backend::Native)
+                    if !output_type.supports_native_backend() =>
+                {
+                    diags.push(
+                        Diagnostic::error(
+                            DiagnosticId::InvalidGeneratorPropertyValue,
+                            format!(
+                                "bridge `{name}`: `backend = \"native\"` is supported for python, typescript, go, and rust targets only"
+                            ),
+                        )
+                        .with_primary(
+                            Span {
+                                file_id: manifest_file_id(),
+                                range: to_text_range(value.span()),
+                            },
+                            "use `backend = \"bridge\"` for this target",
+                        )
+                        .with_phase(DiagnosticPhase::Validation),
+                    );
+                    continue;
+                }
+                Ok(backend) => backend,
+                Err(_) => {
+                    diags.push(
+                        Diagnostic::error(
+                            DiagnosticId::InvalidGeneratorPropertyValue,
+                            format!(
+                                "bridge `{name}` has an invalid `backend`; expected \"bridge\" or \"native\""
+                            ),
+                        )
+                        .with_primary(
+                            Span {
+                                file_id: manifest_file_id(),
+                                range: to_text_range(value.span()),
+                            },
+                            "expected \"bridge\" or \"native\"",
+                        )
+                        .with_phase(DiagnosticPhase::Validation),
+                    );
+                    continue;
+                }
+            },
+        };
+
         bridges.push(LanguageBridgeDef {
             name: name.clone(),
             output_type,
@@ -1143,6 +1214,7 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             naming_convention,
             sdk_import_path,
             max_typed_union_arity,
+            backend,
         });
     }
 
@@ -1466,6 +1538,30 @@ naming_convention = "preserve-case"
         let directory = tempfile::tempdir().unwrap();
         fs::write(directory.path().join("baml.toml"), content).unwrap();
         discover_bridges(directory.path())
+    }
+
+    #[test]
+    fn bridge_backend_manifest_validation() {
+        let (bridges, diags) = discover_with_manifest(
+            "[package]\nname = \"test\"\n\n\
+             [bridge.py]\nlanguage = \"python\"\nnaming_convention = \"language\"\nbackend = \"native\"\n\n\
+             [bridge.ts]\nlanguage = \"typescript\"\nnaming_convention = \"preserve-case\"\nbackend = \"native\"\n\n\
+             [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"example.com/app/baml_sdk\"\nbackend = \"native\"\n\n\
+             [bridge.rs]\nlanguage = \"rust\"\nnaming_convention = \"language\"\nbackend = \"native\"\n\n\
+             [bridge.py_default]\nlanguage = \"python\"\nnaming_convention = \"language\"\n",
+        );
+        assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+        assert_eq!(bridges.len(), 5);
+        assert_eq!(bridges[0].backend, baml_sdkgen_types::Backend::Native);
+        assert_eq!(bridges[4].backend, baml_sdkgen_types::Backend::Bridge);
+
+        let (bridges, diags) = discover_with_manifest(
+            "[package]\nname = \"test\"\n\n\
+             [bridge.java_native]\nlanguage = \"java\"\nnaming_convention = \"preserve-case\"\nbackend = \"native\"\n\n\
+             [bridge.bad_backend]\nlanguage = \"python\"\nnaming_convention = \"language\"\nbackend = \"bogus\"\n",
+        );
+        assert!(bridges.is_empty());
+        assert_eq!(diags.len(), 2, "expected 2 diagnostics: {diags:?}");
     }
 
     #[test]
