@@ -90,6 +90,7 @@ impl RuntimeCallableIdentities {
 
 impl CodegenModel {
     pub(crate) fn from_symbol_pool(pool: &SymbolPool) -> Self {
+        let pool = &baml_sdkgen_types::without_projections(pool);
         let symbols = pool
             .iter()
             .map(|(name, symbol)| {
@@ -135,7 +136,7 @@ impl CodegenModel {
                         );
                     }
                 }
-                Symbol::Enum(_) | Symbol::TypeAlias(_) => {}
+                Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Interface(_) => {}
             }
         }
         Self { symbols, callables }

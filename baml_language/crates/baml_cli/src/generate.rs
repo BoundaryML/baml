@@ -591,7 +591,7 @@ impl BridgeBuildArgs {
         db.exclude_tests(package);
         baml_db::prime_file_indexes_parallel(db);
 
-        let pool = baml_ide::build_symbol_pool(db, package);
+        let pool = crate::sdk_pool::symbol_pool(db, package)?;
 
         reporter.spin("Compiling", format!("{} file(s)", source_files.len()));
         let mut program = db

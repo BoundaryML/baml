@@ -200,6 +200,7 @@ fn to_source_code_with_optional_metadata(
     embedded_baml_toml: Option<&str>,
     options: &RustGenOptions,
 ) -> Generated {
+    let pool = &baml_sdkgen_types::without_projections(pool);
     // Give each callback's synthetic effect param a readable Rust name before
     // anything else looks at the pool, so the generic, its error union, and
     // that union's variant all read `CbError` rather than `__effect_param_0`.
@@ -323,6 +324,7 @@ fn to_source_code_with_optional_metadata(
                     Err(warning) => warnings.push(warning),
                 }
             }
+            Symbol::Interface(_) => {}
         }
     }
 

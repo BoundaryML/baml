@@ -599,6 +599,71 @@ fn program_packages<'db, A>(
     })
 }
 
+/// Each package of `root`'s world in program order, carrying only its `.bmeta`
+/// ([`BcuMeta`]). No MIR/BCU lowering is performed, and packages served solely
+/// from an interface are included directly.
+pub fn program_meta_packages(db: &ProjectDatabase, root: SourceRoot) -> ProgramPackages<&BcuMeta> {
+    let viewpoint = Viewpoint::user_facing(db, root);
+    let mut raw_roots = Vec::new();
+    for &package in world_roots(db, root) {
+        if package != root && package.files(db).is_empty() && package.interface(db).is_none() {
+            continue;
+        }
+        raw_roots.push(package);
+    }
+
+    let ordered_roots = baml_compiler2_hir::package::program_order(db, root, &raw_roots);
+    let lang = baml_compiler2_hir::package::lang_roots(db);
+    let positions: HashMap<SourceRoot, PackageIdx> = ordered_roots
+        .iter()
+        .enumerate()
+        .map(|(idx, &package)| {
+            (
+                package,
+                PackageIdx::new(u32::try_from(idx).expect("package count fits u32")),
+            )
+        })
+        .collect();
+
+    let home = home_of(db, root);
+    let packages = ordered_roots
+        .iter()
+        .map(|&package| {
+            let meta = export_interface_ref(db, package);
+            ProgramPackage {
+                artifacts: meta,
+                display_name: viewpoint.display_label(package),
+                kind: lang.package_of(package).map_or(
+                    baml_mir_linker::PackageKind::Ordinary,
+                    baml_mir_linker::PackageKind::Language,
+                ),
+                edges: edge_table(db, package)
+                    .iter()
+                    .filter_map(|(name, target)| {
+                        Some(PackageEdge {
+                            name: name.clone(),
+                            target: positions.get(target).copied()?,
+                        })
+                    })
+                    .collect(),
+                symbol_suffix: outside_suffix(db, &home, package),
+                rust_digest: match lang.package_of(package) {
+                    Some(_) => Digest::default(),
+                    None => rust_interface_digest(db, package),
+                },
+            }
+        })
+        .collect();
+
+    ProgramPackages {
+        packages,
+        root: positions
+            .get(&root)
+            .copied()
+            .unwrap_or_else(|| unreachable!("the root is always in the program")),
+    }
+}
+
 /// The runnable image of `root`'s program: the root and its dependency
 /// closure, each package emitted on its own and the outputs linked. Reached
 /// only through a [`CheckedWorld`].

@@ -149,7 +149,7 @@ fn public_interface_tokens(pool: &SymbolPool) -> BTreeSet<Name> {
                 }
             }
             Symbol::TypeAlias(alias) => collect_interface_tys(&alias.resolves_to, &mut out),
-            Symbol::Enum(_) => {}
+            Symbol::Enum(_) | Symbol::Interface(_) => {}
         }
     }
     out
@@ -250,6 +250,7 @@ fn render_source_code_with_bytecode_and_options(
     embedded_baml_toml: Option<&str>,
     options: &GoGenOptions<'_>,
 ) -> Generated {
+    let pool = &baml_sdkgen_types::without_projections(pool);
     assert!(
         matches!(options.naming_convention, NamingConvention::Language),
         "sdkgen_go requires naming_convention = language"

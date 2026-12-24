@@ -484,6 +484,13 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedType<N> {
 }
 
 impl<N: Head> ExportedType<N> {
+    pub fn try_map_heads<M: Head, E>(
+        &self,
+        f: &mut impl FnMut(&N) -> Result<M, E>,
+    ) -> Result<ExportedType<M>, E> {
+        MapHeads::try_map_heads(self, f)
+    }
+
     /// Convert to a [`Ty`] (for type resolution results).
     pub fn to_ty(&self) -> Ty<N> {
         match self {
@@ -664,6 +671,15 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub is_language_internal: bool,
     /// Syntactic / compiler origin of this function.
     pub origin: FunctionOrigin,
+}
+
+impl<N: Head> ExportedFunction<N> {
+    pub fn try_map_heads<M: Head, E>(
+        &self,
+        f: &mut impl FnMut(&N) -> Result<M, E>,
+    ) -> Result<ExportedFunction<M>, E> {
+        MapHeads::try_map_heads(self, f)
+    }
 }
 
 /// The stable, source-location-free identity of a callable exported across a
