@@ -25,6 +25,7 @@ baml check
   --native [default: false]
   --offline [default: false]
   --rust [default: false]
+  --rust-profile <PROFILE>
   --strict [default: false]
   --workspace [default: false]
   -F, --features <FEATURES>
@@ -53,6 +54,7 @@ baml test
   --profile <NAME>
   --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
+  --rust-profile <PROFILE>
   --shutdown-timeout <DURATION> [default: 15s]
   --since <REV>
   --std-lib-dir <DIR> (hidden)
@@ -75,6 +77,7 @@ baml run
   --offline [default: false]
   --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
+  --rust-profile <PROFILE>
   --shutdown-timeout <DURATION> [default: 15s]
   --std-lib-dir <DIR> (hidden)
   --strict [default: false]
@@ -94,6 +97,7 @@ baml build
   --offline [default: false]
   --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
+  --rust-profile <PROFILE>
   --shared [default: false]
   --std-lib-dir <DIR> (hidden)
   --strict [default: false]
@@ -261,3 +265,5 @@ baml mir (hidden)
   -e, --expression <EXPRESSION>
   <path>
 baml __flush-telemetry (hidden)
+baml __rust-info (hidden)
+  --rust-profile <PROFILE>
