@@ -27,6 +27,7 @@ fi
 
 pkgs=(
   -p bex2_runtime
+  -p bex2_boundary
   -p baml_native_compiler
   -p std_core
   -p std_env
@@ -53,18 +54,18 @@ pkgs=(
 
 built=0
 if [[ -x "$target_dir/debug/baml-cli" ]]; then
-  echo "==> cargo build -p bex2_runtime -p std_* --features bex2_runtime/entry,bex2_runtime/checks (nextest pack_native_e2e setup)"
-  cargo build "${pkgs[@]}" --features bex2_runtime/entry,bex2_runtime/checks
+  echo "==> cargo build -p bex2_runtime -p bex2_boundary -p std_* --features bex2_runtime/entry,bex2_runtime/checks,bex2_boundary/library (nextest pack_native_e2e setup)"
+  cargo build "${pkgs[@]}" --features bex2_runtime/entry,bex2_runtime/checks,bex2_boundary/library
   built=1
 fi
 if [[ -x "$target_dir/release/baml-cli" ]]; then
-  echo "==> cargo build --release -p bex2_runtime -p std_* --features bex2_runtime/entry,bex2_runtime/checks (nextest pack_native_e2e setup)"
-  cargo build --release "${pkgs[@]}" --features bex2_runtime/entry,bex2_runtime/checks
+  echo "==> cargo build --release -p bex2_runtime -p bex2_boundary -p std_* --features bex2_runtime/entry,bex2_runtime/checks,bex2_boundary/library (nextest pack_native_e2e setup)"
+  cargo build --release "${pkgs[@]}" --features bex2_runtime/entry,bex2_runtime/checks,bex2_boundary/library
   built=1
 fi
 if [[ -x "$target_dir/fasttest/baml-cli" ]]; then
-  echo "==> cargo build --profile fasttest -p bex2_runtime -p std_* --features bex2_runtime/entry,bex2_runtime/checks (nextest pack_native_e2e setup)"
-  cargo build --profile fasttest "${pkgs[@]}" --features bex2_runtime/entry,bex2_runtime/checks
+  echo "==> cargo build --profile fasttest -p bex2_runtime -p bex2_boundary -p std_* --features bex2_runtime/entry,bex2_runtime/checks,bex2_boundary/library (nextest pack_native_e2e setup)"
+  cargo build --profile fasttest "${pkgs[@]}" --features bex2_runtime/entry,bex2_runtime/checks,bex2_boundary/library
   built=1
 fi
 

@@ -958,6 +958,7 @@ impl BexScheduler {
             self.shutdown_background_workers(worker);
             return;
         }
+        self.backend.root_done.store(false, Ordering::SeqCst);
         self.ensure_workers_started();
         self.worker_loop(0, worker, false);
         self.shutdown_background_workers(worker);

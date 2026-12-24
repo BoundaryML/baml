@@ -133,6 +133,7 @@ jobs:
           cargo nextest run --no-run --all-features --timings --workspace
           --exclude baml_tests
           --exclude baml_cli
+          --exclude bex2_boundary
           --exclude baml_pack_host
           --exclude baml_compiler2_emit
           --exclude baml_exec
@@ -168,6 +169,7 @@ jobs:
           cargo nextest run --all-features --workspace
           --exclude baml_tests
           --exclude baml_cli
+          --exclude bex2_boundary
           --exclude baml_pack_host
           --exclude baml_compiler2_emit
           --exclude baml_exec
@@ -330,6 +332,7 @@ jobs:
           cargo nextest run --no-run --timings --workspace
           --exclude baml_tests
           --exclude baml_cli
+          --exclude bex2_boundary
           --exclude baml_pack_host
           --exclude baml_compiler2_emit
           --exclude baml_exec
@@ -365,6 +368,7 @@ jobs:
           cargo nextest run --workspace
           --exclude baml_tests
           --exclude baml_cli
+          --exclude bex2_boundary
           --exclude baml_pack_host
           --exclude baml_compiler2_emit
           --exclude baml_exec
@@ -606,6 +610,7 @@ jobs:
           cargo nextest run --no-run --all-features --timings --workspace
           --exclude baml_tests
           --exclude baml_cli
+          --exclude bex2_boundary
           --exclude baml_pack_host
           --exclude baml_compiler2_emit
           --exclude baml_exec
@@ -645,6 +650,7 @@ jobs:
           cargo nextest run --all-features --workspace
           --exclude baml_tests
           --exclude baml_cli
+          --exclude bex2_boundary
           --exclude baml_pack_host
           --exclude baml_compiler2_emit
           --exclude baml_exec

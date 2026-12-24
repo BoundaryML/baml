@@ -1,0 +1,597 @@
+{
+ "_about": "Unions in describe's form (classes, enums and interfaces by qualified_name), each with its members in the canonical order (README, Union member numbers). tests/types_e2e.rs instantiates Id<T> of tests/fixtures/types_kinds with each union written in reverse and checks that the derived function lists the members in this order.",
+ "cases": [
+  {
+   "name": "every kind, one member each (the kind order)",
+   "members": [
+    {
+     "kind": "bool"
+    },
+    {
+     "kind": "int"
+    },
+    {
+     "kind": "float"
+    },
+    {
+     "kind": "string"
+    },
+    {
+     "kind": "bytes"
+    },
+    {
+     "kind": "bigint"
+    },
+    {
+     "kind": "literal",
+     "value": "x"
+    },
+    {
+     "kind": "enum",
+     "qualified_name": "Mood"
+    },
+    {
+     "kind": "class",
+     "qualified_name": "Person"
+    },
+    {
+     "kind": "interface",
+     "qualified_name": "Shape"
+    },
+    {
+     "kind": "host_value"
+    },
+    {
+     "kind": "list",
+     "of": {
+      "kind": "int"
+     }
+    },
+    {
+     "kind": "map",
+     "key": {
+      "kind": "string"
+     },
+     "value": {
+      "kind": "int"
+     }
+    },
+    {
+     "kind": "tuple",
+     "items": [
+      {
+       "kind": "int"
+      },
+      {
+       "kind": "string"
+      }
+     ]
+    },
+    {
+     "kind": "unknown"
+    }
+   ]
+  },
+  {
+   "name": "literals of each sort, then by value",
+   "members": [
+    {
+     "kind": "literal",
+     "value": false
+    },
+    {
+     "kind": "literal",
+     "value": true
+    },
+    {
+     "kind": "literal",
+     "value": -3
+    },
+    {
+     "kind": "literal",
+     "value": 2
+    },
+    {
+     "kind": "literal",
+     "value": -0.5
+    },
+    {
+     "kind": "literal",
+     "value": 1.5
+    },
+    {
+     "kind": "literal",
+     "value": "A"
+    },
+    {
+     "kind": "literal",
+     "value": "a"
+    },
+    {
+     "kind": "literal",
+     "value": "b"
+    },
+    {
+     "kind": "literal",
+     "value": "-7",
+     "bigint": true
+    },
+    {
+     "kind": "literal",
+     "value": "5",
+     "bigint": true
+    },
+    {
+     "kind": "literal",
+     "value": "40",
+     "bigint": true
+    }
+   ]
+  },
+  {
+   "name": "a scalar and its literals: the scalar's kind first",
+   "members": [
+    {
+     "kind": "int"
+    },
+    {
+     "kind": "string"
+    },
+    {
+     "kind": "literal",
+     "value": 1
+    },
+    {
+     "kind": "literal",
+     "value": "a"
+    }
+   ]
+  },
+  {
+   "name": "classes by qualified name (UTF-8 bytes: upper case first), namespaces and other packages",
+   "members": [
+    {
+     "kind": "class",
+     "qualified_name": "Boom"
+    },
+    {
+     "kind": "class",
+     "qualified_name": "Person"
+    },
+    {
+     "kind": "class",
+     "qualified_name": "Sq"
+    },
+    {
+     "kind": "class",
+     "qualified_name": "baml.spawn.CancelToken"
+    },
+    {
+     "kind": "class",
+     "qualified_name": "baml.time.Duration"
+    },
+    {
+     "kind": "class",
+     "qualified_name": "geo.Point"
+    }
+   ]
+  },
+  {
+   "name": "generic class instances by their type arguments",
+   "members": [
+    {
+     "kind": "class",
+     "qualified_name": "Box",
+     "args": [
+      {
+       "kind": "int"
+      }
+     ]
+    },
+    {
+     "kind": "class",
+     "qualified_name": "Box",
+     "args": [
+      {
+       "kind": "string"
+      }
+     ]
+    },
+    {
+     "kind": "class",
+     "qualified_name": "Box",
+     "args": [
+      {
+       "kind": "list",
+       "of": {
+        "kind": "int"
+       }
+      }
+     ]
+    },
+    {
+     "kind": "class",
+     "qualified_name": "Person"
+    }
+   ]
+  },
+  {
+   "name": "an enum before a class",
+   "members": [
+    {
+     "kind": "enum",
+     "qualified_name": "Mood"
+    },
+    {
+     "kind": "class",
+     "qualified_name": "Boom"
+    }
+   ]
+  },
+  {
+   "name": "lists by element, maps by key then value, tuples by length then items",
+   "members": [
+    {
+     "kind": "list",
+     "of": {
+      "kind": "int"
+     }
+    },
+    {
+     "kind": "list",
+     "of": {
+      "kind": "string"
+     }
+    },
+    {
+     "kind": "list",
+     "of": {
+      "kind": "list",
+      "of": {
+       "kind": "int"
+      }
+     }
+    },
+    {
+     "kind": "map",
+     "key": {
+      "kind": "string"
+     },
+     "value": {
+      "kind": "int"
+     }
+    },
+    {
+     "kind": "map",
+     "key": {
+      "kind": "string"
+     },
+     "value": {
+      "kind": "string"
+     }
+    },
+    {
+     "kind": "tuple",
+     "items": [
+      {
+       "kind": "int"
+      },
+      {
+       "kind": "int"
+      }
+     ]
+    },
+    {
+     "kind": "tuple",
+     "items": [
+      {
+       "kind": "int"
+      },
+      {
+       "kind": "string"
+      }
+     ]
+    },
+    {
+     "kind": "tuple",
+     "items": [
+      {
+       "kind": "int"
+      },
+      {
+       "kind": "int"
+      },
+      {
+       "kind": "int"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "members that differ only deep inside",
+   "members": [
+    {
+     "kind": "map",
+     "key": {
+      "kind": "string"
+     },
+     "value": {
+      "kind": "list",
+      "of": {
+       "kind": "class",
+       "qualified_name": "Person"
+      }
+     }
+    },
+    {
+     "kind": "map",
+     "key": {
+      "kind": "string"
+     },
+     "value": {
+      "kind": "list",
+      "of": {
+       "kind": "class",
+       "qualified_name": "Sq"
+      }
+     }
+    },
+    {
+     "kind": "tuple",
+     "items": [
+      {
+       "kind": "int"
+      },
+      {
+       "kind": "class",
+       "qualified_name": "Box",
+       "args": [
+        {
+         "kind": "int"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "kind": "tuple",
+     "items": [
+      {
+       "kind": "int"
+      },
+      {
+       "kind": "class",
+       "qualified_name": "Box",
+       "args": [
+        {
+         "kind": "string"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "unions inside members: fewer members first, then member by member in canonical order",
+   "members": [
+    {
+     "kind": "list",
+     "of": {
+      "kind": "union",
+      "members": [
+       {
+        "kind": "bool"
+       },
+       {
+        "kind": "string"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "list",
+     "of": {
+      "kind": "union",
+      "members": [
+       {
+        "kind": "int"
+       },
+       {
+        "kind": "string"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "list",
+     "of": {
+      "kind": "union",
+      "members": [
+       {
+        "kind": "bool"
+       },
+       {
+        "kind": "int"
+       },
+       {
+        "kind": "string"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "an optional inside a member comes after the plain inner type",
+   "members": [
+    {
+     "kind": "list",
+     "of": {
+      "kind": "int"
+     }
+    },
+    {
+     "kind": "list",
+     "of": {
+      "kind": "optional",
+      "of": {
+       "kind": "int"
+      }
+     }
+    },
+    {
+     "kind": "list",
+     "of": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "a recursive alias as its body (json[]), its self-reference unknown",
+   "members": [
+    {
+     "kind": "int"
+    },
+    {
+     "kind": "list",
+     "of": {
+      "kind": "int"
+     }
+    },
+    {
+     "kind": "list",
+     "of": {
+      "kind": "optional",
+      "of": {
+       "kind": "union",
+       "members": [
+        {
+         "kind": "bool"
+        },
+        {
+         "kind": "int"
+        },
+        {
+         "kind": "float"
+        },
+        {
+         "kind": "string"
+        },
+        {
+         "kind": "bigint"
+        },
+        {
+         "kind": "list",
+         "of": {
+          "kind": "unknown"
+         }
+        },
+        {
+         "kind": "map",
+         "key": {
+          "kind": "string"
+         },
+         "value": {
+          "kind": "unknown"
+         }
+        }
+       ]
+      }
+     }
+    },
+    {
+     "kind": "unknown"
+    }
+   ]
+  },
+  {
+   "name": "functions by parameters, then result, then thrown type",
+   "members": [
+    {
+     "kind": "function",
+     "signature": {
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "never"
+      }
+     }
+    },
+    {
+     "kind": "function",
+     "signature": {
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "string"
+      },
+      "throws": {
+       "kind": "never"
+      }
+     }
+    },
+    {
+     "kind": "function",
+     "signature": {
+      "params": [
+       {
+        "kind": "string"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "never"
+      }
+     }
+    },
+    {
+     "kind": "function",
+     "signature": {
+      "params": [
+       {
+        "kind": "int"
+       },
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "never"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "two orders written, one numbering: string | bool and bool | string",
+   "members": [
+    {
+     "kind": "bool"
+    },
+    {
+     "kind": "string"
+    }
+   ]
+  }
+ ]
+}

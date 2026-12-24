@@ -13,7 +13,8 @@ use bex2_abi::{
 use bex2_heap_types::Value;
 use bex2_scheduler::BexTaskStack;
 
-use crate::{call::Engine, heap::Worker, stack_switch::run_on_stack};
+pub use crate::stack_switch::run_on_stack;
+use crate::{call::Engine, heap::Worker};
 
 /// Default stack size for a pooled [`Guest`] mutator (2 MiB usable + guard page).
 pub const DEFAULT_GUEST_STACK_BYTES: usize = 2 * 1024 * 1024;
