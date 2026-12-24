@@ -16,40 +16,44 @@
 use baml_bcu::{
     BcuSpan, FuncId, LocalTypeDecl, TypeDefId, WellKnownType,
     mir::{
-        AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, FallibleHeapOp, IndexKind,
-        InlineScopeId, IntrinsicOp, Landing, Local, MirFunctionBody, MirFunctionKind, Operand,
-        OperandKind, Place, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate,
-        TyTemplateInterface, TypeTest, UnaryOp,
+        AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, FallibleHeapOp,
+        InPlaceMutAllocHeapOp, IndexKind, InlineHeapOp, InlineScopeId, IntrinsicOp, Landing, Local,
+        MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, RuntimeTy, Rvalue,
+        StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest, UnaryOp,
     },
 };
-use baml_mir_linker::LinkedMirProgram;
+use baml_mir_linker::{
+    LinkedMirProgram,
+    escape::{EscapeFacts, ProgramEscape, Release},
+};
 use baml_native_plan::{
     patterns::{self, PlainSpawnMatch, StdlibInlineMethod, TailCallFrame},
     safepoint::{SafepointPlan, analyze_safepoint_points},
+    threads::ThreadModel,
 };
 use baml_type::{Literal, typetag};
 use bex2_abi::{
-    ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
-    BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET,
-    CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
-    FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
-    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
-    HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
-    HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
-    INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
-    LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
-    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET,
-    OS_WORKER_ASYNC_FAST_RESULT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
-    OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
-    OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
-    PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET,
-    PREPARED_CALL_ARGS_SIZE, PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET,
-    PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET,
-    RUST_INSTANCE_TYPE_ARGS_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL,
-    TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET,
-    TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
-    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_class_tag,
-    truncate_enum_tag,
+    ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_CAPACITY_OFFSET, ARRAY_STORAGE_DATA_OFFSET,
+    ARRAY_STORAGE_LARGE_MIN_CAPACITY, BOUND_METHOD_ENTRY_OFFSET, BOUND_METHOD_RECEIVER_OFFSET,
+    BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET, CLOSURE_CAPTURES_OFFSET,
+    CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET, FUTURE_VALUE_OFFSET,
+    HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET,
+    HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET,
+    HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET,
+    INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET, INSTANCE_SLOTS_OFFSET,
+    INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET,
+    OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
+    OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_ASYNC_FAST_RESULT_OFFSET,
+    OS_WORKER_CARD_TABLE_BIAS_OFFSET, OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET,
+    OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET,
+    OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET,
+    PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
+    PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
+    RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET, RUST_INSTANCE_TYPE_ARGS_OFFSET,
+    RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING,
+    TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET,
+    TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE,
+    instance_alloc_size, truncate_class_tag, truncate_enum_tag,
 };
 use bex2_heap_types::{
     FUTURE_READY, ObjectLayout, TAG_TRUNC_CLASS, TAG_TRUNC_ENUM, TYPE_CANONICAL_ID_BIGINT,
@@ -157,6 +161,71 @@ rt_vals! {
     Prepared: (ir::Value, ir::StackSlot) = Called::Prepared(p, slot) => (p, slot);
 }
 
+/// Program-wide facts that decide which heap accesses need atomics.
+pub(crate) struct SharingAnalysis {
+    pub(crate) escape: ProgramEscape,
+    pub(crate) threads: ThreadModel,
+}
+
+/// Whether a heap access must be ordered against other threads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sharing {
+    /// Another thread may access the object at the same time: `Value` slots
+    /// are relaxed atomics, containers are locked.
+    Shared,
+    /// Only this thread can reach the object: plain loads and stores.
+    Local,
+}
+
+/// Which of one function's heap accesses must be ordered against other
+/// threads.
+struct AccessSharing {
+    /// No other task can run this program's code at the same time.
+    single_threaded: bool,
+    facts: EscapeFacts,
+}
+
+impl AccessSharing {
+    fn when(&self, proven_local: bool) -> Sharing {
+        if self.single_threaded || proven_local {
+            Sharing::Local
+        } else {
+            Sharing::Shared
+        }
+    }
+
+    /// The sharing of the object `place` evaluates to.
+    fn of(&self, place: &Place) -> Sharing {
+        self.when(self.facts.object_is_thread_local(place))
+    }
+
+    /// The sharing of the object `operand` evaluates to.
+    fn of_operand(&self, operand: &Operand) -> Sharing {
+        self.when(self.proven_local(operand))
+    }
+
+    /// The sharing of the object a heap op works on: its first argument.
+    fn of_receiver(&self, args: &[Operand]) -> Sharing {
+        args.first()
+            .map_or(Sharing::Shared, |arg| self.of_operand(arg))
+    }
+
+    /// Whether escape analysis proves no other thread can reach the object
+    /// `operand` evaluates to: then the runtime may also release memory only
+    /// that object refers to.
+    fn proven_local(&self, operand: &Operand) -> bool {
+        match operand {
+            Operand::Copy(place) | Operand::Move(place) => self.facts.object_is_thread_local(place),
+            Operand::Constant(_) => false,
+        }
+    }
+
+    /// The sharing of an object the analysis does not name: cells, globals.
+    fn of_unknown(&self) -> Sharing {
+        self.when(false)
+    }
+}
+
 /// Zero-cost witness that an allocated heap pointer resides strictly in the
 /// nursery (inline TLAB bump-allocation path, `alloc_size <= LARGE_OBJECT_THRESHOLD`),
 /// whose cards are unconditionally pre-dirtied (`NB-06`). Only
@@ -197,12 +266,14 @@ pub(crate) struct LoweredFunction {
 
 /// Lowers one reachable MIR function (or flattened lambda) into a finalized
 /// Cranelift [`ir::Function`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn lower_mir_function(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     spec: &CompiledFuncSpec,
     profile: RuntimeProfile,
+    sharing: &SharingAnalysis,
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
 ) -> Result<LoweredFunction, UnsupportedMir> {
@@ -213,6 +284,12 @@ pub(crate) fn lower_mir_function(
 
     let body = spec.mir_body(program);
     let safepoints = analyze_safepoint_points(body);
+    let access = AccessSharing {
+        single_threaded: sharing.threads == ThreadModel::Single,
+        facts: sharing
+            .escape
+            .facts(&program.type_defs, body, spec.key.resolve(program).arity),
+    };
 
     let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
     let mut lowerer = FuncLowerer {
@@ -222,6 +299,7 @@ pub(crate) fn lower_mir_function(
         spec,
         body,
         profile,
+        access,
         builder: &mut builder,
         closure_var: None,
         type_arg_vars: Vec::with_capacity(spec.type_arity),
@@ -350,7 +428,7 @@ mod gc_guard {
         HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL,
         HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET, InstBuilder, IntCC,
         LoweredVal, MemFlagsData, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
-        ObjectLayout, PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, TYPE_ID_MASK,
+        ObjectLayout, PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, Sharing, TYPE_ID_MASK,
         TruncatedTypeTag, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, Variable, imm, ir,
         off, trampoline_sig, types,
     };
@@ -859,6 +937,52 @@ mod gc_guard {
             GcVal::from_tracked(self.builder, val)
         }
 
+        /// Loads a `Value` slot: atomically when another thread may store to it.
+        pub(super) fn load_value(
+            &mut self,
+            base: ir::Value,
+            byte_offset: i32,
+            sharing: Sharing,
+        ) -> GcVal {
+            match sharing {
+                Sharing::Shared => self.load_value_atomic(base, byte_offset),
+                Sharing::Local => self.load_value_at(base, byte_offset),
+            }
+        }
+
+        /// Stores a `Value` slot, atomically when another thread may load it,
+        /// then marks its card (the write barrier).
+        pub(super) fn store_value(
+            &mut self,
+            base: ir::Value,
+            byte_offset: i32,
+            val: GcVal,
+            sharing: Sharing,
+        ) {
+            match sharing {
+                Sharing::Shared => self.store_value_atomic(base, byte_offset, val),
+                Sharing::Local => {
+                    let addr = self.value_addr(base, byte_offset);
+                    store_value_at(self.builder, addr, 0, val);
+                    self.emit_card_mark(addr);
+                }
+            }
+        }
+
+        /// Stores a global slot: globals are roots, so no card mark.
+        pub(super) fn store_value_global(
+            &mut self,
+            base: ir::Value,
+            byte_offset: i32,
+            val: GcVal,
+            sharing: Sharing,
+        ) {
+            match sharing {
+                Sharing::Shared => self.store_value_atomic_global(base, byte_offset, val),
+                Sharing::Local => store_value_at(self.builder, base, byte_offset, val),
+            }
+        }
+
         /// Relaxed atomic store followed by a card mark (the write barrier).
         pub(super) fn store_value_atomic(&mut self, base: ir::Value, byte_offset: i32, val: GcVal) {
             let addr = self.store_value_atomic_unbarriered(base, byte_offset, val);
@@ -937,7 +1061,23 @@ mod gc_guard {
 
         /// Wait-free 128-bit snapshot of an array's `(len, storage_ptr)` + fence
         /// (matches `bex2_scheduler::snapshot_array_len_and_storage`).
-        pub(super) fn snapshot_array(&mut self, arr_ptr: ir::Value) -> (ir::Value, ir::Value) {
+        pub(super) fn snapshot_array(
+            &mut self,
+            arr_ptr: ir::Value,
+            sharing: Sharing,
+        ) -> (ir::Value, ir::Value) {
+            if sharing == Sharing::Local {
+                let mem = MemFlagsData::trusted();
+                let len = self
+                    .builder
+                    .ins()
+                    .load(types::I64, mem, arr_ptr, off(ARRAY_LEN_OFFSET));
+                let ptr = self
+                    .builder
+                    .ins()
+                    .load(types::I64, mem, arr_ptr, off(ARRAY_PTR_OFFSET));
+                return (len, ptr);
+            }
             let len_ptr_addr = self
                 .builder
                 .ins()
@@ -951,15 +1091,20 @@ mod gc_guard {
             self.builder.ins().isplit(raw_lp)
         }
 
-        /// Atomically loads element `idx` of an array storage.
-        pub(super) fn load_array_elem(&mut self, storage_ptr: ir::Value, idx: ir::Value) -> GcVal {
+        /// Loads element `idx` of an array storage, atomically when shared.
+        pub(super) fn load_array_elem(
+            &mut self,
+            storage_ptr: ir::Value,
+            idx: ir::Value,
+            sharing: Sharing,
+        ) -> GcVal {
             let byte_off = self.builder.ins().ishl_imm_u(idx, 4);
             let elem_base = self
                 .builder
                 .ins()
                 .iadd_imm_s(storage_ptr, imm(ARRAY_STORAGE_DATA_OFFSET));
             let elem_addr = self.builder.ins().iadd(elem_base, byte_off);
-            self.load_value_atomic(elem_addr, 0)
+            self.load_value(elem_addr, 0, sharing)
         }
 
         pub(super) fn emit_is_object_with_layout(
@@ -1154,6 +1299,7 @@ struct FuncLowerer<'a, 'b> {
     spec: &'a CompiledFuncSpec,
     body: &'a MirFunctionBody,
     profile: RuntimeProfile,
+    access: AccessSharing,
     builder: &'b mut FunctionBuilder<'a>,
 
     closure_var: Option<Variable>,
@@ -1787,6 +1933,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let mut local_mention_counts: Option<Vec<usize>> = None;
         let (type_arg_chains, skipped_blocks) =
             self.detect_type_arg_switch_chains(&mut local_mention_counts);
+        let releases = self.access.facts.releases(self.body);
 
         // 5. Lower every MIR basic block.
         for bb_idx in 0..self.body.blocks.len() {
@@ -1802,6 +1949,7 @@ impl<'a> FuncLowerer<'a, '_> {
             self.emit_sync_shielded_state(mir_bb.shielded);
             self.emit_sync_handling_ctx(mir_bb.handling);
             let unwind = self.validate_unwind(mir_bb.unwind)?;
+            self.emit_releases(&releases[bb_idx]);
 
             let ta_chain = type_arg_chains.get(&bb_idx);
 
@@ -2144,19 +2292,20 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             StatementKind::StoreGlobal { global, value } => {
                 let val = self.lower_operand(value, unwind)?;
+                let sharing = self.access.of_unknown();
                 if let Some(scion) = &self.symbols.scion {
                     let slot_idx = self.load_scion_u32_slot(scion.global_slot_slots[global]);
                     self.no_safepoint(|ns| {
                         let byte_off = ns.ins().imul_imm_s(slot_idx, imm(VALUE_SIZE));
                         let globals_ptr = ns.globals_ptr();
                         let addr = ns.ins().iadd(globals_ptr, byte_off);
-                        ns.store_value_atomic_global(addr, 0, val);
+                        ns.store_value_global(addr, 0, val, sharing);
                     });
                 } else {
                     let slot_off = off(global.as_usize() * VALUE_SIZE);
                     self.no_safepoint(|ns| {
                         let globals_ptr = ns.globals_ptr();
-                        ns.store_value_atomic_global(globals_ptr, slot_off, val);
+                        ns.store_value_global(globals_ptr, slot_off, val, sharing);
                     });
                 }
             }
@@ -2389,19 +2538,20 @@ impl<'a> FuncLowerer<'a, '_> {
                 Ok(self.func_val(ptr, &ta_vals))
             }
             Constant::GlobalItem(gid) => {
+                let sharing = self.access.of_unknown();
                 if let Some(scion) = &self.symbols.scion {
                     let slot_idx = self.load_scion_u32_slot(scion.global_slot_slots[gid]);
                     Ok(self.no_safepoint(|ns| {
                         let byte_off = ns.ins().imul_imm_s(slot_idx, imm(VALUE_SIZE));
                         let globals_ptr = ns.globals_ptr();
                         let addr = ns.ins().iadd(globals_ptr, byte_off);
-                        ns.load_value_atomic(addr, 0)
+                        ns.load_value(addr, 0, sharing)
                     }))
                 } else {
                     let slot_off = off(gid.as_usize() * VALUE_SIZE);
                     Ok(self.no_safepoint(|ns| {
                         let globals_ptr = ns.globals_ptr();
-                        ns.load_value_atomic(globals_ptr, slot_off)
+                        ns.load_value(globals_ptr, slot_off, sharing)
                     }))
                 }
             }
@@ -2552,14 +2702,16 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     fn load_cell_value(&mut self, cell: CellId) -> Result<GcVal, UnsupportedMir> {
+        let sharing = self.access.of_unknown();
         self.with_cell_ptr(cell, "read", |ns, ptr| {
-            ns.load_value_atomic(ptr, off(CELL_VALUE_OFFSET))
+            ns.load_value(ptr, off(CELL_VALUE_OFFSET), sharing)
         })
     }
 
     fn store_cell_value(&mut self, cell: CellId, val: GcVal) -> Result<(), UnsupportedMir> {
+        let sharing = self.access.of_unknown();
         self.with_cell_ptr(cell, "write", |ns, ptr| {
-            ns.store_value_atomic(ptr, off(CELL_VALUE_OFFSET), val);
+            ns.store_value(ptr, off(CELL_VALUE_OFFSET), val, sharing);
         })
     }
 
@@ -2576,8 +2728,9 @@ impl<'a> FuncLowerer<'a, '_> {
             }),
             Place::Deref(cell) => self.load_cell_value(*cell),
             Place::Field { base, field } => {
+                let sharing = self.access.of(base);
                 self.with_field_addr(base, *field, unwind, |ns, addr| {
-                    ns.load_value_atomic(addr, 0)
+                    ns.load_value(addr, 0, sharing)
                 })
             }
             Place::Index { base, index, kind } => {
@@ -2629,6 +2782,7 @@ impl<'a> FuncLowerer<'a, '_> {
         const _: () = assert!(VALUE_SIZE == 16);
 
         let known_list = matches!(self.static_place_ty(base), Some(RuntimeTy::List(_)));
+        let sharing = self.access.of(base);
         let (slow_bb, merge_bb, merge_val) = self.no_safepoint(|ns| {
             let (ah, ap) = ns.unpack_val(base_val);
             let is_array = if known_list {
@@ -2647,13 +2801,13 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(is_array, bounds_bb, &[], slow_bb, &[]);
 
             ns.switch_to_block(bounds_bb);
-            let (len_u64, storage_ptr) = ns.snapshot_array(ap);
+            let (len_u64, storage_ptr) = ns.snapshot_array(ap, sharing);
             let in_bounds = ns.ins().icmp(IntCC::UnsignedLessThan, idx_i64, len_u64);
             ns.ins().brif(in_bounds, load_bb, &[], slow_bb, &[]);
 
             // Fast wait-free element load (zero locks, zero calls, zero safepoints).
             ns.switch_to_block(load_bb);
-            let fast_val = ns.load_array_elem(storage_ptr, idx_i64);
+            let fast_val = ns.load_array_elem(storage_ptr, idx_i64, sharing);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
             (slow_bb, merge_bb, merge_val)
@@ -2678,7 +2832,12 @@ impl<'a> FuncLowerer<'a, '_> {
     /// atomically snapshots `(len, storage_ptr)` via ONE 128-bit load + fence, resolves
     /// negative indices against that same `len`, and returns `storage.data[resolved]` or
     /// `Value::NULL` on out-of-bounds (`NB-127`).
-    fn emit_array_at_fast(&mut self, arr_val: GcVal, idx_i64: ir::Value) -> GcVal {
+    fn emit_array_at_fast(
+        &mut self,
+        arr_val: GcVal,
+        idx_i64: ir::Value,
+        sharing: Sharing,
+    ) -> GcVal {
         const _: () = assert!(VALUE_SIZE == 16);
 
         let null_val = self.null_val();
@@ -2695,7 +2854,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(is_array, bounds_bb, &[], oob_bb, &[]);
 
             ns.switch_to_block(bounds_bb);
-            let (len_u64, storage_ptr) = ns.snapshot_array(ap);
+            let (len_u64, storage_ptr) = ns.snapshot_array(ap, sharing);
 
             // Resolve negative index against the same snapshotted `len_u64`.
             // For `idx < -len` (including `i64::MIN`), `idx + len` remains negative so
@@ -2707,7 +2866,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(in_bounds, load_bb, &[], oob_bb, &[]);
 
             ns.switch_to_block(load_bb);
-            let fast_val = ns.load_array_elem(storage_ptr, resolved);
+            let fast_val = ns.load_array_elem(storage_ptr, resolved, sharing);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
             ns.switch_to_block(oob_bb);
@@ -2716,6 +2875,127 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.switch_to_block(merge_bb);
             merge_val
         })
+    }
+
+    /// `arr.push(item)` on the array `arr` evaluates to, returning the new
+    /// length. An array no other thread can reach takes the item in place
+    /// while its storage has room, with no lock and no call; growing it, or
+    /// any shared array, goes through the runtime, which releases a large
+    /// storage a proven thread-local array outgrows.
+    fn emit_array_push(
+        &mut self,
+        arr: &Operand,
+        item: &Operand,
+        unwind: Option<ValidUnwindTarget>,
+    ) -> Result<ir::Value, UnsupportedMir> {
+        let sharing = self.access.of_operand(arr);
+        let proven_local = self.access.proven_local(arr);
+        let known_list = matches!(self.static_operand_ty(arr), Some(RuntimeTy::List(_)));
+        let arr_val = self.lower_operand(arr, unwind)?;
+        let item = self.lower_operand(item, unwind)?;
+        if sharing == Sharing::Shared {
+            return Ok(self.call_rt(
+                |r| &r.array_push,
+                &[RtArg::Mutator, RtArg::Val(arr_val), RtArg::Val(item)],
+            ));
+        }
+        let (slow_bb, merge_bb) = self.no_safepoint(|ns| {
+            let (ah, ap) = ns.unpack_val(arr_val);
+            let is_array = if known_list {
+                ns.layout_is(ap, ObjectLayout::Array)
+            } else {
+                ns.emit_is_object_with_layout(ah, ap, ObjectLayout::Array)
+            };
+            let room_bb = ns.create_block();
+            let store_bb = ns.create_block();
+            let slow_bb = ns.create_block();
+            let merge_bb = ns.create_block();
+            ns.set_cold_block(slow_bb);
+            ns.append_block_param(merge_bb, types::I64);
+            ns.ins().brif(is_array, room_bb, &[], slow_bb, &[]);
+
+            ns.switch_to_block(room_bb);
+            let (len, storage) = ns.snapshot_array(ap, Sharing::Local);
+            let cap = ns.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                storage,
+                off(ARRAY_STORAGE_CAPACITY_OFFSET),
+            );
+            let has_room = ns.ins().icmp(IntCC::UnsignedLessThan, len, cap);
+            ns.ins().brif(has_room, store_bb, &[], slow_bb, &[]);
+
+            ns.switch_to_block(store_bb);
+            let byte_off = ns.ins().ishl_imm_u(len, 4);
+            let data = ns.ins().iadd_imm_s(storage, imm(ARRAY_STORAGE_DATA_OFFSET));
+            let slot = ns.ins().iadd(data, byte_off);
+            ns.store_value(slot, 0, item, Sharing::Local);
+            let new_len = ns.ins().iadd_imm_s(len, 1);
+            ns.ins()
+                .store(MemFlagsData::trusted(), new_len, ap, off(ARRAY_LEN_OFFSET));
+            ns.ins().jump(merge_bb, &[new_len.into()]);
+            (slow_bb, merge_bb)
+        });
+
+        self.builder.switch_to_block(slow_bb);
+        let args = [RtArg::Mutator, RtArg::Val(arr_val), RtArg::Val(item)];
+        let slow_len = if proven_local {
+            self.call_rt(|r| &r.array_push_local, &args)
+        } else {
+            self.call_rt(|r| &r.array_push, &args)
+        };
+        self.builder.ins().jump(merge_bb, &[slow_len.into()]);
+
+        self.builder.switch_to_block(merge_bb);
+        Ok(self.builder.block_params(merge_bb)[0])
+    }
+
+    /// Releases the large array storage each of `releases` names. A local
+    /// that holds anything else, such as `NULL` or a small array, is skipped
+    /// without a call.
+    fn emit_releases(&mut self, releases: &[Release]) {
+        for &release in releases {
+            let value = self.read_local_boxed(release.local());
+            let (release_bb, next_bb) = self.no_safepoint(|ns| {
+                let (hdr, ptr) = ns.unpack_val(value);
+                let release_bb = ns.create_block();
+                let next_bb = ns.create_block();
+                let worth_a_call = match release {
+                    Release::FieldsOf(_) => {
+                        ns.emit_is_object_with_layout(hdr, ptr, ObjectLayout::Instance)
+                    }
+                    Release::Array(_) => {
+                        let is_array = ns.emit_is_object_with_layout(hdr, ptr, ObjectLayout::Array);
+                        let size_bb = ns.create_block();
+                        ns.ins().brif(is_array, size_bb, &[], next_bb, &[]);
+                        ns.switch_to_block(size_bb);
+                        let mem = MemFlagsData::trusted();
+                        let storage = ns.ins().load(types::I64, mem, ptr, off(ARRAY_PTR_OFFSET));
+                        let cap = ns.ins().load(
+                            types::I64,
+                            mem,
+                            storage,
+                            off(ARRAY_STORAGE_CAPACITY_OFFSET),
+                        );
+                        ns.ins().icmp_imm_s(
+                            IntCC::UnsignedGreaterThanOrEqual,
+                            cap,
+                            imm(ARRAY_STORAGE_LARGE_MIN_CAPACITY),
+                        )
+                    }
+                };
+                ns.ins().brif(worth_a_call, release_bb, &[], next_bb, &[]);
+                (release_bb, next_bb)
+            });
+            self.builder.switch_to_block(release_bb);
+            let args = [RtArg::Mutator, RtArg::Val(value)];
+            match release {
+                Release::Array(_) => self.call_rt(|r| &r.array_release_local, &args),
+                Release::FieldsOf(_) => self.call_rt(|r| &r.array_release_fields, &args),
+            }
+            self.builder.ins().jump(next_bb, &[]);
+            self.builder.switch_to_block(next_bb);
+        }
     }
 
     fn write_place_val(
@@ -2746,8 +3026,9 @@ impl<'a> FuncLowerer<'a, '_> {
             Place::Capture(idx) => self.store_cell_value(CellId::Capture(*idx), val),
             Place::Deref(cell) => self.store_cell_value(*cell, val),
             Place::Field { base, field } => {
+                let sharing = self.access.of(base);
                 self.with_field_addr(base, *field, unwind, |ns, addr| {
-                    ns.store_value_atomic(addr, 0, val);
+                    ns.store_value(addr, 0, val, sharing);
                 })
             }
             Place::Index { base, index, kind } => {
@@ -3190,7 +3471,15 @@ impl<'a> FuncLowerer<'a, '_> {
                     unwind,
                 )
             }
+            Rvalue::Heap {
+                op: InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
+                args,
+            } if args.len() == 2 => {
+                let new_len = self.emit_array_push(&args[0], &args[1], unwind)?;
+                self.scalar_val(ScalarAbi::Int, new_len)
+            }
             Rvalue::Heap { op, args } => {
+                let receiver = self.access.of_receiver(args);
                 let eval_args = self.lower_operands(args, unwind)?;
                 let check = if op.may_throw() {
                     ExcCheck::AfterBox
@@ -3199,7 +3488,15 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 let lowering = op.lowering();
                 self.check_heap_args(op.name(), lowering, &eval_args)?;
-                self.lower_heap_op(lowering, check, &[], &eval_args, dest_place, unwind)?
+                self.lower_heap_op(
+                    lowering,
+                    check,
+                    &[],
+                    &eval_args,
+                    receiver,
+                    dest_place,
+                    unwind,
+                )?
             }
         };
         Ok(LoweredVal::Boxed(boxed))
@@ -5361,6 +5658,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         _ => {}
                     }
                 }
+                let receiver = self.access.of_receiver(args);
                 let type_arg_vals = self.lower_operands(type_args, eff_unwind)?;
                 let eval_args = self.lower_operands(args, eff_unwind)?;
                 // A fallible op's result is boxed before the check; a suspending
@@ -5376,6 +5674,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     check,
                     &type_arg_vals,
                     &eval_args,
+                    receiver,
                     None,
                     eff_unwind,
                 )?;
@@ -5609,19 +5908,17 @@ impl<'a> FuncLowerer<'a, '_> {
                     return Ok(Some(LoweredVal::Int(r)));
                 }
                 (StdlibInlineMethod::ArrayPush, [a, item]) => {
-                    let arr = self.lower_operand(a, unwind)?;
-                    let it = self.lower_operand(item, unwind)?;
-                    let new_len = self.call_rt(
-                        |r| &r.array_push,
-                        &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(it)],
-                    );
+                    let new_len = self.emit_array_push(a, item, unwind)?;
                     return Ok(Some(LoweredVal::Int(new_len)));
                 }
                 (StdlibInlineMethod::ArrayAt, [a, idx]) => {
+                    let sharing = self.access.of_operand(a);
                     let arr = self.lower_operand(a, unwind)?;
                     let i = self.lower_operand_val(idx, unwind)?;
                     let i = self.lowered_i64(i);
-                    return Ok(Some(LoweredVal::Boxed(self.emit_array_at_fast(arr, i))));
+                    return Ok(Some(LoweredVal::Boxed(
+                        self.emit_array_at_fast(arr, i, sharing),
+                    )));
                 }
                 (StdlibInlineMethod::MapHas, [m, k])
                     if patterns::is_prim_map_access(
@@ -6244,12 +6541,14 @@ impl<'a> FuncLowerer<'a, '_> {
 
     /// Lowers a heap op from its [`Lowering`], checking for a pending exception
     /// where `check` says.
+    #[allow(clippy::too_many_arguments)]
     fn lower_heap_op(
         &mut self,
         lowering: Lowering,
         check: ExcCheck,
         type_args: &[GcVal],
         args: &[GcVal],
+        receiver: Sharing,
         dest_place: Option<&Place>,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
@@ -6257,7 +6556,7 @@ impl<'a> FuncLowerer<'a, '_> {
             Lowering::Rt { rt, args, .. } => (rt, args),
             Lowering::ArrayAtFast => {
                 let idx = self.unpack_known_scalar(args[1]);
-                return Ok(self.emit_array_at_fast(args[0], idx));
+                return Ok(self.emit_array_at_fast(args[0], idx, receiver));
             }
             Lowering::ChannelTryRecv => {
                 return Ok(self.lower_channel_try_recv(args[0], unwind));

@@ -606,9 +606,9 @@ impl BexScheduler {
         }
     }
 
-    /// Checks whether runnable work or an expired timer is waiting while any
-    /// `OSWorker` has executed the same `BexTask` for `>= PREEMPT_SLICE_NS` (10 ms),
-    /// and cooperatively requests preemption via `stack_limit = usize::MAX`.
+    /// Checks whether runnable work, a worker that needs the task permit, or an
+    /// expired timer is waiting while any `OSWorker` has executed the same
+    /// `BexTask` for `>= PREEMPT_SLICE_NS` (10 ms), and cooperatively requests preemption via `stack_limit = usize::MAX`.
     ///
     /// Belt-and-suspenders (`NB-50`): if an expired timer exists and NO worker is
     /// currently running, immediately wakes an idle worker to fire it.
@@ -624,7 +624,7 @@ impl BexScheduler {
                 earliest <= now
             }
         };
-        if !has_expired_timer && !self.any_queued_work() {
+        if !has_expired_timer && !self.any_queued_work() && !self.has_task_waiting_for_turn() {
             return;
         }
         let now = now_opt.unwrap_or_else(monotonic_now_ns);

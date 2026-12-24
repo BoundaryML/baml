@@ -14,14 +14,16 @@ pub(crate) use baml_native_plan::static_meta::{
 use baml_native_plan::{
     debug_info::DebugTableBuilder,
     reach::{CompiledFuncKey, format_baml_fn_qualified_name, func_display_name_includes_pkg},
+    threads::ThreadModel,
 };
 use bex2_abi::{
     COMPILED_FN_SYMBOL_CODE_SIZE_OFFSET, COMPILED_FN_SYMBOL_NAME_LEN_OFFSET,
     COMPILED_FN_SYMBOL_NAME_PTR_OFFSET, COMPILED_FN_SYMBOL_SIZE,
     COMPILED_FN_SYMBOL_START_PC_OFFSET, EXPORT_TABLE_VERSION, ExportTable, ExportTypePatch,
     ExportedFunc, ExportedGlobal, ExportedParam, ExportedType, NativeFnDebug,
-    OBJECT_HEADER_LAYOUT_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
-    PackDispatch, PackTarget, PcRangeDebug, StaticRuntimeTables, UnwindTable,
+    OBJECT_HEADER_LAYOUT_OFFSET, PACK_FLAG_SINGLE_THREADED, PACK_MODE_LIBRARY, PACK_MODE_SINGLE,
+    PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, PcRangeDebug, StaticRuntimeTables,
+    UnwindTable,
 };
 use bex2_heap_types::{ObjectLayout, SmallStringObject};
 use cranelift_module::{DataDescription, DataId, FuncId as CraneliftFuncId, Linkage, Module};
@@ -230,6 +232,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
     pack: Option<&PackMode>,
+    threads: ThreadModel,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     fn_code_sizes: &FxHashMap<CraneliftFuncId, u32>,
@@ -254,6 +257,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
         &mut raw_bytes,
         program,
         pack,
+        threads,
         &exported_funcs,
         symbols,
     )?;
@@ -750,6 +754,7 @@ fn emit_pack_dispatch<M: Module>(
     raw_bytes: &mut RawBytesPool,
     program: &LinkedMirProgram,
     pack: Option<&PackMode>,
+    threads: ThreadModel,
     exported_funcs: &[FuncId],
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
@@ -791,6 +796,9 @@ fn emit_pack_dispatch<M: Module>(
 
     let mut w = StructWriter::array::<D>(1);
     w.write_u32(at!(D, mode), mode);
+    if threads == ThreadModel::Single {
+        w.write_u32(at!(D, flags), PACK_FLAG_SINGLE_THREADED);
+    }
     raw_bytes.write_str_slice(
         module,
         &mut w,

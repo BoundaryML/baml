@@ -166,6 +166,15 @@ const _: () = assert!(ARRAY_SIZE == 32);
 pub const ARRAY_STORAGE_CAPACITY_OFFSET: usize = offset_of!(ArrayStorageObject, capacity);
 
 const _: () = assert!(ARRAY_STORAGE_CAPACITY_OFFSET == 8);
+
+/// The smallest array capacity whose storage goes to the large-object space.
+pub const ARRAY_STORAGE_LARGE_MIN_CAPACITY: usize = {
+    let mut cap = 1;
+    while bex2_heap::array_storage_alloc_size(cap) <= bex2_heap::LARGE_OBJECT_THRESHOLD {
+        cap += 1;
+    }
+    cap
+};
 const _: () = assert!(ARRAY_STORAGE_DATA_OFFSET == 16);
 
 // ============================================================================

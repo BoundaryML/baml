@@ -12,10 +12,11 @@
 use std::str::FromStr;
 
 use baml_bcu::{LocalTypeDecl, mir::OptLevel};
-use baml_mir_linker::LinkedMirProgram;
+use baml_mir_linker::{LinkedMirProgram, escape::ProgramEscape};
 use baml_native_plan::{
     reach::{ReachOptions, reaches_runtime_compile, seed_language_roots},
     scion_plan::DynamicPackagePlan,
+    threads::{ThreadModel, thread_model},
 };
 use bex2_abi::{STACK_MAP_VALUE, Scion, StackMapSite};
 use cranelift_codegen::{
@@ -33,7 +34,7 @@ use target_lexicon::{Architecture, Endianness, OperatingSystem, PointerWidth, Tr
 
 use crate::{
     CompileError, CompileOptions, CompileRoots, NativeObject, PackMode, TargetTriple,
-    lower::lower_mir_function,
+    lower::{SharingAnalysis, lower_mir_function},
     reach::{self, CompiledFuncId, HookKind},
     rodata::{self, FuncStackMaps, instance_value_header},
     scion_module::ScionModule,
@@ -254,6 +255,10 @@ pub(crate) fn compile_program_with_isa_overrides(
         pack.is_some(),
         can_compile,
     )?;
+    let sharing = SharingAnalysis {
+        escape: ProgramEscape::analyze(program),
+        threads: thread_model(program, &reach, pack.is_some()),
+    };
 
     // 2. Build the complete list of compilation jobs.
     let mut jobs: Vec<ScheduledJob> = Vec::new();
@@ -371,6 +376,7 @@ pub(crate) fn compile_program_with_isa_overrides(
                             &symbols,
                             spec,
                             options.profile,
+                            &sharing,
                             fb_ctx,
                             frontend_config,
                         )
@@ -585,6 +591,7 @@ pub(crate) fn compile_program_with_isa_overrides(
         program,
         roots,
         pack,
+        sharing.threads,
         &reach,
         &symbols,
         &fn_code_sizes,
@@ -665,6 +672,12 @@ pub(crate) fn compile_dynamic_scion(
 
     // 2. Declare functions, bake declarations into `module.arena()`, and register patch slots.
     let symbols = CompiledSymbols::declare_scion(&mut module, plan, surface_bytes, &reach, c_conv)?;
+    // Code compiled at run time joins a program that may already run tasks in
+    // parallel.
+    let sharing = SharingAnalysis {
+        escape: ProgramEscape::analyze(program),
+        threads: ThreadModel::Multi,
+    };
     let scion_slots = symbols.scion.as_ref().expect("scion slots present");
 
     // 3. Build compilation jobs for all local BAML functions, trampolines, anchor stubs, hooks, and `$init`.
@@ -772,6 +785,7 @@ pub(crate) fn compile_dynamic_scion(
                             &symbols,
                             spec,
                             options.profile,
+                            &sharing,
                             fb_ctx,
                             frontend_config,
                         )

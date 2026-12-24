@@ -4342,3 +4342,49 @@ function uncaught_unreachable() -> int throws never {
         );
     }
 }
+
+/// The array of a `for` loop is released where the loop ends, through the
+/// iterator that held it last, unless something else still holds it.
+#[test]
+fn e2e_dead_array_is_released_where_its_loop_ends() {
+    use baml_bcu::mir::MirFunctionKind;
+    use baml_mir_linker::escape::{ProgramEscape, Release};
+
+    let releases = |keep: &str, expected: &str| {
+        let src = format!(
+            r#"
+class Kept {{ items: int[] }}
+const Sink: Kept = Kept {{ items: [] }};
+function main_test() -> int {{
+    let xs: int[] = [];
+    for (let i = 0; i < 100000; i += 1) {{ xs.push(i); }}
+    {keep}
+    let sum = 0;
+    for (let x in xs) {{ sum += x; }}
+    sum + Sink.items.length()
+}}
+"#
+        );
+        let program = link_single_package(&src, OptLevel::Two);
+        let function = &program.func(find_root_func(&program, "main_test")).1.body;
+        let MirFunctionKind::Bytecode(body) = &function.kind else {
+            panic!("main_test has a body");
+        };
+        let releases: Vec<Release> = ProgramEscape::analyze(&program)
+            .facts(&program.type_defs, body, function.arity)
+            .releases(body)
+            .concat();
+        let pack = single(&program, "main_test", "main_test");
+        let exe = Exe::link("main_test", &compile_root(&program, Some(&pack), &O2));
+        assert_eq!(exe.run_ok(&[], &[("BAML_GC_STRESS", "1")]), expected);
+        releases
+    };
+    let released = releases("", "4999950000");
+    assert!(
+        released
+            .iter()
+            .any(|release| matches!(release, Release::FieldsOf(_))),
+        "{released:?}"
+    );
+    assert_eq!(releases("Sink.items = xs;", "5000050000"), []);
+}
