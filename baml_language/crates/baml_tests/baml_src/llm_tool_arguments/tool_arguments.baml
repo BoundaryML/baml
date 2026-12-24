@@ -12,11 +12,11 @@
 
 enum ToolArgGymType {
     COMMERCIAL
-    GARAGE @sap.Alias("garage-gym")
+    GARAGE @sap.Alias(name = "garage-gym")
 }
 
 class ToolArgGym {
-    name: string @sap.Alias("label"),
+    name: string @sap.Alias(name = "label"),
     gym_type: ToolArgGymType,
     tags: string[],
     notes: string @sap.Skip,

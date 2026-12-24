@@ -5,7 +5,7 @@
 
 enum Team {
     Billing,
-    Technical @sap.Alias("tech"),
+    Technical @sap.Alias(name = "tech"),
     Hidden @sap.Skip,
 }
 
@@ -52,7 +52,7 @@ class Loose {
 }
 
 class Labeled {
-    name: string @sap.Alias("full_name"),
+    name: string @sap.Alias(name = "full_name"),
     secret: string @sap.Skip,
 }
 

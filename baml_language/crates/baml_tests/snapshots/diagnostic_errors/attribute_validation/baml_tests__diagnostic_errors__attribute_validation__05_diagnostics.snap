@@ -6,8 +6,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × duplicate tag `sap.Description`
    ╭─[test.baml:7:3]
- 7 │   @@sap.Description("Second description")
-   ·   ───────────────────────────────────────
+ 7 │   @@sap.Description(text = "Second description")
+   ·   ──────────────────────────────────────────────
    ╰────
 
   [hir] E0012
@@ -27,9 +27,9 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0014
 
   × duplicate tag `sap.Alias` on `name`
-    ╭─[test.baml:17:56]
- 17 │   name string @sap.Alias("n") @sap.Description("Name") @sap.Alias("nm")
-    ·                                                        ────────────────
+    ╭─[test.baml:17:70]
+ 17 │   name string @sap.Alias(name = "n") @sap.Description(text = "Name") @sap.Alias(name = "nm")
+    ·                                                                      ───────────────────────
     ╰────
 
   [hir] E0012
@@ -50,14 +50,14 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × duplicate tag `sap.Description`
     ╭─[test.baml:30:3]
- 30 │   @@sap.Description("Second")
-    ·   ───────────────────────────
+ 30 │   @@sap.Description(text = "Second")
+    ·   ──────────────────────────────────
     ╰────
 
   [type] E0014
 
   × duplicate tag `sap.Alias` on `ACTIVE`
-    ╭─[test.baml:34:26]
- 34 │   ACTIVE @sap.Alias("a") @sap.Alias("active")
-    ·                          ────────────────────
+    ╭─[test.baml:34:33]
+ 34 │   ACTIVE @sap.Alias(name = "a") @sap.Alias(name = "active")
+    ·                                 ───────────────────────────
     ╰────

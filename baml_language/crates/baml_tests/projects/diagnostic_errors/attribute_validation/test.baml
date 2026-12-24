@@ -2,9 +2,9 @@
 
 class HasDuplicateDescription {
   name string
-  @@sap.Description("First description")
-  @@sap.Alias("AKA")
-  @@sap.Description("Second description")
+  @@sap.Description(text = "First description")
+  @@sap.Alias(name = "AKA")
+  @@sap.Description(text = "Second description")
 }
 
 class HasDuplicateField {
@@ -14,7 +14,7 @@ class HasDuplicateField {
 }
 
 class HasDuplicateFieldAttr {
-  name string @sap.Alias("n") @sap.Description("Name") @sap.Alias("nm")
+  name string @sap.Alias(name = "n") @sap.Description(text = "Name") @sap.Alias(name = "nm")
 }
 
 enum HasDuplicateVariant {
@@ -26,11 +26,11 @@ enum HasDuplicateVariant {
 enum HasDuplicateEnumAttr {
   ONE
   TWO
-  @@sap.Description("First")
-  @@sap.Description("Second")
+  @@sap.Description(text = "First")
+  @@sap.Description(text = "Second")
 }
 
 enum HasDuplicateVariantAttr {
-  ACTIVE @sap.Alias("a") @sap.Alias("active")
+  ACTIVE @sap.Alias(name = "a") @sap.Alias(name = "active")
   INACTIVE
 }

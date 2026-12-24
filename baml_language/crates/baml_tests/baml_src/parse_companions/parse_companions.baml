@@ -105,8 +105,8 @@ test "sap_parse_shape_failures_are_catchable_as_parse_errors" {
 // field and in every element of a list alike.
 
 enum ParseCompanionsDay {
-    ONE @sap.Description("MONDAY"),
-    TWO @sap.Description("TUESDAY"),
+    ONE @sap.Description(text = "MONDAY"),
+    TWO @sap.Description(text = "TUESDAY"),
 }
 
 class ParseCompanionsDayEntry {
@@ -147,7 +147,7 @@ enum ParseCompanionsMeal {
     /// eaten in the morning
     A,
     /// eaten at noon
-    B @sap.Description("LUNCH"),
+    B @sap.Description(text = "LUNCH"),
 }
 
 function ParseCompanionsParseMeal() -> ParseCompanionsMeal {

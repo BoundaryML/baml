@@ -14,12 +14,12 @@ use support::*;
 
 const DECLARED: &str = r#"
 class Resume {
-    name: string @sap.Description("Full name")
+    name: string @sap.Description(text = "Full name")
 }
 
 enum Mood {
     Happy
-    Sad @sap.Description("Not happy")
+    Sad @sap.Description(text = "Not happy")
 }
 
 function Pick<T>(x: T?) -> int { 1 }

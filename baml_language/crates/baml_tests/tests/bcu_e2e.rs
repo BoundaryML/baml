@@ -46,8 +46,8 @@ interface Describable {
 }
 
 class Tag {
-    key: string @baml.json.Rename("tag_key"),
-    weight: int @baml.json.Rename("tag_weight"),
+    key: string @baml.json.Rename(key = "tag_key"),
+    weight: int @baml.json.Rename(key = "tag_weight"),
 
     function weighted(self, factor: int) -> int throws never {
         self.weight * factor

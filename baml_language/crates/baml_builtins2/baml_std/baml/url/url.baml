@@ -364,7 +364,7 @@ rust "std_url" class Url {
         }
     }
 
-    @@sap.Description("A URL, for example https://example.com/path")
+    @@sap.Description(text = "A URL, for example https://example.com/path")
 }
 
 /// Parses `input` according to the WHATWG URL Standard, optionally resolving against `base`.

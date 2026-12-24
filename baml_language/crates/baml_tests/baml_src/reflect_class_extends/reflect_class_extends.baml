@@ -129,7 +129,7 @@ test "extends_keeps_interface_field_docs" {
     );
     let source = foo_bar_t.to_baml();
     assert.contains(source, "  /// The a field.\n  a int\n");
-    assert.contains(source, `  d int @sap.Description("The d field.")`)
+    assert.contains(source, `  d int @sap.Description(text = "The d field.")`)
 }
 
 test "extends_realizes_generic_requirements" {

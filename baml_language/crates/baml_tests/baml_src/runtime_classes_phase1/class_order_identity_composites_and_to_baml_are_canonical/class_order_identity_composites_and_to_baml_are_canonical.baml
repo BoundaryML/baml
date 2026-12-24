@@ -40,6 +40,6 @@ function main() -> string {
 test "class_order_identity_composites_and_to_baml_are_canonical" {
     assert.equal(
         main(),
-        "class Ordered {\n  a int\n  b string @sap.Description(\"second\")\n}\n<RIGHT>\nclass Ordered {\n  b string @sap.Description(\"second\")\n  a int\n}\n<OPTIONAL>\ntype RuntimeType = map<string, \"fixed\" | int>[]?\n<FLAGS>true|true|true|true|true|true|true|true",
+        "class Ordered {\n  a int\n  b string @sap.Description(text = \"second\")\n}\n<RIGHT>\nclass Ordered {\n  b string @sap.Description(text = \"second\")\n  a int\n}\n<OPTIONAL>\ntype RuntimeType = map<string, \"fixed\" | int>[]?\n<FLAGS>true|true|true|true|true|true|true|true",
     )
 }

@@ -79,8 +79,8 @@ fn valid_tags_all_four_positions_check_clean() {
         r#"
 {PRELUDE}
 class User {{
-    id: int @MyFieldTag(1, flag = true),
-    @@MyClassTag("users")
+    id: int @MyFieldTag(num = 1, flag = true),
+    @@MyClassTag(label = "users")
 }}
 enum Role {{
     Admin @MyVariantTag(code = 1),
@@ -97,7 +97,7 @@ fn wrong_position_class_tag_on_field_rejected() {
             r#"
 {PRELUDE}
 class User {{
-    id: int @MyClassTag("nope"),
+    id: int @MyClassTag(label = "nope"),
 }}
 "#
         ),
@@ -113,7 +113,7 @@ fn wrong_position_field_tag_on_class_rejected() {
 {PRELUDE}
 class User {{
     id: int,
-    @@MyFieldTag(1)
+    @@MyFieldTag(num = 1)
 }}
 "#
         ),
@@ -144,7 +144,7 @@ fn wrong_position_variant_tag_on_enum_rejected() {
 {PRELUDE}
 enum Role {{
     Admin,
-    @@MyVariantTag(1)
+    @@MyVariantTag(code = 1)
 }}
 "#
         ),
@@ -207,7 +207,7 @@ fn duplicate_tag_class_rejected() {
             r#"
 {PRELUDE}
 class User {{
-    id: int @MyFieldTag(1) @MyFieldTag(2),
+    id: int @MyFieldTag(num = 1) @MyFieldTag(num = 2),
 }}
 "#
         ),
@@ -256,7 +256,7 @@ class User {{
 }}
 "#
         ),
-        "expected",
+        "mismatched types",
     );
 }
 
@@ -444,7 +444,7 @@ class IterTag {
 }
 class Sample {
     x: int,
-    @@IterTag({ "a": [1, 2], "b": [3] })
+    @@IterTag(buckets = { "a": [1, 2], "b": [3] })
 }
 "#,
     );
@@ -513,16 +513,16 @@ class CachedTag {
 const SHARED_TAG = CachedTag { label: "orig" };
 
 class User {
-    id: int @ColTag("user_id"),
-    secret: string @baml.json.Rename("secret_key") @trace.Redact,
-    @@TableTag("users")
+    id: int @ColTag(alias = "user_id"),
+    secret: string @baml.json.Rename(key = "secret_key") @trace.Redact,
+    @@TableTag(name = "users")
     @@CachedTag
 }
 
 enum Status {
-    Active @VarTag(1),
+    Active @VarTag(code = 1),
     Inactive,
-    @@EnumTag("ST_")
+    @@EnumTag(prefix = "ST_")
 }
 
 function check_vm_tags() -> string {
@@ -593,8 +593,8 @@ function check_vm_tags() -> string {
         {
             "dyn.baml": `
 class DynRow {
-    k: string @host.ColTag("dyn_k"),
-    @@host.TableTag("dyn_tbl")
+    k: string @host.ColTag(alias = "dyn_k"),
+    @@host.TableTag(name = "dyn_tbl")
 }
 `,
         },
@@ -709,9 +709,9 @@ class MapOrBool {
 }
 
 class Row {
-    a: string @ListOrBool(["x", "y"]) @MapOrBool({ "a": 1 }),
-    b: string @ListOrBool([]) @MapOrBool({}),
-    c: string @ListOrBool(false) @MapOrBool(true),
+    a: string @ListOrBool(items = ["x", "y"]) @MapOrBool(meta = { "a": 1 }),
+    b: string @ListOrBool(items = []) @MapOrBool(meta = {}),
+    c: string @ListOrBool(items = false) @MapOrBool(meta = true),
 }
 "#,
     );
@@ -783,8 +783,8 @@ class AliasedMapTag {
 }
 
 class Row {
-    a: string @AliasedListTag(["x"], ["y"]) @AliasedMapTag({ "k": 1 }, { "m": 2 }),
-    b: string @AliasedListTag([], []) @AliasedMapTag({}, {}),
+    a: string @AliasedListTag(labels = ["x"], maybe = ["y"]) @AliasedMapTag(meta = { "k": 1 }, maybe = { "m": 2 }),
+    b: string @AliasedListTag(labels = [], maybe = []) @AliasedMapTag(meta = {}, maybe = {}),
 }
 "#,
     );
@@ -841,7 +841,7 @@ class PureOpTag {
 }
 
 class Row {
-    x: string @PureOpTag(3, 4),
+    x: string @PureOpTag(a = 3, b = 4),
 }
 "#,
     );
@@ -1601,9 +1601,60 @@ class BadUnionRhsTag {
 }
 
 class Row {
-    x: string @BadUnionRhsTag(1),
+    x: string @BadUnionRhsTag(rhs = 1),
 }
 "#,
         "must be pure",
+    );
+}
+
+#[test]
+fn positional_defaulted_tag_arg_rejected_like_regular_calls() {
+    assert_error_contains(
+        &format!(
+            r#"
+{PRELUDE}
+class User {{
+    id: int @MyFieldTag(1),
+}}
+"#
+        ),
+        "by name",
+    );
+    assert_error_contains(
+        r#"
+class User {
+    id: int @sap.Alias("user_id"),
+}
+"#,
+        "by name",
+    );
+    assert_error_contains(
+        r#"
+class User {
+    id: int @baml.json.Rename("user_id"),
+}
+"#,
+        "by name",
+    );
+}
+
+#[test]
+fn duplicate_sap_alias_or_json_rename_has_no_special_compiler_error() {
+    assert_clean(
+        r#"
+class Foo {
+    a: string @sap.Alias(name = "shared"),
+    b: string @sap.Alias(name = "shared"),
+    c: string @baml.json.Rename(key = "wire"),
+    d: string @baml.json.Rename(key = "wire"),
+}
+enum Bar {
+    A @sap.Alias(name = "same"),
+    B @sap.Alias(name = "same"),
+    C @baml.json.Rename(key = "wire"),
+    D @baml.json.Rename(key = "wire"),
+}
+"#,
     );
 }

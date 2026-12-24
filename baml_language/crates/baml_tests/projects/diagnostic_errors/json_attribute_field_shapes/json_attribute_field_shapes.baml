@@ -18,7 +18,7 @@ class FlattenOnString { x: string @baml.json.Flatten }
 class FallbackOnMapOfInt { type: "x", x: map<string, int> @baml.json.Fallback }
 
 // A field that holds the object's keys has no key to rename.
-class RenamedFlatten { x: map<string, json> @baml.json.Flatten @baml.json.Rename("y") }
+class RenamedFlatten { x: map<string, json> @baml.json.Flatten @baml.json.Rename(key = "y") }
 
 // A class has one field for the rest of the object.
 class TwoFlattens { x: map<string, json> @baml.json.Flatten, y: map<string, json> @baml.json.Flatten }

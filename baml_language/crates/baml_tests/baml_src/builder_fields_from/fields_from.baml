@@ -8,10 +8,10 @@ interface Named {
 /// An agent step.
 class Action {
     /// Which tool runs.
-    tool: string @sap.Alias("tool_name") @sap.Description("The tool to call."),
+    tool: string @sap.Alias(name = "tool_name") @sap.Description(text = "The tool to call."),
     args: map<string, string>,
     trace_id: string? @sap.Skip,
-    @@sap.Description("One step")
+    @@sap.Description(text = "One step")
 }
 
 class Person {

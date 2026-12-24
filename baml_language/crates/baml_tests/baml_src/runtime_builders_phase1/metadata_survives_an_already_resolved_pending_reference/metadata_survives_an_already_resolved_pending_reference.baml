@@ -11,5 +11,5 @@ function main() -> string {
 }
 
 test "metadata_survives_an_already_resolved_pending_reference" {
-    assert.contains(main(), `@sap.Alias("kid") @sap.Description("Frozen child")`)
+    assert.contains(main(), `@sap.Alias(name = "kid") @sap.Description(text = "Frozen child")`)
 }

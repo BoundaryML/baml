@@ -2434,15 +2434,9 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::TagGenericClassNotAllowed { .. }
         | TirTypeError::TagWrongPosition { .. } => DiagnosticId::InvalidAttributeContext,
         TirTypeError::DuplicateTag { .. } => DiagnosticId::DuplicateAttribute,
-        TirTypeError::TagBuildNotPure { .. }
-        | TirTypeError::TagArgNotConstant
-        | TirTypeError::TagUnknownKeywordArg { .. }
-        | TirTypeError::TagDuplicateKeywordArg { .. }
-        | TirTypeError::TagPositionalAfterNamed { .. }
-        | TirTypeError::TagTooManyArgs { .. }
-        | TirTypeError::TagMissingRequiredArg { .. }
-        | TirTypeError::TagArgTypeMismatch { .. } => DiagnosticId::InvalidAttributeArg,
-        TirTypeError::DuplicateSerializedKey { .. } => DiagnosticId::DuplicateFieldAlias,
+        TirTypeError::TagBuildNotPure { .. } | TirTypeError::TagArgNotConstant => {
+            DiagnosticId::InvalidAttributeArg
+        }
         // Global variables.
         TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
         TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,

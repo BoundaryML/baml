@@ -546,7 +546,7 @@ fn round_trip_rich_multi_file_multi_package_fixture_o0_and_o2() {
         "core.baml",
         r#"
 class Tag {
-  label string @sap.Description("A core tag")
+  label string @sap.Description(text = "A core tag")
 }
 
 function make_tag(s: string) -> Tag {
@@ -596,7 +596,7 @@ function wrap_tag(s: string) -> Tagged {
         r#"
 /// A documented resource class.
 class Resource<T> {
-  id int @sap.Description("Numeric ID") @sap.Alias("resource_id") @baml.json.Rename("resourceId")
+  id int @sap.Description(text = "Numeric ID") @sap.Alias(name = "resource_id") @baml.json.Rename(key = "resourceId")
   secret string @trace.Redact
   payload T
   note string?
@@ -613,7 +613,7 @@ class Resource<T> {
 }
 
 enum Status {
-  Active @sap.Description("Currently active") @sap.Alias("active")
+  Active @sap.Description(text = "Currently active") @sap.Alias(name = "active")
   Paused @sap.Skip
   Done
 }

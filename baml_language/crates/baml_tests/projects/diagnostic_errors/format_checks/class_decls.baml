@@ -24,20 +24,20 @@ class ColonFields {
 
 // ===== Field with single attribute =====
 class SingleAttrField {
-    name string @sap.Description("The user's name")
+    name string @sap.Description(text = "The user's name")
 }
 
 // ===== Field with multiple attributes =====
 class MultiAttrField {
-    name: string @sap.Description("The user's name") @sap.Alias("user_name")
-    summary string? @sap.Description("A summary") @sap.Alias("sum") @sap.stream.Done @stream.not_null
+    name: string @sap.Description(text = "The user's name") @sap.Alias(name = "user_name")
+    summary string? @sap.Description(text = "A summary") @sap.Alias(name = "sum") @sap.stream.Done @stream.not_null
 }
 
 // ===== Field type + attr exceeding limit =====
 class LongAttrField {
-    name string @sap.Description("This is an extremely long description attribute value that should push the field definition well past the default line width limit of one hundred columns")
-    data map<string, int | string | bool> @sap.Description("complex data") @sap.Alias("payload") @sap.stream.Done
-    config map<string, map<string, int | string | bool | null>> @sap.Description("deeply nested config structure for testing wrapping")
+    name string @sap.Description(text = "This is an extremely long description attribute value that should push the field definition well past the default line width limit of one hundred columns")
+    data map<string, int | string | bool> @sap.Description(text = "complex data") @sap.Alias(name = "payload") @sap.stream.Done
+    config map<string, map<string, int | string | bool | null>> @sap.Description(text = "deeply nested config structure for testing wrapping")
 }
 
 // ===== Field name + long union type exceeding limit =====
@@ -285,8 +285,8 @@ class AttributeVariety {
     a string @sap.Skip
     b: string
     
-    @sap.Alias("alt_name")
-    c string @sap.Description("desc")
+    @sap.Alias(name = "alt_name")
+    c string @sap.Description(text = "desc")
     d string @sap.stream.Done
     e string @stream.not_null
     f string @stream.with_state
@@ -294,7 +294,7 @@ class AttributeVariety {
 
 // ===== Extraneous whitespace =====
 class    ExtraWhitespace    {
-    name     string     @sap.Description(  "name"  )     @sap.Alias(  "n"  )
+    name     string     @sap.Description(  text = "name"  )     @sap.Alias(  name = "n"  )
     age     int
 }
 
@@ -416,8 +416,8 @@ class NoColonDelimiters {
 
 // ===== Fields with attributes and delimiters =====
 class AttrsWithDelimiters {
-    name: string @sap.Description("name"),
-    age: int @sap.Alias("user_age");
+    name: string @sap.Description(text = "name"),
+    age: int @sap.Alias(name = "user_age");
     active bool @sap.stream.Done
 }
 

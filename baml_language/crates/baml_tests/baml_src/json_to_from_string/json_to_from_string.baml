@@ -493,7 +493,7 @@ test "media_field_roundtrip" {
 
 // ─── Field-level attributes ──────────────────────────────────────────────────
 
-class ProfileAlias { display_name string @sap.Alias("displayName") }
+class ProfileAlias { display_name string @sap.Alias(name = "displayName") }
 
 test "alias_field_uses_raw_name_in_json" {
     assert.equal(

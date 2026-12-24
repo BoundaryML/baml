@@ -2,13 +2,13 @@
 // with their `naming`, `indent`, and `omit_nulls` options.
 
 enum ApiTone {
-    Calm @sap.Alias("calm")
+    Calm @sap.Alias(name = "calm")
     Loud
     Hidden @sap.Skip
 }
 
 class ApiNamed {
-    title: string @sap.Alias("headline"),
+    title: string @sap.Alias(name = "headline"),
     tone: ApiTone,
     note: string @sap.Skip,
 }
@@ -197,7 +197,7 @@ test "from with omit_nulls leaves out null class fields at any depth" {
 // ─── baml.ToJson overrides do not see the options ─────────────────────────────
 
 class ApiCustom {
-    inner_value: int @sap.Alias("innerValue"),
+    inner_value: int @sap.Alias(name = "innerValue"),
 
     implements baml.ToJson {
         function to_json(self) -> json throws baml.json.SerializationError {
@@ -207,8 +207,8 @@ class ApiCustom {
 }
 
 class ApiOuter {
-    outer_name: string @sap.Alias("outerName"),
-    custom: ApiCustom @sap.Alias("customValue"),
+    outer_name: string @sap.Alias(name = "outerName"),
+    custom: ApiCustom @sap.Alias(name = "customValue"),
     gone: string?,
 }
 
@@ -257,7 +257,7 @@ test "stringify writes a value typed unknown" {
 
 class ApiEvent {
     at: baml.time.Instant,
-    label: string @sap.Alias("eventLabel"),
+    label: string @sap.Alias(name = "eventLabel"),
 }
 
 function decode_event() -> string {
@@ -280,7 +280,7 @@ test "to builds a root through its FromJson override" {
 // ─── B-1822: `@alias` reaches baml.json through naming ────────────────────────
 
 class ApiOpts {
-    enable_escape: bool? @sap.Alias("enableEscape"),
+    enable_escape: bool? @sap.Alias(name = "enableEscape"),
 }
 
 function escape_flag(text: string, naming: baml.json.Naming) -> bool? {

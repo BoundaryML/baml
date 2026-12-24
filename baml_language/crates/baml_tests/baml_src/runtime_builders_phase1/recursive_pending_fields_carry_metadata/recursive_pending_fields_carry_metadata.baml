@@ -11,5 +11,5 @@ function main() -> string {
 test "recursive_pending_fields_carry_metadata" {
     let rendered = main();
     assert.contains(rendered, "label string");
-    assert.contains(rendered, `next Node? @sap.Alias("child") @sap.Description("Recursive child")`)
+    assert.contains(rendered, `next Node? @sap.Alias(name = "child") @sap.Description(text = "Recursive child")`)
 }

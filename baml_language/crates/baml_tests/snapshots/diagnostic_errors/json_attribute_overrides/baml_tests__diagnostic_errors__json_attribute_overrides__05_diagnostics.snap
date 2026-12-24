@@ -22,7 +22,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `FieldRenameWithFromJson` implements `baml.FromJson`, so its `@baml.json` tags would be ignored. Remove the tags or the override
     ╭─[json_attribute_overrides.baml:26:7]
- 26 │ class FieldRenameWithFromJson { a: string @baml.json.Rename("b") }
+ 26 │ class FieldRenameWithFromJson { a: string @baml.json.Rename(key = "b") }
     ·       ───────────────────────
     ╰────
 
@@ -30,7 +30,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `OverriddenBox` implements `baml.ToJson`, so its `@baml.json` tags would be ignored. Remove the tags or the override
     ╭─[json_attribute_overrides.baml:32:7]
- 32 │ class OverriddenBox<T> { a: T @baml.json.Rename("b") }
+ 32 │ class OverriddenBox<T> { a: T @baml.json.Rename(key = "b") }
     ·       ─────────────
     ╰────
 
@@ -38,6 +38,6 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `OverriddenMode` implements `baml.ToJson`, so its `@baml.json` tags would be ignored. Remove the tags or the override
     ╭─[json_attribute_overrides.baml:38:6]
- 38 │ enum OverriddenMode { Fast @baml.json.Rename("fast") }
+ 38 │ enum OverriddenMode { Fast @baml.json.Rename(key = "fast") }
     ·      ──────────────
     ╰────

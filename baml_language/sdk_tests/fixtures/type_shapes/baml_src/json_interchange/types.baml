@@ -57,8 +57,8 @@ class WireDefault {
 
 class WireVpc {
     type: "byo-vpc",
-    vpc_id_field: string @baml.json.Rename("vpc-id"),
-    subnets: string[]? @baml.json.Rename("subnet_ids"),
+    vpc_id_field: string @baml.json.Rename(key = "vpc-id"),
+    subnets: string[]? @baml.json.Rename(key = "subnet_ids"),
 
     @@baml.json.OmitNulls
 }
@@ -83,7 +83,7 @@ class WireCoded {
 }
 
 enum WireMode {
-    Fast @baml.json.Rename("fast-mode")
+    Fast @baml.json.Rename(key = "fast-mode")
     Slow
 }
 

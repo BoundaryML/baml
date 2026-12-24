@@ -7191,33 +7191,14 @@ impl<'db> InferenceContext<'db> {
             .cloned()
             .collect();
         let ret = ret.clone();
-        // Labels select parameters by name; unlabeled arguments fill positionally.
-        // An unknown label falls back to its position for type checking only.
-        let matched: Vec<Option<usize>> = args
+        let param_specs: Vec<crate::call_args::CallParamSpec<'_>> = params
             .iter()
-            .enumerate()
-            .map(|(index, arg)| match &arg.label {
-                Some(label) => params
-                    .iter()
-                    .position(|param| param.name.as_ref() == Some(label))
-                    .or_else(|| params.get(index).map(|_| index)),
-                None => params.get(index).map(|_| index),
+            .map(|param| crate::call_args::CallParamSpec {
+                name: param.name.as_ref(),
+                mode: param.mode,
             })
             .collect();
-        // An UNKNOWN label's positional fallback types the value but
-        // never FILLS the parameter: `search(q = "cats")` still owes
-        // `query`, so both the unknown-label and missing-required
-        // diagnostics report.
-        let label_fallback: Vec<bool> = args
-            .iter()
-            .map(|arg| {
-                arg.label.as_ref().is_some_and(|label| {
-                    !params
-                        .iter()
-                        .any(|param| param.name.as_ref() == Some(label))
-                })
-            })
-            .collect();
+        let match_result = crate::call_args::match_call_args(args, &param_specs);
         let is_lambda_arg =
             |arg: &baml_compiler2_ast::CallArg| matches!(body.exprs[arg.expr], Expr::Lambda(_));
         for pass in 0..2 {
@@ -7225,7 +7206,7 @@ impl<'db> InferenceContext<'db> {
                 if (pass == 0) == is_lambda_arg(arg) {
                     continue;
                 }
-                match matched[index] {
+                match match_result.matched[index] {
                     Some(param_index) => {
                         self.check_expr(body, arg.expr, &params[param_index].ty);
                     }
@@ -7236,65 +7217,26 @@ impl<'db> InferenceContext<'db> {
                 }
             }
         }
-        // Parameter-ordered bindings: provided slots from the matching,
-        // omitted OPTIONAL slots as defaults (required gaps get no entry;
-        // arity is S17's).
-        let mut slots: Vec<Option<ExprId>> = vec![None; params.len()];
-        for (index, arg) in args.iter().enumerate() {
-            if let Some(param_index) = matched[index]
-                && slots[param_index].is_none()
-                && !label_fallback[index]
-            {
-                slots[param_index] = Some(arg.expr);
-            }
-        }
         {
-            let provided = args.len();
-            let required = params
-                .iter()
-                .filter(|param| param.mode == baml_type::FunctionParamMode::Required)
-                .count();
-            let reports_before = self.journals.pending_diags.len();
-            if provided > params.len() {
-                self.report(PendingDiag::ArgCountMismatch {
-                    expr: call,
-                    expected: params.len(),
-                    got: provided,
-                });
-            } else {
-                let saw_named = args.iter().any(|arg| arg.label.as_ref().is_some());
-                let unfilled: Vec<usize> = (0..params.len())
-                    .filter(|&param_index| {
-                        params[param_index].mode == baml_type::FunctionParamMode::Required
-                            && slots[param_index].is_none()
-                    })
-                    .collect();
-                if !unfilled.is_empty() {
-                    if saw_named {
-                        // A named call reports each missing parameter BY
-                        // NAME (the count would misread as positional).
-                        for param_index in unfilled {
-                            if let Some(name) = params[param_index].name.clone() {
-                                self.report(PendingDiag::MissingNamedArg { expr: call, name });
-                            } else {
-                                self.report(PendingDiag::ArgCountMismatch {
-                                    expr: call,
-                                    expected: required,
-                                    got: provided,
-                                });
-                                break;
-                            }
+            if !match_result.arity_issues.is_empty() {
+                for issue in &match_result.arity_issues {
+                    match issue {
+                        crate::call_args::CallArgIssue::ArgCountMismatch { expected, got } => {
+                            self.report(PendingDiag::ArgCountMismatch {
+                                expr: call,
+                                expected: *expected,
+                                got: *got,
+                            });
                         }
-                    } else {
-                        self.report(PendingDiag::ArgCountMismatch {
-                            expr: call,
-                            expected: required,
-                            got: provided,
-                        });
+                        crate::call_args::CallArgIssue::MissingNamedArg { name } => {
+                            self.report(PendingDiag::MissingNamedArg {
+                                expr: call,
+                                name: name.clone(),
+                            });
+                        }
+                        _ => {}
                     }
                 }
-            }
-            if self.journals.pending_diags.len() > reports_before {
                 // The arity report owns every class the parameters carry:
                 // a slot only a missing argument would have determined is
                 // its cascade, not a "cannot infer" of its own.
@@ -7302,59 +7244,36 @@ impl<'db> InferenceContext<'db> {
                     self.table.taint_vars_in(&param.ty);
                 }
             }
-            // Argument-form rules (TIR's family): a positional
-            // argument after a named one; a DEFAULTED parameter
-            // supplied positionally (by-name only); a repeated name.
-            let mut seen_named = false;
-            let mut seen_labels: Vec<&baml_type::Name> = Vec::new();
-            for (index, arg) in args.iter().enumerate() {
-                match &arg.label {
-                    Some(label) => {
-                        // A named argument can also duplicate a parameter
-                        // already supplied positionally. Report it once,
-                        // including when the label itself was repeated.
-                        let duplicates_binding = !label_fallback[index]
-                            && matched[index].is_some_and(|param_index| {
-                                slots[param_index].is_some_and(|first| first != arg.expr)
-                            });
-                        if seen_labels.contains(&label) || duplicates_binding {
-                            self.report(PendingDiag::DuplicateNamedArg {
-                                expr: arg.expr,
-                                name: label.clone(),
-                            });
-                        }
-                        seen_labels.push(label);
-                        seen_named = true;
+            for issue in &match_result.form_issues {
+                match issue {
+                    crate::call_args::CallArgIssue::DuplicateNamedArg { expr, name, .. } => {
+                        self.report(PendingDiag::DuplicateNamedArg {
+                            expr: *expr,
+                            name: name.clone(),
+                        });
                     }
-                    None if seen_named => {
-                        self.report(PendingDiag::PositionalAfterNamed { expr: arg.expr });
+                    crate::call_args::CallArgIssue::PositionalAfterNamed { expr, .. } => {
+                        self.report(PendingDiag::PositionalAfterNamed { expr: *expr });
                     }
-                    None => {
-                        if let Some(param_index) = matched[index]
-                            && params[param_index].mode == baml_type::FunctionParamMode::Optional
-                            && let Some(name) = params[param_index].name.clone()
-                        {
-                            self.report(PendingDiag::PositionalDefaultedArg {
-                                expr: arg.expr,
-                                name,
-                            });
-                        }
+                    crate::call_args::CallArgIssue::PositionalDefaultedArg {
+                        expr, name, ..
+                    } => {
+                        self.report(PendingDiag::PositionalDefaultedArg {
+                            expr: *expr,
+                            name: name.clone(),
+                        });
                     }
-                }
-            }
-            for arg in args {
-                if let Some(label) = &arg.label
-                    && !params
-                        .iter()
-                        .any(|param| param.name.as_ref() == Some(label))
-                {
-                    self.report(PendingDiag::UnknownNamedArg {
-                        expr: call,
-                        name: label.clone(),
-                    });
+                    crate::call_args::CallArgIssue::UnknownNamedArg { name, .. } => {
+                        self.report(PendingDiag::UnknownNamedArg {
+                            expr: call,
+                            name: name.clone(),
+                        });
+                    }
+                    _ => {}
                 }
             }
         }
+        let slots = match_result.slots;
         let bindings: Vec<ParamBinding> = slots
             .iter()
             .enumerate()

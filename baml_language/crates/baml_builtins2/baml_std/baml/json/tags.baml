@@ -1,4 +1,4 @@
-/// Rename a class field or enum variant on the JSON wire (`@baml.json.Rename("wire_key")`).
+/// Rename a class field or enum variant on the JSON wire (`@baml.json.Rename(key = "wire_key")`).
 class Rename {
     key: string,
 

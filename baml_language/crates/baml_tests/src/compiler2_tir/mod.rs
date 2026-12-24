@@ -1068,11 +1068,13 @@ pub(crate) mod support {
                                         .unwrap_or_default();
                                     let mut field_attr_strs: Vec<String> = Vec::new();
                                     if let Some(description) = &fattrs.description {
-                                        field_attr_strs
-                                            .push(format!("@sap.Description({description:?})"));
+                                        field_attr_strs.push(format!(
+                                            "@sap.Description(text = {description:?})"
+                                        ));
                                     }
                                     if let Some(alias) = &fattrs.alias {
-                                        field_attr_strs.push(format!("@sap.Alias({alias:?})"));
+                                        field_attr_strs
+                                            .push(format!("@sap.Alias(name = {alias:?})"));
                                     }
                                     if fattrs.skip {
                                         field_attr_strs.push("@sap.Skip".to_string());

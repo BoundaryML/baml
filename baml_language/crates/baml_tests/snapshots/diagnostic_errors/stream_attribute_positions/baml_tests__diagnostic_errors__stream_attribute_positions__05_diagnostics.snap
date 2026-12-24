@@ -47,9 +47,9 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × tags are not allowed on an interface field; `@sap.Alias` cannot be attached here
     ╭─[stream_attribute_positions.baml:21:15]
- 21 │   weight: int @sap.Alias("w")
-    ·               ───────┬───────
-    ·                      ╰── tags are not allowed here
+ 21 │   weight: int @sap.Alias(name = "w")
+    ·               ───────────┬──────────
+    ·                          ╰── tags are not allowed here
     ╰────
 
   [hir] E0016

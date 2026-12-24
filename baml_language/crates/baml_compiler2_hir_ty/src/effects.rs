@@ -65,6 +65,7 @@
 //! any hole as "can do anything"; one that sees the whole program resolves it
 //! against its candidates.
 
+mod purity;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
@@ -85,6 +86,7 @@ use baml_compiler2_hir::{
         FileSemanticIndex, PathResolution,
     },
 };
+pub(crate) use purity::callable_is_pure;
 
 use crate::{
     extern_loc::{FunctionRef, InterfaceRef, extern_function_row},

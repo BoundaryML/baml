@@ -7,8 +7,8 @@
 class Item {
     label: string,
 
-    @@sap.Alias("Entry")
-    @@sap.Description("One item")
+    @@sap.Alias(name = "Entry")
+    @@sap.Description(text = "One item")
 }
 
 class Note {

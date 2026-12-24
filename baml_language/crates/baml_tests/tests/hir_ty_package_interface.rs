@@ -50,7 +50,7 @@ interface View<T> requires Parent {
 }
 
 class Box<T extends View<int>> {
-    value T @sap.Description("payload")
+    value T @sap.Description(text = "payload")
 
     function get_value(self) -> T throws never {
         self.value
