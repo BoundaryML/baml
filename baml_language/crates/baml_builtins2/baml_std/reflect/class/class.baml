@@ -93,11 +93,9 @@ class Builder {
     _resolved: root.Type?,
 
     /// Append one field in definition order.
-    function field(
-        self,
-        name: string,
-        ty: root.TypeView | PendingType,
-    ) -> Builder throws root.errors.CompilationError {
+    function field(self, name: string, ty: root.TypeView | PendingType) -> Builder
+        throws root.errors.CompilationError
+    {
         let row = match (ty) {
             let view: root.TypeView => view.as_type(),
             let other => other,
@@ -108,11 +106,8 @@ class Builder {
     /// (internal) Internal native backing `field`; a field type that is not
     /// pending is a `type` value.
     //rust:allow_object_writes
-    rust function _field(
-        self,
-        name: string,
-        ty: root.Type | PendingType,
-    ) -> Builder throws root.errors.CompilationError
+    rust function _field(self, name: string, ty: root.Type | PendingType) -> Builder
+        throws root.errors.CompilationError
 
     /// Append every field of `some_class`, in declaration order, with all of
     /// its metadata: alias, description, docstring, other and skip.

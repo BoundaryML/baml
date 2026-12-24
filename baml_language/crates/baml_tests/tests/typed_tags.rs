@@ -1640,6 +1640,8 @@ class Meta {
     count: int,
 }
 
+const CFG = Meta { label: "cfg_wire", count: 7 };
+
 class RichTag {
     keys: string[],
     scores: map<string, int>,
@@ -1667,12 +1669,14 @@ class User {
             pair = (WIRE_KEY, !ENABLED),
             meta = Meta { label: EXTRA_KEY, count: LIMIT },
         ),
+    cfg_field: string
+        @baml.json.Rename(key = CFG.label),
 }
 
 function check_const_tags() -> string {
-    let u = User { name: "alice" };
+    let u = User { name: "alice", cfg_field: "v" };
     let encoded = baml.json.stringify(u);
-    if (encoded != "{\"wire_user_name\":\"alice\"}") {
+    if (encoded != "{\"wire_user_name\":\"alice\",\"cfg_wire\":\"v\"}") {
         return `bad-json:${encoded}`;
     }
 
@@ -1681,6 +1685,9 @@ function check_const_tags() -> string {
     let f = cls.fields()[0];
     let ren = f.tag<baml.json.Rename>();
     if (ren == null || ren.key != "wire_user_name") { return "bad-rename-tag"; }
+
+    let cfg_ren = cls.fields()[1].tag<baml.json.Rename>();
+    if (cfg_ren == null || cfg_ren.key != "cfg_wire") { return "bad-cfg-rename-tag"; }
 
     let rich = f.tag<RichTag>();
     if (rich == null) { return "no-rich"; }
@@ -1710,4 +1717,23 @@ function check_const_tags() -> string {
         .await
         .expect("check_const_tags executes on VM");
     assert_eq!(result, BexExternalValue::String("ok".into()));
+}
+
+#[test]
+fn method_syntax_error_does_not_suppress_field_tag_type_error() {
+    let errors = error_diagnostics_for(
+        r#"
+class Broken {
+    id: int @sap.Alias(name = 123),
+    function bad(self) -> int {
+        let f = (x: => ;
+        1
+    }
+}
+"#,
+    );
+    assert!(
+        errors.iter().any(|d| d.code() == "E0001"),
+        "expected tag type mismatch (E0001) despite unrelated method syntax error, got: {errors:#?}"
+    );
 }

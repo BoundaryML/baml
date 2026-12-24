@@ -918,8 +918,6 @@ fn enriched_interface_is_symbolic_loc_free_and_borsh_stable() {
     assert!(associated_types[0].default.is_some());
     // An interface field is a signature: only its docstring travels.
     assert_eq!(fields[0].2.docstring.as_deref(), Some("The view's label."));
-    assert_eq!(fields[0].2.alias, None);
-    assert_eq!(fields[0].2.description, None);
     assert_eq!(required_methods.len(), 1);
     assert_eq!(default_methods.len(), 1);
     assert!(matches!(
@@ -927,7 +925,7 @@ fn enriched_interface_is_symbolic_loc_free_and_borsh_stable() {
         ExternalCallTarget::Interface { .. }
     ));
 
-    // A class field's lowered attributes export as they were written.
+    // A class's fields export with their docstrings; tags travel generically.
     let ExportedType::Class {
         body: ExportedClassBody::Fields(box_fields),
         ..
@@ -938,7 +936,8 @@ fn enriched_interface_is_symbolic_loc_free_and_borsh_stable() {
     else {
         panic!("Box must export as a class");
     };
-    assert_eq!(box_fields[0].2.description.as_deref(), Some("payload"));
+    assert_eq!(box_fields.len(), 1);
+    assert_eq!(box_fields[0].0.as_str(), "value");
 
     let choose = interface
         .rows

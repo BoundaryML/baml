@@ -577,12 +577,18 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             let owner_tainted = match baml_compiler2_hir::body::body_scope(db, owner) {
                 Some(scope) => {
                     let idx = scope.file_scope_id(db).index() as usize;
-                    idx < index.scopes.len() && {
-                        let descendants = &index.scopes[idx].descendants;
-                        tainted.contains(&idx)
-                            || (descendants.start.index()..descendants.end.index())
-                                .any(|i| tainted.contains(&(i as usize)))
-                    }
+                    idx < index.scopes.len()
+                        && if matches!(owner, BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_))
+                        {
+                            // Class/enum tags live on the declaration header/fields,
+                            // not inside descendant method bodies.
+                            tainted.contains(&idx)
+                        } else {
+                            let descendants = &index.scopes[idx].descendants;
+                            tainted.contains(&idx)
+                                || (descendants.start.index()..descendants.end.index())
+                                    .any(|i| tainted.contains(&(i as usize)))
+                        }
                 }
                 None if matches!(owner, BodyOwnerId::ParameterDefaults(_)) => false,
                 None => continue,

@@ -678,6 +678,7 @@ package reflect
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	baml_go "github.com/boundaryml/baml-go"
 	"__SDK_IMPORT__/internal/bootstrap"
@@ -725,12 +726,19 @@ func NewEnumValue(name string, options ...MetadataOption) EnumValue {
 // TypeOf converts a supported Go token to its BAML type.
 func TypeOf[T any]() Type { return baml_go.TypeOf[T]() }
 
+func hasUnsupportedMetadata(m Metadata) bool {
+	return m.Alias != nil || m.Description != nil || m.Docstring != nil || len(m.Other) > 0
+}
+
 // Class validates and constructs a closed runtime class. Slice order is BAML
 // definition order; duplicate rows are intentionally preserved for diagnostics.
 func Class(ctx context.Context, name string, fields []Field) (Type, error) {
 	if err := bootstrap.Ensure(); err != nil { return Type{}, err }
 	rows := make([]baml_go.NamedInput, len(fields))
 	for index, field := range fields {
+		if hasUnsupportedMetadata(field.Metadata) {
+			return Type{}, fmt.Errorf("reflect.Class: field %q metadata options are not supported; attach typed tags on BAML declarations instead", field.Name)
+		}
 		rows[index] = baml_go.NamedInput{Name: field.Name, Value: baml_go.Type(field.Metadata.Type)}
 	}
 	result, err := baml_go.Call(ctx, "reflect.Class.new", map[string]baml_go.Input{
@@ -756,6 +764,9 @@ func Enum(ctx context.Context, name string, values []EnumValue) (Type, error) {
 	if err := bootstrap.Ensure(); err != nil { return Type{}, err }
 	rows := make([]baml_go.Input, len(values))
 	for index, value := range values {
+		if hasUnsupportedMetadata(value.Metadata) {
+			return Type{}, fmt.Errorf("reflect.Enum: value %q metadata options are not supported; attach typed tags on BAML declarations instead", value.Name)
+		}
 		rows[index] = baml_go.String(value.Name)
 	}
 	result, err := baml_go.Call(ctx, "reflect.Enum.new", map[string]baml_go.Input{

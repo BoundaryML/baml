@@ -48,20 +48,17 @@ class Class {
     ///   interface in the closure has a method without a default body, if
     ///   `fields` names a field an interface already declares, or if two
     ///   interfaces declare the same field with different types.
-    function extends<I>(
-        name: string,
-        fields: map<string, root.TypeView>,
-    ) -> root.Class throws root.errors.CompilationError {
+    function extends<I>(name: string, fields: map<string, root.TypeView>) -> root.Class
+        throws root.errors.CompilationError
+    {
         Class._extends<I>(name, root._as_type_map(fields))
     }
 
     /// (internal) Internal native backing `extends`; every field type is a
     /// `type` value.
     //rust:allow_object_writes
-    rust function _extends<I>(
-        name: string,
-        fields: map<string, root.Type>,
-    ) -> root.Class throws root.errors.CompilationError
+    rust function _extends<I>(name: string, fields: map<string, root.Type>) -> root.Class
+        throws root.errors.CompilationError
 
     /// Start an incrementally-defined runtime class. Builders are required when
     /// one or more fields recursively refer to the class being defined.

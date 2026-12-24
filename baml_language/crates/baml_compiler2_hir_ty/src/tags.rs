@@ -93,9 +93,13 @@ pub struct ResolvedTag<'db> {
 }
 
 impl<'db> ResolvedTag<'db> {
-    /// Extracts a static string argument by parameter name when explicitly
-    /// passed as a string literal, pure backtick template, or module-level
-    /// `const` binding resolving to one.
+    /// Extracts a static string argument by parameter name when passed as a
+    /// string literal, pure backtick template, or module-level `const` binding
+    /// (including field projections on `const` objects) resolving to one.
+    ///
+    /// When the parameter was omitted at the tag site (defaulted stdlib tag
+    /// parameter), returns `Some(String::new())`. Returns `None` if an explicit
+    /// expression cannot be statically resolved to a string constant.
     pub fn string_arg_by_name(
         &self,
         db: &'db dyn baml_compiler2_hir::Db,
@@ -106,24 +110,113 @@ impl<'db> ResolvedTag<'db> {
             .params
             .iter()
             .position(|p| p.name.as_ref().is_some_and(|n| n.as_str() == param_name))?;
-        let expr_id = (*self.param_args.get(idx)?)?;
+        let Some(expr_id) = *self.param_args.get(idx)? else {
+            return Some(String::new());
+        };
         let mut visited = FxHashSet::default();
         extract_static_string_const(db, self.owner, expr_id, &mut visited)
     }
 }
 
+/// Follow empty single-tail blocks, module-level `const` bindings, and field
+/// projections on `const` object literals to the underlying constant expression.
+fn resolve_static_const_expr<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: BodyOwnerId<'db>,
+    expr_id: ExprId,
+    visited_lets: &mut FxHashSet<LetLoc<'db>>,
+) -> Option<(BodyOwnerId<'db>, ExprId)> {
+    let owner_body = baml_compiler2_hir::body::body(db, owner);
+    let expr_body = owner_body.expr_body()?;
+    match &expr_body.exprs[expr_id] {
+        Expr::Block {
+            stmts,
+            tail_expr: Some(inner),
+        } if stmts.is_empty() => resolve_static_const_expr(db, owner, *inner, visited_lets),
+        Expr::Path(path) => {
+            let inference = crate::infer::infer_body(db, owner);
+            let root = inference.global_roots.get(&expr_id)?;
+            let DeclRef::Source(let_loc) = root.binding else {
+                return None;
+            };
+            if !visited_lets.insert(let_loc) {
+                return None;
+            }
+            let resolved = (|| {
+                let init_body = baml_compiler2_hir::body::let_body(db, let_loc);
+                let LetBody::Expr(init_expr_body) = init_body.as_ref() else {
+                    return None;
+                };
+                let root_expr = init_expr_body.root_expr?;
+                let mut cur = resolve_static_const_expr(
+                    db,
+                    BodyOwnerId::Let(let_loc),
+                    root_expr,
+                    visited_lets,
+                )?;
+                for seg in &path[root.segments..] {
+                    cur = resolve_object_field(db, cur.0, cur.1, seg, visited_lets)?;
+                }
+                Some(cur)
+            })();
+            visited_lets.remove(&let_loc);
+            resolved
+        }
+        Expr::MemberAccess { base, member } => {
+            let (base_owner, base_expr) =
+                resolve_static_const_expr(db, owner, *base, visited_lets)?;
+            resolve_object_field(db, base_owner, base_expr, member, visited_lets)
+        }
+        _ => Some((owner, expr_id)),
+    }
+}
+
+/// Resolve a field projection `.field_name` against a statically resolved
+/// `Expr::Object` literal (including its spreads).
+fn resolve_object_field<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: BodyOwnerId<'db>,
+    expr_id: ExprId,
+    field_name: &Name,
+    visited_lets: &mut FxHashSet<LetLoc<'db>>,
+) -> Option<(BodyOwnerId<'db>, ExprId)> {
+    let owner_body = baml_compiler2_hir::body::body(db, owner);
+    let expr_body = owner_body.expr_body()?;
+    let Expr::Object {
+        fields, spreads, ..
+    } = &expr_body.exprs[expr_id]
+    else {
+        return None;
+    };
+    if let Some(field) = fields.iter().rev().find(|f| f.name == *field_name) {
+        return resolve_static_const_expr(db, owner, field.value, visited_lets);
+    }
+    for spread in spreads.iter().rev() {
+        if let Some((spread_owner, spread_expr)) =
+            resolve_static_const_expr(db, owner, spread.expr, visited_lets)
+            && let Some(found) =
+                resolve_object_field(db, spread_owner, spread_expr, field_name, visited_lets)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// Resolve a compile-time string expression (`"..."`, pure `` `...` ``, or a
-/// module-level `const` binding resolving to one) for static tag consumers
-/// (`baml_sdkgen`, `baml.json` hints, etc.).
+/// module-level `const` binding / `const` object field resolving to one) for
+/// static tag consumers (`baml_sdkgen`, `baml.json` hints, etc.).
 fn extract_static_string_const<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
     expr_id: ExprId,
     visited_lets: &mut FxHashSet<LetLoc<'db>>,
 ) -> Option<String> {
-    let owner_body = baml_compiler2_hir::body::body(db, owner);
+    let (resolved_owner, resolved_expr) =
+        resolve_static_const_expr(db, owner, expr_id, visited_lets)?;
+    let owner_body = baml_compiler2_hir::body::body(db, resolved_owner);
     let expr_body = owner_body.expr_body()?;
-    match &expr_body.exprs[expr_id] {
+    match &expr_body.exprs[resolved_expr] {
         Expr::Literal(ast::Literal::String(s)) => Some(s.clone()),
         Expr::Template {
             tag: TemplateTag::Default { .. },
@@ -137,29 +230,6 @@ fn extract_static_string_const<'db>(
                 }
             }
             Some(out)
-        }
-        Expr::Block {
-            stmts,
-            tail_expr: Some(inner),
-        } if stmts.is_empty() => extract_static_string_const(db, owner, *inner, visited_lets),
-        Expr::Path(path) => {
-            let inference = crate::infer::infer_body(db, owner);
-            let root = inference.global_roots.get(&expr_id)?;
-            if root.segments != path.len() {
-                return None;
-            }
-            let DeclRef::Source(let_loc) = root.binding else {
-                return None;
-            };
-            if !visited_lets.insert(let_loc) {
-                return None;
-            }
-            let init_body = baml_compiler2_hir::body::let_body(db, let_loc);
-            let LetBody::Expr(init_expr_body) = init_body.as_ref() else {
-                return None;
-            };
-            let root_expr = init_expr_body.root_expr?;
-            extract_static_string_const(db, BodyOwnerId::Let(let_loc), root_expr, visited_lets)
         }
         _ => None,
     }
@@ -235,9 +305,9 @@ pub fn stdlib_class_tags<'db>(
     for tag in tags {
         let h = &tag.tag_class;
         if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Alias") {
-            out.alias = Some(tag.string_arg_by_name(db, "name").unwrap_or_default());
+            out.alias = tag.string_arg_by_name(db, "name");
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Description") {
-            out.description = Some(tag.string_arg_by_name(db, "text").unwrap_or_default());
+            out.description = tag.string_arg_by_name(db, "text");
         } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "OmitNulls") {
             out.json_omit_nulls = true;
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &["stream"], "Done") {
@@ -258,9 +328,9 @@ pub fn stdlib_field_tags<'db>(
     for tag in tags {
         let h = &tag.tag_class;
         if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Alias") {
-            out.alias = Some(tag.string_arg_by_name(db, "name").unwrap_or_default());
+            out.alias = tag.string_arg_by_name(db, "name");
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Description") {
-            out.description = Some(tag.string_arg_by_name(db, "text").unwrap_or_default());
+            out.description = tag.string_arg_by_name(db, "text");
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Skip") {
             out.skip = true;
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &["stream"], "Done") {
@@ -268,7 +338,7 @@ pub fn stdlib_field_tags<'db>(
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &["stream"], "MustExist") {
             out.must_exist = true;
         } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "Rename") {
-            out.json_rename = Some(tag.string_arg_by_name(db, "key").unwrap_or_default());
+            out.json_rename = tag.string_arg_by_name(db, "key");
         } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "Flatten") {
             out.json_flatten = true;
         } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "Fallback") {
@@ -289,9 +359,9 @@ pub fn stdlib_enum_tags<'db>(
     for tag in tags {
         let h = &tag.tag_class;
         if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Alias") {
-            out.alias = Some(tag.string_arg_by_name(db, "name").unwrap_or_default());
+            out.alias = tag.string_arg_by_name(db, "name");
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Description") {
-            out.description = Some(tag.string_arg_by_name(db, "text").unwrap_or_default());
+            out.description = tag.string_arg_by_name(db, "text");
         }
     }
     out
@@ -306,13 +376,13 @@ pub fn stdlib_variant_tags<'db>(
     for tag in tags {
         let h = &tag.tag_class;
         if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Alias") {
-            out.alias = Some(tag.string_arg_by_name(db, "name").unwrap_or_default());
+            out.alias = tag.string_arg_by_name(db, "name");
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Description") {
-            out.description = Some(tag.string_arg_by_name(db, "text").unwrap_or_default());
+            out.description = tag.string_arg_by_name(db, "text");
         } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Skip") {
             out.skip = true;
         } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "Rename") {
-            out.json_rename = Some(tag.string_arg_by_name(db, "key").unwrap_or_default());
+            out.json_rename = tag.string_arg_by_name(db, "key");
         }
     }
     out

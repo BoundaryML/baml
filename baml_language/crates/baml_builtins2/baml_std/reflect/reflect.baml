@@ -145,9 +145,7 @@ function _as_types(types: root.TypeView[]) -> root.Type[] throws never {
 
 /// (internal) Class field rows with each view replaced by the `type` value it
 /// views; see `_as_types`.
-function _as_type_map(
-    fields: map<string, root.TypeView>,
-) -> map<string, root.Type> throws never {
+function _as_type_map(fields: map<string, root.TypeView>) -> map<string, root.Type> throws never {
     let rows: map<string, root.Type> = {};
     // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
     for (let i = 0; i < fields.length(); i += 1) {

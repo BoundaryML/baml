@@ -16,7 +16,7 @@ use std::{
 
 use baml_compiler_diagnostics::{
     Diagnostic, DiagnosticId, DiagnosticPhase,
-    runtime_type::{self, DuplicateMemberKind, InvalidIdentifierKind, SerializedKeyContainer},
+    runtime_type::{self, DuplicateMemberKind, InvalidIdentifierKind},
 };
 use bex_heap::TlabHolder;
 use bex_vm_types::{
@@ -593,7 +593,6 @@ fn prepare_group(
         }
 
         let mut fields = Vec::with_capacity(node.fields.len());
-        let mut serialized_keys = HashSet::new();
         for field in &node.fields {
             if !is_baml_identifier(&field.name) {
                 diagnostics.push(
@@ -654,13 +653,6 @@ fn prepare_group(
                     }
                 }
             };
-            let serialized = row.alias.as_deref().unwrap_or(&row.name);
-            if !serialized_keys.insert(serialized.to_string()) {
-                diagnostics.push(runtime_type::duplicate_serialized_key(
-                    serialized,
-                    SerializedKeyContainer::Class,
-                ));
-            }
             fields.push(row);
         }
         // Each attribute claims every key left over, so only one field may.
