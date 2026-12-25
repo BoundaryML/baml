@@ -9504,7 +9504,27 @@ impl<'db> InferenceContext<'db> {
             Some(ref def) => self
                 .resolved_type_alias_info(def)
                 .filter(|info| !info.params.is_empty()),
-            None => None,
+            None => {
+                // Generic class aliases like `set` -> `baml.Set<T>` resolve
+                // unpinned so static calls (`set.new<int>()`, `set.from([...])`,
+                // `set<int>.new()`) instantiate the class's generic parameter
+                // at the call site.
+                if let [single] = prefix
+                    && let Some(alias) = baml_type::compiler_aliases::by_spelling(single.as_str())
+                    && matches!(
+                        alias.construction,
+                        baml_type::compiler_aliases::Construction::Class
+                    )
+                    && alias.arity > 0
+                    && let Some(name) = alias.definition.and_then(|d| d.decl_name(self.lang()))
+                {
+                    let probe = Ty::intern(baml_type::interned::InferTy::Class(name, [].into()));
+                    if let Some((class_ref, _)) = self.class_ref_for_ty(&probe) {
+                        return Some((class_ref, None, 0));
+                    }
+                }
+                None
+            }
         };
         if let Some(alias_info) = alias_info {
             let (_, target, consumed) = self.instantiate_qualifier_generic_alias(
@@ -9561,8 +9581,8 @@ impl<'db> InferenceContext<'db> {
             [single] => {
                 baml_type::compiler_aliases::by_spelling(single.as_str()).and_then(|alias| {
                     match alias.construction {
-                        // `image` names its class, wherever the qualifier is.
-                        baml_type::compiler_aliases::Construction::Class => {
+                        // `image` names its 0-arity class, wherever the qualifier is.
+                        baml_type::compiler_aliases::Construction::Class if alias.arity == 0 => {
                             let name = alias.definition?.decl_name(self.lang())?;
                             Some(crate::lower::class_ty(self.lang(), name, Vec::new()))
                         }

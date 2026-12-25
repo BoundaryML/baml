@@ -4464,3 +4464,57 @@ function main_test() -> int {
     let exe = Exe::link("typed_wildcard", &obj);
     assert_eq!(exe.run_ok(&[], &[]), "340");
 }
+
+/// Built-in pure-BAML `set<T>` (`baml.Set<T>`) and `Array.is_empty()` work
+/// end-to-end through the Cranelift AOT compiler without breaking `map.set` or
+/// `let set = ...`.
+#[test]
+fn e2e_builtin_set_and_array_is_empty() {
+    let src = r#"
+function main_test() -> string {
+    let empty_arr: int[] = [];
+    let full_arr: int[] = [1, 2];
+    let arr_ok = empty_arr.is_empty() && !full_arr.is_empty();
+
+    let a: set<int> = set.new();
+    let init_empty = a.is_empty();
+    let add1 = a.add(1);
+    let add2 = a.add(2);
+    let add1_dup = a.add(1);
+    let add3 = a.add(3);
+    let b = set.from([3, 2, 1]);
+    let eq_ok = a == b;
+
+    let c = set.from([2, 3, 4]);
+    let u = a.union(c);
+    let inter = a.intersection(c);
+    let diff = a.difference(c);
+
+    let sum = 0;
+    for (let x in u) {
+        sum += x;
+    }
+
+    let ts: set<reflect.Type> = set.new();
+    ts.add(reflect.Type.of<int>());
+    ts.add(reflect.Type.of<string>());
+    ts.add(reflect.Type.of<int>());
+
+    let m: map<string, int> = {};
+    m.set("ok", 7);
+    let set = 5;
+
+    `${arr_ok}|${init_empty}|${add1}|${add2}|${add1_dup}|${add3}|${eq_ok}|${sum}|${inter.length()}|${diff.values().join(",")}|${ts.length()}|${m.get("ok") ?? 0}|${set}|${string.from(diff)}`
+}
+"#;
+    let program = link_single_package(src, OptLevel::Two);
+    let pack = single(&program, "main_test", "main_test");
+    let exe = Exe::link(
+        "builtin_set_and_array_is_empty",
+        &compile_root(&program, Some(&pack), &O2),
+    );
+    assert_eq!(
+        exe.run_ok(&[], &[]),
+        "true|true|true|true|false|true|true|10|2|1|2|7|5|set {1}"
+    );
+}
