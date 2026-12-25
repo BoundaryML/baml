@@ -683,7 +683,7 @@ impl BridgeBuildArgs {
             if generator.backend == baml_sdkgen_types::Backend::Native
                 && !matches!(
                     generator.output_type,
-                    OutputType::PythonPydantic | OutputType::TypescriptNode
+                    OutputType::PythonPydantic | OutputType::TypescriptNode | OutputType::Go
                 )
             {
                 anyhow::bail!(
@@ -820,25 +820,28 @@ impl BridgeBuildArgs {
                         .collect()
                 }
                 OutputType::Go => {
-                    let generated =
-                        sdkgen_go::try_to_source_code_with_bytecode_and_metadata_and_options(
-                            &pool,
-                            &baml_bytecode,
-                            &embedded_baml_toml,
-                            &sdkgen_go::GoGenOptions {
-                                naming_convention: generator.naming_convention,
-                                sdk_import_path: generator
-                                    .sdk_import_path
-                                    .as_deref()
-                                    .expect("validated Go bridge must have sdk_import_path"),
-                                package_name: generator
-                                    .package_name
-                                    .as_deref()
-                                    .unwrap_or(sdkgen_go::DEFAULT_PACKAGE_NAME),
-                                max_typed_union_arity: generator.max_typed_union_arity,
-                            },
-                        )
-                        .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
+                    // `baml build --shared` names the library after the
+                    // project; the native package looks for that name.
+                    let generated = sdkgen_go::try_to_source_code_with_backend(
+                        &pool,
+                        &baml_bytecode,
+                        Some(&embedded_baml_toml),
+                        &sdkgen_go::GoGenOptions {
+                            naming_convention: generator.naming_convention,
+                            sdk_import_path: generator
+                                .sdk_import_path
+                                .as_deref()
+                                .expect("validated Go bridge must have sdk_import_path"),
+                            package_name: generator
+                                .package_name
+                                .as_deref()
+                                .unwrap_or(sdkgen_go::DEFAULT_PACKAGE_NAME),
+                            max_typed_union_arity: generator.max_typed_union_arity,
+                        },
+                        generator.backend,
+                        Some(pkg_name),
+                    )
+                    .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
                     report_skipped(reporter, "Go", &generated.warnings, self.show_all_skips);
                     generated
                         .files
@@ -1223,10 +1226,10 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
         } else {
             None
         };
-        let max_typed_union_arity = if matches!(output_type, Some(OutputType::Go)) {
+        let explicit_max_typed_union_arity = if matches!(output_type, Some(OutputType::Go)) {
             match entry.max_typed_union_arity.as_ref() {
-                None => sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY,
-                Some(value) if *value.get_ref() >= 0 => *value.get_ref() as usize,
+                None => None,
+                Some(value) if *value.get_ref() >= 0 => Some(*value.get_ref() as usize),
                 Some(value) => {
                     diags.push(
                         Diagnostic::error(
@@ -1244,7 +1247,7 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
                         )
                         .with_phase(DiagnosticPhase::Validation),
                     );
-                    sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
+                    None
                 }
             }
         } else {
@@ -1266,7 +1269,7 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
                     .with_phase(DiagnosticPhase::Validation),
                 );
             }
-            sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
+            None
         };
         let package_name = match (output_type, entry.package_name.as_ref()) {
             (Some(output_type), Some(value)) => {
@@ -1393,6 +1396,15 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             },
         };
 
+        let max_typed_union_arity = explicit_max_typed_union_arity.unwrap_or(
+            if matches!(output_type, OutputType::Go)
+                && backend == baml_sdkgen_types::Backend::Native
+            {
+                sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY
+            } else {
+                sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
+            },
+        );
         bridges.push(LanguageBridgeDef {
             name: name.clone(),
             output_type,

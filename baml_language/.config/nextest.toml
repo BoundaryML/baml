@@ -45,7 +45,7 @@ threads-required = 4
 filter = '''
 package(=baml_cli) & (
   binary(=pack_e2e) | binary(=pack_native_e2e) | binary(=rust_packages_e2e) | binary(=embedded_telemetry_e2e)
-  | binary(=native_sdk_e2e)
+  | binary(=native_sdk_e2e) | binary(=native_go_e2e)
   | (binary(=telemetry_recording_e2e) & test(/^packed_/))
   | (binary(=signal_e2e) & test(=pack_signal_cancels_main_and_runs_defer))
   | (binary(=signal_forwarding_e2e) & test(/^(packed_run_|wrapper_)/))
@@ -181,12 +181,12 @@ command = './crates/baml_cli/tests/build-runtime-lib.sh'
 command = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', './crates/baml_cli/tests/build-runtime-lib.ps1']
 
 [[profile.default.scripts]]
-filter = 'binary(=pack_native_e2e) | binary(=rust_packages_e2e) | binary(=cranelift_e2e) | binary(=native_sdk_e2e)'
+filter = 'binary(=pack_native_e2e) | binary(=rust_packages_e2e) | binary(=cranelift_e2e) | binary(=native_sdk_e2e) | binary(=native_go_e2e)'
 platform = { host = 'cfg(unix)' }
 setup = 'bex2_runtime_lib_unix'
 
 [[profile.default.scripts]]
-filter = 'binary(=pack_native_e2e) | binary(=rust_packages_e2e) | binary(=cranelift_e2e) | binary(=native_sdk_e2e)'
+filter = 'binary(=pack_native_e2e) | binary(=rust_packages_e2e) | binary(=cranelift_e2e) | binary(=native_sdk_e2e) | binary(=native_go_e2e)'
 platform = { host = 'cfg(windows)' }
 setup = 'bex2_runtime_lib_win'
 

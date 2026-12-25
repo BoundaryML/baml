@@ -8,8 +8,7 @@ import (
 	"baml.local/sdk/baml_sdk"
 )
 
-// Supported subset of the direct Python test_aliases.py port. Recursive aliases
-// and their containing class remain explicitly deferred with general unions.
+// Port of Python's test_aliases.py.
 func Test_round_trip_string_list(t *testing.T) {
 	want := baml_sdk.AliasesStringList{"a", "b"}
 	got, err := baml_sdk.AliasesRoundTripStringList(context.Background(), want)
@@ -19,3 +18,25 @@ func Test_round_trip_string_list(t *testing.T) {
 }
 
 // Python recursive-alias tests are deferred with recursive unions.
+
+// RecList = int | RecList[]: a recursive alias, its union's struct breaking
+// the cycle.
+func Test_aliases_round_trip_rec_list(t *testing.T) {
+	ctx := context.Background()
+	one := baml_sdk.NewAliasesRecListFromInt(1)
+	got, err := baml_sdk.AliasesRoundTripRecList(ctx, one)
+	if value, ok := got.AsInt(); err != nil || !ok || value != 1 {
+		t.Fatalf("rec list 1 = %#v, %v", got, err)
+	}
+	nested := baml_sdk.NewAliasesRecListFromRecListList([]baml_sdk.AliasesRecList{
+		baml_sdk.NewAliasesRecListFromInt(1),
+		baml_sdk.NewAliasesRecListFromRecListList([]baml_sdk.AliasesRecList{
+			baml_sdk.NewAliasesRecListFromInt(2),
+			baml_sdk.NewAliasesRecListFromInt(3),
+		}),
+	})
+	got, err = baml_sdk.AliasesRoundTripRecList(ctx, nested)
+	if err != nil || !reflect.DeepEqual(got, nested) {
+		t.Fatalf("rec list [1, [2, 3]] = %#v, %v", got, err)
+	}
+}

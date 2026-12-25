@@ -509,7 +509,7 @@ jobs:
         run: scripts/baml-language-version stamp --plan release-plan.json
       - uses: actions/setup-go@v7
         with:
-          go-version-file: baml_language/sdks/go/baml_go/go.mod
+          go-version-file: baml_language/sdks/go/baml_go/bamllib/go.mod
           cache-dependency-path: baml_language/sdks/go/baml_go/go.sum
       - name: Assemble and test public module
         env:
@@ -523,6 +523,9 @@ jobs:
             --go-version "$GO_VERSION"
           cd "$RUNNER_TEMP/go-sdk-mirror"
           test "$(go list -m)" = "github.com/boundaryml/baml-go"
+          test "$(sed -n '1p' bamllib/go.mod)" = "module github.com/boundaryml/baml-go/bamllib"
+          grep -qF "github.com/boundaryml/baml-go $GO_VERSION" bamllib/go.mod
+          ! grep -q '^replace ' bamllib/go.mod
           go test ./...
           go vet ./...
       - uses: actions/upload-artifact@v7
@@ -1258,6 +1261,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GO_VERSION"
+          bamllib_tag="bamllib/$GO_VERSION"
           manifest_url="https://pkg.boundaryml.com/manifest/v1/version/$CANONICAL_VERSION.json"
 
           # Do not expose an immutable Go module tag until the exact-version
@@ -1303,6 +1307,12 @@ jobs:
 
           cd /tmp/baml-go
           test "$(sed -n '1p' go.mod)" = "module github.com/boundaryml/baml-go"
+          test "$(sed -n '1p' bamllib/go.mod)" = "module github.com/boundaryml/baml-go/bamllib"
+          grep -qF "github.com/boundaryml/baml-go $GO_VERSION" bamllib/go.mod
+          if grep -q '^replace ' bamllib/go.mod; then
+            echo "::error::bamllib/go.mod must not contain replace directives"
+            exit 1
+          fi
           if ! grep -qxF "const ToolchainVersion = \"$CANONICAL_VERSION\"" version.go ||
              ! grep -qxF "const BridgeRuntimeVersion = \"$GO_VERSION\"" version.go; then
             echo "::error::version.go is not stamped for $CANONICAL_VERSION / $GO_VERSION"
@@ -1311,13 +1321,25 @@ jobs:
           fi
           git add -A
 
+          root_exists=false
+          bamllib_exists=false
           if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
-            if git diff --cached --quiet "$tag" --; then
-              echo "$tag already exists with identical module content"
-              exit 0
+            if ! git diff --cached --quiet "$tag" --; then
+              echo "::error::$tag already exists with different module content"
+              exit 1
             fi
-            echo "::error::$tag already exists with different module content"
-            exit 1
+            root_exists=true
+          fi
+          if git rev-parse --verify "refs/tags/$bamllib_tag" >/dev/null 2>&1; then
+            if ! git diff --cached --quiet "$bamllib_tag" --; then
+              echo "::error::$bamllib_tag already exists with different module content"
+              exit 1
+            fi
+            bamllib_exists=true
+          fi
+          if [[ "$root_exists" == "true" && "$bamllib_exists" == "true" ]]; then
+            echo "$tag and $bamllib_tag already exist with identical module content"
+            exit 0
           fi
 
           if ! git diff --cached --quiet; then
@@ -1325,10 +1347,20 @@ jobs:
                 -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
                 commit -m "Sync BoundaryML/baml@$SOURCE_SHA for $GO_VERSION"
           fi
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              tag -a "$tag" -m "$tag"
-          git push --atomic origin main "$tag"
+          push_refs=(main)
+          if [[ "$root_exists" != "true" ]]; then
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                tag -a "$tag" -m "$tag"
+            push_refs+=("$tag")
+          fi
+          if [[ "$bamllib_exists" != "true" ]]; then
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                tag -a "$bamllib_tag" -m "$bamllib_tag"
+            push_refs+=("$bamllib_tag")
+          fi
+          git push --atomic origin "${push_refs[@]}"
 
   publish-swift-sdk:
     name: Publish Swift SDK (release asset + mirror)
@@ -1786,7 +1818,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-go@v7
         with:
-          go-version-file: baml_language/sdks/go/baml_go/go.mod
+          go-version-file: baml_language/sdks/go/baml_go/bamllib/go.mod
           cache: false
       - name: Prove installation and runtime call outside the repository
         run: |
