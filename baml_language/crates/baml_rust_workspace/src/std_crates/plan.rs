@@ -329,8 +329,12 @@ fn declare_module_types(
                     crate_name: class
                         .rust
                         .as_ref()
-                        .and_then(|rust| rust.crate_name.as_ref())
-                        .map(ToString::to_string),
+                        .and_then(|rust| {
+                            rust.crate_name
+                                .as_deref()
+                                .or_else(|| lang.default_rust_crate())
+                        })
+                        .map(ToOwned::to_owned),
                     is_panic: class.is_panic,
                     fields: (class.rust.is_none() && class.generic_param_count == 0).then(|| {
                         class
@@ -743,7 +747,7 @@ impl Planner<'_> {
                 continue;
             };
             if let Some((crate_name, owner, function)) =
-                self.plan_function(&package, module_prefix, own_types, function, rust)
+                self.plan_function(lang, &package, module_prefix, own_types, function, rust)
             {
                 let traits = &mut crates.entry(crate_name).or_default().traits;
                 traits.entry(owner).or_default().push(function);
@@ -755,6 +759,7 @@ impl Planner<'_> {
     /// part of the runtime.
     fn plan_function(
         &mut self,
+        lang: LangPackage,
         package: &str,
         module_prefix: &[&str],
         own_types: &[TypePath],
@@ -794,6 +799,7 @@ impl Planner<'_> {
             .as_ref()
             .map(ToString::to_string)
             .or(class_crate)
+            .or_else(|| lang.default_rust_crate().map(ToOwned::to_owned))
             .unwrap_or_else(|| panic!("`rust function {name}` does not say which crate it is in"));
         if crate_name == RUNTIME_CRATE {
             return None;
