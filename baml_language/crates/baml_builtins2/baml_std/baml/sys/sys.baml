@@ -135,8 +135,11 @@ class Subprocess {
     }
 
     /// Request termination. Safe to call repeatedly or after the child exits.
-    function kill(self) -> void throws root.errors.Io {
-        self._state.kill()
+    /// With `group = true`, requests termination of the child's whole process group. Throws Io on
+    /// Windows or if the child was not started with `detached = true`, and does nothing once BAML
+    /// has recorded the child's exit. Processes that left the group or can't be signaled may survive.
+    function kill(self, group: bool = false) -> void throws root.errors.Io {
+        self._state.kill(group)
     }
 
     /// Release the process handle without terminating or waiting for the child.
@@ -163,7 +166,7 @@ rust "std_process" class _SubprocessState {
 
     //baml:effects Process
     //rust:async
-    rust function kill(self) -> void throws root.errors.Io
+    rust function kill(self, group: bool) -> void throws root.errors.Io
 
     //baml:effects Process
     //rust:async

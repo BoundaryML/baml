@@ -571,6 +571,25 @@ function proc_wait_before_inherited_stdin_closes_outcome() -> string {
     "ok"
 }
 
+// The grandchild inherits the stdout pipe, so the pipe only reaches end of file
+// once both processes are gone.
+function proc_kill_group_terminates_grandchild() -> bool {
+    let child = baml.sys.subprocess("sh", args = ["-c", "sleep 10 & echo ready; wait"], detached = true, stdout = "pipe");
+    defer { child.kill(); child.close(); }
+    let out = (child.stdout ?? baml.sys.panic("stdout is not piped")).lines();
+    let _ = out.next();
+    let started = baml.time.Instant.now();
+    child.kill(group = true);
+    let _ = out.next();
+    started.elapsed().to_milliseconds() < 5000n
+}
+
+function proc_kill_group_requires_detached() -> bool {
+    let child = baml.sys.subprocess("sleep", args = ["5"]);
+    defer { child.kill(); child.close(); }
+    { child.kill(group = true); false } catch (e) { baml.errors.Io => true }
+}
+
 testset "process_unix" {
     if (baml.sys.platform() != "windows") {
         test "shell_pipe_connects_commands" {
@@ -719,6 +738,14 @@ testset "process_unix" {
 
         test "subprocess_wait_ignores_grandchild_holding_stdin" {
             assert.equal(proc_wait_before_inherited_stdin_closes_outcome(), "ok")
+        }
+
+        test "subprocess_kill_group_terminates_grandchild" {
+            assert.is_true(proc_kill_group_terminates_grandchild())
+        }
+
+        test "subprocess_kill_group_requires_detached" {
+            assert.is_true(proc_kill_group_requires_detached())
         }
     }
 }
