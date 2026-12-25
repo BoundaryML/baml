@@ -920,14 +920,14 @@ module.exports = grammar({
       ),
 
     // `Extract@spec(raw)`, `Extract @parse(reply)`: a function's companion.
-    // The real parser accepts exactly these names, with spaces but no newline
-    // before `@`; the immediate token skips no extras, so it can't cross one.
+    // Unlike the real parser, accepts newline before `@`. Don't match the
+    // whitespace in this token: that leaks it into every other token.
     companion_expression: ($) =>
       prec(
         PREC.MEMBER,
         seq(
           field('function', $._expression),
-          token.immediate(/[ \t]*@/),
+          '@',
           field(
             'companion',
             alias(
