@@ -24,6 +24,9 @@ fn std_crates_match_baml_stdlib_bcu() {
     let baml_root = lang_map
         .get(LangPackage::Baml)
         .expect("embedded `baml` stdlib root");
+    let sap_root = lang_map
+        .get(LangPackage::Sap)
+        .expect("embedded `sap` stdlib root");
     let reflect_root = lang_map
         .get(LangPackage::Reflect)
         .expect("embedded `reflect` stdlib root");
@@ -31,7 +34,10 @@ fn std_crates_match_baml_stdlib_bcu() {
     let bcu = lower_package_local(&db, baml_root, OptLevel::Zero)
         .as_ref()
         .expect("lower_package_local(baml) succeeds");
-    let generated = std_crates::generate(bcu, &export_interface(&db, reflect_root));
+    let sap_bcu = lower_package_local(&db, sap_root, OptLevel::Zero)
+        .as_ref()
+        .expect("lower_package_local(sap) succeeds");
+    let generated = std_crates::generate(bcu, sap_bcu, &export_interface(&db, reflect_root));
 
     let expected_crates: BTreeSet<String> = [
         "std_archive",

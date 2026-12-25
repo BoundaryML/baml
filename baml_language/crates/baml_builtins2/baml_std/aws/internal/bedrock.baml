@@ -1,11 +1,9 @@
 // The AWS Bedrock Converse API (`POST /model/{modelId}/converse`), modeled as
 // typed wire classes on both sides — PLAN §1.5.
 //
-// This is the pure-BAML replacement for `crates/sys_llm/src/build_request/
-// bedrock.rs`, `crates/sys_llm/src/parse_response/bedrock.rs` and the
-// `forks/aws-bedrock` serde model. Only the SigV4 signature stays Rust
-// (`root.internal.sign_request`, see auth.baml) because the stdlib has no
-// HMAC-SHA256.
+// This is the pure-BAML replacement for the former `sys_llm` Bedrock request
+// builder / response parser and `aws-bedrock` serde model. SigV4 signing is
+// also pure BAML (see `auth.baml` / `ai/internal/auth_aws.baml`).
 //
 // Two things about the Converse wire format shape the classes below:
 //
@@ -1685,9 +1683,8 @@ function invoke(client: root.BedrockClient, input: ai.ModelTurnInput) -> ai.Mode
 // `baml.http.send_sse` decodes the binary event stream and hands over one SSE
 // event per frame: `event` is the `:event-type` header and `data` the JSON
 // payload. A modeled exception frame arrives as `exception:<type>` and an
-// unmodeled error as `error:<code>` (see `StreamDecoder` in sys_types/src/sse.rs;
-// the frame codec is the `aws-smithy-eventstream` fork,
-// forks/aws-smithy-eventstream).
+// unmodeled error as `error:<code>` (see `StreamDecoder` in
+// `std_http/src/lib.rs` and `sys_types/src/sse.rs`).
 //
 // Event order: messageStart, then per content block contentBlockStart? /
 // contentBlockDelta* / contentBlockStop, then messageStop (stopReason), then

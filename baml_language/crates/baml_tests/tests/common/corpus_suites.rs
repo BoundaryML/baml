@@ -114,7 +114,7 @@ macro_rules! for_each_corpus_suite {
                     "tuples/recursive_aliases.baml",
                     "tuples/element_tests.baml",
                 ],
-                // `baml.sap` is not supported in native/wasm AOT builds yet.
+                // `sap` is not supported in native/wasm AOT builds yet.
                 excludes = ["*tuple_sap_parse*"],
                 cranelift_excludes = [],
                 wasm_excludes = [],
@@ -124,6 +124,15 @@ macro_rules! for_each_corpus_suite {
                 root = "baml_src",
                 suite = "list_map_spread",
                 files = ["list_map_spread/list_map_spread.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_escape:
+                root = "baml_src",
+                suite = "escape",
+                files = ["escape/escape.baml"],
                 excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],
@@ -809,6 +818,24 @@ macro_rules! for_each_corpus_suite {
                 root = "native_baml_src",
                 suite = "reflect_package_diagnostics",
                 files = ["reflect_package_diagnostics/reflect_package_diagnostics.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_reflect_introspection:
+                root = "native_baml_src",
+                suite = "reflect_introspection",
+                files = ["reflect_introspection/reflect_introspection.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_typed_tags:
+                root = "native_baml_src",
+                suite = "typed_tags",
+                files = ["typed_tags/typed_tags.baml"],
                 excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],

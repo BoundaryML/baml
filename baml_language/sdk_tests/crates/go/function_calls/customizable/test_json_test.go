@@ -162,11 +162,11 @@ func Test_canonical_json_class_union_uses_declared_field_codecs(t *testing.T) {
 		t.Fatalf("typed class union payload = %#v, %v; want JSON null", typedBox.Payload, ok)
 	}
 
-	dynamicResult, err := baml_sdk.GoJsonTestsRoundTripJsonBoxDynamic(ctx, box)
+	dynamicResult, err := baml_sdk.GoJsonTestsRoundTripJsonBoxDynamic(ctx, baml_sdk.NewAudioOrImageOrJsonBoxOrVideoFromJsonBox(box))
 	if err != nil {
 		t.Fatal(err)
 	}
-	dynamicBox, ok := dynamicResult.(baml_sdk.GoJsonTestsJsonBox)
+	dynamicBox, ok := dynamicResult.AsJsonBox()
 	if !ok || dynamicBox.Payload != nil {
 		t.Fatalf("dynamic class union payload = %#v (%T); want JSON null", dynamicResult, dynamicResult)
 	}
@@ -181,7 +181,7 @@ func Test_canonical_json_class_union_uses_declared_field_codecs(t *testing.T) {
 			return err
 		},
 		"dynamic": func() error {
-			_, err := baml_sdk.GoJsonTestsRoundTripJsonBoxDynamic(ctx, box)
+			_, err := baml_sdk.GoJsonTestsRoundTripJsonBoxDynamic(ctx, baml_sdk.NewAudioOrImageOrJsonBoxOrVideoFromJsonBox(box))
 			return err
 		},
 	} {
@@ -285,7 +285,7 @@ func Test_canonical_json_rejects_extensions_before_dispatch(t *testing.T) {
 		t.Fatalf("union -> class -> JSON error = %v", err)
 	}
 
-	_, err = baml_sdk.GoJsonTestsRoundTripJsonBoxDynamic(ctx, box)
+	_, err = baml_sdk.GoJsonTestsRoundTripJsonBoxDynamic(ctx, baml_sdk.NewAudioOrImageOrJsonBoxOrVideoFromJsonBox(box))
 	if err == nil || !strings.Contains(err.Error(), "non-finite") {
 		t.Fatalf("dynamic union -> class -> JSON error = %v", err)
 	}

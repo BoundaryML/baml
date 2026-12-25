@@ -28,12 +28,12 @@ use std::{
 
 use baml_native_rt::host;
 use bex2_abi::{
-    ExportTable, ExportedFunc, ExportedParam, PACK_MODE_LIBRARY, PACK_MODE_SINGLE,
-    PACK_MODE_SUBCOMMANDS, PD_EXPORT_TABLE_ADDR, PD_FN_PTRS_ADDR, PD_FN_PTRS_COUNT,
-    PD_GLOBAL_COUNT, PD_INIT_TRAMPOLINE, PD_PACK_DISPATCH_ADDR, PD_SITE_BASE, PD_SITE_TABLE_ADDR,
-    PD_STATIC_META_ADDR, PD_STATIC_META_LEN, PD_STATIC_TABLES_ADDR, PD_VERSION,
-    PROGRAM_DESCRIPTOR_VERSION, PROGRAM_DESCRIPTOR_VERSION_2, PROGRAM_DESCRIPTOR_WORDS,
-    PackDispatch, PackTarget, ProgramDescriptor, StaticRuntimeTables, TrampolineFn,
+    ExportTable, ExportedFunc, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
+    PD_EXPORT_TABLE_ADDR, PD_FN_PTRS_ADDR, PD_FN_PTRS_COUNT, PD_GLOBAL_COUNT, PD_INIT_TRAMPOLINE,
+    PD_PACK_DISPATCH_ADDR, PD_SITE_BASE, PD_SITE_TABLE_ADDR, PD_STATIC_META_ADDR,
+    PD_STATIC_META_LEN, PD_STATIC_TABLES_ADDR, PD_VERSION, PROGRAM_DESCRIPTOR_VERSION,
+    PROGRAM_DESCRIPTOR_VERSION_2, PROGRAM_DESCRIPTOR_WORDS, PackDispatch, PackTarget,
+    ProgramDescriptor, StaticRuntimeTables, TrampolineFn,
 };
 use bex2_runtime::embed::{
     self, CallId, CallOutcome, EmbedConfig, EmbedError, Embedding, Failure, FailureKind, JsonVal,
@@ -432,6 +432,7 @@ pub(crate) unsafe extern "C" fn baml_wasm_init(config_ptr: *const u8, config_len
             clock: Some(host_clock),
             output: Some(host_output),
             gc_stress: cfg.gc_stress,
+            sysops: bex2_abi::SysopPolicyTable::default(),
         });
         embed::set_argv(cfg.args);
         std::panic::set_hook(Box::new(panic_hook));
@@ -567,11 +568,8 @@ pub(crate) unsafe extern "C" fn baml_wasm_program_info(out: *mut u32) -> i32 {
         return unsafe { write_result(out, br#"{"functions":[],"mode":"library"}"#) };
     }
     // SAFETY: `table` was validated at registration time.
-    let et = unsafe { &*(table as *const ExportTable) };
-    let funcs: &[ExportedFunc] = if et.func_count == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(et.funcs_ptr.get(), et.func_count as usize) }
+    let Ok(info) = (unsafe { bex2_abi::describe_export_table(table as *const ExportTable) }) else {
+        return unsafe { write_result(out, br#"{"functions":[],"mode":"library"}"#) };
     };
     let mode = if dispatch == 0 {
         "library"
@@ -586,31 +584,27 @@ pub(crate) unsafe extern "C" fn baml_wasm_program_info(out: *mut u32) -> i32 {
     let mut text = String::from(r#"{"mode":"#);
     write_escaped_str(&mut text, mode);
     text.push_str(r#","functions":["#);
-    for (fi, f) in funcs.iter().enumerate() {
+    for (fi, f) in info.funcs.iter().enumerate() {
         if fi > 0 {
             text.push(',');
         }
-        let name = unsafe { raw_str(f.name_ptr.get(), f.name_len) };
-        let doc = unsafe { raw_str(f.doc_ptr.get(), f.doc_len) };
-        let params: &[ExportedParam] = if f.param_count == 0 {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(f.params_ptr.get(), f.param_count as usize) }
-        };
         text.push_str(r#"{"name":"#);
-        write_escaped_str(&mut text, name);
+        write_escaped_str(&mut text, f.name);
         text.push_str(r#","doc":"#);
-        write_escaped_str(&mut text, doc);
+        write_escaped_str(&mut text, f.doc);
+        // SAFETY: `throws_ty` points to a realized static `TypeObject`.
+        let has_throws = unsafe { f.has_throws() };
+        text.push_str(r#","has_throws":"#);
+        text.push_str(if has_throws { "true" } else { "false" });
         text.push_str(r#","params":["#);
-        for (pi, p) in params.iter().enumerate() {
+        for (pi, p) in f.params.iter().enumerate() {
             if pi > 0 {
                 text.push(',');
             }
-            let pname = unsafe { raw_str(p.name_ptr.get(), p.name_len) };
             text.push_str(r#"{"name":"#);
-            write_escaped_str(&mut text, pname);
+            write_escaped_str(&mut text, p.name);
             text.push_str(r#","has_default":"#);
-            text.push_str(if p.has_default != 0 { "true" } else { "false" });
+            text.push_str(if p.has_default { "true" } else { "false" });
             text.push('}');
         }
         text.push_str("]}");

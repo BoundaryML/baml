@@ -15,7 +15,6 @@ bex_heap = { workspace = true }
 bex_str = { workspace = true }
 bex_vm_types = { workspace = true }
 async-trait = { workspace = true }
-aws-smithy-eventstream = { workspace = true }
 bytes = { workspace = true }
 indexmap = { workspace = true }
 num-bigint = { workspace = true }

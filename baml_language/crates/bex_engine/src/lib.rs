@@ -284,7 +284,7 @@ struct RuntimeTypeOverlay {
     enum_definitions: indexmap::IndexMap<::sys_types::DefKey, sys_types::EnumDefinition>,
     enum_handles: indexmap::IndexMap<::sys_types::DefKey, bex_external_types::Handle>,
     /// What a model writes in place of each class instantiation or enum the
-    /// type arguments reach that implements `baml.FromLlmOutput`
+    /// type arguments reach that implements `sap.FromLlmOutput`
     /// ([`sys_types::SysOpContext::llm_shapes`]). Filled only for the ops that
     /// describe a model's answer.
     llm_shapes: indexmap::IndexMap<::sys_types::SapTy, ::sys_types::SapTy>,
@@ -2803,7 +2803,7 @@ impl BexEngine {
     fn runtime_type_overlay(&self, vm: &BexVm, op: SysOp, args: &[Value]) -> RuntimeTypeOverlay {
         let mut overlay = RuntimeTypeOverlay::default();
         // The ops that describe a model's answer describe a type that
-        // implements `baml.FromLlmOutput` by its shape.
+        // implements `sap.FromLlmOutput` by its shape.
         let describes_answer = matches!(
             op,
             SysOp::BamlJsonSchema
@@ -7983,6 +7983,7 @@ impl BexEngine {
                                 baml_type::Name::new(&variant.name),
                                 bex_vm_types::RuntimeMountedVariantAttrs {
                                     docstring: variant.docstring.clone(),
+                                    json_rename: variant.json_rename.clone(),
                                 },
                             )
                         })
@@ -8910,6 +8911,7 @@ mod type_identity_tests {
                 owner: bex_vm_types::types::Owner::anonymous(),
                 telemetry_definition: bex_vm_types::DefinitionCell::default(),
                 redact: false,
+                tags: Vec::new(),
             })));
         let head = bex_vm_types::TypeHead::new(class, tag);
         let original = thread.vm.alloc_type(bex_vm_types::types::TypeValue::new(
@@ -9098,6 +9100,7 @@ mod type_identity_tests {
                     owner: bex_vm_types::types::Owner::anonymous(),
                     telemetry_definition: bex_vm_types::DefinitionCell::default(),
                     redact: false,
+                    tags: Vec::new(),
                 })));
         let original = source_thread
             .vm

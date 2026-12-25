@@ -581,13 +581,32 @@ impl BexHeap {
                     }
                 }
             } else if let Object::Class(class) = obj {
-                // Likewise the one place a static class's inherent methods and
-                // optional `baml.Cleanup` finalizer become pointers.
+                // Likewise the one place a static class's inherent methods,
+                // optional `baml.Cleanup` finalizer, and tag builders become pointers.
                 for method in class.methods.values_mut() {
                     method.function_ptr = resolve_idx(method.function);
                 }
                 if let Some(cleanup) = &mut class.cleanup {
                     cleanup.function_ptr = resolve_idx(cleanup.function);
+                }
+                for tag in &mut class.tags {
+                    tag.builder.function_ptr = resolve_idx(tag.builder.function);
+                }
+                if let bex_vm_types::ClassBody::Fields(fields) = &mut class.body {
+                    for field in fields {
+                        for tag in &mut field.tags {
+                            tag.builder.function_ptr = resolve_idx(tag.builder.function);
+                        }
+                    }
+                }
+            } else if let Object::Enum(enm) = obj {
+                for tag in &mut enm.tags {
+                    tag.builder.function_ptr = resolve_idx(tag.builder.function);
+                }
+                for variant in &mut enm.variants {
+                    for tag in &mut variant.tags {
+                        tag.builder.function_ptr = resolve_idx(tag.builder.function);
+                    }
                 }
             }
         }

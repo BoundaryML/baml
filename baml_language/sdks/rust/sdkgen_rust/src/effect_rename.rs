@@ -31,7 +31,7 @@ fn rename_symbol(symbol: &Symbol) -> Symbol {
     match symbol {
         Symbol::Function(function) => Symbol::Function(rename_function(function, &[])),
         Symbol::Class(class) => Symbol::Class(rename_class(class)),
-        Symbol::Enum(_) | Symbol::TypeAlias(_) => symbol.clone(),
+        Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Interface(_) => symbol.clone(),
     }
 }
 
@@ -198,6 +198,7 @@ fn rename_typevars(ty: &Ty, renames: &HashMap<String, String>) -> Ty {
         | Ty::TypeAlias(..)
         | Ty::Media(..)
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Type
         | Ty::Resource
         | Ty::PromptAst

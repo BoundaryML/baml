@@ -1507,7 +1507,7 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
 }
 
 /// The arguments of a call, with the span of each label.
-fn call_args(
+pub(super) fn call_args(
     ctx: &mut LoweringContext,
     v: View<'_>,
     args: Id<ArgList>,

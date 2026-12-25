@@ -69,13 +69,13 @@ fn ty(node: Json) -> Json {
 
 const DECLARED: &str = r#"
 class Resume {
-    name: string @description("Full name"),
-    age: int? @alias("years"),
-    @@description("A candidate")
+    name: string @sap.Description("Full name"),
+    age: int? @sap.Alias("years"),
+    @@sap.Description("A candidate")
 }
 enum Status {
-    Active @description("Currently employed"),
-    Inactive @alias("off"),
+    Active @sap.Description("Currently employed"),
+    Inactive @sap.Alias("off"),
 }
 class Box<T> {
     value: T,

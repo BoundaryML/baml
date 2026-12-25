@@ -114,7 +114,30 @@ pub(crate) struct PythonNames {
     renames: Vec<IdentifierRename>,
     /// How each declared class crosses the boundary.
     class_crossings: HashMap<Name, ClassCrossing>,
+    /// The native back end: its generated code also binds the names in
+    /// [`NATIVE_HELPER_NAMES`], and the root exports `init_native`.
+    native: bool,
+    /// Per free function whose signature reads `T.Item`, its signature once
+    /// per implementation (the `.pyi` overloads). Read from the pool before
+    /// its projections are erased.
+    projection_instances: HashMap<Name, Vec<baml_sdkgen_types::ProjectionInstance>>,
+    /// Per class, the methods of its interface implementations (native back
+    /// end only), for its views.
+    interface_methods: HashMap<Name, Vec<baml_sdkgen_types::ExportedMethod>>,
+    /// Per `(class, interface_text)`, the distinct Python class name of the
+    /// generated view class (`_CAsAnimal`, `_CAsAAnimal`, ...).
+    view_names: HashMap<(Name, String), String>,
 }
+
+/// Names the native back end's generated code binds in a leaf (module
+/// aliases and the omitted-argument sentinel). Parameters and leaf symbols
+/// are allocated around them, so a BAML name can never shadow one.
+/// The runtime and codec modules the native back end adds to the package
+/// root, reserved there as symbol and namespace names.
+pub(crate) const NATIVE_MODULE_NAMES: &[&str] = &["_baml_codecs", "_baml_native"];
+
+pub(crate) const NATIVE_HELPER_NAMES: &[&str] =
+    &["_baml_c", "_baml_rt", "_baml_UNSET", "_baml_extra"];
 
 #[derive(Clone)]
 struct Entry {
@@ -151,13 +174,35 @@ fn opaque_wrapper_member(spelling: &str) -> Option<IdentifierRenameReason> {
     .then_some(IdentifierRenameReason::FrameworkProtected)
 }
 
+/// The members `_baml_rt.View` defines for itself (`_baml_target` and dunders).
+fn view_wrapper_member(spelling: &str) -> Option<IdentifierRenameReason> {
+    (spelling.starts_with("__") || spelling == "_baml_target")
+        .then_some(IdentifierRenameReason::FrameworkProtected)
+}
+
 fn host_control_param(spelling: &str) -> Option<IdentifierRenameReason> {
     matches!(spelling, "_baml" | "_types").then_some(IdentifierRenameReason::HostControl)
 }
 
 impl PythonNames {
-    pub(crate) fn build(pool: &SymbolPool, convention: NamingConvention) -> Self {
+    /// The names of every binding, for the native back end when `native`
+    /// (more reserved names; the default back end's names are unchanged).
+    pub(crate) fn build_for(
+        pool: &SymbolPool,
+        convention: NamingConvention,
+        native: bool,
+        exported: &[baml_sdkgen_types::ExportedMethod],
+    ) -> Self {
+        let mut interface_methods: HashMap<Name, Vec<baml_sdkgen_types::ExportedMethod>> =
+            HashMap::new();
+        for method in exported {
+            interface_methods
+                .entry(method.class.clone())
+                .or_default()
+                .push(method.clone());
+        }
         let mut names = Self {
+            native,
             convention,
             module_segments: HashMap::new(),
             symbol_names: HashMap::new(),
@@ -167,11 +212,17 @@ impl PythonNames {
             param_names: HashMap::new(),
             generic_names: HashMap::new(),
             renames: Vec::new(),
+            projection_instances: HashMap::new(),
+            interface_methods,
+            view_names: HashMap::new(),
             class_crossings: pool
                 .iter()
                 .filter_map(|(name, symbol)| match symbol {
                     Symbol::Class(class) => Some((name.clone(), class.crossing)),
-                    Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Function(_) => None,
+                    Symbol::Enum(_)
+                    | Symbol::TypeAlias(_)
+                    | Symbol::Function(_)
+                    | Symbol::Interface(_) => None,
                 })
                 .collect(),
         };
@@ -267,6 +318,51 @@ impl PythonNames {
             })
     }
 
+    /// The `.pyi` overloads of the free function `key`, when its signature
+    /// reads `T.Item`; empty otherwise.
+    pub(crate) fn projection_instances(
+        &self,
+        key: &Name,
+    ) -> &[baml_sdkgen_types::ProjectionInstance] {
+        self.projection_instances
+            .get(key)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Record each free function's `T.Item` overloads from the pool as it
+    /// was before `without_projections`.
+    pub(crate) fn set_projection_instances(&mut self, pool: &SymbolPool) {
+        /// More overloads than this and the signature keeps `typing.Any`.
+        const LIMIT: usize = 16;
+        self.projection_instances = pool
+            .iter()
+            .filter_map(|(name, symbol)| match symbol {
+                Symbol::Function(function) => {
+                    baml_sdkgen_types::projection_instances(pool, function, LIMIT)
+                        .map(|instances| (name.clone(), instances))
+                }
+                _ => None,
+            })
+            .collect();
+    }
+
+    /// The methods of `class`'s interface implementations, empty unless
+    /// the native back end set them.
+    pub(crate) fn interface_methods(&self, class: &Name) -> &[baml_sdkgen_types::ExportedMethod] {
+        self.interface_methods.get(class).map_or(&[], Vec::as_slice)
+    }
+
+    /// The allocated Python class name for `class`'s view of `interface_text`.
+    pub(crate) fn view_name(&self, class: &Name, interface_text: &str) -> String {
+        self.view_names
+            .get(&(class.clone(), interface_text.to_string()))
+            .cloned()
+            .unwrap_or_else(|| {
+                let class_py_name = self.symbol(class);
+                view_name_candidate(&class_py_name, interface_text)
+            })
+    }
+
     pub(crate) fn generic<'a>(&'a self, owner: &str, raw: &str) -> std::borrow::Cow<'a, str> {
         self.generic_names
             .get(&(owner.to_string(), raw.to_string()))
@@ -320,11 +416,23 @@ impl PythonNames {
                     }
                 })
                 .collect();
-            let reserved = if parent.is_empty() {
+            let mut reserved = if parent.is_empty() {
                 vec!["_invocation_types", "trace", "experimental", "BamlOptions"]
             } else {
                 vec![]
             };
+            if self.native {
+                // A leaf binds the helper aliases as module attributes, which
+                // a child namespace of that name would lose to; a directory
+                // named `__init__` is the package itself.
+                reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
+                reserved.push("__init__");
+                if parent.is_empty() {
+                    // The root also binds the modules and the loader.
+                    reserved.extend(NATIVE_MODULE_NAMES.iter().copied());
+                    reserved.push("init_native");
+                }
+            }
             for (entry, generated, reason) in allocate(entries, &reserved, self.convention) {
                 let mut key = parent.clone();
                 key.push(entry.raw.clone());
@@ -353,6 +461,7 @@ impl PythonNames {
                         Symbol::Enum(_) => ("enum", Case::UpperCamel),
                         Symbol::TypeAlias(_) => ("type alias", Case::UpperCamel),
                         Symbol::Function(_) => ("function", Case::Snake),
+                        Symbol::Interface(_) => ("interface", Case::UpperCamel),
                     };
                     let fqn = name.to_string();
                     Entry {
@@ -367,13 +476,23 @@ impl PythonNames {
                 })
                 .collect();
 
-            let mut used = HashSet::new();
             // Module-level names a generated leaf binds besides its symbols:
             // imports, the factory alias, and the callable-namespace temps.
             let mut reserved = LEAF_HELPER_NAMES.to_vec();
             if leaf.segments.is_empty() {
                 reserved.extend(["BamlOptions", "trace", "experimental"]);
             }
+            if self.native {
+                reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
+                if leaf.segments.is_empty() {
+                    // The root binds these modules as attributes: a symbol of
+                    // that name would replace the module (`from . import
+                    // _baml_codecs` would then give the function).
+                    reserved.push("init_native");
+                    reserved.extend(NATIVE_MODULE_NAMES.iter().copied());
+                }
+            }
+            let mut used: HashSet<String> = reserved.iter().map(|s| (*s).to_string()).collect();
             for (entry, generated, reason) in allocate(primaries, &reserved, self.convention) {
                 used.insert(generated.clone());
                 let name = symbols
@@ -416,6 +535,27 @@ impl PythonNames {
                             reason: IdentifierRenameReason::Collision,
                         });
                     }
+                }
+            }
+
+            // Allocate distinct view class names for each class's interface
+            // implementations against every other binding in the leaf.
+            for (name, symbol) in &symbols {
+                if !matches!(symbol, Symbol::Class(_)) {
+                    continue;
+                }
+                let class_py_name = self.symbol(name).into_owned();
+                let mut seen_views = Vec::new();
+                for method in self.interface_methods(name) {
+                    let text = method.interface_text();
+                    if !seen_views.contains(&text) {
+                        seen_views.push(text);
+                    }
+                }
+                for text in seen_views {
+                    let candidate = view_name_candidate(&class_py_name, &text);
+                    let generated = allocate_one(&candidate, &mut used);
+                    self.view_names.insert(((*name).clone(), text), generated);
                 }
             }
         }
@@ -476,6 +616,7 @@ impl PythonNames {
                             method.generic_params.iter().map(baml_base::Name::as_str),
                         );
                     }
+                    self.allocate_view_members(owner);
                 }
                 Symbol::Function(value) => {
                     let fqn = owner.to_string();
@@ -487,6 +628,7 @@ impl PythonNames {
                     );
                 }
                 Symbol::TypeAlias(_) => {}
+                Symbol::Interface(_) => {}
             }
         }
     }
@@ -494,20 +636,26 @@ impl PythonNames {
     fn allocate_class_members(&mut self, owner: &Name, class: &baml_sdkgen_types::Class) {
         // A class of fields is a `pydantic.BaseModel`; an opaque class is a
         // fieldless `BamlOpaque`, whose declared fields are never emitted.
-        let (fields, member_protected, reserved): (_, fn(&str) -> _, &[&str]) = match class.crossing
-        {
-            ClassCrossing::Opaque => (&[][..], opaque_wrapper_member, &[]),
-            ClassCrossing::Fields
-            | ClassCrossing::Stream
-            | ClassCrossing::FunctionSpec
-            | ClassCrossing::Media(_)
-            | ClassCrossing::Prompt
-            | ClassCrossing::HostValue => (
-                &class.properties[..],
-                framework_protected_member,
-                &["model_config"],
-            ),
-        };
+        let (fields, member_protected, base_reserved): (_, fn(&str) -> _, &[&str]) =
+            match class.crossing {
+                ClassCrossing::Opaque => (&[][..], opaque_wrapper_member, &[]),
+                ClassCrossing::Fields
+                | ClassCrossing::Stream
+                | ClassCrossing::FunctionSpec
+                | ClassCrossing::Media(_)
+                | ClassCrossing::Prompt
+                | ClassCrossing::HostValue => (
+                    &class.properties[..],
+                    framework_protected_member,
+                    &["model_config"],
+                ),
+            };
+        let mut reserved: Vec<&str> = base_reserved.to_vec();
+        // Native classes with interface views emit `def upcast(self, interface):`
+        // on the class body, so reserve `upcast` before allocating authored members.
+        if self.native && !self.interface_methods(owner).is_empty() {
+            reserved.push("upcast");
+        }
         let mut primaries = Vec::new();
         for field in fields {
             let raw = field.name.as_str().to_string();
@@ -538,8 +686,8 @@ impl PythonNames {
             });
         }
 
-        let mut used = HashSet::new();
-        for (entry, generated, reason) in allocate(primaries, reserved, self.convention) {
+        let mut used: HashSet<String> = reserved.iter().map(|s| (*s).to_string()).collect();
+        for (entry, generated, reason) in allocate(primaries, &reserved, self.convention) {
             used.insert(generated.clone());
             let raw = entry.raw.clone();
             if entry.kind == "class field" {
@@ -579,11 +727,92 @@ impl PythonNames {
         }
     }
 
+    fn allocate_view_members(&mut self, owner: &Name) {
+        let methods = self.interface_methods(owner).to_vec();
+        if methods.is_empty() {
+            return;
+        }
+        let mut groups: Vec<(String, Vec<baml_sdkgen_types::ExportedMethod>)> = Vec::new();
+        for method in methods {
+            let text = method.interface_text();
+            match groups.iter_mut().find(|(t, _)| *t == text) {
+                Some((_, list)) => list.push(method),
+                None => groups.push((text, vec![method])),
+            }
+        }
+        for (text, group) in groups {
+            let root = format!("{owner}.<as {text}>");
+            let primaries: Vec<Entry> = group
+                .iter()
+                .map(|m| {
+                    let raw = m.function.name.as_str().to_string();
+                    Entry {
+                        id: format!("{}:{raw}", u8::from(m.is_instance)),
+                        kind: "view method".to_string(),
+                        fqn: format!("{root}.{raw}"),
+                        case: Some(Case::Snake),
+                        protected: view_wrapper_member,
+                        raw,
+                        report: false,
+                    }
+                })
+                .collect();
+            let reserved = ["_baml_target"];
+            let mut used: HashSet<String> = reserved.iter().map(|s| (*s).to_string()).collect();
+            for (entry, generated, _) in allocate(primaries, &reserved, self.convention) {
+                used.insert(generated.clone());
+                self.callable_names.insert(
+                    (format!("{root}.{}", entry.raw), BindingRole::Direct),
+                    generated,
+                );
+            }
+            for m in &group {
+                let fqn = format!("{root}.{}", m.function.name);
+                let direct = self.callable(&fqn, BindingRole::Direct).into_owned();
+                for role in secondary_roles(&m.function) {
+                    let candidate = role.candidate(&direct);
+                    let generated = allocate_one(&candidate, &mut used);
+                    self.callable_names.insert((fqn.clone(), role), generated);
+                }
+                self.allocate_callable_signature_inner(
+                    &fqn,
+                    &m.function.arguments,
+                    m.is_instance,
+                    false,
+                );
+                self.allocate_generics_inner(
+                    &fqn,
+                    "method type parameter",
+                    m.function
+                        .generic_params
+                        .iter()
+                        .map(baml_base::Name::as_str),
+                    false,
+                );
+            }
+        }
+    }
+
     fn allocate_callable_signature(
         &mut self,
         fqn: &str,
         arguments: &[baml_sdkgen_types::FunctionArgument],
         instance: bool,
+    ) {
+        self.allocate_callable_signature_inner(
+            fqn,
+            arguments,
+            instance,
+            is_reportable_user_fqn(fqn),
+        );
+    }
+
+    fn allocate_callable_signature_inner(
+        &mut self,
+        fqn: &str,
+        arguments: &[baml_sdkgen_types::FunctionArgument],
+        instance: bool,
+        report: bool,
     ) {
         let entries = arguments
             .iter()
@@ -596,15 +825,18 @@ impl PythonNames {
                     case: Some(Case::Snake),
                     protected: host_control_param,
                     raw,
-                    report: is_reportable_user_fqn(fqn),
+                    report,
                 }
             })
             .collect();
-        let reserved = if instance {
+        let mut reserved = if instance {
             vec!["self", "_baml", "_types"]
         } else {
             vec!["_baml", "_types"]
         };
+        if self.native {
+            reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
+        }
         for (entry, generated, reason) in allocate(entries, &reserved, self.convention) {
             self.param_names
                 .insert((fqn.to_string(), entry.raw.clone()), generated.clone());
@@ -618,6 +850,16 @@ impl PythonNames {
         kind: &str,
         params: impl Iterator<Item = &'a str>,
     ) {
+        self.allocate_generics_inner(owner, kind, params, is_reportable_user_fqn(owner));
+    }
+
+    fn allocate_generics_inner<'a>(
+        &mut self,
+        owner: &str,
+        kind: &str,
+        params: impl Iterator<Item = &'a str>,
+        report: bool,
+    ) {
         let entries = params
             .map(|raw| Entry {
                 id: raw.to_string(),
@@ -626,7 +868,7 @@ impl PythonNames {
                 fqn: format!("{owner}.<{raw}>"),
                 case: None,
                 protected: unprotected,
-                report: is_reportable_user_fqn(owner),
+                report,
             })
             .collect();
         for (entry, generated, reason) in allocate(entries, &[], self.convention) {
@@ -681,6 +923,23 @@ pub(crate) fn returned_param_names(names: impl Iterator<Item = String>) -> HashM
     .into_iter()
     .map(|(entry, name, _)| (entry.raw, name))
     .collect()
+}
+
+/// Candidate private view class name from the class's Python name and the
+/// qualified interface text (including namespace segments and type arguments),
+/// e.g. `_CyborgAsAnimal`, `_NumAsIntoString`, `_CAsAAnimal`.
+fn view_name_candidate(class_py_name: &str, interface_text: &str) -> String {
+    let suffix: String = interface_text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            chars.next().map_or_else(String::new, |c| {
+                c.to_ascii_uppercase().to_string() + chars.as_str()
+            })
+        })
+        .collect();
+    format!("_{class_py_name}As{suffix}")
 }
 
 fn secondary_roles(function: &baml_sdkgen_types::Function) -> Vec<BindingRole> {

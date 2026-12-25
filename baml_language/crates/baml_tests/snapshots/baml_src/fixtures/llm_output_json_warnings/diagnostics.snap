@@ -4,7 +4,7 @@ source: crates/baml_tests/src/corpus.rs
 === COMPILER2 DIAGNOSTICS ===
   [type] E0185
 
-  ⚠ the model can never fill `raw`, so it is always null. Mark it @skip if that is intended
+  ⚠ the model can never fill `raw`, so it is always null. Mark it `@sap.Skip` if that is intended
     ╭─[llm_output_json_warnings.baml:14:10]
  14 │     raw: uint8array?,
     ·          ───────────
@@ -12,7 +12,7 @@ source: crates/baml_tests/src/corpus.rs
 
   [type] E0185
 
-  ⚠ the model can never fill `exif`, so it is always null. Mark it @skip if that is intended
+  ⚠ the model can never fill `exif`, so it is always null. Mark it `@sap.Skip` if that is intended
     ╭─[llm_output_json_warnings.baml:22:11]
  22 │     exif: uint8array?,
     ·           ───────────

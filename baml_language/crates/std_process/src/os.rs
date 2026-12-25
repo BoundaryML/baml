@@ -1355,6 +1355,13 @@ impl crate::bindings::sys::Rust for Natives {
         args: AsyncRoot<'s, Array<Str>>,
         options: AsyncRoot<'s, _ProcessOptions::Instance>,
     ) -> Result<AsyncRoot<'s, ProcessOutput::Instance>, RunError<'s>> {
+        if let Err(message) =
+            baml_native_rt::sysop::require(baml_native_rt::sysop::PROCESS, "process")
+        {
+            return Err(RunError::Io(
+                cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
+            ));
+        }
         let (program, args, opts) = cx.with_gc(|gc| {
             let program = gc.str(&program).to_owned();
             let args = extract_string_array(gc.borrow(&args));
@@ -1394,6 +1401,13 @@ impl crate::bindings::sys::Rust for Natives {
         command: AsyncRoot<'s, Str>,
         options: AsyncRoot<'s, _ProcessOptions::Instance>,
     ) -> Result<AsyncRoot<'s, ProcessOutput::Instance>, ShellError<'s>> {
+        if let Err(message) =
+            baml_native_rt::sysop::require(baml_native_rt::sysop::PROCESS, "process")
+        {
+            return Err(ShellError::Io(
+                cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
+            ));
+        }
         let (command, opts) = cx.with_gc(|gc| {
             let command = gc.str(&command).to_owned();
             let opts = extract_process_options(gc.borrow(&options));

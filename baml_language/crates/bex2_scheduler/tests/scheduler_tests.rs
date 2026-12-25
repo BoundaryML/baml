@@ -30,13 +30,14 @@ use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
 use bex2_abi::{FUTURE_PENDING, OSWorker, Runtime, value_as_raw_ptr, value_to_parts};
 use bex2_heap::{StackMaps, class_alloc_size, instance_alloc_size};
 use bex2_heap_types::{
-    ArenaMap, ClassAttributes, ClassKind, ClassObject, FUTURE_CANCELLED, FUTURE_READY,
-    FutureObject, InstanceObject, ObjectLayout, RustPayloadKind, SharedStr, ThinPtr,
-    TombstoneObject, TypeTag, Value, write_header,
+    ArenaMap, ClassKind, ClassObject, FUTURE_CANCELLED, FUTURE_READY, FutureObject, InstanceObject,
+    ObjectLayout, RustPayloadKind, SharedStr, ThinPtr, TombstoneObject, TypeTag, Value,
+    write_header,
 };
 use bex2_scheduler::{
     AwaitAnyGroup, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner, ChaseLevDeque,
-    DEQUE_CAPACITY, MAX_POOLED_STACKS, RUNTIME_STACK_RESERVE, Scheduler, StackPool, TaskIdInner,
+    DEQUE_CAPACITY, IDLE_EMPTY, MAX_POOLED_STACKS, OSWorkerParker, PushIdleOutcome,
+    RUNTIME_STACK_RESERVE, Scheduler, SchedulerParkState, StackPool, TaskIdInner,
     WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE, WaiterPool, baml_rt_channel_deadline_ns,
     baml_rt_channel_new, baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast,
     baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq, extract_atomic_key_ids,
@@ -77,13 +78,7 @@ impl TestClassBox {
             (&raw mut (*prefix).namespace_path).write(None);
             (&raw mut (*prefix).methods).write(ArenaMap::empty());
             (&raw mut (*prefix).cleanup).write(bex2_heap_types::ArenaOption::None);
-            (&raw mut (*prefix).attrs).write(ClassAttributes {
-                description: None,
-                alias: None,
-                stream_done: false,
-                redact: false,
-                other: (),
-            });
+            (&raw mut (*prefix).tags).write(bex2_heap_types::ArenaList::empty());
             (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         }
         Self { ptr, layout }
@@ -2760,4 +2755,195 @@ fn huge_finite_channel_timeout_does_not_collide_with_infinite_sentinel() {
             "huge finite timeout {raw} must stay finite (< u64::MAX), got {dl}"
         );
     }
+}
+
+/// Workers that find nothing to do park again right away, as background workers do
+/// between the end of the root task and `shutdown`. One `wake_all_idle` call wakes
+/// each of them once. It used to pop them until none was left, and so chased them
+/// for seconds or minutes on an idle machine with many cores.
+#[test]
+fn wake_all_idle_wakes_each_worker_once() {
+    const WORKERS: usize = 8;
+    const CALLS: usize = 500;
+
+    let park_state = SchedulerParkState::new();
+    let parkers: Vec<OSWorkerParker> = (0..WORKERS).map(|_| OSWorkerParker::new()).collect();
+    let done = AtomicBool::new(false);
+    let pushed = AtomicUsize::new(0);
+
+    std::thread::scope(|scope| {
+        for slot in 0..WORKERS {
+            let (park_state, parkers, done, pushed) = (&park_state, &parkers, &done, &pushed);
+            scope.spawn(move || {
+                while !done.load(Ordering::SeqCst) {
+                    let outcome = park_state.push_idle(slot, parkers);
+                    assert_eq!(outcome, PushIdleOutcome::PushedIdle);
+                    pushed.fetch_add(1, Ordering::SeqCst);
+                    // As in `park_worker`, for a worker that `wake_all_idle` missed.
+                    if done.load(Ordering::SeqCst) {
+                        park_state.wake_all_idle(parkers, || {});
+                    }
+                    parkers[slot].park();
+                }
+            });
+        }
+        // Each worker pushes itself once at the start and once after each wakeup.
+        let mut most = 0;
+        for call in 1..=CALLS {
+            while pushed.load(Ordering::SeqCst) < call * WORKERS {
+                thread::yield_now();
+            }
+            park_state.wake_all_idle(&parkers, || {});
+            most = most.max(pushed.load(Ordering::SeqCst).saturating_sub(call * WORKERS));
+            if most > WORKERS {
+                break;
+            }
+        }
+        done.store(true, Ordering::SeqCst);
+        park_state.wake_all_idle(&parkers, || {});
+        assert!(
+            most <= WORKERS,
+            "one call woke {WORKERS} workers at least {most} times"
+        );
+    });
+    assert_eq!(park_state.load(Ordering::SeqCst).idle_head, IDLE_EMPTY);
+}
+
+/// Four tasks that each stay on their worker for a while: on a
+/// [`Scheduler::one_task_at_a_time`], no two are ever running together, though
+/// every worker may run them.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn one_task_at_a_time_never_overlaps_tasks() {
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    static OVERLAPS: AtomicUsize = AtomicUsize::new(0);
+    static TURNS: AtomicUsize = AtomicUsize::new(0);
+    static SCHED: std::sync::OnceLock<std::sync::Weak<Scheduler>> = std::sync::OnceLock::new();
+
+    unsafe extern "C" fn child(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        for _ in 0..20 {
+            if RUNNING.fetch_add(1, Ordering::SeqCst) != 0 {
+                OVERLAPS.fetch_add(1, Ordering::SeqCst);
+            }
+            thread::sleep(Duration::from_micros(200));
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+            TURNS.fetch_add(1, Ordering::SeqCst);
+            worker = unsafe { task_yield(worker) };
+        }
+        worker
+    }
+    unsafe extern "C" fn root(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        for slot in 0..4 {
+            worker = unsafe { helper_spawn_global(worker, child, slot) };
+        }
+        // A collection while the others wait for their turn must not deadlock.
+        let sched = SCHED.get().and_then(std::sync::Weak::upgrade).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !sched.has_task_waiting_for_turn() && std::time::Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let waiting = sched.has_task_waiting_for_turn();
+        drop(sched);
+        unsafe { (&mut *worker).collect(0) };
+        for slot in 0..4 {
+            (worker, _) = unsafe { helper_await_global(worker, slot) };
+        }
+        unsafe { *out = Value::int(i64::from(waiting)) };
+        worker
+    }
+
+    let rt = Runtime::new(4, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::one_task_at_a_time_with_worker_count(Arc::clone(&rt), 4);
+    SCHED.set(Arc::downgrade(&sched)).unwrap();
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+    sched.detach();
+    assert_eq!(
+        res.as_int(),
+        Some(1),
+        "no task waited during the collection"
+    );
+    assert_eq!(TURNS.load(Ordering::SeqCst), 80);
+    assert_eq!(OVERLAPS.load(Ordering::SeqCst), 0);
+}
+
+/// A task that never suspends on its own is preempted for one waiting for its
+/// turn on a [`Scheduler::one_task_at_a_time`]: the waiting task has left the
+/// run queues, so only the permit knows about it.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn one_task_at_a_time_preempts_for_a_waiting_task() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    static OTHER_RAN: AtomicBool = AtomicBool::new(false);
+    static SCHED: std::sync::OnceLock<std::sync::Weak<Scheduler>> = std::sync::OnceLock::new();
+
+    unsafe extern "C" fn spinner(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        STARTED.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        // Runs on until the other task has left the run queue. Only that task
+        // can be waiting: the root is suspended on this one.
+        let sched = SCHED.get().and_then(std::sync::Weak::upgrade).unwrap();
+        while !sched.has_task_waiting_for_turn() && std::time::Instant::now() < deadline {
+            thread::yield_now();
+        }
+        drop(sched);
+        while !OTHER_RAN.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            // The check compiled code makes on every loop iteration.
+            if unsafe { (*worker).stack_limit().load(Ordering::SeqCst) } == usize::MAX {
+                worker = unsafe { task_yield(worker) };
+            }
+            std::hint::spin_loop();
+        }
+        unsafe { *out = Value::int(i64::from(OTHER_RAN.load(Ordering::SeqCst))) };
+        worker
+    }
+    unsafe extern "C" fn other(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        while !STARTED.load(Ordering::SeqCst) {
+            worker = unsafe { task_yield(worker) };
+        }
+        OTHER_RAN.store(true, Ordering::SeqCst);
+        worker
+    }
+    unsafe extern "C" fn root(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        worker = unsafe { helper_spawn_global(worker, spinner, 0) };
+        worker = unsafe { helper_spawn_global(worker, other, 1) };
+        let spun;
+        (worker, spun) = unsafe { helper_await_global(worker, 0) };
+        (worker, _) = unsafe { helper_await_global(worker, 1) };
+        unsafe { *out = spun };
+        worker
+    }
+
+    let rt = Runtime::new(4, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::one_task_at_a_time_with_worker_count(Arc::clone(&rt), 4);
+    SCHED.set(Arc::downgrade(&sched)).unwrap();
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+    sched.detach();
+    assert_eq!(res.as_int(), Some(1), "the other task never got a turn");
 }

@@ -10,8 +10,39 @@ from pathlib import Path
 
 
 MODULE_PATH = "github.com/boundaryml/baml-go"
+BAMLLIB_MODULE_PATH = f"{MODULE_PATH}/bamllib"
 TOOLCHAIN_VERSION_RE = re.compile(r'^const ToolchainVersion = "([^"]+)"$', re.MULTILINE)
 RUNTIME_VERSION_RE = re.compile(r'^const BridgeRuntimeVersion = "([^"]+)"$', re.MULTILINE)
+
+
+def rewrite_bamllib_go_mod(bamllib_go_mod: Path, go_version: str) -> None:
+    lines = bamllib_go_mod.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0] != f"module {BAMLLIB_MODULE_PATH}":
+        raise SystemExit(
+            f"unexpected bamllib Go module declaration: {lines[0] if lines else ''!r}"
+        )
+    rewritten: list[str] = []
+    pinned_root = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("replace "):
+            continue
+        if stripped == f"{MODULE_PATH} v0.0.0":
+            indent = line[: len(line) - len(line.lstrip())]
+            rewritten.append(f"{indent}{MODULE_PATH} {go_version}")
+            pinned_root = True
+            continue
+        rewritten.append(line)
+    if not pinned_root:
+        raise SystemExit(
+            f"expected `{MODULE_PATH} v0.0.0` requirement in {bamllib_go_mod}"
+        )
+    while rewritten and rewritten[-1] == "":
+        rewritten.pop()
+    content = "\n".join(rewritten) + "\n"
+    if "replace " in content:
+        raise SystemExit(f"published {bamllib_go_mod} must not contain replace directives")
+    bamllib_go_mod.write_text(content, encoding="utf-8")
 
 
 def main() -> None:
@@ -40,6 +71,10 @@ def main() -> None:
     module_line = (destination / "go.mod").read_text(encoding="utf-8").splitlines()[0]
     if module_line != f"module {MODULE_PATH}":
         raise SystemExit(f"unexpected Go module declaration: {module_line!r}")
+
+    bamllib_go_mod = destination / "bamllib" / "go.mod"
+    if bamllib_go_mod.is_file():
+        rewrite_bamllib_go_mod(bamllib_go_mod, args.go_version)
 
     version_source = (destination / "version.go").read_text(encoding="utf-8")
     toolchain_matches = TOOLCHAIN_VERSION_RE.findall(version_source)

@@ -20,13 +20,12 @@ use bex2_abi::{
 };
 use bex2_heap::StackMaps;
 use bex2_heap_types::{
-    AbiMutPtr, AbiPtr, BakedGlobalSlotRecipe, BakedPtr, BakedTag, CalleeLayout,
-    ClassAttributesRecipe, ClassKind, ClassObject, ClassObjectRecipe, Definition, EdgeKind,
-    EdgeRecipe, EnumObject, FixupValue, FunctionIdentityRecipe, ImplRuleObjectRecipe,
-    InterfaceObject, LocalNameRecipe, MapEntry, MapEntryRecipe, MethodImplRecipe, Object, OwnArena,
-    PackageKindRecipe, PackageObject, PackageObjectRecipe, Place, RawFunctionObject,
-    RawFunctionObjectRecipe, RustPayloadKind, StringObject, Symbol, ThinPtr, TypeDesc, TypeObject,
-    Value,
+    AbiMutPtr, AbiPtr, BakedGlobalSlotRecipe, BakedPtr, BakedTag, CalleeLayout, ClassKind,
+    ClassObject, ClassObjectRecipe, Definition, EdgeKind, EdgeRecipe, EnumObject, FixupValue,
+    FunctionIdentityRecipe, ImplRuleObjectRecipe, InterfaceObject, LocalNameRecipe, MapEntry,
+    MapEntryRecipe, MethodImplRecipe, Object, OwnArena, PackageKindRecipe, PackageObject,
+    PackageObjectRecipe, Place, RawFunctionObject, RawFunctionObjectRecipe, RustPayloadKind,
+    StringObject, Symbol, ThinPtr, TypeDesc, TypeObject, Value,
 };
 use bex2_runtime::{
     graft::{
@@ -527,13 +526,7 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
             docstring: None,
             methods: vec![],
             cleanup: None,
-            attrs: ClassAttributesRecipe {
-                description: None,
-                alias: None,
-                stream_done: false,
-                redact: false,
-                other: (),
-            },
+            tags: Vec::new(),
             rust_payload: RustPayloadKind::None,
             fields: vec![],
         },

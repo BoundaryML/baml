@@ -28,7 +28,7 @@ pub mod va_arena;
 
 pub use addr::{AddrRange, HeapAddr, HeapRegion};
 pub use card_table::{CARD_CLEAN, CARD_DIRTY, CARD_SHIFT, CARD_SIZE, CardTable};
-pub use clock::{MonotonicClockFn, monotonic_ns, set_monotonic_clock};
+pub use clock::{MonotonicClockFn, monotonic_ns, reset_monotonic_clock, set_monotonic_clock};
 pub use collector::{
     CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, GcMode, MutatorRootSet,
     PendingEntombs, RootVisitor, StopTheWorldRoots, UserDrops, collect_stop_the_world,

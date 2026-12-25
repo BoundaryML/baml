@@ -208,7 +208,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@parse(json: string) -> string {
 
     bb0: {
         _2 = load_type(string);
-        _0 = call const fn baml.sap.parse<copy _2>(copy _1) -> [bb1];
+        _0 = call const fn sap.parse<copy _2>(copy _1) -> [bb1];
     }
 
     bb1: {
@@ -865,7 +865,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@parse(json: string) -> string 
 
     bb0: {
         _2 = load_type(string);
-        _0 = call const fn baml.sap.parse<copy _2>(copy _1) -> [bb1];
+        _0 = call const fn sap.parse<copy _2>(copy _1) -> [bb1];
     }
 
     bb1: {

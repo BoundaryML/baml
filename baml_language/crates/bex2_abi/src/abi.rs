@@ -56,7 +56,7 @@ pub const STATIC_TABLES_SYMBOL: &str = "__baml_static_tables";
 // ============================================================================
 
 /// Current ABI version written into [`ExportTable::version`].
-pub const EXPORT_TABLE_VERSION: u32 = 1;
+pub const EXPORT_TABLE_VERSION: u32 = 3;
 
 /// `PackDispatch::mode` for library builds (no CLI entry point).
 pub const PACK_MODE_LIBRARY: u32 = 0;
@@ -66,6 +66,10 @@ pub const PACK_MODE_SINGLE: u32 = 1;
 
 /// `PackDispatch::mode` for multi-subcommand packed executables (`argv[1]` selects target).
 pub const PACK_MODE_SUBCOMMANDS: u32 = 2;
+
+/// `PackDispatch::flags` bit: the program was compiled without synchronization
+/// on the heap, so the runtime must never run two of its BAML tasks at once.
+pub const PACK_FLAG_SINGLE_THREADED: u32 = 1;
 
 /// Pending state sentinel in [`bex2_heap_types::FutureObject::state`] when no waiters are queued.
 pub const FUTURE_PENDING: u64 = 0;
@@ -610,6 +614,7 @@ pub struct ExportedFunc {
     pub params_ptr: AbiPtr<ExportedParam>,
     pub param_count: u64,
     pub return_ty: AbiPtr<TypeObject>,
+    pub throws_ty: AbiPtr<TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -668,11 +673,11 @@ unsafe impl Sync for PackTarget {}
 
 /// Dispatch metadata emitted under [`PACK_DISPATCH_SYMBOL`] for packed executables.
 #[repr(C)]
-#[expect(clippy::pub_underscore_fields)]
 pub struct PackDispatch {
     /// One of [`PACK_MODE_LIBRARY`], [`PACK_MODE_SINGLE`], or [`PACK_MODE_SUBCOMMANDS`].
     pub mode: u32,
-    pub _pad: u32,
+    /// A set of `PACK_FLAG_*` bits, such as [`PACK_FLAG_SINGLE_THREADED`].
+    pub flags: u32,
     pub program_name_ptr: AbiPtr<u8>,
     pub program_name_len: u64,
     pub targets_ptr: AbiPtr<PackTarget>,
@@ -761,6 +766,7 @@ pub const EXPORTED_FUNC_TRAMPOLINE_OFFSET: usize = offset_of!(ExportedFunc, tram
 pub const EXPORTED_FUNC_PARAMS_PTR_OFFSET: usize = offset_of!(ExportedFunc, params_ptr);
 pub const EXPORTED_FUNC_PARAM_COUNT_OFFSET: usize = offset_of!(ExportedFunc, param_count);
 pub const EXPORTED_FUNC_RETURN_TY_OFFSET: usize = offset_of!(ExportedFunc, return_ty);
+pub const EXPORTED_FUNC_THROWS_TY_OFFSET: usize = offset_of!(ExportedFunc, throws_ty);
 pub const EXPORTED_FUNC_SIZE: usize = size_of::<ExportedFunc>();
 
 const _: () = assert!(EXPORTED_FUNC_NAME_PTR_OFFSET == 0);
@@ -771,7 +777,8 @@ const _: () = assert!(EXPORTED_FUNC_TRAMPOLINE_OFFSET == 32);
 const _: () = assert!(EXPORTED_FUNC_PARAMS_PTR_OFFSET == 40);
 const _: () = assert!(EXPORTED_FUNC_PARAM_COUNT_OFFSET == 48);
 const _: () = assert!(EXPORTED_FUNC_RETURN_TY_OFFSET == 56);
-const _: () = assert!(EXPORTED_FUNC_SIZE == 64);
+const _: () = assert!(EXPORTED_FUNC_THROWS_TY_OFFSET == 64);
+const _: () = assert!(EXPORTED_FUNC_SIZE == 72);
 
 pub const EXPORTED_TYPE_NAME_PTR_OFFSET: usize = offset_of!(ExportedType, name_ptr);
 pub const EXPORTED_TYPE_NAME_LEN_OFFSET: usize = offset_of!(ExportedType, name_len);

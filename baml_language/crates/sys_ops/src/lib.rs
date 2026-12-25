@@ -46,8 +46,8 @@ pub mod io {
 // sys-ops -- no VM plumbing (BexHeap, SysOpContext, CallId) in its signatures.
 // A `rust class` instance's operations are methods of its resource trait
 // instead; the trait's docs name every sys-op it leaves out.
-// Crates like `sys_auth` take `&dyn RuntimeIo` to call into the runtime IO
-// layer (HTTP, env, filesystem, shell) without coupling to the VM.
+// Callers take `&dyn RuntimeIo` to call into the runtime IO layer (HTTP, env,
+// filesystem, shell) without coupling to the VM.
 //
 // The generated `RuntimeIoAdapter` below bridges the trait to the underlying
 // `SysOpFn` pointers by marshaling typed args through `BexExternalValue`.
@@ -369,7 +369,7 @@ mod schema {
     const BIGINT_PATTERN: &str = "^-?(0|[1-9][0-9]*)$";
 
     /// A class or recursive alias, which the schema reaches by `$ref`, or a
-    /// type a model writes as its `baml.FromLlmOutput` shape, which a walk
+    /// type a model writes as its `sap.FromLlmOutput` shape, which a walk
     /// enters once.
     #[derive(Clone, PartialEq, Eq, Hash, Debug)]
     enum DefId {
@@ -570,7 +570,7 @@ mod schema {
         fn shaped(&mut self, ty: &SapTy, shape: &SapTy) -> Result<Value, String> {
             if !self.shaping.insert(ty.clone()) {
                 return Err(format!(
-                    "json_schema: the `baml.FromLlmOutput` shape of `{ty}` holds `{ty}` itself"
+                    "json_schema: the `sap.FromLlmOutput` shape of `{ty}` holds `{ty}` itself"
                 ));
             }
             let schema = self.emit(shape);

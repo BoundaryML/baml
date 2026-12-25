@@ -1752,6 +1752,13 @@ pub unsafe extern "C" fn baml_native_rt_get_poll_ctx() -> *mut c_void {
     NATIVE_RT_POLL_CTX.with(Cell::get)
 }
 
+/// Returns the active `bex2_abi::SysopPolicy` discriminant for `kind`
+/// (`0 = Native`, `1 = HostDelegated`, `2 = Denied`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_sysop_policy(kind: u8) -> u8 {
+    bex2_abi::active_sysop_policy_raw(kind)
+}
+
 /// Records a deferred panic message (UTF-8 `ptr[..len]`, `kind`: `0 = UserPanic`,
 /// `1 = AllocFailure`) for the current native call.
 #[unsafe(no_mangle)]

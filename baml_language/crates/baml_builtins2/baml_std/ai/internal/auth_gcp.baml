@@ -7,10 +7,9 @@
 //   - `ai.internal._gcp_project_id`
 //   - `ai.internal._gcp_quota_project_id`
 //
-// Mirrors `forks/google-cloud-auth` and `crates/sys_auth/src/gcp.rs` across
-// both native and VM runtimes, using `baml.crypto.RsaSha256` for RS256 JWT
-// signing and `baml.sync.atomic` for concurrent-safe per-engine token
-// caching.
+// Runs identically across native, Wasm, and VM runtimes using
+// `baml.crypto.RsaSha256` for RS256 JWT signing and `baml.sync.atomic` for
+// concurrent-safe per-engine token caching.
 
 // ─── Constants & token cache ─────────────────────────────────────────────────
 
@@ -567,9 +566,8 @@ function _gcp_http(
         url: url,
         headers: headers,
         body: body,
-        // Match `sys_auth::io_bridge::CREDENTIAL_REQUEST_TIMEOUT_NANOS` (5s
-        // total, no separate connect timeout) so non-GCE metadata probes are
-        // strictly bounded.
+        // 5s total timeout (no separate connect timeout) so non-GCE metadata
+        // probes are strictly bounded.
         timeout: baml.time.Duration.from_seconds(5),
         connect_timeout: baml.time.Duration.from_seconds(0),
     };

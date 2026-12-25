@@ -24,10 +24,10 @@ use bex2_heap::{
 };
 use bex2_heap_types::{
     AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, ArenaOption, CalleeLayout,
-    CellObject, ClassAttributes, ClassField, ClassFieldAttributes, ClassKind, ClassObject,
-    EntryPoint, EnumObject, FunctionIdentity, Object, ObjectLayout, PackageKind, PackageObject,
-    RawFunctionObject, RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc,
-    ThinPtr, TombstoneObject, TypeObject, TypeTag, Value, write_header,
+    CellObject, ClassField, ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject,
+    FunctionIdentity, Object, ObjectLayout, PackageKind, PackageObject, RawFunctionObject,
+    RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc, ThinPtr,
+    TombstoneObject, TypeObject, TypeTag, Value, write_header,
 };
 use rustc_hash::FxHashMap;
 
@@ -74,13 +74,7 @@ fn alloc_synthetic_class(
         (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
         (&raw mut (*prefix).cleanup).write(ArenaOption::None);
-        (&raw mut (*prefix).attrs).write(ClassAttributes {
-            description: None,
-            alias: None,
-            stream_done: false,
-            redact: false,
-            other: (),
-        });
+        (&raw mut (*prefix).tags).write(bex2_heap_types::ArenaList::empty());
         (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
         for (fi, &fname) in fields.iter().enumerate() {
@@ -89,18 +83,14 @@ fn alloc_synthetic_class(
                 ty: TyTemplate::Unknown,
                 docstring: None,
                 attrs: ClassFieldAttributes {
-                    description: None,
                     alias: None,
                     skip: false,
-                    stream_done: false,
-                    must_exist: false,
                     json_rename: None,
                     json_flatten: false,
                     json_fallback: false,
                     json_omit_null: false,
-                    redact: false,
-                    other: (),
                 },
+                tags: bex2_heap_types::ArenaList::empty(),
             });
         }
         let ptr = ThinPtr::<ClassObject>::from_addr(NonNull::new_unchecked(raw.cast()));
@@ -571,6 +561,16 @@ impl Drop for Runtime {
 /// Pointer-sized fields use 8-byte ABI newtypes (`AbiPtr`, `AbiMutPtr`, `AbiArc`,
 /// `AbiUsize`) and counts are `u64`, so all compiled-code offsets `+0..+272` are
 /// identical on wasm32 and 64-bit targets.
+/// Per-worker `WorkerRuntimeHeader::park_flags` bit: when set and
+/// `current_task == null` (`rust_depth == 0`), an unexpected suspension in an
+/// inline non-waiting host call sets [`PARK_FLAG_INLINE_PARKED`] and unwinds
+/// with an exception instead of aborting the host process.
+pub const PARK_FLAG_INLINE_ERROR: u32 = 1 << 0;
+
+/// Set by `return_to_scheduler` alongside a pending exception when
+/// [`PARK_FLAG_INLINE_ERROR`] prevented an abort during an inline host call.
+pub const PARK_FLAG_INLINE_PARKED: u32 = 1 << 1;
+
 #[repr(C, align(16))]
 #[expect(clippy::pub_underscore_fields)]
 pub struct WorkerRuntimeHeader {

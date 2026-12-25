@@ -683,6 +683,27 @@ impl<'db> ResolvedImplFacts<'db> {
             Self::External { block, .. } => baml_compiler2_hir::loc::DeclRef::External(*block),
         }
     }
+
+    /// Look up a method explicitly provided by this impl block (source or mounted).
+    pub fn provided_method(
+        &self,
+        db: &'db dyn baml_compiler2_hir::Db,
+        name: &Name,
+    ) -> Option<crate::extern_loc::FunctionRef<'db>> {
+        match self {
+            Self::Source { facts, .. } => facts
+                .methods
+                .iter()
+                .copied()
+                .find(|&method| {
+                    baml_compiler2_hir::item_data::function_data(db, method).name == *name
+                })
+                .map(baml_compiler2_hir::loc::DeclRef::Source),
+            Self::External { block, .. } => {
+                extern_impl_method(db, *block, name).map(baml_compiler2_hir::loc::DeclRef::External)
+            }
+        }
+    }
 }
 
 impl std::ops::Deref for ResolvedImplFacts<'_> {
@@ -784,19 +805,7 @@ impl<'db> ResolvedImpl<'db> {
         db: &'db dyn baml_compiler2_hir::Db,
         name: &Name,
     ) -> Option<crate::extern_loc::FunctionRef<'db>> {
-        match &self.facts {
-            ResolvedImplFacts::Source { facts, .. } => facts
-                .methods
-                .iter()
-                .copied()
-                .find(|&method| {
-                    baml_compiler2_hir::item_data::function_data(db, method).name == *name
-                })
-                .map(baml_compiler2_hir::loc::DeclRef::Source),
-            ResolvedImplFacts::External { block, .. } => {
-                extern_impl_method(db, *block, name).map(baml_compiler2_hir::loc::DeclRef::External)
-            }
-        }
+        self.facts.provided_method(db, name)
     }
 
     /// The block this impl is, wherever it is declared.
@@ -1164,10 +1173,14 @@ pub fn impls_for_type<'db>(
     //
     // Widen BEFORE the memo key is built, so both spellings share one
     // cache entry instead of the literal interning a second, empty one.
+    // An enum variant likewise implements what its enum does.
     if let baml_type::Ty::Literal(literal, _) = concrete {
         let widened =
             baml_type::Ty::from_primitive(baml_type::PrimitiveType::from_literal(literal));
         return impls_for_type(db, viewer, &widened);
+    }
+    if let baml_type::Ty::EnumVariant(name, _) = concrete {
+        return impls_for_type(db, viewer, &baml_type::Ty::Enum(name.clone()));
     }
     let key = ImplTypeKey::new(db, viewer, concrete.clone());
     let implementations: Vec<_> = impls_for_type_cached(db, key)
@@ -1683,6 +1696,19 @@ fn merge_sorted_three<'a>(
     })
 }
 
+/// All resolved impl blocks in `package`, covering both source blocks and
+/// mounted/exported package impl rows.
+pub(crate) fn package_resolved_impls(
+    db: &dyn baml_compiler2_hir::Db,
+    package: baml_base::SourceRoot,
+) -> Vec<ResolvedImplFacts<'_>> {
+    package_impl_index(db, package)
+        .all
+        .iter()
+        .filter_map(|&block| rehydrate_indexed_impl(db, block))
+        .collect()
+}
+
 fn package_impl_candidates_for_head<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     package: baml_base::SourceRoot,
@@ -2111,9 +2137,9 @@ pub(crate) fn resolve_impl_checked<'db>(
     };
     // A literal-typed value implements what its base primitive does
     // (the receiver-class rule applied to impl goals): `1` proves
-    // `GrptChild<int>` through `implements GrptChild<int> for int`.
-    if let InferTy::Literal(literal, _) = concrete.kind() {
-        let widened = Ty::intern(crate::infer::literal_base(literal));
+    // `GrptChild<int>` through `implements GrptChild<int> for int`. An enum
+    // variant implements what its enum does.
+    if let Some(widened) = concrete.literal_base() {
         return resolve_impl_checked(db, &widened, interface);
     }
     resolve_within_depth(
@@ -2341,6 +2367,7 @@ fn collect_packages(lang: baml_base::LangRoots, ty: &Ty, out: &mut Vec<baml_base
         | InferTy::Interface(qtn, ..)
         | InferTy::Enum(qtn)
         | InferTy::EnumVariant(qtn, ..)
+        | InferTy::FreshEnumVariant(qtn, ..)
         | InferTy::TypeAlias(qtn)
         | InferTy::GenericTypeAlias(qtn, ..) => out.push(qtn.root()),
         _ => {}
@@ -2860,14 +2887,7 @@ fn match_pattern_at(
         }
         // Widenings: a literal target matches its base primitive; an
         // enum-variant target matches its enum.
-        (InferTy::Int, InferTy::Literal(baml_type::Literal::Int(_), ..))
-        | (InferTy::Bigint, InferTy::Literal(baml_type::Literal::Bigint(_), ..))
-        | (InferTy::Float, InferTy::Literal(baml_type::Literal::Float(_), ..))
-        | (InferTy::String, InferTy::Literal(baml_type::Literal::String(_), ..))
-        | (InferTy::Bool, InferTy::Literal(baml_type::Literal::Bool(_), ..)) => {
-            PatternMatch::Matched
-        }
-        (InferTy::Enum(p), InferTy::EnumVariant(t, ..)) if p == t => PatternMatch::Matched,
+        _ if target.literal_base().is_some_and(|base| base == *pattern) => PatternMatch::Matched,
         _ => PatternMatch::Mismatch,
     }
 }

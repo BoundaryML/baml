@@ -50,7 +50,7 @@ interface View<T> requires Parent {
 }
 
 class Box<T extends View<int>> {
-    value T @description("payload")
+    value T @sap.Description("payload")
 
     function get_value(self) -> T throws never {
         self.value
@@ -2254,4 +2254,101 @@ function apply(f: () -> int) -> int { f() }
         panic!("expected Function object for user.fail");
     };
     assert_eq!(fail_fn.throws_type, baml_type::TyTemplate::TypeArgRef(0));
+}
+
+#[test]
+fn bmeta_carries_sdk_codegen_metadata() {
+    let mut db = ProjectDatabase::new();
+    db.workspace(std::path::Path::new("/bmeta-sdk-metadata"));
+    let source = r#"
+/// A documented record.
+class Record {
+    /// Primary identifier.
+    id: string @baml.json.Rename("recordId"),
+    extra: map<string, json> @baml.json.Flatten,
+    note: string?,
+    @@baml.json.OmitNulls
+}
+
+/// An explicit status.
+enum Status {
+    /// Currently running.
+    Active @baml.json.Rename("active"),
+    Done,
+}
+
+/// A documented contract.
+interface Named {
+    function label(self) -> string throws never;
+}
+
+/// A documented helper.
+function greet(name: string, excited: bool = false) -> string {
+    if (excited) { name + "!" } else { name }
+}
+"#;
+    db.file("main.baml", source);
+    assert_no_diagnostic_errors(&db);
+
+    let root = db.workspace_root().expect("workspace root");
+    let bytes = export_interface(&db, root).encode_artifact().unwrap();
+    let decoded = BcuMeta::decode_artifact(&bytes).unwrap();
+    let imported = import_interface(&db, root, &decoded).unwrap();
+
+    let ExportedType::Class {
+        docstring,
+        body,
+        crossing,
+        json_omit_nulls,
+        ..
+    } = imported.lookup_type(&[], &Name::new("Record")).unwrap()
+    else {
+        panic!("expected Record class");
+    };
+    assert_eq!(docstring.as_deref(), Some("A documented record."));
+    assert_eq!(*crossing, baml_type::ClassCrossing::Fields);
+    assert!(*json_omit_nulls);
+    let fields = body.fields();
+    assert_eq!(
+        fields[0].2.docstring.as_deref(),
+        Some("Primary identifier.")
+    );
+    assert_eq!(fields[0].2.json_rename.as_deref(), Some("recordId"));
+    assert!(fields[1].2.json_flatten);
+
+    let ExportedType::Enum {
+        docstring,
+        variants,
+        variant_attrs,
+        ..
+    } = imported.lookup_type(&[], &Name::new("Status")).unwrap()
+    else {
+        panic!("expected Status enum");
+    };
+    assert_eq!(docstring.as_deref(), Some("An explicit status."));
+    assert_eq!(variants.len(), 2);
+    assert_eq!(variant_attrs.len(), 2);
+    assert_eq!(
+        variant_attrs[0].docstring.as_deref(),
+        Some("Currently running.")
+    );
+    assert_eq!(variant_attrs[0].json_rename.as_deref(), Some("active"));
+    assert_eq!(variant_attrs[1].docstring, None);
+    assert_eq!(variant_attrs[1].json_rename, None);
+
+    let ExportedType::Interface { docstring, .. } =
+        imported.lookup_type(&[], &Name::new("Named")).unwrap()
+    else {
+        panic!("expected Named interface");
+    };
+    assert_eq!(docstring.as_deref(), Some("A documented contract."));
+
+    let greet = imported
+        .lookup_function(&[], &Name::new("greet"))
+        .expect("greet function");
+    assert_eq!(greet.docstring.as_deref(), Some("A documented helper."));
+    assert!(!greet.is_llm);
+    assert!(!greet.is_language_internal);
+    assert_eq!(greet.origin, baml_bcu::mir::FunctionOrigin::UserDefined);
+    assert_eq!(greet.params[1].mode, baml_type::FunctionParamMode::Optional);
 }

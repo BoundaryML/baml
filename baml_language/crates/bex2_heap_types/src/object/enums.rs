@@ -1,6 +1,6 @@
 use crate::{
-    Bake, ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, ThinAccess, ThinPtr,
-    TypeTag,
+    Bake, ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, TagEntry, ThinAccess,
+    ThinPtr, TypeTag, arena::ArenaList,
 };
 
 #[derive(ThinAccess, Bake)]
@@ -18,20 +18,10 @@ pub struct EnumObject {
     /// For `pkg.path1.path2.MyEnum` this is `"path1.path2"`
     pub namespace_path: Option<SharedStr>,
     pub docstring: Option<SharedStr>,
-    pub attrs: EnumAttributes,
+    /// Baked typed `@@` tags attached to this enum, in declaration order.
+    pub tags: ArenaList<TagEntry>,
     /// Of length [`EnumObject::count`]
     pub variants: [ThinPtr<EnumVariantObject>],
-}
-
-#[derive(Bake)]
-#[repr(C)]
-pub struct EnumAttributes {
-    /// Enum-level description.
-    pub description: Option<SharedStr>,
-    /// Enum-level serialization alias.
-    pub alias: Option<SharedStr>,
-    /// TODO
-    pub other: (),
 }
 
 // SAFETY: the tail is the variants.
@@ -54,6 +44,8 @@ pub struct EnumVariantObject {
     pub name: SharedStr,
     pub docstring: Option<SharedStr>,
     pub attrs: EnumVariantAttributes,
+    /// Baked typed `@` tags attached to this variant, in declaration order.
+    pub tags: ArenaList<TagEntry>,
 }
 
 impl EnumVariantObject {
@@ -64,6 +56,7 @@ impl EnumVariantObject {
         name: SharedStr,
         docstring: Option<SharedStr>,
         attrs: EnumVariantAttributes,
+        tags: ArenaList<TagEntry>,
     ) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::EnumVariant),
@@ -73,19 +66,21 @@ impl EnumVariantObject {
             name,
             docstring,
             attrs,
+            tags,
         }
     }
 }
 
+/// Derived hot-path JSON/SAP attribute hints on an [`EnumVariantObject`],
+/// computed at compile time from the variant's resolved `@baml.json.*` and
+/// `@sap.*` tags.
 #[derive(Bake)]
 #[repr(C)]
 pub struct EnumVariantAttributes {
-    /// Variant-level description.
-    pub description: Option<SharedStr>,
-    /// Variant-level serialization alias.
+    /// `@sap.Alias`: variant-level serialization alias.
     pub alias: Option<SharedStr>,
+    /// `@sap.Skip`: excluded from aliased JSON / LLM schemas.
     pub skip: bool,
+    /// `@baml.json.Rename`: variant-level JSON key.
     pub json_rename: Option<SharedStr>,
-    /// TODO
-    pub other: (),
 }

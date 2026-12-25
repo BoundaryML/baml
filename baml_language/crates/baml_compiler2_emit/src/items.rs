@@ -99,11 +99,18 @@ pub(crate) fn build_class_object<'db>(
     // It resolves every declared field in declaration order, so a runtime
     // field's declaration index is its position there.
     let resolved_fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
+    let checked_tags = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
+    let class_st = baml_compiler2_hir_ty::tags::stdlib_class_tags(db, &checked_tags.class_tags);
     debug_assert_eq!(resolved_fields.len(), class.fields.len());
     let fields = runtime_fields
         .iter()
         .map(|&(index, field)| {
-            let (_, tir_ty, _) = &resolved_fields[index];
+            let (_, tir_ty) = &resolved_fields[index];
+            let field_st = checked_tags
+                .field_tags
+                .get(index)
+                .map(|tags| baml_compiler2_hir_ty::tags::stdlib_field_tags(db, tags))
+                .unwrap_or_default();
             let field_type = cache.convert(tir_ty);
             let field_template =
                 anchor.anchor_template(&tir2_to_template(tir_ty, cache, &class_generic_params));
@@ -111,22 +118,21 @@ pub(crate) fn build_class_object<'db>(
                 name: field.name.to_string(),
                 field_type: anchor.anchor_runtime_ty(&field_type),
                 field_template,
-                description: field.attrs.schema.description.clone(),
-                alias: field.attrs.schema.alias.clone(),
+                description: field_st.description,
+                alias: field_st.alias,
                 docstring: field.docstring.clone(),
-                // Source attributes are a fixed vocabulary, all of it typed;
-                // `other` is the runtime class builder's.
                 other: indexmap::IndexMap::new(),
-                skip: field.attrs.skip,
-                stream_done: field.attrs.stream_done,
-                must_exist: field.attrs.must_exist,
-                json_rename: field.attrs.json_rename.clone(),
-                json_flatten: field.attrs.json_flatten,
-                json_fallback: field.attrs.json_fallback,
-                json_omit_null: class.attrs.json_omit_nulls
+                skip: field_st.skip,
+                stream_done: field_st.stream_done,
+                must_exist: field_st.must_exist,
+                json_rename: field_st.json_rename,
+                json_flatten: field_st.json_flatten,
+                json_fallback: field_st.json_fallback,
+                json_omit_null: class_st.json_omit_nulls
                     && baml_compiler2_hir_ty::json_attrs::is_optional(db, tir_ty),
-                redact: field.attrs.redact,
+                redact: field_st.redact,
                 runtime_type: None,
+                tags: Vec::new(),
             }
         })
         .collect::<Vec<_>>();
@@ -142,12 +148,12 @@ pub(crate) fn build_class_object<'db>(
     Class {
         path: crate::refs::item_path(&head),
         body,
-        description: class.attrs.schema.description.clone(),
-        alias: class.attrs.schema.alias.clone(),
+        description: class_st.description,
+        alias: class_st.alias,
         docstring: class.docstring.clone(),
         other: indexmap::IndexMap::new(),
-        stream_done: class.attrs.stream_done,
-        redact: class.attrs.redact,
+        stream_done: class_st.stream_done,
+        redact: class_st.redact,
         is_panic: layout::class_is_panic(db, DeclRef::Source(class_loc)),
         declared_crossing: layout::class_crossing(db, DeclRef::Source(class_loc)),
         media: layout::class_media(db, class_loc),
@@ -156,6 +162,7 @@ pub(crate) fn build_class_object<'db>(
         methods: indexmap::IndexMap::new(),
         generic_param_count: class.generic_params.len(),
         owner: bex_vm_types::types::Owner::anonymous(),
+        tags: Vec::new(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
     }
 }
@@ -168,27 +175,39 @@ pub(crate) fn build_enum_object<'db>(
     type_tag: TypeTag,
 ) -> Enum {
     let enm = enum_data(db, enum_loc);
+    let checked_tags = baml_compiler2_hir_ty::tags::checked_enum_tags(db, enum_loc);
+    let enum_st = baml_compiler2_hir_ty::tags::stdlib_enum_tags(db, &checked_tags.enum_tags);
     let variants = enm
         .variants
         .iter()
-        .map(|variant| EnumVariant {
-            name: variant.name.to_string(),
-            description: variant.attrs.schema.description.clone(),
-            alias: variant.attrs.schema.alias.clone(),
-            docstring: variant.docstring.clone(),
-            other: indexmap::IndexMap::new(),
-            skip: variant.attrs.skip,
-            json_rename: variant.attrs.json_rename.clone(),
+        .enumerate()
+        .map(|(idx, variant)| {
+            let var_st = checked_tags
+                .variant_tags
+                .get(idx)
+                .map(|tags| baml_compiler2_hir_ty::tags::stdlib_variant_tags(db, tags))
+                .unwrap_or_default();
+            EnumVariant {
+                name: variant.name.to_string(),
+                description: var_st.description,
+                alias: var_st.alias,
+                docstring: variant.docstring.clone(),
+                other: indexmap::IndexMap::new(),
+                skip: var_st.skip,
+                json_rename: var_st.json_rename,
+                tags: Vec::new(),
+            }
         })
         .collect();
     Enum {
         path: crate::refs::item_path(&qualify_def(db, Definition::Enum(enum_loc), &enm.name)),
         type_tag,
         variants,
-        description: enm.attrs.schema.description.clone(),
-        alias: enm.attrs.schema.alias.clone(),
+        description: enum_st.description,
+        alias: enum_st.alias,
         docstring: enm.docstring.clone(),
         other: indexmap::IndexMap::new(),
+        tags: Vec::new(),
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
         shared_variants: Box::default(),

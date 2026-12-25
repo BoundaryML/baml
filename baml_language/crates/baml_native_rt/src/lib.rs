@@ -45,6 +45,55 @@ pub mod api;
 mod call;
 pub mod host;
 
+/// Unified host system-operation (`sysops`) policy enforcement helpers matching
+/// `bex2_abi::SysopKind` discriminants.
+pub mod sysop {
+    pub const CLOCK: u8 = 0;
+    pub const RANDOM: u8 = 1;
+    pub const OUTPUT: u8 = 2;
+    pub const ENV: u8 = 3;
+    pub const ARGS: u8 = 4;
+    pub const FILESYSTEM: u8 = 5;
+    pub const HTTP: u8 = 6;
+    pub const WEBSOCKET: u8 = 7;
+    pub const NET: u8 = 8;
+    pub const PROCESS: u8 = 9;
+    pub const RUNTIME_COMPILE: u8 = 10;
+
+    /// Effective fulfillment mode for a capability (`bex2_abi::SysopPolicy`).
+    #[repr(u8)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Policy {
+        Native = 0,
+        HostDelegated = 1,
+        Denied = 2,
+    }
+
+    /// Returns the active embedding policy for `kind` via a single atomic read.
+    #[inline]
+    #[must_use]
+    pub fn policy(kind: u8) -> Policy {
+        // SAFETY: `bex2_runtime` exports `baml_native_rt_sysop_policy` (pure atomic read).
+        match unsafe { crate::ffi::baml_native_rt_sysop_policy(kind) } {
+            0 => Policy::Native,
+            1 => Policy::HostDelegated,
+            _ => Policy::Denied,
+        }
+    }
+
+    /// Returns `Ok(())` if the active embedding policy permits `kind`, or a
+    /// host-unavailable error message naming `capability` if denied.
+    #[inline]
+    pub fn require(kind: u8, capability: &str) -> Result<(), String> {
+        match policy(kind) {
+            Policy::Denied => Err(format!(
+                "host capability `{capability}` is denied by embedding sysop policy"
+            )),
+            Policy::Native | Policy::HostDelegated => Ok(()),
+        }
+    }
+}
+
 /// Makes the native function that is running raise a BAML `UserPanic` with
 /// `message` when it returns, without unwinding (essential on wasm32 where Rust
 /// panics abort the module).
@@ -2252,6 +2301,7 @@ mod ffi {
         pub(crate) fn baml_native_rt_call_cancel(op_ptr: *mut c_void, call: *const StartedCall);
         pub(crate) fn baml_native_rt_swap_poll_ctx(new_ctx: *mut c_void) -> *mut c_void;
         pub(crate) fn baml_native_rt_get_poll_ctx() -> *mut c_void;
+        pub(crate) fn baml_native_rt_sysop_policy(kind: u8) -> u8;
         pub(crate) fn baml_native_rt_set_deferred_panic(kind: u8, ptr: *const u8, len: usize);
         pub(crate) fn baml_native_rt_take_deferred_panic(
             user_data: *mut c_void,
@@ -5155,12 +5205,11 @@ mod tests {
             SharedStr::from("Blue"),
             None,
             EnumVariantAttributes {
-                description: None,
                 alias: None,
                 json_rename: None,
                 skip: false,
-                other: (),
             },
+            bex2_heap_types::ArenaList::empty(),
         );
         let ev_val = obj_val(&raw const ev);
         assert_eq!(unsafe { __glue::enum_discriminant(ev_val) }, 2);

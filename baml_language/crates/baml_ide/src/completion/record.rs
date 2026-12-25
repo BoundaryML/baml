@@ -18,6 +18,6 @@ pub(crate) fn complete(
         if literal.written.contains(&field.name) {
             continue;
         }
-        out.add_record_field(literal.class, field, types.get(index).map(|(_, ty, _)| ty));
+        out.add_record_field(literal.class, field, types.get(index).map(|(_, ty)| ty));
     }
 }

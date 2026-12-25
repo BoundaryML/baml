@@ -10,10 +10,12 @@ use std::{
 
 use baml_base::{ClaimedIdentity, Name, RustPayloadKind};
 use baml_type::{
-    BuiltinKind, DefaultCompilerHead, FunctionParamTy, Head, Interface, ParamTy, Ty, WireName,
-    wire::Dependencies,
+    BuiltinKind, ClassCrossing, DefaultCompilerHead, FunctionParamTy, Head, Interface, ParamTy, Ty,
+    WireName, wire::Dependencies,
 };
 use indexmap::IndexMap;
+
+use crate::mir::FunctionOrigin;
 
 /// The version every interface this compiler exports is stamped with.
 pub const COMPILER_VERSION: &str = baml_version::CANONICAL_VERSION;
@@ -258,7 +260,7 @@ map_heads_by_fields!(ExportedImpl {
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
     params, return_type, callable_throws, generic_param_bounds, target;
-    name, generic_params, builtin_kind, linkability, effects
+    name, docstring, generic_params, builtin_kind, linkability, effects, is_llm, is_language_internal, origin
 });
 map_heads_by_fields!(FunctionThrowSets { direct, transitive; });
 
@@ -362,16 +364,24 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedClassBody<N> {
 pub enum ExportedType<N: Head = DefaultCompilerHead> {
     Class {
         qtn: N,
+        docstring: Option<String>,
         body: ExportedClassBody<N>,
         methods: Vec<ExportedFunction<N>>,
         generic_params: Vec<ParamTy>,
         generic_param_bounds: Vec<Vec<Interface<N>>>,
         /// True iff the class declares an in-body `implements baml.panics.Panic {}`.
         is_panic: bool,
+        /// How instances of this class cross the host/runtime boundary.
+        crossing: ClassCrossing,
+        /// True when the class carries `@@baml.json.OmitNulls`.
+        json_omit_nulls: bool,
     },
     Enum {
         qtn: N,
+        docstring: Option<String>,
         variants: Vec<Name>,
+        /// Per-variant attributes (docstring, `@baml.json.Rename`), parallel to `variants`.
+        variant_attrs: Vec<ExportedEnumVariantAttrs>,
     },
     TypeAlias {
         qtn: N,
@@ -381,6 +391,7 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
     },
     Interface {
         qtn: N,
+        docstring: Option<String>,
         self_param: ParamTy,
         generic_params: Vec<ParamTy>,
         param_bounds: Vec<Vec<Interface<N>>>,
@@ -402,22 +413,35 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedType<N> {
         Ok(match self {
             Self::Class {
                 qtn,
+                docstring,
                 body,
                 methods,
                 generic_params,
                 generic_param_bounds,
                 is_panic,
+                crossing,
+                json_omit_nulls,
             } => ExportedType::Class {
                 qtn: f(qtn)?,
+                docstring: docstring.clone(),
                 body: body.try_map_heads(f)?,
                 methods: methods.try_map_heads(f)?,
                 generic_params: generic_params.clone(),
                 generic_param_bounds: generic_param_bounds.try_map_heads(f)?,
                 is_panic: *is_panic,
+                crossing: *crossing,
+                json_omit_nulls: *json_omit_nulls,
             },
-            Self::Enum { qtn, variants } => ExportedType::Enum {
+            Self::Enum {
+                qtn,
+                docstring,
+                variants,
+                variant_attrs,
+            } => ExportedType::Enum {
                 qtn: f(qtn)?,
+                docstring: docstring.clone(),
                 variants: variants.clone(),
+                variant_attrs: variant_attrs.clone(),
             },
             Self::TypeAlias {
                 qtn,
@@ -432,6 +456,7 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedType<N> {
             },
             Self::Interface {
                 qtn,
+                docstring,
                 self_param,
                 generic_params,
                 param_bounds,
@@ -443,6 +468,7 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedType<N> {
                 in_class_only,
             } => ExportedType::Interface {
                 qtn: f(qtn)?,
+                docstring: docstring.clone(),
                 self_param: self_param.clone(),
                 generic_params: generic_params.clone(),
                 param_bounds: param_bounds.try_map_heads(f)?,
@@ -458,6 +484,13 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedType<N> {
 }
 
 impl<N: Head> ExportedType<N> {
+    pub fn try_map_heads<M: Head, E>(
+        &self,
+        f: &mut impl FnMut(&N) -> Result<M, E>,
+    ) -> Result<ExportedType<M>, E> {
+        MapHeads::try_map_heads(self, f)
+    }
+
     /// Convert to a [`Ty`] (for type resolution results).
     pub fn to_ty(&self) -> Ty<N> {
         match self {
@@ -504,6 +537,17 @@ pub struct ExportedFieldAttrs {
     pub alias: Option<String>,
     pub description: Option<String>,
     pub docstring: Option<String>,
+    pub json_rename: Option<String>,
+    pub json_flatten: bool,
+    pub json_fallback: bool,
+}
+
+/// Per-variant attributes on an [`ExportedType::Enum`], sourced from docstrings
+/// and typed stdlib tags (`@baml.json.Rename`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct ExportedEnumVariantAttrs {
+    pub docstring: Option<String>,
+    pub json_rename: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
@@ -607,6 +651,7 @@ pub struct ExportedEffects {
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub name: Name,
+    pub docstring: Option<String>,
     pub params: Vec<FunctionParamTy<N>>,
     pub return_type: Ty<N>,
     pub callable_throws: Ty<N>,
@@ -620,6 +665,21 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     /// BEP-91 effect summary carried across package boundaries so callers into
     /// a served/cached package retain precise effect inference.
     pub effects: ExportedEffects,
+    /// True for an LLM function (whose `client` parameter is compiler-injected).
+    pub is_llm: bool,
+    /// True for compiler/runtime-internal plumbing omitted from host SDKs.
+    pub is_language_internal: bool,
+    /// Syntactic / compiler origin of this function.
+    pub origin: FunctionOrigin,
+}
+
+impl<N: Head> ExportedFunction<N> {
+    pub fn try_map_heads<M: Head, E>(
+        &self,
+        f: &mut impl FnMut(&N) -> Result<M, E>,
+    ) -> Result<ExportedFunction<M>, E> {
+        MapHeads::try_map_heads(self, f)
+    }
 }
 
 /// The stable, source-location-free identity of a callable exported across a

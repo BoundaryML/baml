@@ -17,12 +17,16 @@ use std::{
 
 #[cfg(all(test, not(target_family = "wasm")))]
 use ::http::Method;
-use baml_native_rt::{
-    Any, AsyncCx, AsyncGc, AsyncRoot, Bigint, Bytes, Func, Map, Str,
-    host::{self, HostOp, Message, Status},
-};
+use baml_native_rt::host::{self, HostOp, Message, Status};
+#[cfg(any(target_family = "wasm", test))]
+#[allow(unused_imports)]
+use baml_native_rt::{Any, AsyncCx, AsyncGc, AsyncRoot, Bigint, Bytes, Func, Map, Str};
 
-pub(crate) use crate::sse::{SseEvent, SseParser, encode_sse_batch, write_json_str};
+use crate::collect_response_headers;
+#[cfg(test)]
+pub(crate) use crate::sse::SseParser;
+pub(crate) use crate::sse::{SseEvent, StreamDecoder, encode_sse_batch, write_json_str};
+#[cfg(any(target_family = "wasm", test))]
 use crate::{
     bindings::{
         AsyncGcThrow, AsyncPanic, OwnedThrow,
@@ -36,7 +40,7 @@ use crate::{
         },
         panics::HostUnavailable,
     },
-    collect_response_headers, duration_to_owned, optional_timeout_from_le_bytes,
+    duration_to_owned, optional_timeout_from_le_bytes,
 };
 
 /// RFC 9110 HTTP token byte (`tchar`).
@@ -249,6 +253,7 @@ pub(crate) struct CompletedHttpResponse {
     pub(crate) body: BodyState,
 }
 
+#[cfg(any(target_family = "wasm", test))]
 fn host_unavailable(what: &str) -> HostUnavailable::Owned {
     HostUnavailable::Owned {
         resource: "http".to_string(),
@@ -770,7 +775,7 @@ pub(crate) async fn consume_response_bytes(
 /// Reads at most `max_bytes` from a response body for error diagnostics, then
 /// drops the host stream immediately so oversized error payloads are never
 /// buffered in linear memory.
-async fn consume_response_preview(
+pub(crate) async fn consume_response_preview(
     body_state: BodyState,
     max_bytes: usize,
 ) -> Result<(Vec<u8>, bool), HttpRequestError> {
@@ -839,13 +844,13 @@ pub(crate) struct SseInner {
     op: Option<HostOp>,
     total_timeout: Option<Duration>,
     phase: SsePhase,
-    parser: SseParser,
+    parser: StreamDecoder,
     pending: Vec<SseEvent>,
     error: Option<HttpRequestError>,
 }
 
 impl SseInner {
-    pub(crate) fn new(body: BodyState) -> Self {
+    pub(crate) fn new(body: BodyState, content_type: Option<&str>) -> Self {
         match body {
             BodyState::Live { op, total_timeout } => Self {
                 op: Some(op),
@@ -854,12 +859,12 @@ impl SseInner {
                     pulled: false,
                     has_more: false,
                 },
-                parser: SseParser::default(),
+                parser: StreamDecoder::for_content_type(content_type),
                 pending: Vec::new(),
                 error: None,
             },
             BodyState::Buffered(bytes) => {
-                let mut parser = SseParser::default();
+                let mut parser = StreamDecoder::for_content_type(content_type);
                 let res = parser.feed_chunk(&bytes, true);
                 let has_more = res.has_more && res.error.is_none();
                 if !has_more {
@@ -882,7 +887,7 @@ impl SseInner {
                 op: None,
                 total_timeout: None,
                 phase: SsePhase::Done,
-                parser: SseParser::default(),
+                parser: StreamDecoder::for_content_type(None),
                 pending: Vec::new(),
                 error: None,
             },
@@ -1011,219 +1016,242 @@ pub(crate) async fn next_sse_batch(
 
 // ── GC-side glue ────────────────────────────────────────────────────────────
 
-fn alloc_http_response<'s>(
-    gc: &mut AsyncGc<'s, '_>,
-    resp: CompletedHttpResponse,
-) -> AsyncRoot<'s, Response::Instance> {
-    let mut builder = gc.map_builder::<Str, Str>(resp.headers.len());
-    for (k, v) in &resp.headers {
-        let _ = gc.try_scoped_unit::<std::convert::Infallible>(|sub| {
-            let k_root = sub.alloc_str(k);
-            let v_root = sub.alloc_str(v);
-            builder.insert(sub, k_root, v_root);
-            Ok(())
-        });
-    }
-    let r_headers = builder.finish();
-    let r_url = gc.alloc_str(&resp.url);
-    let body = http::_ResponseBody {
-        state: Arc::new(Mutex::new(resp.body)),
+#[cfg(any(target_family = "wasm", test))]
+mod gc_glue {
+    use std::{
+        sync::{Arc, Mutex, PoisonError},
+        time::Duration,
     };
-    let r_body = ResponseBodyBindings::instance(gc, body);
-    let local = Response::alloc(gc, resp.status_code, r_headers, r_url, r_body);
-    gc.promote(local)
-}
 
-fn alloc_sse_stream<'s>(
-    gc: &mut AsyncGc<'s, '_>,
-    resp: CompletedHttpResponse,
-) -> AsyncRoot<'s, SseStream::Instance> {
-    let mut builder = gc.map_builder::<Str, Str>(resp.headers.len());
-    for (k, v) in &resp.headers {
-        let _ = gc.try_scoped_unit::<std::convert::Infallible>(|sub| {
-            let k_root = sub.alloc_str(k);
-            let v_root = sub.alloc_str(v);
-            builder.insert(sub, k_root, v_root);
-            Ok(())
-        });
-    }
-    let r_headers = builder.finish();
-    let r_url = gc.alloc_str(&resp.url);
-    let state = http::_SseState {
-        inner: Arc::new(Mutex::new(SseInner::new(resp.body))),
+    use super::{
+        _ServerState, _TlsKeys, Any, AsyncCx, AsyncGc, AsyncGcThrow, AsyncPanic, AsyncRoot, Bigint,
+        Bytes, BytesError, CompletedHttpResponse, FetchError, Func, HttpRequestError,
+        InvalidArgument, Io, Map, Natives, NextError, OwnedThrow, Request, Response,
+        ResponseBodyBindings, SendError, SendSseError, Server, ServerRequest, SseInner,
+        SseStateBindings, SseStream, Str, TextError, Timeout, TlsConfig, consume_response_bytes,
+        consume_response_preview, duration_to_owned, execute_http_request, host_unavailable, http,
+        next_sse_batch, optional_timeout_from_le_bytes, parse_fetch_method,
     };
-    let r_state = SseStateBindings::instance(gc, state);
-    let local = SseStream::alloc(gc, r_url, resp.status_code, r_headers, r_state);
-    gc.promote(local)
-}
 
-fn timeout_owned(message: String, duration: Option<Duration>, kind: &str) -> Timeout::Owned {
-    Timeout::Owned {
-        message,
-        duration: duration.map(duration_to_owned),
-        timeout_type: kind.to_string(),
+    fn alloc_http_response<'s>(
+        gc: &mut AsyncGc<'s, '_>,
+        resp: CompletedHttpResponse,
+    ) -> AsyncRoot<'s, Response::Instance> {
+        let mut builder = gc.map_builder::<Str, Str>(resp.headers.len());
+        for (k, v) in &resp.headers {
+            let _ = gc.try_scoped_unit::<std::convert::Infallible>(|sub| {
+                let k_root = sub.alloc_str(k);
+                let v_root = sub.alloc_str(v);
+                builder.insert(sub, k_root, v_root);
+                Ok(())
+            });
+        }
+        let r_headers = builder.finish();
+        let r_url = gc.alloc_str(&resp.url);
+        let body = http::_ResponseBody {
+            state: Arc::new(Mutex::new(resp.body)),
+        };
+        let r_body = ResponseBodyBindings::instance(gc, body);
+        let local = Response::alloc(gc, resp.status_code, r_headers, r_url, r_body);
+        gc.promote(local)
     }
-}
 
-/// Reads the request and limits out of the GC heap.
-fn decode_request<'s>(
-    cx: &mut AsyncCx<'s>,
-    request: &AsyncRoot<'s, Request::Instance>,
-    timeout_nanos: &AsyncRoot<'s, Bigint>,
-    connect_timeout_nanos: &AsyncRoot<'s, Bigint>,
-) -> (Request::Owned, Option<Duration>, Option<Duration>) {
-    cx.with_gc(|gc| {
-        let req: Request::Owned = gc.to_owned(request);
-        let total = optional_timeout_from_le_bytes(&gc.bigint_le_bytes(timeout_nanos));
-        let connect = optional_timeout_from_le_bytes(&gc.bigint_le_bytes(connect_timeout_nanos));
-        (req, total, connect)
-    })
-}
+    fn alloc_sse_stream<'s>(
+        gc: &mut AsyncGc<'s, '_>,
+        resp: CompletedHttpResponse,
+    ) -> AsyncRoot<'s, SseStream::Instance> {
+        let mut builder = gc.map_builder::<Str, Str>(resp.headers.len());
+        for (k, v) in &resp.headers {
+            let _ = gc.try_scoped_unit::<std::convert::Infallible>(|sub| {
+                let k_root = sub.alloc_str(k);
+                let v_root = sub.alloc_str(v);
+                builder.insert(sub, k_root, v_root);
+                Ok(())
+            });
+        }
+        let r_headers = builder.finish();
+        let r_url = gc.alloc_str(&resp.url);
+        let content_type = crate::sse::content_type_header(&resp.headers).map(str::to_owned);
+        let state = http::_SseState {
+            inner: Arc::new(Mutex::new(SseInner::new(
+                resp.body,
+                content_type.as_deref(),
+            ))),
+        };
+        let r_state = SseStateBindings::instance(gc, state);
+        let local = SseStream::alloc(gc, r_url, resp.status_code, r_headers, r_state);
+        gc.promote(local)
+    }
 
-impl crate::bindings::http::Rust for Natives {
-    async fn _fetch<'s>(
+    fn timeout_owned(message: String, duration: Option<Duration>, kind: &str) -> Timeout::Owned {
+        Timeout::Owned {
+            message,
+            duration: duration.map(duration_to_owned),
+            timeout_type: kind.to_string(),
+        }
+    }
+
+    /// Reads the request and limits out of the GC heap.
+    fn decode_request<'s>(
         cx: &mut AsyncCx<'s>,
-        url: AsyncRoot<'s, Str>,
-        timeout_nanos: AsyncRoot<'s, Bigint>,
-        connect_timeout_nanos: AsyncRoot<'s, Bigint>,
-    ) -> Result<AsyncRoot<'s, Response::Instance>, FetchError<'s>> {
-        let (url, total_timeout, connect_timeout) = cx.with_gc(|gc| {
-            let url = gc.str(&url).to_owned();
-            let total = optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&timeout_nanos));
+        request: &AsyncRoot<'s, Request::Instance>,
+        timeout_nanos: &AsyncRoot<'s, Bigint>,
+        connect_timeout_nanos: &AsyncRoot<'s, Bigint>,
+    ) -> (Request::Owned, Option<Duration>, Option<Duration>) {
+        cx.with_gc(|gc| {
+            let req: Request::Owned = gc.to_owned(request);
+            let total = optional_timeout_from_le_bytes(&gc.bigint_le_bytes(timeout_nanos));
             let connect =
-                optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&connect_timeout_nanos));
-            (url, total, connect)
-        });
-        let res =
-            execute_http_request("GET", url, Vec::new(), None, total_timeout, connect_timeout)
-                .await;
-        cx.with_gc(|gc| match res {
-            Ok(resp) => Ok(alloc_http_response(gc, resp)),
-            Err(HttpRequestError::Io(message)) => {
-                Err(FetchError::Io(gc.alloc_async(Io::Owned { message })))
-            }
-            Err(HttpRequestError::Timeout {
-                message,
-                duration,
-                timeout_type,
-            }) => Err(FetchError::Timeout(gc.alloc_async(timeout_owned(
-                message,
-                duration,
-                timeout_type,
-            )))),
+                optional_timeout_from_le_bytes(&gc.bigint_le_bytes(connect_timeout_nanos));
+            (req, total, connect)
         })
     }
 
-    async fn _send<'s>(
-        cx: &mut AsyncCx<'s>,
-        request: AsyncRoot<'s, Request::Instance>,
-        timeout_nanos: AsyncRoot<'s, Bigint>,
-        connect_timeout_nanos: AsyncRoot<'s, Bigint>,
-    ) -> Result<AsyncRoot<'s, Response::Instance>, SendError<'s>> {
-        let (req, total_timeout, connect_timeout) =
-            decode_request(cx, &request, &timeout_nanos, &connect_timeout_nanos);
-        let method = match parse_fetch_method(&req.method) {
-            Ok(m) => m,
-            Err(message) => {
-                return Err(SendError::InvalidArgument(
-                    cx.with_gc(|gc| gc.alloc_async(InvalidArgument::Owned { message })),
-                ));
-            }
-        };
-        let res = execute_http_request(
+    impl crate::bindings::http::Rust for Natives {
+        async fn _fetch<'s>(
+            cx: &mut AsyncCx<'s>,
+            url: AsyncRoot<'s, Str>,
+            timeout_nanos: AsyncRoot<'s, Bigint>,
+            connect_timeout_nanos: AsyncRoot<'s, Bigint>,
+        ) -> Result<AsyncRoot<'s, Response::Instance>, FetchError<'s>> {
+            let (url, total_timeout, connect_timeout) = cx.with_gc(|gc| {
+                let url = gc.str(&url).to_owned();
+                let total = optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&timeout_nanos));
+                let connect =
+                    optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&connect_timeout_nanos));
+                (url, total, connect)
+            });
+            let res =
+                execute_http_request("GET", url, Vec::new(), None, total_timeout, connect_timeout)
+                    .await;
+            cx.with_gc(|gc| match res {
+                Ok(resp) => Ok(alloc_http_response(gc, resp)),
+                Err(HttpRequestError::Io(message)) => {
+                    Err(FetchError::Io(gc.alloc_async(Io::Owned { message })))
+                }
+                Err(HttpRequestError::Timeout {
+                    message,
+                    duration,
+                    timeout_type,
+                }) => Err(FetchError::Timeout(gc.alloc_async(timeout_owned(
+                    message,
+                    duration,
+                    timeout_type,
+                )))),
+            })
+        }
+
+        async fn _send<'s>(
+            cx: &mut AsyncCx<'s>,
+            request: AsyncRoot<'s, Request::Instance>,
+            timeout_nanos: AsyncRoot<'s, Bigint>,
+            connect_timeout_nanos: AsyncRoot<'s, Bigint>,
+        ) -> Result<AsyncRoot<'s, Response::Instance>, SendError<'s>> {
+            let (req, total_timeout, connect_timeout) =
+                decode_request(cx, &request, &timeout_nanos, &connect_timeout_nanos);
+            let method = match parse_fetch_method(&req.method) {
+                Ok(m) => m,
+                Err(message) => {
+                    return Err(SendError::InvalidArgument(
+                        cx.with_gc(|gc| gc.alloc_async(InvalidArgument::Owned { message })),
+                    ));
+                }
+            };
+            let res = execute_http_request(
+                method,
+                req.url,
+                req.headers,
+                Some(req.body),
+                total_timeout,
+                connect_timeout,
+            )
+            .await;
+            cx.with_gc(|gc| match res {
+                Ok(resp) => Ok(alloc_http_response(gc, resp)),
+                Err(HttpRequestError::Io(message)) => {
+                    Err(SendError::Io(gc.alloc_async(Io::Owned { message })))
+                }
+                Err(HttpRequestError::Timeout {
+                    message,
+                    duration,
+                    timeout_type,
+                }) => Err(SendError::Timeout(gc.alloc_async(timeout_owned(
+                    message,
+                    duration,
+                    timeout_type,
+                )))),
+            })
+        }
+
+        async fn _send_sse<'s>(
+            cx: &mut AsyncCx<'s>,
+            request: AsyncRoot<'s, Request::Instance>,
+            timeout_nanos: AsyncRoot<'s, Bigint>,
+            connect_timeout_nanos: AsyncRoot<'s, Bigint>,
+        ) -> Result<AsyncRoot<'s, SseStream::Instance>, SendSseError<'s>> {
+            let (req, total_timeout, connect_timeout) =
+                decode_request(cx, &request, &timeout_nanos, &connect_timeout_nanos);
+            let method = match parse_fetch_method(&req.method) {
+                Ok(m) => m,
+                Err(message) => {
+                    return Err(SendSseError::InvalidArgument(
+                        cx.with_gc(|gc| gc.alloc_async(InvalidArgument::Owned { message })),
+                    ));
+                }
+            };
+            let res = open_sse(
+                method,
+                req.url,
+                req.headers,
+                req.body,
+                total_timeout,
+                connect_timeout,
+            )
+            .await;
+            cx.with_gc(|gc| match res {
+                Ok(resp) => Ok(alloc_sse_stream(gc, resp)),
+                Err(HttpRequestError::Io(message)) => {
+                    Err(SendSseError::Io(gc.alloc_async(Io::Owned { message })))
+                }
+                Err(HttpRequestError::Timeout {
+                    message,
+                    duration,
+                    timeout_type,
+                }) => Err(SendSseError::Timeout(gc.alloc_async(timeout_owned(
+                    message,
+                    duration,
+                    timeout_type,
+                )))),
+            })
+        }
+    }
+
+    /// Sends the request for an event stream. A non-2xx response is an `Io`
+    /// error carrying the response body, as in the VM.
+    pub(crate) async fn open_sse(
+        method: impl AsRef<str>,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: String,
+        total_timeout: Option<Duration>,
+        connect_timeout: Option<Duration>,
+    ) -> Result<CompletedHttpResponse, HttpRequestError> {
+        let resp = execute_http_request(
             method,
-            req.url,
-            req.headers,
-            Some(req.body),
+            url,
+            headers,
+            Some(body),
             total_timeout,
             connect_timeout,
         )
-        .await;
-        cx.with_gc(|gc| match res {
-            Ok(resp) => Ok(alloc_http_response(gc, resp)),
-            Err(HttpRequestError::Io(message)) => {
-                Err(SendError::Io(gc.alloc_async(Io::Owned { message })))
-            }
-            Err(HttpRequestError::Timeout {
-                message,
-                duration,
-                timeout_type,
-            }) => Err(SendError::Timeout(gc.alloc_async(timeout_owned(
-                message,
-                duration,
-                timeout_type,
-            )))),
-        })
-    }
-
-    async fn _send_sse<'s>(
-        cx: &mut AsyncCx<'s>,
-        request: AsyncRoot<'s, Request::Instance>,
-        timeout_nanos: AsyncRoot<'s, Bigint>,
-        connect_timeout_nanos: AsyncRoot<'s, Bigint>,
-    ) -> Result<AsyncRoot<'s, SseStream::Instance>, SendSseError<'s>> {
-        let (req, total_timeout, connect_timeout) =
-            decode_request(cx, &request, &timeout_nanos, &connect_timeout_nanos);
-        let method = match parse_fetch_method(&req.method) {
-            Ok(m) => m,
-            Err(message) => {
-                return Err(SendSseError::InvalidArgument(
-                    cx.with_gc(|gc| gc.alloc_async(InvalidArgument::Owned { message })),
-                ));
-            }
-        };
-        let res = open_sse(
-            method,
-            req.url,
-            req.headers,
-            req.body,
-            total_timeout,
-            connect_timeout,
-        )
-        .await;
-        cx.with_gc(|gc| match res {
-            Ok(resp) => Ok(alloc_sse_stream(gc, resp)),
-            Err(HttpRequestError::Io(message)) => {
-                Err(SendSseError::Io(gc.alloc_async(Io::Owned { message })))
-            }
-            Err(HttpRequestError::Timeout {
-                message,
-                duration,
-                timeout_type,
-            }) => Err(SendSseError::Timeout(gc.alloc_async(timeout_owned(
-                message,
-                duration,
-                timeout_type,
-            )))),
-        })
-    }
-}
-
-/// Sends the request for an event stream. A non-2xx response is an `Io`
-/// error carrying the response body, as in the VM.
-pub(crate) async fn open_sse(
-    method: impl AsRef<str>,
-    url: String,
-    headers: Vec<(String, String)>,
-    body: String,
-    total_timeout: Option<Duration>,
-    connect_timeout: Option<Duration>,
-) -> Result<CompletedHttpResponse, HttpRequestError> {
-    let resp = execute_http_request(
-        method,
-        url,
-        headers,
-        Some(body),
-        total_timeout,
-        connect_timeout,
-    )
-    .await?;
-    if (200..300).contains(&resp.status_code) {
-        return Ok(resp);
-    }
-    let status = resp.status_code;
-    let body =
-        match consume_response_preview(resp.body, crate::messages::SSE_ERROR_BODY_LIMIT).await {
+        .await?;
+        if (200..300).contains(&resp.status_code) {
+            return Ok(resp);
+        }
+        let status = resp.status_code;
+        let body = match consume_response_preview(resp.body, crate::messages::SSE_ERROR_BODY_LIMIT)
+            .await
+        {
             Ok((bytes, truncated)) => {
                 let mut text = String::from_utf8_lossy(&bytes).into_owned();
                 if truncated {
@@ -1234,168 +1262,175 @@ pub(crate) async fn open_sse(
             Err(err @ HttpRequestError::Timeout { .. }) => return Err(err),
             Err(HttpRequestError::Io(_)) => "<could not read body>".to_string(),
         };
-    Err(HttpRequestError::Io(crate::messages::sse_status_error(
-        status, &body,
-    )))
-}
-
-impl crate::bindings::http::Response::Rust for Natives {
-    async fn new<'s>(
-        cx: &mut AsyncCx<'s>,
-        status_code: i64,
-        headers: AsyncRoot<'s, Map<Str, Str>>,
-        body: AsyncRoot<'s, Bytes>,
-    ) -> Result<AsyncRoot<'s, Response::Instance>, AsyncPanic<'s>> {
-        Ok(cx.with_gc(|gc| {
-            let body_bytes = gc.bytes(&body).to_vec();
-            let r_headers = gc.local(&headers);
-            let r_url = gc.alloc_str("");
-            let r_body =
-                ResponseBodyBindings::instance(gc, http::_ResponseBody::from_buffered(body_bytes));
-            let local = Response::alloc(gc, status_code, r_headers, r_url, r_body);
-            gc.promote(local)
-        }))
+        Err(HttpRequestError::Io(crate::messages::sse_status_error(
+            status, &body,
+        )))
     }
 
-    async fn new_streaming<'s>(
-        cx: &mut AsyncCx<'s>,
-        _status_code: i64,
-        _headers: AsyncRoot<'s, Map<Str, Str>>,
-    ) -> Result<AsyncRoot<'s, Response::Instance>, AsyncPanic<'s>> {
-        Err(AsyncPanic::HostUnavailable(cx.with_gc(|gc| {
-            gc.alloc_async(host_unavailable("baml.http.Response.new_streaming"))
-        })))
-    }
-}
+    impl crate::bindings::http::Response::Rust for Natives {
+        async fn new<'s>(
+            cx: &mut AsyncCx<'s>,
+            status_code: i64,
+            headers: AsyncRoot<'s, Map<Str, Str>>,
+            body: AsyncRoot<'s, Bytes>,
+        ) -> Result<AsyncRoot<'s, Response::Instance>, AsyncPanic<'s>> {
+            Ok(cx.with_gc(|gc| {
+                let body_bytes = gc.bytes(&body).to_vec();
+                let r_headers = gc.local(&headers);
+                let r_url = gc.alloc_str("");
+                let r_body = ResponseBodyBindings::instance(
+                    gc,
+                    http::_ResponseBody::from_buffered(body_bytes),
+                );
+                let local = Response::alloc(gc, status_code, r_headers, r_url, r_body);
+                gc.promote(local)
+            }))
+        }
 
-fn server_unavailable<'s, E>(cx: &mut AsyncCx<'s>, what: &str) -> AsyncGcThrow<'s, E> {
-    AsyncGcThrow::Panic(AsyncPanic::HostUnavailable(
-        cx.with_gc(|gc| gc.alloc_async(host_unavailable(what))),
-    ))
-}
-
-impl crate::bindings::http::Server::Rust for Natives {
-    async fn bind<'s>(
-        cx: &mut AsyncCx<'s>,
-        _addr: AsyncRoot<'s, Str>,
-    ) -> Result<AsyncRoot<'s, Server::Instance>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>>
-    {
-        Err(server_unavailable(cx, "baml.http.Server"))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn _serve<'s>(
-        cx: &mut AsyncCx<'s>,
-        _state: AsyncRoot<'s, _ServerState::Instance>,
-        _handler: AsyncRoot<'s, Func<(ServerRequest::Instance,), Response::Instance>>,
-        _websocket: AsyncRoot<'s, Func<(ServerRequest::Instance,), Any>>,
-        _run_websocket: AsyncRoot<
-            's,
-            Func<
-                (
-                    crate::bindings::http::_Upgraded::Instance,
-                    Func<(crate::bindings::ws::WebSocket::Instance,), ()>,
-                ),
-                (),
-            >,
-        >,
-        _tls_keys: Option<AsyncRoot<'s, _TlsKeys::Instance>>,
-        _allow_tls1_2: bool,
-        _tls_handshake_timeout_nanos: AsyncRoot<'s, Bigint>,
-        _allow_http1: bool,
-        _allow_http2: bool,
-        _max_body_size: i64,
-        _max_connections: i64,
-        _header_read_timeout_nanos: AsyncRoot<'s, Bigint>,
-    ) -> Result<std::convert::Infallible, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>> {
-        Err(server_unavailable(cx, "baml.http.Server"))
-    }
-}
-
-impl crate::bindings::http::TlsConfig::Rust for Natives {
-    async fn _new<'s>(
-        cx: &mut AsyncCx<'s>,
-        _cert_pem: AsyncRoot<'s, Bytes>,
-        _key_pem: AsyncRoot<'s, Bytes>,
-        _allow_tls1_2: bool,
-        _handshake_timeout_nanos: AsyncRoot<'s, Bigint>,
-    ) -> Result<AsyncRoot<'s, TlsConfig::Instance>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>>
-    {
-        Err(server_unavailable(cx, "baml.http.TlsConfig"))
-    }
-}
-
-fn body_error_parts(err: HttpRequestError) -> Result<Io::Owned, Timeout::Owned> {
-    match err {
-        HttpRequestError::Io(message) => Ok(Io::Owned { message }),
-        HttpRequestError::Timeout {
-            message,
-            duration,
-            timeout_type,
-        } => Err(timeout_owned(message, duration, timeout_type)),
-    }
-}
-
-impl crate::bindings::http::_ResponseBody::Rust for http::_ResponseBody {
-    async fn text(&self) -> Result<String, TextError> {
-        let (bytes, is_buffered) = consume_response_bytes(Arc::clone(&self.state))
-            .await
-            .map_err(|err| match body_error_parts(err) {
-                Ok(io) => TextError::Io(io),
-                Err(timeout) => TextError::Timeout(timeout),
-            })?;
-        if is_buffered {
-            String::from_utf8(bytes).map_err(|e| {
-                TextError::Io(Io::Owned {
-                    message: format!("Buffered HTTP response body is not valid UTF-8: {e}"),
-                })
-            })
-        } else {
-            Ok(String::from_utf8(bytes)
-                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+        async fn new_streaming<'s>(
+            cx: &mut AsyncCx<'s>,
+            _status_code: i64,
+            _headers: AsyncRoot<'s, Map<Str, Str>>,
+        ) -> Result<AsyncRoot<'s, Response::Instance>, AsyncPanic<'s>> {
+            Err(AsyncPanic::HostUnavailable(cx.with_gc(|gc| {
+                gc.alloc_async(host_unavailable("baml.http.Response.new_streaming"))
+            })))
         }
     }
 
-    async fn bytes(&self) -> Result<Vec<u8>, BytesError> {
-        let (bytes, _) = consume_response_bytes(Arc::clone(&self.state))
-            .await
-            .map_err(|err| match body_error_parts(err) {
-                Ok(io) => BytesError::Io(io),
-                Err(timeout) => BytesError::Timeout(timeout),
-            })?;
-        Ok(bytes)
+    fn server_unavailable<'s, E>(cx: &mut AsyncCx<'s>, what: &str) -> AsyncGcThrow<'s, E> {
+        AsyncGcThrow::Panic(AsyncPanic::HostUnavailable(
+            cx.with_gc(|gc| gc.alloc_async(host_unavailable(what))),
+        ))
     }
 
-    async fn write(&self, _data: Vec<u8>) -> Result<(), OwnedThrow<Io::Owned>> {
-        Err(OwnedThrow::Error(Io::Owned {
-            message: "HTTP response body is not a streaming server response".to_string(),
-        }))
+    impl crate::bindings::http::Server::Rust for Natives {
+        async fn bind<'s>(
+            cx: &mut AsyncCx<'s>,
+            _addr: AsyncRoot<'s, Str>,
+        ) -> Result<AsyncRoot<'s, Server::Instance>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>>
+        {
+            Err(server_unavailable(cx, "baml.http.Server"))
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        async fn _serve<'s>(
+            cx: &mut AsyncCx<'s>,
+            _state: AsyncRoot<'s, _ServerState::Instance>,
+            _handler: AsyncRoot<'s, Func<(ServerRequest::Instance,), Response::Instance>>,
+            _websocket: AsyncRoot<'s, Func<(ServerRequest::Instance,), Any>>,
+            _run_websocket: AsyncRoot<
+                's,
+                Func<
+                    (
+                        crate::bindings::http::_Upgraded::Instance,
+                        Func<(crate::bindings::ws::WebSocket::Instance,), ()>,
+                    ),
+                    (),
+                >,
+            >,
+            _tls_keys: Option<AsyncRoot<'s, _TlsKeys::Instance>>,
+            _allow_tls1_2: bool,
+            _tls_handshake_timeout_nanos: AsyncRoot<'s, Bigint>,
+            _allow_http1: bool,
+            _allow_http2: bool,
+            _max_body_size: i64,
+            _max_connections: i64,
+            _header_read_timeout_nanos: AsyncRoot<'s, Bigint>,
+        ) -> Result<std::convert::Infallible, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>>
+        {
+            Err(server_unavailable(cx, "baml.http.Server"))
+        }
     }
 
-    async fn end(&self) -> Result<(), OwnedThrow<Io::Owned>> {
-        Err(OwnedThrow::Error(Io::Owned {
-            message: "HTTP response body is not a streaming server response".to_string(),
-        }))
+    impl crate::bindings::http::TlsConfig::Rust for Natives {
+        async fn _new<'s>(
+            cx: &mut AsyncCx<'s>,
+            _cert_pem: AsyncRoot<'s, Bytes>,
+            _key_pem: AsyncRoot<'s, Bytes>,
+            _allow_tls1_2: bool,
+            _handshake_timeout_nanos: AsyncRoot<'s, Bigint>,
+        ) -> Result<AsyncRoot<'s, TlsConfig::Instance>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>>
+        {
+            Err(server_unavailable(cx, "baml.http.TlsConfig"))
+        }
+    }
+
+    fn body_error_parts(err: HttpRequestError) -> Result<Io::Owned, Timeout::Owned> {
+        match err {
+            HttpRequestError::Io(message) => Ok(Io::Owned { message }),
+            HttpRequestError::Timeout {
+                message,
+                duration,
+                timeout_type,
+            } => Err(timeout_owned(message, duration, timeout_type)),
+        }
+    }
+
+    impl crate::bindings::http::_ResponseBody::Rust for http::_ResponseBody {
+        async fn text(&self) -> Result<String, TextError> {
+            let (bytes, is_buffered) = consume_response_bytes(Arc::clone(&self.state))
+                .await
+                .map_err(|err| match body_error_parts(err) {
+                    Ok(io) => TextError::Io(io),
+                    Err(timeout) => TextError::Timeout(timeout),
+                })?;
+            if is_buffered {
+                String::from_utf8(bytes).map_err(|e| {
+                    TextError::Io(Io::Owned {
+                        message: format!("Buffered HTTP response body is not valid UTF-8: {e}"),
+                    })
+                })
+            } else {
+                Ok(String::from_utf8(bytes)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+            }
+        }
+
+        async fn bytes(&self) -> Result<Vec<u8>, BytesError> {
+            let (bytes, _) = consume_response_bytes(Arc::clone(&self.state))
+                .await
+                .map_err(|err| match body_error_parts(err) {
+                    Ok(io) => BytesError::Io(io),
+                    Err(timeout) => BytesError::Timeout(timeout),
+                })?;
+            Ok(bytes)
+        }
+
+        async fn write(&self, _data: Vec<u8>) -> Result<(), OwnedThrow<Io::Owned>> {
+            Err(OwnedThrow::Error(Io::Owned {
+                message: "HTTP response body is not a streaming server response".to_string(),
+            }))
+        }
+
+        async fn end(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+            Err(OwnedThrow::Error(Io::Owned {
+                message: "HTTP response body is not a streaming server response".to_string(),
+            }))
+        }
+    }
+
+    impl crate::bindings::http::_SseState::Rust for http::_SseState {
+        async fn next(&self) -> Result<Option<String>, NextError> {
+            next_sse_batch(&self.inner)
+                .await
+                .map_err(|err| match body_error_parts(err) {
+                    Ok(io) => NextError::Io(io),
+                    Err(timeout) => NextError::Timeout(timeout),
+                })
+        }
+
+        async fn close(&self) {
+            self.inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .close();
+        }
     }
 }
 
-impl crate::bindings::http::_SseState::Rust for http::_SseState {
-    async fn next(&self) -> Result<Option<String>, NextError> {
-        next_sse_batch(&self.inner)
-            .await
-            .map_err(|err| match body_error_parts(err) {
-                Ok(io) => NextError::Io(io),
-                Err(timeout) => NextError::Timeout(timeout),
-            })
-    }
-
-    async fn close(&self) {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .close();
-    }
-}
+#[cfg(test)]
+pub(crate) use gc_glue::open_sse;
 
 #[cfg(all(test, not(target_family = "wasm")))]
 static FAKE_HOST_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

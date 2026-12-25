@@ -945,7 +945,7 @@ impl<'db> LowerCtx<'db> {
                         })
                 }
                 ResolvedTypeDefinition::Exported(exported) => match *exported {
-                    crate::package_interface::ExportedType::Enum { qtn, variants } => variants
+                    crate::package_interface::ExportedType::Enum { qtn, variants, .. } => variants
                         .iter()
                         .any(|variant| variant == short)
                         .then_some(qtn),
@@ -3111,10 +3111,7 @@ pub fn package_decl_cycles(
                     aliases.insert(head, rhs);
                 }
                 Definition::Class(loc) => {
-                    let fields = resolve_class_fields(db, *loc)
-                        .iter()
-                        .map(|(n, ty, _)| (n.clone(), ty.clone()))
-                        .collect::<Vec<_>>();
+                    let fields = resolve_class_fields(db, *loc).clone();
                     class_fields.insert(qualify_def(db, *def, name), fields);
                 }
                 _ => {}
@@ -3437,11 +3434,7 @@ pub fn interface_lowering_diagnostics<'db>(
 pub fn resolve_class_fields<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
-) -> Vec<(
-    Name,
-    baml_type::Ty,
-    baml_compiler2_hir::item_tree::ClassFieldAttrs,
-)> {
+) -> Vec<(Name, baml_type::Ty)> {
     let data = baml_compiler2_hir::item_data::class_data(db, class);
     let ctx = lower_ctx_for_file(db, class.file(db))
         .with_frame(class_generic_frame(db, class))
@@ -3452,7 +3445,6 @@ pub fn resolve_class_fields<'db>(
             (
                 field.name.clone(),
                 reject_holes(&ctx.lower_type_ref(&data.type_refs, field.type_ref)),
-                field.attrs.clone(),
             )
         })
         .collect()
@@ -3773,10 +3765,7 @@ pub fn class_field_types<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
 ) -> Vec<(Name, baml_type::Ty)> {
-    resolve_class_fields(db, class)
-        .iter()
-        .map(|(name, ty, _)| (name.clone(), ty.clone()))
-        .collect()
+    resolve_class_fields(db, class).clone()
 }
 
 #[salsa::tracked(returns(ref))]

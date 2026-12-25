@@ -331,12 +331,25 @@ func Test_invocation_lifecycle(t *testing.T) {
 func Test_invocation_inheritance(t *testing.T) {
 	ctx := context.Background()
 	id := "A"
-	parent, err := trace.Context_91819880(ctx, trace.WithContextDistinctId(&id), trace.WithContextMetadata(map[string]any{"outer": int64(1), "remove": "old", "shared": "A"}))
+	// Metadata values are a typed union (bool | float | int | string).
+	metadata := func(value any) *trace.BoolOrFloatOrIntOrString {
+		var union trace.BoolOrFloatOrIntOrString
+		switch v := value.(type) {
+		case int64:
+			union = trace.NewBoolOrFloatOrIntOrStringFromInt(v)
+		case string:
+			union = trace.NewBoolOrFloatOrIntOrStringFromString(v)
+		default:
+			return nil
+		}
+		return &union
+	}
+	parent, err := trace.Context_91819880(ctx, trace.WithContextDistinctId(&id), trace.WithContextMetadata(map[string]*trace.BoolOrFloatOrIntOrString{"outer": metadata(int64(1)), "remove": metadata("old"), "shared": metadata("A")}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	id = "C"
-	patch, err := trace.Context_91819880(ctx, trace.WithContextDistinctId(&id), trace.WithContextMetadata(map[string]any{"inner": int64(2), "remove": nil, "shared": "C"}))
+	patch, err := trace.Context_91819880(ctx, trace.WithContextDistinctId(&id), trace.WithContextMetadata(map[string]*trace.BoolOrFloatOrIntOrString{"inner": metadata(int64(2)), "remove": nil, "shared": metadata("C")}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,23 +394,23 @@ func Test_invocation_inheritance(t *testing.T) {
 						if err != nil || before.DistinctId == nil || *before.DistinctId != "A" {
 							panic("B lost A")
 						}
-						bamlVersion, ok := before.Metadata["baml.ctx.baml_version"].(string)
+						bamlVersion, ok := before.Metadata["baml.ctx.baml_version"].AsString()
 						if !ok || bamlVersion == "" {
 							panic("missing native BAML version")
 						}
-						if osName, ok := before.Metadata["baml.ctx.os"].(string); !ok || osName == "" {
+						if osName, ok := before.Metadata["baml.ctx.os"].AsString(); !ok || osName == "" {
 							panic("missing native OS metadata")
 						}
-						if arch, ok := before.Metadata["baml.ctx.architecture"].(string); !ok || arch == "" {
+						if arch, ok := before.Metadata["baml.ctx.architecture"].AsString(); !ok || arch == "" {
 							panic("missing native architecture metadata")
 						}
-						if _, ok := before.Metadata["baml.ctx.is_ci"].(bool); !ok {
+						if _, ok := before.Metadata["baml.ctx.is_ci"].AsBool(); !ok {
 							panic("missing native is_ci metadata")
 						}
 						_, err = baml_sdk.HostCallableTestsCallIntCallback(b, func(c context.Context, value int64) int64 {
 							_, err := baml_sdk.HostCallableTestsCallIntCallback(c, func(d context.Context, value int64) int64 {
 								current, err := trace.CurrentContext(d)
-								want := map[string]any{"outer": int64(1), "inner": int64(2), "shared": "C"}
+								want := map[string]trace.BoolOrFloatOrIntOrString{"outer": *metadata(int64(1)), "inner": *metadata(int64(2)), "shared": *metadata("C")}
 								for k, v := range before.Metadata {
 									if strings.HasPrefix(k, "baml.ctx.") {
 										want[k] = v

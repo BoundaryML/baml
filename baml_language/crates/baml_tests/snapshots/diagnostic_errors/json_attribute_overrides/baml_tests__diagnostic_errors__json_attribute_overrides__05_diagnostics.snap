@@ -4,7 +4,7 @@ source: crates/baml_tests/src/generated_tests.rs
 === COMPILER2 DIAGNOSTICS ===
   [type] E0186
 
-  × `FieldRenameWithToJson` implements `baml.ToJson`, so its `@json` attributes would be ignored. Remove the attributes or the override
+  × `FieldRenameWithToJson` implements `baml.ToJson`, so its `@baml.json` tags would be ignored. Remove the tags or the override
    ╭─[json_attribute_overrides.baml:5:7]
  5 │ class FieldRenameWithToJson {
    ·       ─────────────────────
@@ -12,7 +12,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `OmitNullsWithToJson` implements `baml.ToJson`, so its `@json` attributes would be ignored. Remove the attributes or the override
+  × `OmitNullsWithToJson` implements `baml.ToJson`, so its `@baml.json` tags would be ignored. Remove the tags or the override
     ╭─[json_attribute_overrides.baml:15:7]
  15 │ class OmitNullsWithToJson {
     ·       ───────────────────
@@ -20,24 +20,24 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `FieldRenameWithFromJson` implements `baml.FromJson`, so its `@json` attributes would be ignored. Remove the attributes or the override
+  × `FieldRenameWithFromJson` implements `baml.FromJson`, so its `@baml.json` tags would be ignored. Remove the tags or the override
     ╭─[json_attribute_overrides.baml:26:7]
- 26 │ class FieldRenameWithFromJson { a: string @json.rename("b") }
+ 26 │ class FieldRenameWithFromJson { a: string @baml.json.Rename("b") }
     ·       ───────────────────────
     ╰────
 
   [type] E0186
 
-  × `OverriddenBox` implements `baml.ToJson`, so its `@json` attributes would be ignored. Remove the attributes or the override
+  × `OverriddenBox` implements `baml.ToJson`, so its `@baml.json` tags would be ignored. Remove the tags or the override
     ╭─[json_attribute_overrides.baml:32:7]
- 32 │ class OverriddenBox<T> { a: T @json.rename("b") }
+ 32 │ class OverriddenBox<T> { a: T @baml.json.Rename("b") }
     ·       ─────────────
     ╰────
 
   [type] E0186
 
-  × `OverriddenMode` implements `baml.ToJson`, so its `@json` attributes would be ignored. Remove the attributes or the override
+  × `OverriddenMode` implements `baml.ToJson`, so its `@baml.json` tags would be ignored. Remove the tags or the override
     ╭─[json_attribute_overrides.baml:38:6]
- 38 │ enum OverriddenMode { Fast @json.rename("fast") }
+ 38 │ enum OverriddenMode { Fast @baml.json.Rename("fast") }
     ·      ──────────────
     ╰────

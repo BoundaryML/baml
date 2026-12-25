@@ -178,6 +178,8 @@ pub struct EmbedConfig {
     /// Collect at every allocation (the `BAML_GC_STRESS` mode of native
     /// builds, which read it from the environment).
     pub gc_stress: bool,
+    /// Unified host system-operation policy table (shared with native `bex2_embed`).
+    pub sysops: bex2_abi::SysopPolicyTable,
 }
 
 static CONFIG: Mutex<Option<EmbedConfig>> = Mutex::new(None);
@@ -190,6 +192,7 @@ pub fn init(config: &EmbedConfig) {
         bex2_heap::set_monotonic_clock(clock);
     }
     set_output_writer(config.output);
+    bex2_abi::set_active_sysop_policy(config.sysops);
     *CONFIG
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(*config);

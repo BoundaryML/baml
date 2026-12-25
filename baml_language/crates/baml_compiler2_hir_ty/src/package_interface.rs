@@ -14,9 +14,9 @@ use baml_base::{Name, SourceFile};
 // ── Data types (re-exported from `baml_bcu`) ───────────────────────────────
 pub use baml_bcu::{
     BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEffectSet,
-    ExportedEffects, ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedImplOrigin,
-    ExportedType, ExportedValue, FunctionThrowSets, PackageInterface, ReExport, ThrowFact,
-    throw_set_key,
+    ExportedEffects, ExportedEnumVariantAttrs, ExportedFieldAttrs, ExportedFunction, ExportedImpl,
+    ExportedImplOrigin, ExportedType, ExportedValue, FunctionThrowSets, PackageInterface, ReExport,
+    ThrowFact, throw_set_key,
 };
 use baml_compiler2_ast::BuiltinKind;
 use baml_compiler2_hir::{
@@ -1146,13 +1146,16 @@ fn external_target<'db>(
 }
 
 fn exported_field_attrs(
-    attrs: &baml_compiler2_hir::item_tree::ClassFieldAttrs,
+    tags: &crate::tags::StdlibFieldTags,
     docstring: Option<&str>,
 ) -> ExportedFieldAttrs {
     ExportedFieldAttrs {
-        alias: attrs.schema.alias.clone(),
-        description: attrs.schema.description.clone(),
+        alias: tags.alias.clone(),
+        description: tags.description.clone(),
         docstring: docstring.map(str::to_owned),
+        json_rename: tags.json_rename.clone(),
+        json_flatten: tags.json_flatten,
+        json_fallback: tags.json_fallback,
     }
 }
 
@@ -1232,6 +1235,22 @@ fn exported_function_param(name: Name, ty: Ty, has_default: bool) -> FunctionPar
     }
 }
 
+fn map_function_origin(
+    origin: baml_compiler2_ast::FunctionOrigin,
+) -> baml_bcu::mir::FunctionOrigin {
+    match origin {
+        baml_compiler2_ast::FunctionOrigin::UserDefined => {
+            baml_bcu::mir::FunctionOrigin::UserDefined
+        }
+        baml_compiler2_ast::FunctionOrigin::Companion => baml_bcu::mir::FunctionOrigin::Companion,
+        baml_compiler2_ast::FunctionOrigin::Internal
+        | baml_compiler2_ast::FunctionOrigin::TestInitializer => {
+            baml_bcu::mir::FunctionOrigin::Internal
+        }
+        baml_compiler2_ast::FunctionOrigin::AutoDerive => baml_bcu::mir::FunctionOrigin::AutoDerive,
+    }
+}
+
 /// Assemble an [`ExportedFunction`] from `function_signature` (the one
 /// signature road; `Self`, projections, and bounds resolve exactly as the
 /// type provider sees them) plus the effective-throws oracle
@@ -1244,6 +1263,7 @@ fn exported_function<'db>(
     name: &Name,
     enclosing_param_count: usize,
 ) -> ExportedFunction {
+    let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
     let sig = crate::lower::function_signature(db, func_loc);
     let body = baml_compiler2_hir::body::function_body(db, func_loc);
     let params = sig
@@ -1279,8 +1299,10 @@ fn exported_function<'db>(
     let own_generic_params =
         sig.generic_params[enclosing_param_count.min(sig.generic_params.len())..].to_vec();
     let all_bounds = crate::lower::function_generic_bounds(db, func_loc);
+    let is_llm = baml_compiler2_hir::item_data::function_llm_meta(db, func_loc).is_some();
     ExportedFunction {
         name: name.clone(),
+        docstring: func_data.docstring.clone(),
         params,
         return_type: crate::impls::reduce_ground_projections_plain(db, &sig.ret, 8),
         callable_throws,
@@ -1294,6 +1316,9 @@ fn exported_function<'db>(
             ExternalLinkability::Linkable
         },
         effects,
+        is_llm,
+        is_language_internal: func_data.metadata.is_language_internal,
+        origin: map_function_origin(func_data.metadata.origin),
     }
 }
 
@@ -1314,15 +1339,22 @@ fn lower_class_export<'db>(
     // The checker's own resolution of the fields (in the class's frame and
     // bounds), so an exported row carries exactly the types the package
     // checked against.
+    let checked_tags = crate::tags::checked_class_tags(db, class_loc);
     let fields = class_data
         .fields
         .iter()
+        .enumerate()
         .zip(crate::lower::resolve_class_fields(db, class_loc))
-        .map(|(field, (name, field_ty, _))| {
+        .map(|((idx, field), (name, field_ty))| {
+            let st = checked_tags
+                .field_tags
+                .get(idx)
+                .map(|tags| crate::tags::stdlib_field_tags(db, tags))
+                .unwrap_or_default();
             (
                 name.clone(),
                 field_ty.clone(),
-                exported_field_attrs(&field.attrs, field.docstring.as_deref()),
+                exported_field_attrs(&st, field.docstring.as_deref()),
             )
         })
         .collect();
@@ -1346,8 +1378,12 @@ fn lower_class_export<'db>(
         Some(kind) => ExportedClassBody::RustType(kind),
         None => ExportedClassBody::Fields(fields),
     };
+    let class_st = crate::tags::stdlib_class_tags(db, &checked_tags.class_tags);
+    let crossing =
+        crate::layout::class_crossing(db, baml_compiler2_hir::loc::DeclRef::Source(class_loc));
     ExportedType::Class {
         qtn,
+        docstring: class_data.docstring.clone(),
         body,
         methods,
         generic_param_bounds: plain_bounds(
@@ -1356,6 +1392,8 @@ fn lower_class_export<'db>(
         ),
         generic_params: class_frame,
         is_panic: crate::layout::class_is_panic(db, crate::extern_loc::ClassRef::Source(class_loc)),
+        crossing,
+        json_omit_nulls: class_st.json_omit_nulls,
     }
 }
 
@@ -1366,10 +1404,29 @@ fn lower_enum_export<'db>(
     name: &Name,
 ) -> ExportedType {
     let enum_data = baml_compiler2_hir::item_data::enum_data(db, enum_loc);
+    let checked_enum = crate::tags::checked_enum_tags(db, enum_loc);
     let qtn = qualify_def(db, Definition::Enum(enum_loc), name);
+    let variant_attrs = enum_data
+        .variants
+        .iter()
+        .enumerate()
+        .map(|(idx, variant)| {
+            let var_st = checked_enum
+                .variant_tags
+                .get(idx)
+                .map(|tags| crate::tags::stdlib_variant_tags(db, tags))
+                .unwrap_or_default();
+            baml_bcu::ExportedEnumVariantAttrs {
+                docstring: variant.docstring.clone(),
+                json_rename: var_st.json_rename,
+            }
+        })
+        .collect();
     ExportedType::Enum {
         qtn,
+        docstring: enum_data.docstring.clone(),
         variants: enum_data.variants.iter().map(|v| v.name.clone()).collect(),
+        variant_attrs,
     }
 }
 
@@ -1499,6 +1556,7 @@ fn lower_interface_export<'db>(
 
     ExportedType::Interface {
         qtn,
+        docstring: data.docstring.clone(),
         self_param,
         generic_params,
         param_bounds: plain_bounds(

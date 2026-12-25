@@ -4,7 +4,7 @@
 // `ai.internal._describe_unreadable_credential_file`).
 
 /// Throwaway 2048-bit PKCS#8 RSA private key (same test fixture as
-/// `crypto/rsa.baml` and `forks/google-cloud-auth`).
+/// `crypto/rsa.baml`).
 function gcp_test_rsa_pkcs8_pem() -> string throws never {
     "-----BEGIN PRIVATE KEY-----\n" +
     "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCrhCKMxHDCtU92\n" +

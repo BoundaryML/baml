@@ -472,6 +472,7 @@ const REFLECT_NATIVE_CLASSES: &[&str] = &[
     "Primitive",
     "Function",
     "Tuple",
+    "TypeAlias",
 ];
 
 /// Further `reflect` declarations the runtime constructs, by namespace.
@@ -490,7 +491,7 @@ const REFLECT_RUNTIME_TYPES: &[(&[&str], &[&str])] = &[
             "InvalidArgumentError",
         ],
     ),
-    (&["class"], &["Field"]),
+    (&["class"], &["Field", "Kind"]),
     (&["enum"], &["Value"]),
     (&["function"], &["Parameter"]),
     (
@@ -598,11 +599,14 @@ fn classify_builtin(
         _ if is_reflect
             && matches!(&lf.key, FuncKey::Method { class, name } if {
                 let td = &program.type_def(*class).1;
-                td.namespace.is_empty()
+                (td.namespace.is_empty()
                     && (REFLECT_NATIVE_CLASSES.contains(&td.name.as_str())
                         || (td.name.as_str() == "Package"
                             && (options.runtime_compile_natives
-                                || !matches!(name.as_str(), "_compile" | "_finish"))))
+                                || !matches!(name.as_str(), "_compile" | "_finish")))))
+                    || (td.namespace.len() == 1
+                        && ((td.namespace[0].as_str() == "class" && td.name.as_str() == "Field")
+                            || (td.namespace[0].as_str() == "enum" && td.name.as_str() == "Value")))
             }) =>
         {
             Bep092Dispatch::RuntimeBuiltin
@@ -1657,6 +1661,13 @@ impl<'a> ReachState<'a> {
             return;
         }
 
+        if crate_name == "std_sap" {
+            for (tid, _, _) in lang_type_defs(program, LangPackage::Sap) {
+                self.types.push(tid);
+            }
+            return;
+        }
+
         // Seed additional `baml.*` types that a `std_*` crate constructs dynamically
         // inside `Any`/`unknown`/`json`/`TomlValue` values (not visible in MIR signatures).
         let pred: fn(&[&str], &str) -> bool = match crate_name {
@@ -1678,7 +1689,6 @@ impl<'a> ReachState<'a> {
             "std_net" => |ns, name| ns == ["net"] || (ns == ["time"] && name == "Duration"),
             "std_ws" => |ns, name| ns == ["ws"] || (ns == ["time"] && name == "Duration"),
             "std_fs" => |ns, _| ns == ["fs"],
-            "std_sap" => |ns, _| ns == ["sap"],
             "std_url" => |ns, _| ns == ["url"],
             "std_json" => return self.enqueue_json_errors(),
             _ => return,
@@ -1842,11 +1852,29 @@ impl<'a> ReachState<'a> {
                 for field in &cls.fields {
                     self.register_runtime_ty(&field.ty);
                     self.register_template(&field.template);
+                    for tag in &field.tags {
+                        self.types.push(tag.tag_class);
+                        self.func_value(tag.thunk);
+                    }
+                }
+                for tag in &cls.tags {
+                    self.types.push(tag.tag_class);
+                    self.func_value(tag.thunk);
                 }
                 self.attach_hooks(tid, cls.cleanup);
             }
-            LocalTypeDecl::Enum(_) => {
+            LocalTypeDecl::Enum(en) => {
                 self.register_type_key(&TypeKey::Enum(tid));
+                for variant in &en.variants {
+                    for tag in &variant.tags {
+                        self.types.push(tag.tag_class);
+                        self.func_value(tag.thunk);
+                    }
+                }
+                for tag in &en.tags {
+                    self.types.push(tag.tag_class);
+                    self.func_value(tag.thunk);
+                }
                 self.attach_hooks(tid, None);
             }
             LocalTypeDecl::Interface(iface) => {
@@ -2759,6 +2787,17 @@ pub fn format_func_display_name(
         }
         FuncKey::PackageInit => format!("{pkg_name}.$init"),
         FuncKey::TestInit => format!("{pkg_name}.$test_init"),
+        FuncKey::TagThunk {
+            owner,
+            member,
+            index,
+        } => {
+            let owner_name = program.type_def(*owner).1.name.as_str();
+            match member {
+                Some(m) => format!("{owner_name}.$m{m}.$tag_{index}"),
+                None => format!("{owner_name}.$tag_{index}"),
+            }
+        }
     }
 }
 
@@ -3035,6 +3074,7 @@ mod tests {
                 generic_param_count: 0,
                 methods: Vec::new(),
                 cleanup: None,
+                tags: Vec::new(),
             }),
         }
     }
@@ -3243,10 +3283,12 @@ mod tests {
                     docstring: None,
                     skip: false,
                     json_rename: None,
+                    tags: Vec::new(),
                 }],
                 description: None,
                 alias: None,
                 docstring: None,
+                tags: Vec::new(),
             }),
         };
 

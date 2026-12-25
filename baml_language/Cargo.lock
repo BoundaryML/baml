@@ -449,6 +449,7 @@ dependencies = [
  "baml_release",
  "baml_rust_workspace",
  "baml_sdkgen_types",
+ "baml_sdkpool",
  "baml_test_impact",
  "baml_tests",
  "baml_version",
@@ -805,7 +806,6 @@ dependencies = [
  "baml_compiler_diagnostics",
  "baml_db",
  "baml_parser",
- "baml_sdkgen_types",
  "baml_syntax",
  "baml_type",
  "bitflags 2.11.1",
@@ -924,6 +924,17 @@ dependencies = [
  "rayon",
  "rustc-hash 2.1.2",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "baml_native"
+version = "0.28.0"
+dependencies = [
+ "indexmap",
+ "libc",
+ "libloading 0.8.9",
+ "num-bigint",
+ "serde_json",
 ]
 
 [[package]]
@@ -1087,11 +1098,23 @@ dependencies = [
  "baml_type",
  "borsh",
  "fs2",
+ "num-bigint",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "strum",
  "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "baml_sdkpool"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_base",
+ "baml_bcu",
+ "baml_sdkgen_types",
+ "baml_type",
  "thiserror 2.0.18",
 ]
 
@@ -1393,6 +1416,37 @@ name = "bex2_blocking"
 version = "0.0.0-beta"
 dependencies = [
  "bex2_runtime",
+]
+
+[[package]]
+name = "bex2_boundary"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_type",
+ "bex2_abi",
+ "bex2_embed",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "libc",
+ "libloading 0.8.9",
+ "serde_json",
+ "sha2 0.10.9",
+ "tungstenite",
+]
+
+[[package]]
+name = "bex2_embed"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "baml_type",
+ "bex2_abi",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_runtime",
+ "bex2_scheduler",
 ]
 
 [[package]]
@@ -1728,7 +1782,6 @@ dependencies = [
  "btel_types",
  "chacha20poly1305",
  "console",
- "forked_google_cloud_auth",
  "getrandom 0.2.17",
  "hmac",
  "indexmap",
@@ -3373,50 +3426,6 @@ name = "foreign-types-shared"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
-
-[[package]]
-name = "forked_aws_config"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "forked_aws_sigv4",
- "hex",
- "serde_json",
- "sha1",
- "tokio",
-]
-
-[[package]]
-name = "forked_aws_sigv4"
-version = "0.1.0"
-dependencies = [
- "hex",
- "hmac",
- "percent-encoding",
- "sha2 0.10.9",
- "web-time",
-]
-
-[[package]]
-name = "forked_aws_smithy_eventstream"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
-]
-
-[[package]]
-name = "forked_google_cloud_auth"
-version = "0.2.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "percent-encoding",
- "rsa",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "web-time",
-]
 
 [[package]]
 name = "form_urlencoded"
@@ -7503,8 +7512,9 @@ dependencies = [
  "baml_artifact",
  "baml_base",
  "baml_db",
- "baml_ide",
+ "baml_mir_linker",
  "baml_sdkgen_types",
+ "baml_sdkpool",
  "baml_version",
  "proc-macro2",
  "quote",
@@ -7643,6 +7653,7 @@ dependencies = [
  "baml_base",
  "baml_sdkgen_types",
  "baml_type",
+ "num-bigint",
 ]
 
 [[package]]
@@ -8123,6 +8134,7 @@ name = "std_env"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_abi",
  "bex2_runtime",
  "std_common_bindings",
 ]
@@ -8455,23 +8467,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sys_auth"
-version = "0.0.0-beta"
-dependencies = [
- "async-trait",
- "baml_env",
- "forked_aws_config",
- "forked_aws_sigv4",
- "forked_google_cloud_auth",
- "indexmap",
- "num-bigint",
- "serde_json",
- "sys_types",
- "tokio",
- "web-time",
-]
-
-[[package]]
 name = "sys_glob"
 version = "0.0.0-beta"
 dependencies = [
@@ -8508,7 +8503,6 @@ dependencies = [
  "rustls",
  "rustls-pemfile",
  "serde_json",
- "sys_auth",
  "sys_glob",
  "sys_ops",
  "sys_types",
@@ -8564,7 +8558,6 @@ dependencies = [
  "bex_str",
  "bex_vm_types",
  "bytes",
- "forked_aws_smithy_eventstream",
  "indexmap",
  "num-bigint",
  "tokio",

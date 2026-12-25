@@ -7,21 +7,21 @@
 /// Point docs
 class Point {
     /// X coord
-    x: int @alias("x_coord") @description("horizontal"),
+    x: int @sap.Alias("x_coord") @sap.Description("horizontal"),
     y: string?,
 
-    @@alias("point_alias")
-    @@description("2D point")
+    @@sap.Alias("point_alias")
+    @@sap.Description("2D point")
 }
 
 /// Color docs
 enum Color {
     /// Red doc
-    Red @alias("r") @description("crimson"),
+    Red @sap.Alias("r") @sap.Description("crimson"),
     Blue,
 
-    @@alias("color_alias")
-    @@description("palette")
+    @@sap.Alias("color_alias")
+    @@sap.Description("palette")
 }
 
 class Box<T> {
@@ -145,21 +145,27 @@ test "generic class instances through AnyClass" {
 
 test "class, field, enum and value metadata" {
     let pt_any: reflect.AnyClass = Point { x: 7, y: "ok" } else { throw "pt"; };
-    let pt_meta = pt_any.attributes();
+    let pt_alias = pt_any.tag<sap.Alias>();
+    let pt_desc = pt_any.tag<sap.Description>();
     let f_x = pt_any.find_field("x") ?? throw "x";
+    let fx_alias = f_x.tag<sap.Alias>();
+    let fx_desc = f_x.tag<sap.Description>();
     let en = Color.type().as_enum() ?? throw "en";
-    let en_meta = en.metadata();
-    let red_meta = en.values()[0].meta;
-    assert.equal(pt_meta.alias, "point_alias")
-    assert.equal(pt_meta.description, "2D point")
-    assert.equal(pt_meta.docstring, "Point docs")
-    assert.equal(f_x.meta.alias, "x_coord")
-    assert.equal(f_x.meta.description, "horizontal")
-    assert.equal(f_x.meta.docstring, "X coord")
-    assert.equal(en_meta.alias, "color_alias")
-    assert.equal(en_meta.description, "palette")
-    assert.equal(en_meta.docstring, "Color docs")
-    assert.equal(red_meta.alias, "r")
-    assert.equal(red_meta.description, "crimson")
-    assert.equal(red_meta.docstring, "Red doc")
+    let en_alias = en.tag<sap.Alias>();
+    let en_desc = en.tag<sap.Description>();
+    let red = en.values()[0];
+    let red_alias = red.tag<sap.Alias>();
+    let red_desc = red.tag<sap.Description>();
+    assert.equal(if (pt_alias != null) { pt_alias.name } else { null }, "point_alias")
+    assert.equal(if (pt_desc != null) { pt_desc.text } else { null }, "2D point")
+    assert.equal(pt_any.docstring(), "Point docs")
+    assert.equal(if (fx_alias != null) { fx_alias.name } else { null }, "x_coord")
+    assert.equal(if (fx_desc != null) { fx_desc.text } else { null }, "horizontal")
+    assert.equal(f_x.docstring(), "X coord")
+    assert.equal(if (en_alias != null) { en_alias.name } else { null }, "color_alias")
+    assert.equal(if (en_desc != null) { en_desc.text } else { null }, "palette")
+    assert.equal(en.docstring(), "Color docs")
+    assert.equal(if (red_alias != null) { red_alias.name } else { null }, "r")
+    assert.equal(if (red_desc != null) { red_desc.text } else { null }, "crimson")
+    assert.equal(red.docstring(), "Red doc")
 }

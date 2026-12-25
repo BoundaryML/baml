@@ -74,6 +74,7 @@ fn normalize_symbol(symbol: &Symbol) -> Symbol {
             recursive: alias.recursive,
             origin: alias.origin.clone(),
         }),
+        Symbol::Interface(_) => symbol.clone(),
     }
 }
 

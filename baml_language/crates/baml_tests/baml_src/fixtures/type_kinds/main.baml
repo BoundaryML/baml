@@ -22,7 +22,8 @@ function classify(t: reflect.Type) -> string {
     reflect.Interface => "interface",
     reflect.Primitive => "primitive",
     reflect.Function => "function",
-    reflect.Tuple => "tuple"
+    reflect.Tuple => "tuple",
+    reflect.TypeAlias => "type_alias"
   }
 }
 

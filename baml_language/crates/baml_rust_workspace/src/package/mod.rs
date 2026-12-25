@@ -655,13 +655,20 @@ mod tests {
     }
 
     fn class(body: ExportedClassBody<TypeName>) -> ExportedType {
+        let crossing = match &body {
+            ExportedClassBody::Fields(_) => baml_type::ClassCrossing::Fields,
+            ExportedClassBody::RustType(kind) => baml_type::ClassCrossing::of_kind(*kind),
+        };
         ExportedType::Class {
             qtn: head("Class"),
+            docstring: None,
             body,
             methods: Vec::new(),
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),
             is_panic: false,
+            crossing,
+            json_omit_nulls: false,
         }
     }
 
@@ -687,6 +694,7 @@ mod tests {
     fn function(name: &str, return_type: Ty) -> ExportedFunction {
         ExportedFunction {
             name: Name::new(name),
+            docstring: None,
             params: Vec::new(),
             return_type,
             callable_throws: Ty::Never,
@@ -698,6 +706,9 @@ mod tests {
             },
             linkability: ExternalLinkability::Linkable,
             effects: baml_bcu::ExportedEffects::default(),
+            is_llm: false,
+            is_language_internal: false,
+            origin: baml_bcu::mir::FunctionOrigin::UserDefined,
         }
     }
 

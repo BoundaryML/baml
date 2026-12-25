@@ -9,13 +9,13 @@
 
 use std::path::Path;
 
-use baml_base::Name;
+use baml_base::{Name, Path as BamlPath};
 use baml_syntax::{
     nodes::{
-        AnyAttrArg, AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyImplMember,
+        AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyImplMember,
         AnyInterfaceMember, AnyItem, AnyLlmField, AnyPattern, AnyStringLike, AnyTemplatePart,
-        AnyType, AssocTypeDecl, AssocTypeDef, AttrArgs, Attribute, BacktickString, Block,
-        BlockAttr, ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree, FunctionDef,
+        AnyType, ArgList, AssocTypeDecl, AssocTypeDef, Attribute, BacktickString, Block, BlockAttr,
+        ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree, FunctionDef,
         GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
         LetItem, LlmBody, MethodSig, RemovedItem, StringLit, TestDef, TypeAliasDef, WithClause,
     },
@@ -31,8 +31,8 @@ use crate::{
         self, AssociatedTypeBindingDef, AssociatedTypeDef, BuiltinKind, DeclarativeMeta, Expr,
         ExprId, FieldDef, FunctionBodyDef, FunctionDefaults, FunctionMetadata, FunctionOrigin,
         GenericParam, ImplOrigin, ImplementsForDef, Item, LetDef, LetOrigin, LlmBodyDef,
-        LlmPromptSpans, MethodSigDef, Param, Pattern, RawAttribute, RawAttributeArg,
-        TemplateSegment, TraceHookDirective, TypeExpr, TypeExprKind, VariantDef,
+        LlmPromptSpans, MethodSigDef, Param, Pattern, TagAttr, TagExprs, TemplateSegment,
+        TraceHookDirective, TypeExpr, TypeExprKind, VariantDef,
     },
     companions::expand_companions,
     lower_cst::{
@@ -415,60 +415,53 @@ impl<'t> Items<'t> {
 
     /// One `@@` attribute; none when its name is missing (reported by the
     /// parser).
-    fn block_attribute(&self, id: Id<BlockAttr>) -> Option<RawAttribute> {
+    fn block_attribute(&self, id: Id<BlockAttr>, tag_ctx: &mut LoweringContext) -> Option<TagAttr> {
         let attr = *self.v.node(id);
-        Some(self.raw_attribute(attr.path.ok()?, attr.args, self.v.range_of(id)))
+        Some(self.tag_attr(attr.path.ok()?, attr.args, self.v.range_of(id), tag_ctx))
     }
 
     /// The `@` attributes of a member.
-    fn member_attributes(&self, attrs: List<Id<Attribute>>) -> Vec<RawAttribute> {
+    fn member_attributes(
+        &self,
+        attrs: List<Id<Attribute>>,
+        tag_ctx: &mut LoweringContext,
+    ) -> Vec<TagAttr> {
         self.v
             .tree
             .list(attrs)
             .iter()
             .filter_map(|&id| {
                 let attr = *self.v.node(id);
-                Some(self.raw_attribute(attr.path.ok()?, attr.args, self.v.range_of(id)))
+                Some(self.tag_attr(attr.path.ok()?, attr.args, self.v.range_of(id), tag_ctx))
             })
             .collect()
     }
 
-    fn raw_attribute(
+    fn tag_attr(
         &self,
-        path: Id<baml_syntax::nodes::DottedName>,
-        args: Option<Id<AttrArgs>>,
+        path_id: Id<baml_syntax::nodes::DottedName>,
+        args: Option<Id<ArgList>>,
         span: TextRange,
-    ) -> RawAttribute {
-        let path = *self.v.node(path);
-        let name = types::dotted_text(self.v, path.head, path.segments);
-        // An argument is kept as its source text.
-        let args = args
-            .map(|args| {
-                self.v
-                    .tree
-                    .list(self.v.node(args).args)
-                    .iter()
-                    .map(|arg| {
-                        let span = self.v.range_any(&arg.item);
-                        let text = match arg.item {
-                            AnyAttrArg::Unquoted(name) => self.v.text(self.v.node(name).token.idx),
-                            AnyAttrArg::String(_)
-                            | AnyAttrArg::Backtick(_)
-                            | AnyAttrArg::Jinja(_)
-                            | AnyAttrArg::Bogus(_) => &self.v.tree.text()[span],
-                        };
-                        RawAttributeArg {
-                            key: None,
-                            value: text.trim().to_string(),
-                            span,
-                        }
-                    })
-                    .collect()
-            })
+        tag_ctx: &mut LoweringContext,
+    ) -> TagAttr {
+        let path_span = self.v.range_of(path_id);
+        let dotted = *self.v.node(path_id);
+        let mut segments = Vec::new();
+        segments.push(self.v.name(dotted.head));
+        for seg in self.v.tree.list(dotted.segments) {
+            if let Ok(name) = seg.name {
+                segments.push(self.v.name(name));
+            }
+        }
+        let path = BamlPath::new(segments);
+        let (args, label_spans) = args
+            .map(|args| body::call_args(tag_ctx, self.v, args))
             .unwrap_or_default();
-        RawAttribute {
-            name: Name::new(&name),
+        TagAttr {
+            path,
+            path_span,
             args,
+            label_spans,
             span,
         }
     }
@@ -1050,12 +1043,14 @@ impl<'t> Items<'t> {
         let mut methods = Vec::new();
         let mut implements = Vec::new();
         let mut attributes = Vec::new();
+        let mut tag_ctx = LoweringContext::new();
         for &member in v.tree.list(class.members) {
             match member {
                 AnyClassMember::Field(id) => fields.push(self.field(
                     id,
                     |field_name| format!("field `{class_name}.{field_name}`"),
                     "a class field type",
+                    &mut tag_ctx,
                 )),
                 AnyClassMember::Method(id) => {
                     let Some(func) = self.function(
@@ -1075,11 +1070,16 @@ impl<'t> Items<'t> {
                 AnyClassMember::Implements(id) => {
                     implements.extend(self.implements_block(id, &generic_params, &self_type));
                 }
-                AnyClassMember::BlockAttr(id) => attributes.extend(self.block_attribute(id)),
+                AnyClassMember::BlockAttr(id) => {
+                    attributes.extend(self.block_attribute(id, &mut tag_ctx));
+                }
                 // Reported by the parser.
                 AnyClassMember::Bogus(_) => {}
             }
         }
+        let (tag_expr_body, tag_source_map, tag_diags, tag_env_refs) = tag_ctx.finish(None);
+        self.diags.extend(tag_diags);
+        self.env_var_refs.extend(tag_env_refs);
         let (rust_crate, rust_crate_span) = class
             .rust_crate
             .map(|id| {
@@ -1098,6 +1098,10 @@ impl<'t> Items<'t> {
             fields,
             methods,
             attributes,
+            tag_exprs: TagExprs {
+                exprs: tag_expr_body,
+                source_map: tag_source_map,
+            },
             docstring: self.docstring(class.docs),
             span,
             name_span: v.name_range(name_id),
@@ -1113,6 +1117,7 @@ impl<'t> Items<'t> {
         id: Id<Field>,
         missing_context: impl Fn(&str) -> String,
         wildcard_context: &str,
+        tag_ctx: &mut LoweringContext,
     ) -> FieldDef {
         let v = self.v;
         let field = *v.node(id);
@@ -1129,7 +1134,7 @@ impl<'t> Items<'t> {
             Err(_) => TypeExprKind::Error.at(span),
         };
         FieldDef {
-            attributes: self.member_attributes(field.attrs),
+            attributes: self.member_attributes(field.attrs, tag_ctx),
             docstring: self.docstring(field.docs),
             name,
             type_expr,
@@ -1148,29 +1153,39 @@ impl<'t> Items<'t> {
         };
         let mut variants = Vec::new();
         let mut attributes = Vec::new();
+        let mut tag_ctx = LoweringContext::new();
         for &member in v.tree.list(enum_def.members) {
             match member {
-                AnyEnumMember::Variant(id) => variants.push(self.variant(id)),
-                AnyEnumMember::BlockAttr(id) => attributes.extend(self.block_attribute(id)),
+                AnyEnumMember::Variant(id) => variants.push(self.variant(id, &mut tag_ctx)),
+                AnyEnumMember::BlockAttr(id) => {
+                    attributes.extend(self.block_attribute(id, &mut tag_ctx));
+                }
                 AnyEnumMember::Bogus(_) => {}
             }
         }
+        let (tag_expr_body, tag_source_map, tag_diags, tag_env_refs) = tag_ctx.finish(None);
+        self.diags.extend(tag_diags);
+        self.env_var_refs.extend(tag_env_refs);
         Some(ast::EnumDef {
             name: v.name(name_id),
             variants,
             attributes,
+            tag_exprs: TagExprs {
+                exprs: tag_expr_body,
+                source_map: tag_source_map,
+            },
             docstring: self.docstring(enum_def.docs),
             span,
             name_span: v.name_range(name_id),
         })
     }
 
-    fn variant(&self, id: Id<EnumVariant>) -> VariantDef {
+    fn variant(&self, id: Id<EnumVariant>, tag_ctx: &mut LoweringContext) -> VariantDef {
         let v = self.v;
         let variant = *v.node(id);
         VariantDef {
             name: v.name(variant.name),
-            attributes: self.member_attributes(variant.attrs),
+            attributes: self.member_attributes(variant.attrs, tag_ctx),
             docstring: self.docstring(variant.docs),
             span: self.member_span(
                 v.name_range(variant.name),
@@ -1219,12 +1234,14 @@ impl<'t> Items<'t> {
         let mut associated_types = Vec::new();
         let mut default_methods = Vec::new();
         let mut attributes = Vec::new();
+        let mut tag_ctx = LoweringContext::new();
         for &member in v.tree.list(iface.members) {
             match member {
                 AnyInterfaceMember::Field(id) => fields.push(self.field(
                     id,
                     |field_name| format!("interface field `{iface_name}.{field_name}`"),
                     "an interface field type",
+                    &mut tag_ctx,
                 )),
                 AnyInterfaceMember::MethodSig(id) => required_methods.extend(self.method_sig(id)),
                 AnyInterfaceMember::AssocType(id) => {
@@ -1234,7 +1251,9 @@ impl<'t> Items<'t> {
                     self.reject_bodiless_member(id, "an interface");
                     default_methods.extend(self.function(id, None));
                 }
-                AnyInterfaceMember::BlockAttr(id) => attributes.extend(self.block_attribute(id)),
+                AnyInterfaceMember::BlockAttr(id) => {
+                    attributes.extend(self.block_attribute(id, &mut tag_ctx));
+                }
                 AnyInterfaceMember::Bogus(_) => {}
             }
         }

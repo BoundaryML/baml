@@ -14,6 +14,8 @@ pub struct EnumVariant {
     pub skip: bool,
     /// `@json.rename`: the variant's JSON string, under every naming.
     pub json_rename: Option<String>,
+    /// Compile-time typed tags attached to this variant, in declaration order.
+    pub tags: Vec<super::TagEntry>,
 }
 
 /// Runtime enum representation.
@@ -48,6 +50,9 @@ pub struct Enum {
     /// Enum-level source documentation and custom annotations.
     pub docstring: Option<String>,
     pub other: IndexMap<String, String>,
+
+    /// Compile-time typed tags attached to this enum, in declaration order.
+    pub tags: Vec<super::TagEntry>,
 
     /// What this declaration belongs to; see `Class::owner`.
     #[borsh(skip)]

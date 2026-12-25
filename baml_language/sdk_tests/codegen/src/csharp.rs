@@ -105,7 +105,7 @@ fn generate_fixture(crate_dir: &Path, fixture_name: &str) {
         "C# {fixture_name} fixture diagnostics: {errors:#?}"
     );
 
-    let symbols = baml_ide::build_symbol_pool(&db, root);
+    let symbols = crate::symbol_pool(&db, root);
     let bytecode = baml_artifact::encode(
         baml_artifact::ArtifactKind::Program,
         &db.get_bytecode(root)
@@ -546,7 +546,7 @@ fn verify_stdlib_resources_surface(fixture: &std::path::Path) {
         ),
         (
             // `baml.sync` types cross as handles only: a host gets no
-            // operations on them (`build_symbol_pool`). Like `baml.sap`'s,
+            // operations on them (`build_symbol_pool`). Like `sap`'s,
             // their namespace is their own, beside `Baml`.
             "../Sync/Semaphore.g.cs",
             vec![],

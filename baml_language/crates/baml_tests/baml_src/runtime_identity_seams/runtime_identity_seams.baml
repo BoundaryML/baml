@@ -12,7 +12,7 @@ function Extract<T>() -> T {
 }
 
 function Check<T>(expected: reflect.Type, document: string) -> bool {
-    let direct = baml.sap.parse<T>(document);
+    let direct = sap.parse<T>(document);
     let companion = Extract@parse<T>(document);
     reflect.Type.of_value(direct) == expected
         && reflect.Type.of_value(companion) == expected

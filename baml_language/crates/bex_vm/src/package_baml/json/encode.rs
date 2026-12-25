@@ -728,7 +728,7 @@ impl Walker<'_, '_> {
                         return Err(self.refuse(
                             vm,
                             format!(
-                                "enum variant `{skipped}` is `@skip`, so JSON has no name for it"
+                                "enum variant `{skipped}` is `@sap.Skip`, so JSON has no name for it"
                             ),
                             "enum",
                         ));

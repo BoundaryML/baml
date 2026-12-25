@@ -12,7 +12,7 @@
 //! companions: `@spec` (the bound, unrun `ai.FunctionSpec<Out>`), `@render_prompt`
 //! (the spec's prompt rendered with the return type's output-format text),
 //! `@build_request` (a network-free provider request preview), `@parse`
-//! (a network-free `baml.sap.parse<Out>` of an existing reply), and `@stream`
+//! (a network-free `sap.parse<Out>` of an existing reply), and `@stream`
 //! (one-turn streaming over the spec, for functions that cannot hold tools).
 
 use baml_base::Name;

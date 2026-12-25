@@ -162,14 +162,14 @@ test "each value with no JSON form names its reason" {
     assert.equal(from_reason(keyed), "map_key")
 }
 
-// A `json` value `baml.sap.coerce` reads, or a prompt carries in a cache
+// A `json` value `sap.coerce` reads, or a prompt carries in a cache
 // delimiter or a role's metadata, becomes JSON for the parser or the model,
 // which has no NaN and no value that contains itself either. `coerce` raises
 // its `ParseError`; a prompt panics, since its functions declare no error.
 
 function coerce_message(value: json) -> string {
     {
-        let _ = baml.sap.coerce<float[]>(value);
+        let _ = sap.coerce<float[]>(value);
         "coerced"
     } catch (e) {
         baml.errors.ParseError => e.message,

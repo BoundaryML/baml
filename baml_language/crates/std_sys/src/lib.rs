@@ -44,6 +44,19 @@ impl crate::bindings::sys::Rust for Natives {
         crate::bindings::__rt::Root<'s, crate::bindings::__rt::Array<crate::bindings::__rt::Str>>,
         crate::bindings::Panic<'s>,
     > {
+        if let Err(message) = baml_native_rt::sysop::require(baml_native_rt::sysop::ARGS, "args") {
+            #[cfg(not(test))]
+            {
+                let resource = gc.alloc_str("args");
+                let msg = gc.alloc_str(&message);
+                let err = crate::bindings::panics::HostUnavailable::alloc(gc, resource, msg);
+                return Err(crate::bindings::Panic::HostUnavailable(err));
+            }
+            #[cfg(test)]
+            {
+                panic!("{message}");
+            }
+        }
         let args = gc.argv();
         let mut builder = gc.array_builder(args.len());
         for arg in &args {

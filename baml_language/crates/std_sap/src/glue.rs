@@ -19,7 +19,7 @@ impl ::baml_native_rt::RustClassBacking for crate::sap::_ParseCache {
     type Marker = crate::bindings::sap::_ParseCache::Instance;
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_F_4_baml_1_3_sap_19__unew_uparse_ucache(
+pub extern "C" fn __baml_rust_F_3_sap_0_19__unew_uparse_ucache(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
     out: *mut RawVal,
@@ -37,7 +37,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sap_19__unew_uparse_ucache(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_F_4_baml_1_3_sap_15__ureads_ushapes(
+pub extern "C" fn __baml_rust_F_3_sap_0_15__ureads_ushapes(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
     out: *mut RawVal,
@@ -55,7 +55,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sap_15__ureads_ushapes(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_F_4_baml_1_3_sap_6_coerce(
+pub extern "C" fn __baml_rust_F_3_sap_0_6_coerce(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
 ) -> *mut ::core::ffi::c_void {
@@ -75,7 +75,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sap_6_coerce(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_sap_12__uParseCache_14__uparse_ufinal(
+pub extern "C" fn __baml_rust_M_3_sap_0_12__uParseCache_14__uparse_ufinal(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
 ) -> *mut ::core::ffi::c_void {
@@ -102,7 +102,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_sap_12__uParseCache_14__uparse_ufinal
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_sap_12__uParseCache_16__uparse_upartial(
+pub extern "C" fn __baml_rust_M_3_sap_0_12__uParseCache_16__uparse_upartial(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
 ) -> *mut ::core::ffi::c_void {

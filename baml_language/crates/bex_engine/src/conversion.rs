@@ -2261,6 +2261,7 @@ mod outbound_selection_tests {
                     other: indexmap::IndexMap::new(),
                     skip: false,
                     json_rename: None,
+                    tags: Vec::new(),
                 },
                 EnumVariant {
                     name: "SAD".to_string(),
@@ -2270,6 +2271,7 @@ mod outbound_selection_tests {
                     other: indexmap::IndexMap::new(),
                     skip: false,
                     json_rename: None,
+                    tags: Vec::new(),
                 },
             ],
             description: None,
@@ -2278,6 +2280,7 @@ mod outbound_selection_tests {
             other: indexmap::IndexMap::new(),
             owner: bex_vm_types::types::Owner::Package(user),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             shared_variants: Box::default(),
         })));
         let head =
@@ -2363,6 +2366,7 @@ mod outbound_selection_tests {
                 owner,
                 telemetry_definition: bex_vm_types::DefinitionCell::default(),
                 redact: false,
+                tags: Vec::new(),
             })))
         }
 

@@ -297,13 +297,18 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
             return [false, true]
                 .map(|passed| self.of_kind(possible, SwitchKey::Class(*class), passed));
         }
-        let tested = self.tested(frame, test);
+        self.sides_of(possible, &self.tested(frame, test))
+    }
+
+    /// What a value that can be `possible` can be where it is not a
+    /// `tested`, and where it is one.
+    fn sides_of(&self, possible: &Possible, tested: &DeclRuntimeTy) -> [Possible; 2] {
         let failed = possible
             .iter()
             .copied()
-            .filter(|member| !self.is_subtype(*member, &tested))
+            .filter(|member| !self.is_subtype(*member, tested))
             .collect();
-        [failed, self.all_both(possible, &self.members(&tested))]
+        [failed, self.all_both(possible, &self.members(tested))]
     }
 
     /// The type `test` decides membership in, where `frame` holds what is
@@ -609,18 +614,31 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
     }
 
-    /// Whether every value of `member` is falsy.
-    fn is_falsy(&self, member: usize) -> bool {
+    /// The truthiness every value of `member` has, where its type decides it.
+    /// Matches the checker's `truthiness`: only scalars, containers and
+    /// interfaces can hold either.
+    fn literal_truthiness(&self, member: usize) -> Option<bool> {
         match self.get(member) {
-            Member::Is(DeclRuntimeTy::Null) => true,
-            Member::Is(DeclRuntimeTy::Literal(literal, _)) => match literal {
-                Literal::Bool(value) => !value,
-                Literal::Int(value) => value == 0,
-                Literal::String(value) => value.is_empty(),
-                Literal::Bigint(_) | Literal::Float(_) => false,
-            },
-            Member::All(parts) => parts.iter().any(|part| self.is_falsy(*part)),
-            _ => false,
+            Member::Is(DeclRuntimeTy::Null) => Some(false),
+            Member::Is(DeclRuntimeTy::Literal(literal, _)) => Some(literal.is_truthy()),
+            Member::Is(
+                DeclRuntimeTy::Class(..)
+                | DeclRuntimeTy::Enum(_)
+                | DeclRuntimeTy::EnumVariant(..)
+                | DeclRuntimeTy::Function { .. }
+                | DeclRuntimeTy::Future(..)
+                | DeclRuntimeTy::Type
+                | DeclRuntimeTy::Resource
+                | DeclRuntimeTy::PromptAst
+                | DeclRuntimeTy::Tuple(_),
+            )
+            | Member::TupleOf(_) => Some(true),
+            // A value of each part at once is falsy when any part says so.
+            Member::All(parts) => parts
+                .iter()
+                .any(|part| self.literal_truthiness(*part) == Some(false))
+                .then_some(false),
+            _ => None,
         }
     }
 }
@@ -1045,6 +1063,18 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         }))
     }
 
+    /// The one literal `operand` is, by its type. Not of a `float`, whose
+    /// literals are spellings: two can name one value.
+    fn literal_of(&self, known: &Known, operand: &Operand) -> Option<DeclRuntimeTy> {
+        let (_, possible) = self.operand_value(known, operand);
+        let only = possible.first().filter(|_| possible.len() == 1)?;
+        match self.types.get(*only) {
+            Member::Is(DeclRuntimeTy::Literal(Literal::Float(_), _)) => None,
+            Member::Is(ty @ DeclRuntimeTy::Literal(..)) => Some(ty),
+            _ => None,
+        }
+    }
+
     /// The `int` that `operand` is, where that is known.
     fn int_value(&self, known: &Known, operand: &Operand) -> Option<i64> {
         let place = match operand {
@@ -1060,6 +1090,19 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         }
     }
 
+    /// What `operand` says as a condition: what the test that computed it
+    /// says or, for a value no test computed (a `bool` local), its
+    /// truthiness.
+    fn tested(&self, known: &Known, operand: &Operand) -> Option<Says> {
+        self.says(known, &Rvalue::Use(operand.clone())).or_else(|| {
+            let truthy = Rvalue::UnaryOp {
+                op: UnaryOp::Truthy,
+                operand: operand.clone(),
+            };
+            self.says(known, &truthy)
+        })
+    }
+
     /// What the boolean or tag `value` computes says of the value it reads.
     fn says(&self, known: &Known, value: &Rvalue) -> Option<Says> {
         match value {
@@ -1072,10 +1115,8 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             Rvalue::UnaryOp {
                 op: UnaryOp::Not,
                 operand,
-            } => match known.says.get(&read_local(operand)?)? {
-                Says::When([when_false, when_true]) => {
-                    Some(Says::When([when_true.clone(), when_false.clone()]))
-                }
+            } => match self.tested(known, operand)? {
+                Says::When([when_false, when_true]) => Some(Says::When([when_true, when_false])),
                 _ => None,
             },
             Rvalue::UnaryOp {
@@ -1083,12 +1124,14 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 operand,
             } => {
                 let (holders, possible) = self.operand_value(known, operand);
-                let truthy: Possible = possible
-                    .iter()
-                    .copied()
-                    .filter(|member| !self.types.is_falsy(*member))
-                    .collect();
-                Some(Self::sides(&holders, &possible, &truthy))
+                let side = |truthy: bool| -> Possible {
+                    possible
+                        .iter()
+                        .copied()
+                        .filter(|member| self.types.literal_truthiness(*member) != Some(!truthy))
+                        .collect()
+                };
+                Some(Self::sides(&holders, &side(false), &side(true)))
             }
             Rvalue::IsType { operand, test } => {
                 let (holders, possible) = self.operand_value(known, operand);
@@ -1103,14 +1146,28 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             Rvalue::TypeTag(place) => Some(Says::KindOf(self.value_of(known, place).0)),
             Rvalue::Len(place) => Some(Says::LengthOf(self.value_of(known, place).0)),
             Rvalue::BinaryOp {
-                op: BinOp::Eq,
+                op: op @ (BinOp::Eq | BinOp::Ne),
                 left,
                 right,
                 ..
             } => {
-                let Says::LengthOf(holders) = known.says.get(&read_local(left)?)? else {
-                    return None;
+                let length_of = read_local(left).and_then(|left| known.says.get(&left));
+                let Some(Says::LengthOf(holders)) = length_of else {
+                    // Equal to a value of one literal's type is of that type.
+                    let (tested, literal) = [(left, right), (right, left)].into_iter().find_map(
+                        |(tested, value)| Some((tested, self.literal_of(known, value)?)),
+                    )?;
+                    let (holders, possible) = self.operand_value(known, tested);
+                    let mut sides = self.types.sides_of(&possible, &literal);
+                    if matches!(op, BinOp::Ne) {
+                        sides.reverse();
+                    }
+                    let [when_false, when_true] = sides;
+                    return Some(Self::sides(&holders, &when_false, &when_true));
                 };
+                if !matches!(op, BinOp::Eq) {
+                    return None;
+                }
                 let holder = self.numbered.places[*holders.first()?];
                 let (_, possible) = self.value_of(known, holder);
                 let arity = usize::try_from(self.int_value(known, right)?).ok()?;
@@ -1202,8 +1259,8 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 then_block,
                 else_block,
             } => {
-                let says = self.says(&known, &Rvalue::Use(condition.clone()));
-                let Some(Says::When([when_false, when_true])) = says else {
+                let Some(Says::When([when_false, when_true])) = self.tested(&known, condition)
+                else {
                     return vec![(*then_block, known.clone()), (*else_block, known)];
                 };
                 [(then_block, when_true), (else_block, when_false)]
@@ -1272,6 +1329,14 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 .map(|target| (target, known.clone()))
                 .collect()
         };
+        // A switch on a constant goes where it keys.
+        if let Operand::Constant(Constant::Int(value)) = discriminant {
+            let target = arms
+                .iter()
+                .find(|(key, _)| *key == SwitchKey::Int(*value))
+                .map_or(otherwise, |(_, target)| *target);
+            return vec![(target, known.clone())];
+        }
         let says = read_local(discriminant).and_then(|local| known.says.get(&local));
         let (holders, on_kind) = match says {
             Some(Says::KindOf(holders)) => (holders.clone(), true),
@@ -1562,6 +1627,12 @@ pub(super) fn unproven<'db>(
                 Rvalue::IsType { operand, .. }
                 | Rvalue::IsTypeTag { operand, .. }
                 | Rvalue::UnaryOp { operand, .. } => bound.extend(read(operand).cloned()),
+                Rvalue::BinaryOp {
+                    op: BinOp::Eq | BinOp::Ne,
+                    left,
+                    right,
+                    ..
+                } => bound.extend([left, right].into_iter().filter_map(read).cloned()),
                 Rvalue::TypeTag(place) | Rvalue::Discriminant(place) | Rvalue::Len(place) => {
                     bound.push(place.clone());
                 }
@@ -1577,8 +1648,18 @@ pub(super) fn unproven<'db>(
             bound.extend(read(source).cloned());
             bound.push(Place::Local(*destination));
         }
-        if let Some(Terminator::Switch { discriminant, .. }) = &block.terminator {
-            bound.extend(read(discriminant).cloned());
+        // A branch or a switch on an untested value tests the value.
+        if let Some(
+            Terminator::Branch {
+                condition: tested, ..
+            }
+            | Terminator::Switch {
+                discriminant: tested,
+                ..
+            },
+        ) = &block.terminator
+        {
+            bound.extend(read(tested).cloned());
         }
         // A condition or a switched value is read where no place above is.
         let conditions = match &block.terminator {

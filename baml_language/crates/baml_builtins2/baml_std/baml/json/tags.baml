@@ -1,0 +1,51 @@
+/// Rename a class field or enum variant on the JSON wire (`@baml.json.Rename("wire_key")`).
+class Rename {
+    key: string,
+
+    implements reflect.Tag {}
+
+    implements reflect.FieldTag {
+        function build_tag(key: string = "") -> Self throws never {
+            Rename { key: key }
+        }
+    }
+
+    implements reflect.VariantTag {
+        function build_tag(key: string = "") -> Self throws never {
+            Rename { key: key }
+        }
+    }
+}
+
+/// Inline a field's keys into the enclosing JSON object (`@baml.json.Flatten`).
+class Flatten {
+    implements reflect.Tag {}
+
+    implements reflect.FieldTag {
+        function build_tag() -> Self throws never {
+            Flatten {}
+        }
+    }
+}
+
+/// Mark a field as the JSON union fallback arm (`@baml.json.Fallback`).
+class Fallback {
+    implements reflect.Tag {}
+
+    implements reflect.FieldTag {
+        function build_tag() -> Self throws never {
+            Fallback {}
+        }
+    }
+}
+
+/// Omit `null`-valued fields when encoding a class to JSON (`@@baml.json.OmitNulls`).
+class OmitNulls {
+    implements reflect.Tag {}
+
+    implements reflect.ClassTag {
+        function build_tag() -> Self throws never {
+            OmitNulls {}
+        }
+    }
+}

@@ -4,10 +4,50 @@ source: crates/baml_tests/src/corpus.rs
 === COMPILER2 DIAGNOSTICS ===
   [type] E0004
 
+  ⚠ `3.0` and `3` share no value, so this comparison is always false
+     ╭─[floats.baml:830:21]
+ 830 │     assert.is_true((3.0 == 3) == false)
+     ·                     ────────
+     ╰────
+
+  [type] E0004
+
+  ⚠ `2.5` and `2` share no value, so this comparison is always true
+     ╭─[floats.baml:834:20]
+ 834 │     assert.is_true(2.5 != 2)
+     ·                    ────────
+     ╰────
+
+  [type] E0004
+
+  ⚠ `2` and `2.0` share no value, so this comparison is always false
+     ╭─[floats.baml:846:21]
+ 846 │     assert.is_true((2 == 2.0) == false)
+     ·                     ────────
+     ╰────
+
+  [type] E0004
+
+  ⚠ `1000000.0` and `1000000` share no value, so this comparison is always false
+     ╭─[floats.baml:850:21]
+ 850 │     assert.is_true((1000000.0 == 1000000) == false)
+     ·                     ────────────────────
+     ╰────
+
+  [type] E0004
+
   ⚠ `null` and `2.0` share no value, so this comparison is always false
      ╭─[floats.baml:864:21]
  864 │     assert.is_true((null == 2.0) == false)
      ·                     ───────────
+     ╰────
+
+  [type] E0004
+
+  ⚠ `9007199254740992.0` and `9007199254740992` share no value, so this comparison is always false
+     ╭─[floats.baml:870:21]
+ 870 │     assert.is_true((9007199254740992.0 == 9007199254740992) == false)
+     ·                     ──────────────────────────────────────
      ╰────
 
   [type] E0004

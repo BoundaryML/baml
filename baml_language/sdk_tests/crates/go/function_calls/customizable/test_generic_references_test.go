@@ -1,6 +1,6 @@
 package sdk_test
 
-// A generic class the runtime keeps to itself (`baml.sap._ParseCache<T>`): an
+// A generic class the runtime keeps to itself (`sap._ParseCache<T>`): an
 // instance crosses as a reference at its type arguments, so its methods bind
 // `T` from the receiver, and two references to one engine instance are Equal.
 
@@ -9,13 +9,13 @@ import (
 	"testing"
 
 	"baml.local/sdk/baml_sdk"
-	"baml.local/sdk/baml_sdk/baml"
+	"baml.local/sdk/baml_sdk/packages/sap"
 	baml_go "github.com/boundaryml/baml-go"
 )
 
 func Test_generic_references_method_binds_the_class_type_argument_from_its_receiver(t *testing.T) {
 	ctx := context.Background()
-	ints, err := baml.SapNewParseCache[int64](ctx)
+	ints, err := sap.NewParseCache[int64](ctx)
 	if err != nil {
 		t.Fatalf("new int cache: %v", err)
 	}
@@ -25,7 +25,7 @@ func Test_generic_references_method_binds_the_class_type_argument_from_its_recei
 	}
 	// The same text read at another type argument: the binding is the
 	// receiver's, not a default.
-	texts, err := baml.SapNewParseCache[string](ctx)
+	texts, err := sap.NewParseCache[string](ctx)
 	if err != nil {
 		t.Fatalf("new string cache: %v", err)
 	}
@@ -39,7 +39,7 @@ func Test_generic_references_reference_carries_its_type_arguments(t *testing.T) 
 	ctx := context.Background()
 	value, err := baml_sdk.Invoke(
 		ctx,
-		baml_sdk.NamedTarget("baml.sap._new_parse_cache"),
+		baml_sdk.NamedTarget("sap._new_parse_cache"),
 		baml_sdk.Arguments{},
 		baml_sdk.TypeBindings{"T": baml_go.TypeOf[string]()},
 	)
@@ -48,7 +48,7 @@ func Test_generic_references_reference_carries_its_type_arguments(t *testing.T) 
 	}
 	// A cache built at a type argument stated by name binds its methods to
 	// that argument.
-	texts, err := baml_go.DecodeAs[baml.SapParseCache[string]](value)
+	texts, err := baml_go.DecodeAs[sap.ParseCache[string]](value)
 	if err != nil {
 		t.Fatalf("decode string cache: %v", err)
 	}
@@ -60,7 +60,7 @@ func Test_generic_references_reference_carries_its_type_arguments(t *testing.T) 
 
 func Test_generic_references_one_engine_instance_is_one_reference(t *testing.T) {
 	ctx := context.Background()
-	cache, err := baml.SapNewParseCache[int64](ctx)
+	cache, err := sap.NewParseCache[int64](ctx)
 	if err != nil {
 		t.Fatalf("new cache: %v", err)
 	}
@@ -68,7 +68,7 @@ func Test_generic_references_one_engine_instance_is_one_reference(t *testing.T) 
 	if err != nil || !same.Equal(cache) {
 		t.Fatalf("identity = %#v, %v; want the same instance", same, err)
 	}
-	other, err := baml.SapNewParseCache[int64](ctx)
+	other, err := sap.NewParseCache[int64](ctx)
 	if err != nil {
 		t.Fatalf("new cache: %v", err)
 	}

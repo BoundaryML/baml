@@ -18,10 +18,10 @@ use bex_vm_types::{
 use indexmap::IndexMap;
 
 use super::{
-    BamlClassArray, BamlClassClass, BamlClassEnum, BamlClassFunction, BamlClassInterface,
-    BamlClassInterfaceImplementation, BamlClassLiteral, BamlClassMap, BamlClassPrimitive,
-    BamlClassTuple, BamlClassUnion, BamlNamespaceClass, BamlNamespaceInterface, PackageReflectImpl,
-    copy,
+    BamlClassArray, BamlClassClass, BamlClassClassField, BamlClassEnum, BamlClassEnumValue,
+    BamlClassFunction, BamlClassInterface, BamlClassInterfaceImplementation, BamlClassLiteral,
+    BamlClassMap, BamlClassPrimitive, BamlClassTuple, BamlClassTypeAlias, BamlClassUnion,
+    BamlNamespaceClass, BamlNamespaceEnum, BamlNamespaceInterface, PackageReflectImpl, copy,
 };
 use crate::{BexVm, errors::VmRustFnError, package_load::StdlibClass};
 
@@ -369,6 +369,7 @@ fn mint_class(
             json_fallback: false,
             json_omit_null: false,
             runtime_type: Some(row.type_value),
+            tags: Vec::new(),
             redact: false,
         });
     }
@@ -379,6 +380,17 @@ fn mint_class(
             vm,
             &diagnostics,
         )));
+    }
+
+    for field in &mut class_fields {
+        if field.tags.is_empty() {
+            field.tags = synthesize_sap_metadata_tags(
+                vm,
+                field.alias.as_deref(),
+                field.description.as_deref(),
+                field.skip,
+            );
+        }
     }
 
     let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
@@ -398,6 +410,7 @@ fn mint_class(
         generic_param_count: 0,
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
+        tags: Vec::new(),
         redact: false,
         is_panic: false,
     })));
@@ -907,40 +920,110 @@ impl BamlClassClass for PackageReflectImpl {
         )))
     }
 
+    #[allow(clippy::used_underscore_items)]
     fn fields(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
+        let owner_ty = {
+            let instance = vm.as_instance(r#type)?;
+            super::view::Class {
+                instance: &instance,
+            }
+            ._ty()
+        };
         Ok(reflected_class_fields(vm, *r#type)?
             .into_iter()
-            .map(|(field, type_value)| {
+            .enumerate()
+            .map(|(idx, (field, type_value))| {
                 let name = Value::object(vm.alloc_string(field.name.as_str()));
                 let r#type = Value::object(vm.tlab.alloc_type(type_value));
-                let meta = alloc_meta(
-                    vm,
-                    field.alias.as_deref(),
-                    field.description.as_deref(),
-                    field.docstring.as_deref(),
-                    &field.other,
-                    field.skip,
-                );
                 copy::class::Field {
                     name,
                     r#type,
-                    meta,
                     _owner: Value::NULL,
+                    _owner_ty: owner_ty,
+                    _index: i64::try_from(idx).unwrap_or(0),
                 }
                 .to_value(vm)
             })
             .collect())
     }
 
-    fn metadata(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
+    fn docstring(vm: &mut BexVm, r#type: &Value) -> Result<Option<bex_str::BexStr>, VmRustFnError> {
         let (class, _) = reflected_class(vm, *r#type)?;
-        Ok(alloc_meta(
-            vm,
-            class.alias.as_deref(),
-            class.description.as_deref(),
-            class.docstring.as_deref(),
-            &class.other,
-            false,
+        Ok(class.docstring.as_deref().map(bex_str::BexStr::from))
+    }
+
+    fn has_tag(vm: &mut BexVm, r#type: &Value) -> Result<bool, VmRustFnError> {
+        let Some(target) = tag_query_head(vm) else {
+            return Ok(false);
+        };
+        let class = reflected_class_ref(vm, *r#type)?;
+        Ok(class.tags.iter().any(|t| t.tag_class == target))
+    }
+
+    fn _tag_builder(vm: &mut BexVm, r#type: &Value) -> Result<Option<Value>, VmRustFnError> {
+        let Some(target) = tag_query_head(vm) else {
+            return Ok(None);
+        };
+        let class = reflected_class_ref(vm, *r#type)?;
+        Ok(find_tag_builder(&class.tags, target))
+    }
+
+    fn _tag_builders(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
+        let class = reflected_class_ref(vm, *r#type)?;
+        Ok(all_tag_builders(&class.tags))
+    }
+
+    fn class_kind(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
+        let (class, _) = reflected_class(vm, *r#type)?;
+        let is_rust = matches!(class.body, bex_vm_types::types::ClassBody::RustType(_));
+        let variant_name = if is_rust { "Rust" } else { "Baml" };
+        let enm = vm.lang_object(crate::lang_items::REFLECT_CLASS_KIND);
+        let Object::Enum(def) = vm.get_object(enm) else {
+            unreachable!("reflect.class.Kind must be an enum")
+        };
+        let index = def
+            .variants
+            .iter()
+            .position(|v| v.name.as_str() == variant_name)
+            .unwrap_or_else(|| panic!("reflect.class.Kind.{variant_name} missing"));
+        Ok(Value::object(vm.alloc_variant(enm, index)))
+    }
+
+    fn type_args(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Class)?;
+        let bex_vm_types::RealizedTy::Class(_, args) = ty else {
+            unreachable!("a Class-classified type is RealizedTy::Class")
+        };
+        Ok(args
+            .into_iter()
+            .map(|ty| Value::object(vm.alloc_type(bex_vm_types::types::TypeValue::new(ty))))
+            .collect())
+    }
+
+    fn same_declaration(
+        vm: &mut BexVm,
+        r#type: &Value,
+        other: &Value,
+    ) -> Result<bool, VmRustFnError> {
+        let self_ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Class)?;
+        let other_ty = reflected_ty(vm, *other, baml_type::type_kind::TypeKind::Class)?;
+        let (
+            bex_vm_types::RealizedTy::Class(head_a, _),
+            bex_vm_types::RealizedTy::Class(head_b, _),
+        ) = (self_ty, other_ty)
+        else {
+            unreachable!("a Class-classified type is RealizedTy::Class")
+        };
+        Ok(head_a == head_b)
+    }
+
+    fn declaration_name(vm: &mut BexVm, r#type: &Value) -> Result<bex_str::BexStr, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Class)?;
+        let bex_vm_types::RealizedTy::Class(head, _) = ty else {
+            unreachable!("a Class-classified type is RealizedTy::Class")
+        };
+        Ok(bex_str::BexStr::from(
+            baml_type::HeadDisplay::head_display_name(&head),
         ))
     }
 }
@@ -1015,6 +1098,17 @@ impl BamlClassEnum for PackageReflectImpl {
             )));
         }
 
+        for variant in &mut variants {
+            if variant.tags.is_empty() {
+                variant.tags = synthesize_sap_metadata_tags(
+                    vm,
+                    variant.alias.as_deref(),
+                    variant.description.as_deref(),
+                    variant.skip,
+                );
+            }
+        }
+
         let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
         let enum_ptr = vm.tlab.alloc(Object::Enum(Box::new(Enum {
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new(enum_name)),
@@ -1026,6 +1120,7 @@ impl BamlClassEnum for PackageReflectImpl {
             type_tag,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             shared_variants: Box::default(),
         })));
         let ty = bex_vm_types::RealizedTy::Enum(bex_vm_types::TypeHead::new(enum_ptr, type_tag));
@@ -1096,39 +1191,266 @@ impl BamlClassEnum for PackageReflectImpl {
         Err(invalid_argument(vm, message))
     }
 
+    #[allow(clippy::used_underscore_items)]
     fn values(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
+        let owner_ty = {
+            let instance = vm.as_instance(r#type)?;
+            super::view::Enum {
+                instance: &instance,
+            }
+            ._ty()
+        };
         let enm = reflected_enum(vm, *r#type)?;
         Ok(enm
             .variants
             .iter()
-            .map(|variant| {
+            .enumerate()
+            .map(|(idx, variant)| {
                 let name = Value::object(vm.alloc_string(variant.name.as_str()));
-                let meta = alloc_meta(
-                    vm,
-                    variant.alias.as_deref(),
-                    variant.description.as_deref(),
-                    variant.docstring.as_deref(),
-                    &variant.other,
-                    variant.skip,
-                );
-                copy::r#enum::Value { name, meta }.to_value(vm)
+                copy::r#enum::Value {
+                    name,
+                    _owner_ty: owner_ty,
+                    _index: i64::try_from(idx).unwrap_or(0),
+                    _alias: Value::NULL,
+                    _description: Value::NULL,
+                    _docstring: Value::NULL,
+                    _other: Value::NULL,
+                }
+                .to_value(vm)
             })
             .collect())
     }
 
-    fn metadata(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
+    fn docstring(vm: &mut BexVm, r#type: &Value) -> Result<Option<bex_str::BexStr>, VmRustFnError> {
         let enm = reflected_enum(vm, *r#type)?;
-        Ok(alloc_meta(
-            vm,
-            enm.alias.as_deref(),
-            enm.description.as_deref(),
-            enm.docstring.as_deref(),
-            &enm.other,
-            false,
-        ))
+        Ok(enm.docstring.as_deref().map(bex_str::BexStr::from))
+    }
+
+    fn has_tag(vm: &mut BexVm, r#type: &Value) -> Result<bool, VmRustFnError> {
+        let Some(target) = tag_query_head(vm) else {
+            return Ok(false);
+        };
+        let enm = reflected_enum_ref(vm, *r#type)?;
+        Ok(enm.tags.iter().any(|t| t.tag_class == target))
+    }
+
+    fn _tag_builder(vm: &mut BexVm, r#type: &Value) -> Result<Option<Value>, VmRustFnError> {
+        let Some(target) = tag_query_head(vm) else {
+            return Ok(None);
+        };
+        let enm = reflected_enum_ref(vm, *r#type)?;
+        Ok(find_tag_builder(&enm.tags, target))
+    }
+
+    fn _tag_builders(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
+        let enm = reflected_enum_ref(vm, *r#type)?;
+        Ok(all_tag_builders(&enm.tags))
     }
 }
+impl BamlClassClassField for PackageReflectImpl {
+    #[allow(clippy::used_underscore_items)]
+    fn docstring(vm: &mut BexVm, field: &Value) -> Result<Option<bex_str::BexStr>, VmRustFnError> {
+        Ok(reflected_class_field(vm, *field)?
+            .and_then(|f| f.docstring.as_deref())
+            .map(bex_str::BexStr::from))
+    }
+
+    fn has_tag(vm: &mut BexVm, field: &Value) -> Result<bool, VmRustFnError> {
+        let Some(target) = tag_query_head(vm) else {
+            return Ok(false);
+        };
+        Ok(reflected_class_field(vm, *field)?
+            .is_some_and(|f| f.tags.iter().any(|t| t.tag_class == target)))
+    }
+
+    fn _tag_builder(vm: &mut BexVm, field: &Value) -> Result<Option<Value>, VmRustFnError> {
+        let Some(target) = tag_query_head(vm) else {
+            return Ok(None);
+        };
+        Ok(reflected_class_field(vm, *field)?.and_then(|f| find_tag_builder(&f.tags, target)))
+    }
+
+    fn _tag_builders(vm: &mut BexVm, field: &Value) -> Result<Vec<Value>, VmRustFnError> {
+        Ok(reflected_class_field(vm, *field)?
+            .map(|f| all_tag_builders(&f.tags))
+            .unwrap_or_default())
+    }
+}
+impl BamlClassEnumValue for PackageReflectImpl {
+    #[allow(clippy::used_underscore_items)]
+    fn docstring(vm: &mut BexVm, value: &Value) -> Result<Option<bex_str::BexStr>, VmRustFnError> {
+        Ok(reflected_enum_variant(vm, *value)?
+            .and_then(|v| v.docstring.as_deref())
+            .map(bex_str::BexStr::from))
+    }
+
+    fn has_tag(vm: &mut BexVm, value: &Value) -> Result<bool, VmRustFnError> {
+        let Some(target) = tag_query_head(vm) else {
+            return Ok(false);
+        };
+        Ok(reflected_enum_variant(vm, *value)?
+            .is_some_and(|v| v.tags.iter().any(|t| t.tag_class == target)))
+    }
+
+    fn _tag_builder(vm: &mut BexVm, value: &Value) -> Result<Option<Value>, VmRustFnError> {
+        let Some(target) = tag_query_head(vm) else {
+            return Ok(None);
+        };
+        Ok(reflected_enum_variant(vm, *value)?.and_then(|v| find_tag_builder(&v.tags, target)))
+    }
+
+    fn _tag_builders(vm: &mut BexVm, value: &Value) -> Result<Vec<Value>, VmRustFnError> {
+        Ok(reflected_enum_variant(vm, *value)?
+            .map(|v| all_tag_builders(&v.tags))
+            .unwrap_or_default())
+    }
+}
+
+fn tag_query_head(vm: &BexVm) -> Option<bex_vm_types::TypeHead> {
+    match vm.current_call_type_args().first()? {
+        bex_vm_types::RealizedTy::Class(head, _) => Some(*head),
+        _ => None,
+    }
+}
+
+fn find_tag_builder(
+    tags: &[bex_vm_types::TagEntry],
+    target: bex_vm_types::TypeHead,
+) -> Option<Value> {
+    tags.iter()
+        .find(|entry| entry.tag_class == target)
+        .map(|entry| Value::object(entry.builder.function_ptr))
+}
+
+fn all_tag_builders(tags: &[bex_vm_types::TagEntry]) -> Vec<Value> {
+    tags.iter()
+        .map(|entry| Value::object(entry.builder.function_ptr))
+        .collect()
+}
+
+/// Bridge runtime-constructed `alias` / `description` / `skip` metadata
+/// (`reflect.Class.new`, `reflect.Class.builder`, `reflect.Enum.new`,
+/// `reflect.Enum.value`) into typed `sap.Alias`, `sap.Description`, and
+/// `sap.Skip` tag entries so tag-based consumers (`openai.internal.decisions`,
+/// `typesafeai.internal`, etc.) read runtime-minted declarations identically to
+/// compiled ones.
+pub(super) fn synthesize_sap_metadata_tags(
+    vm: &mut BexVm,
+    alias: Option<&str>,
+    description: Option<&str>,
+    skip: bool,
+) -> Vec<bex_vm_types::TagEntry> {
+    let mut tags = Vec::new();
+    let mut push_str_tag = |item: baml_base::LangItem, value: &str| {
+        let Some(head) = vm.lang_head(item) else {
+            return;
+        };
+        let build_fn = match vm.get_object(head.ptr()) {
+            Object::Class(c) => c.methods.get("_build").map(|m| m.function_ptr),
+            _ => None,
+        };
+        let Some(function) = build_fn else {
+            return;
+        };
+        let str_ptr = vm.alloc_string(value);
+        let bound = vm
+            .tlab
+            .alloc(Object::BoundMethod(bex_vm_types::BoundMethod {
+                function,
+                receiver: Value::object(str_ptr),
+                type_args: Box::default(),
+            }));
+        tags.push(bex_vm_types::TagEntry {
+            tag_class: head,
+            builder: bex_vm_types::ClassMethodDef {
+                function: bex_vm_types::ObjectIndex::from_raw(0),
+                function_ptr: bound,
+            },
+        });
+    };
+    if let Some(a) = alias {
+        push_str_tag(crate::lang_items::SAP_ALIAS, a);
+    }
+    if let Some(d) = description {
+        push_str_tag(crate::lang_items::SAP_DESCRIPTION, d);
+    }
+    if skip
+        && let Some(head) = vm.lang_head(crate::lang_items::SAP_SKIP)
+        && let Object::Class(c) = vm.get_object(head.ptr())
+        && let Some(method) = c.methods.get("_build").cloned()
+    {
+        tags.push(bex_vm_types::TagEntry {
+            tag_class: head,
+            builder: method,
+        });
+    }
+    tags
+}
+
+#[allow(clippy::used_underscore_items)]
+fn reflected_class_field(
+    vm: &BexVm,
+    field: Value,
+) -> Result<Option<&bex_vm_types::ClassField>, VmRustFnError> {
+    let (owner_ty, index) = {
+        let instance = vm.as_instance(&field)?;
+        let view = super::view::class::Field {
+            instance: &instance,
+        };
+        (view._owner_ty(vm), view._index())
+    };
+    let Some(idx) = usize::try_from(index).ok() else {
+        return Ok(None);
+    };
+    let Some(ptr) = owner_ty.and_then(|v| v.as_object_ptr()) else {
+        return Ok(None);
+    };
+    let Object::Type(tv) = vm.get_object(ptr) else {
+        return Ok(None);
+    };
+    let bex_vm_types::RealizedTy::Class(head, _) = &tv.ty else {
+        return Ok(None);
+    };
+    let Object::Class(cls) = vm.get_object(head.ptr()) else {
+        return Ok(None);
+    };
+    Ok(match &cls.body {
+        bex_vm_types::ClassBody::Fields(fields) => fields.get(idx),
+        bex_vm_types::ClassBody::RustType(_) => None,
+    })
+}
+
+#[allow(clippy::used_underscore_items)]
+fn reflected_enum_variant(
+    vm: &BexVm,
+    value: Value,
+) -> Result<Option<&bex_vm_types::EnumVariant>, VmRustFnError> {
+    let (owner_ty, index) = {
+        let instance = vm.as_instance(&value)?;
+        let view = super::view::r#enum::Value {
+            instance: &instance,
+        };
+        (view._owner_ty(vm), view._index())
+    };
+    let Some(idx) = usize::try_from(index).ok() else {
+        return Ok(None);
+    };
+    let Some(ptr) = owner_ty.and_then(|v| v.as_object_ptr()) else {
+        return Ok(None);
+    };
+    let Object::Type(tv) = vm.get_object(ptr) else {
+        return Ok(None);
+    };
+    let bex_vm_types::RealizedTy::Enum(head) = &tv.ty else {
+        return Ok(None);
+    };
+    let Object::Enum(enm) = vm.get_object(head.ptr()) else {
+        return Ok(None);
+    };
+    Ok(enm.variants.get(idx))
+}
 impl BamlNamespaceClass for PackageReflectImpl {}
+impl BamlNamespaceEnum for PackageReflectImpl {}
 
 impl BamlNamespaceInterface for PackageReflectImpl {}
 
@@ -1703,6 +2025,42 @@ pub(crate) fn view_type_value(
     check_kind_invariant(vm, instance.load_value(0), expected)
 }
 
+fn reflected_class_ref(vm: &BexVm, view: Value) -> Result<&bex_vm_types::Class, VmRustFnError> {
+    let ty_value = view_type_value(vm, view, baml_type::type_kind::TypeKind::Class)?;
+    let ptr = ty_value
+        .as_object_ptr()
+        .unwrap_or_else(|| unreachable!("view_type_value returns an Object::Type"));
+    let Object::Type(type_value) = vm.get_object(ptr) else {
+        unreachable!("view_type_value returns an Object::Type")
+    };
+    let bex_vm_types::RealizedTy::Class(head, _) = &type_value.ty else {
+        unreachable!("a Class-classified type is RealizedTy::Class")
+    };
+    debug_assert!(head.is_resolved());
+    let Object::Class(class) = vm.get_object(head.ptr()) else {
+        unreachable!("a class type's head points at Object::Class")
+    };
+    Ok(class)
+}
+
+fn reflected_enum_ref(vm: &BexVm, view: Value) -> Result<&bex_vm_types::Enum, VmRustFnError> {
+    let ty_value = view_type_value(vm, view, baml_type::type_kind::TypeKind::Enum)?;
+    let ptr = ty_value
+        .as_object_ptr()
+        .unwrap_or_else(|| unreachable!("view_type_value returns an Object::Type"));
+    let Object::Type(type_value) = vm.get_object(ptr) else {
+        unreachable!("view_type_value returns an Object::Type")
+    };
+    let bex_vm_types::RealizedTy::Enum(head) = &type_value.ty else {
+        unreachable!("an Enum-classified type is RealizedTy::Enum")
+    };
+    debug_assert!(head.is_resolved());
+    let Object::Enum(enm) = vm.get_object(head.ptr()) else {
+        unreachable!("an enum type's head points at Object::Enum")
+    };
+    Ok(enm)
+}
+
 fn reflected_class(
     vm: &BexVm,
     view: Value,
@@ -1793,39 +2151,6 @@ pub(super) fn alloc_with_meta(
         Box::new([type_arg]),
         vec![payload, alias, description, docstring, other],
     ))
-}
-
-fn alloc_meta(
-    vm: &mut BexVm,
-    alias: Option<&str>,
-    description: Option<&str>,
-    docstring: Option<&str>,
-    other: &IndexMap<String, String>,
-    skip: bool,
-) -> Value {
-    let mut entries = IndexMap::with_capacity(other.len());
-    for (key, value) in other {
-        entries.insert(
-            bex_str::BexStr::from(key.as_str()),
-            Value::object(vm.alloc_string(value.as_str())),
-        );
-    }
-    let other = Value::object(vm.alloc_map(
-        bex_vm_types::RealizedTy::string(),
-        bex_vm_types::RealizedTy::string(),
-        entries,
-    ));
-    let alias = opt_string(vm, alias);
-    let description = opt_string(vm, description);
-    let docstring = opt_string(vm, docstring);
-    copy::Meta {
-        alias,
-        description,
-        docstring,
-        other,
-        skip,
-    }
-    .to_value(vm)
 }
 
 pub(super) fn is_baml_identifier(value: &str) -> bool {
@@ -1948,6 +2273,7 @@ fn enum_row(vm: &BexVm, value: Value) -> Result<EnumVariant, String> {
             other: IndexMap::new(),
             skip: false,
             json_rename: None,
+            tags: Vec::new(),
         }),
         Object::Instance => {
             let instance = vm.get_instance(ptr).expect("an instance pointer");
@@ -1964,51 +2290,69 @@ fn enum_row(vm: &BexVm, value: Value) -> Result<EnumVariant, String> {
                 .as_string(&instance.load_value(0))
                 .map_err(|_| "reflect.enum.Value.name must be a string")?
                 .to_string();
-            let meta_value = instance.load_value(1);
-            let Some(meta_ptr) = meta_value.as_object_ptr() else {
-                return Err("reflect.enum.Value.meta must be reflect.Meta".into());
-            };
-            let Some(meta) = vm.get_instance(meta_ptr) else {
-                return Err("reflect.enum.Value.meta must be reflect.Meta".into());
-            };
-            let meta_class = meta.class_object();
-            if !vm
-                .stdlib_heads()
-                .is_class(StdlibClass::Meta, meta_class.type_tag)
+            // If this row came from `Enum.values()`, preserve the source variant's
+            // metadata, skip flag, and compiled tags.
+            let owner_ty = instance.load_value(1);
+            let index = instance.load_value(2).as_int();
+            if let (Some(idx), Some(ty_ptr)) = (
+                index.and_then(|i| usize::try_from(i).ok()),
+                owner_ty.as_object_ptr(),
+            ) && let Object::Type(tv) = vm.get_object(ty_ptr)
+                && let bex_vm_types::RealizedTy::Enum(head) = &tv.ty
+                && let Object::Enum(enm) = vm.get_object(head.ptr())
+                && let Some(source) = enm.variants.get(idx)
             {
-                return Err("reflect.enum.Value.meta must be reflect.Meta".into());
+                return Ok(EnumVariant {
+                    name,
+                    description: source.description.clone(),
+                    alias: source.alias.clone(),
+                    docstring: source.docstring.clone(),
+                    other: source.other.clone(),
+                    skip: source.skip,
+                    json_rename: source.json_rename.clone(),
+                    tags: source.tags.clone(),
+                });
             }
-            let optional_string = |index| {
-                let value = meta.load_value(index);
-                if value.is_null() {
+            let optional_string = |slot| {
+                let v = instance.load_value(slot);
+                if v.is_null() {
                     Ok(None)
                 } else {
-                    vm.as_string(&value)
-                        .map(|value| Some(value.to_string()))
-                        .map_err(|_| "reflect.Meta string field has an invalid value".to_string())
+                    vm.as_string(&v).map(|s| Some(s.to_string())).map_err(|_| {
+                        "reflect.enum.Value metadata field must be a string".to_string()
+                    })
                 }
             };
-            let other = vm
-                .as_string_map(&meta.load_value(3))
-                .map_err(|_| "reflect.Meta.other must be map<string, string>".to_string())?
-                .iter()
-                .map(|(key, value)| {
-                    vm.as_string(value)
-                        .map(|value| (key.to_string(), value.to_string()))
-                        .map_err(|_| "reflect.Meta.other must be map<string, string>".to_string())
-                })
-                .collect::<Result<IndexMap<_, _>, _>>()?;
-            // A row read back from `values()` keeps its skip flag, so
-            // rebuilding an enum from reflected rows does not unskip a variant.
-            let skip = meta.load_value(4).as_bool().unwrap_or(false);
+            let alias = optional_string(3)?;
+            let description = optional_string(4)?;
+            let docstring = optional_string(5)?;
+            let other_val = instance.load_value(6);
+            let other = if other_val.is_null() {
+                IndexMap::new()
+            } else {
+                vm.as_string_map(&other_val)
+                    .map_err(|_| {
+                        "reflect.enum.Value._other must be map<string, string>".to_string()
+                    })?
+                    .iter()
+                    .map(|(k, v)| {
+                        vm.as_string(v)
+                            .map(|s| (k.to_string(), s.to_string()))
+                            .map_err(|_| {
+                                "reflect.enum.Value._other must be map<string, string>".to_string()
+                            })
+                    })
+                    .collect::<Result<IndexMap<_, _>, _>>()?
+            };
             Ok(EnumVariant {
                 name,
-                alias: optional_string(0)?,
-                description: optional_string(1)?,
-                docstring: optional_string(2)?,
+                alias,
+                description,
+                docstring,
                 other,
-                skip,
+                skip: false,
                 json_rename: None,
+                tags: Vec::new(),
             })
         }
         _ => Err("reflect.Enum.new values must be strings or reflect.enum.Value rows".into()),
@@ -2310,6 +2654,25 @@ impl BamlClassFunction for PackageReflectImpl {
 
 impl BamlClassPrimitive for PackageReflectImpl {
     impl_as_type!(Primitive);
+}
+
+impl BamlClassTypeAlias for PackageReflectImpl {
+    impl_as_type!(TypeAlias);
+
+    fn target(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::TypeAlias)?;
+        let bex_vm_types::RealizedTy::TypeAlias(head) = ty else {
+            unreachable!("a TypeAlias-classified type is RealizedTy::TypeAlias")
+        };
+        debug_assert!(head.is_resolved());
+        let Object::TypeAlias(alias) = vm.get_object(head.ptr()) else {
+            unreachable!("a type alias's head points at Object::TypeAlias")
+        };
+        let target = alias.definition.clone();
+        Ok(Value::object(
+            vm.alloc_type(bex_vm_types::types::TypeValue::new(target)),
+        ))
+    }
 }
 
 #[cfg(test)]
