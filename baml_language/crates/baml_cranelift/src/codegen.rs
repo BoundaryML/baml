@@ -106,6 +106,49 @@ fn set_flag(builder: &mut impl Configurable, name: &str, value: &str) -> Result<
         .map_err(|e| CompileError::Codegen(format!("failed to set {name}: {e}")))
 }
 
+/// Emits a standalone relocatable `.o` / `.obj` containing two exported
+/// `.rodata` symbols:
+/// - `data_symbol`: `bytes` followed by a trailing NUL byte (`align 8`),
+/// - `len_symbol`: `bytes.len() as u64` in little-endian (`align 8`).
+pub(crate) fn emit_rodata_blob_object(
+    target: &TargetTriple,
+    data_symbol: &str,
+    len_symbol: &str,
+    bytes: &[u8],
+) -> Result<Vec<u8>, CompileError> {
+    use cranelift_module::{DataDescription, Linkage};
+
+    let isa = build_isa(target, CompileOptions::default(), true, &[])?;
+    let obj_builder = ObjectBuilder::new(isa, "baml_rodata_blob", default_libcall_names())
+        .map_err(|e| CompileError::Module(e.to_string()))?;
+    let mut module = ObjectModule::new(obj_builder);
+
+    let data_id = module.declare_data(data_symbol, Linkage::Export, false, false)?;
+    let mut data_buf = Vec::with_capacity(bytes.len() + 1);
+    data_buf.extend_from_slice(bytes);
+    data_buf.push(0);
+    let mut data_desc = DataDescription::new();
+    data_desc.define(data_buf.into_boxed_slice());
+    data_desc.set_align(8);
+    module.define_data(data_id, &data_desc)?;
+
+    let len_id = module.declare_data(len_symbol, Linkage::Export, false, false)?;
+    let mut len_desc = DataDescription::new();
+    len_desc.define(
+        (bytes.len() as u64)
+            .to_le_bytes()
+            .to_vec()
+            .into_boxed_slice(),
+    );
+    len_desc.set_align(8);
+    module.define_data(len_id, &len_desc)?;
+
+    module
+        .finish()
+        .emit()
+        .map_err(|e| CompileError::Object(e.to_string()))
+}
+
 /// Builds the Cranelift [`OwnedTargetIsa`] for `target` and `options`.
 fn build_isa(
     target: &TargetTriple,

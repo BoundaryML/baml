@@ -153,6 +153,18 @@ pub fn compile_dynamic_scion(
     codegen::compile_dynamic_scion(plan, surface_bytes, target, *options)
 }
 
+/// Emits a standalone relocatable `.o` / `.obj` containing an exported
+/// read-only NUL-terminated byte blob (`data_symbol`) and its 64-bit
+/// little-endian length (`len_symbol`).
+pub fn emit_rodata_blob_object(
+    target: &TargetTriple,
+    data_symbol: &str,
+    len_symbol: &str,
+    bytes: &[u8],
+) -> Result<Vec<u8>, CompileError> {
+    codegen::emit_rodata_blob_object(target, data_symbol, len_symbol, bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;

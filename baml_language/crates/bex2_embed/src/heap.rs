@@ -323,6 +323,12 @@ impl<'a> Worker<'a> {
         self.os.alloc_rust_arc(Some(class), payload)
     }
 
+    /// Boxes a typed `Arc<T>` payload into a `RustInstanceObject` of the
+    /// runtime's anonymous Rust class.
+    pub fn box_rust_anonymous<T: Send + Sync + 'static>(&mut self, payload: Arc<T>) -> Value {
+        self.os.alloc_rust_arc(None, payload)
+    }
+
     // ========================================================================
     // Runtime types & reflection
     // ========================================================================
@@ -359,6 +365,42 @@ impl<'a> Worker<'a> {
     /// Returns `true` if `v` satisfies runtime type `ty` (`v is T`).
     pub fn is_type(&mut self, v: Value, ty: TypeRef) -> bool {
         unsafe { bex2_runtime::ops::is_type(self.os, v, ty.addr().as_ptr().cast::<TypeObject>()) }
+    }
+
+    /// Returns the runtime `TypeObject` [`Value`] of `v` (`reflect.Type.of_value`).
+    pub fn type_of_value(&mut self, v: Value) -> Value {
+        let mut out = Value::NULL;
+        unsafe {
+            bex2_runtime::reflect::type_class::reflect_type_of_value(
+                std::ptr::from_mut(self.os),
+                &raw const v,
+                &raw mut out,
+            );
+        }
+        out
+    }
+
+    /// Returns `true` if `subject` implements `iface` (`reflect.Type._implements`).
+    pub fn type_implements(
+        &mut self,
+        subject: RealizedTy<TypeHead>,
+        iface: RealizedTy<TypeHead>,
+    ) -> bool {
+        let mark = self.root_mark();
+        let s_ty = self.type_of(subject);
+        let s_root = self.push_root(Self::type_value(s_ty));
+        let i_ty = self.type_of(iface);
+        let argv = [self.get_root(s_root), Self::type_value(i_ty)];
+        let mut out = Value::NULL;
+        unsafe {
+            bex2_runtime::reflect::type_class::reflect_type_implements(
+                std::ptr::from_mut(self.os),
+                argv.as_ptr(),
+                &raw mut out,
+            );
+        }
+        self.pop_roots_to(mark);
+        out.as_boolean().unwrap_or(false)
     }
 
     /// Watches a settled `FutureObject` value until GC, invoking `on_unobserved`

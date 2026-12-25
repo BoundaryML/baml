@@ -137,6 +137,7 @@ baml_release = { path = "crates/baml_release" }
 bex2_abi = { path = "crates/bex2_abi" }
 bex2_async_io = { path = "crates/bex2_async_io" }
 bex2_blocking = { path = "crates/bex2_blocking" }
+bex2_boundary = { path = "crates/bex2_boundary" }
 bex2_embed = { path = "crates/bex2_embed" }
 bex2_heap = { path = "crates/bex2_heap" }
 bex2_heap_types = { path = "crates/bex2_heap_types" }

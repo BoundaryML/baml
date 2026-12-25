@@ -14,7 +14,7 @@ use std::{
 /// `stack_top` must be the top of a writable stack large enough for `f`, used
 /// by no other thread while `f` runs.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-pub(crate) unsafe fn run_on_stack(stack_top: *mut u8, f: &mut dyn FnMut()) -> bool {
+pub unsafe fn run_on_stack(stack_top: *mut u8, f: &mut dyn FnMut()) -> bool {
     let mut ctx = Ctx { f, ok: false };
     // SAFETY: `ctx` outlives the call; `trampoline` catches panics so unwinding
     // never crosses the frame-less assembly below.
@@ -23,7 +23,7 @@ pub(crate) unsafe fn run_on_stack(stack_top: *mut u8, f: &mut dyn FnMut()) -> bo
 }
 
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-pub(crate) unsafe fn run_on_stack(_stack_top: *mut u8, f: &mut dyn FnMut()) -> bool {
+pub unsafe fn run_on_stack(_stack_top: *mut u8, f: &mut dyn FnMut()) -> bool {
     catch_unwind(AssertUnwindSafe(f)).is_ok()
 }
 
