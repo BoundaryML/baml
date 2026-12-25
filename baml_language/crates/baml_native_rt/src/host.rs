@@ -488,6 +488,7 @@ pub mod fs_proto {
     pub const WRITE_ATOMIC: u32 = 20;
     pub const LOCK: u32 = 21;
     pub const FILE_CLOSE: u32 = 22;
+    pub const FILE_TRUNCATE: u32 = 23;
 
     /// Flags for [`REMOVE`].
     pub const REMOVE_FILE: u8 = 0;
@@ -1285,6 +1286,7 @@ mod imp {
             | super::fs_proto::FILE_WRITE
             | super::fs_proto::FILE_SEEK
             | super::fs_proto::FILE_FLUSH
+            | super::fs_proto::FILE_TRUNCATE
             | super::fs_proto::FILE_CLOSE => request
                 .get(..4)
                 .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))

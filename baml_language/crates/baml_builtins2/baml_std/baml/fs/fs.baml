@@ -70,6 +70,41 @@ rust "std_fs" class File {
     rust function seek_from(self, whence: "start" | "current" | "end", offset: int) -> int
         throws root.errors.Io | root.errors.InvalidArgument
 
+    /// Forces written data to disk. Returns once the OS reports it is stored, so
+    /// it survives a power loss. Skips metadata that isn't needed to read the data
+    /// back, such as the modification time; use `sync_all` to include it.
+    ///
+    /// # Throws
+    ///
+    /// - `Io` if the data cannot be synced (for example, the file is closed).
+    //baml:effects FsWrite
+    //rust:async
+    rust function sync_data(self) -> void throws root.errors.Io
+
+    /// Forces written data and all file metadata to disk.
+    ///
+    /// # Throws
+    ///
+    /// - `Io` if the file cannot be synced (for example, the file is closed).
+    //baml:effects FsWrite
+    //rust:async
+    rust function sync_all(self) -> void throws root.errors.Io
+
+    /// Sets the file's length to `len` bytes. Data past `len` is removed; a longer
+    /// `len` pads the file with zero bytes. The cursor does not move.
+    ///
+    /// On Windows, a file opened with `"a"` cannot be truncated; use `"r+"`.
+    ///
+    /// # Throws
+    ///
+    /// - `Io` if the length cannot be changed (for example, the file is closed or
+    ///   was opened read-only).
+    /// - `InvalidArgument` if `len` is negative.
+    //baml:effects FsWrite
+    //rust:async
+    rust function truncate(self, len: int) -> void
+        throws root.errors.Io | root.errors.InvalidArgument
+
     /// (internal) The Rust implementation of `write_some`.
     //baml:effects FsWrite
     //rust:async
@@ -114,10 +149,12 @@ rust "std_fs" class File {
 /// Opens the file at `path` with the given `mode`.
 ///
 /// Mode values: `"r"` (read), `"r+"` (read/write), `"w"` (write/truncate),
-/// `"w+"` (read/write/truncate), `"a"` (append), `"a+"` (read/append).
+/// `"w+"` (read/write/truncate), `"a"` (append), `"a+"` (read/append),
+/// `"x"` (create for writing), `"x+"` (create for read/write). The `"x"` modes
+/// throw `Io` if `path` already exists.
 //baml:effects FsRead FsWrite
 //rust:async
-rust "std_fs" function open(path: string, mode: "r" | "r+" | "w" | "w+" | "a" | "a+") -> File
+rust "std_fs" function open(path: string, mode: "r" | "r+" | "w" | "w+" | "a" | "a+" | "x" | "x+") -> File
     throws root.errors.Io | root.errors.InvalidArgument
 
 /// Returns `true` if a file or directory exists at `path`.

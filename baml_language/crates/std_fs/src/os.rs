@@ -125,6 +125,12 @@ impl crate::bindings::fs::Rust for Natives {
             Mode::APlus => {
                 opts.read(true).append(true).create(true);
             }
+            Mode::X => {
+                opts.create_new(true).write(true);
+            }
+            Mode::XPlus => {
+                opts.create_new(true).read(true).write(true);
+            }
         }
 
         let res = spawn_blocking(move || {
@@ -754,6 +760,72 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
                         })
                     })?;
                     Ok(i64::try_from(pos).unwrap_or(i64::MAX))
+                })
+                .await
+            }
+        }
+    }
+
+    async fn sync_data(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+        match &self.inner {
+            fs::FileInner::Host(file) => file.flush_handle().await,
+            fs::FileInner::Os(file_arc) => {
+                let file_arc = Arc::clone(file_arc);
+                spawn_blocking(move || {
+                    let guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    let Some(file) = guard.as_ref() else {
+                        return Err(io_owned("File handle is closed".to_string()));
+                    };
+                    file.sync_data()
+                        .map_err(|e| io_owned(format!("Failed to sync file data: {e}")))
+                })
+                .await
+            }
+        }
+    }
+
+    async fn sync_all(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+        match &self.inner {
+            fs::FileInner::Host(file) => file.flush_handle().await,
+            fs::FileInner::Os(file_arc) => {
+                let file_arc = Arc::clone(file_arc);
+                spawn_blocking(move || {
+                    let guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    let Some(file) = guard.as_ref() else {
+                        return Err(io_owned("File handle is closed".to_string()));
+                    };
+                    file.sync_all()
+                        .map_err(|e| io_owned(format!("Failed to sync file: {e}")))
+                })
+                .await
+            }
+        }
+    }
+
+    async fn truncate(&self, len: i64) -> Result<(), crate::bindings::fs::File::TruncateError> {
+        use crate::bindings::fs::File::TruncateError;
+
+        let Ok(len) = u64::try_from(len) else {
+            return Err(TruncateError::InvalidArgument(InvalidArgument::Owned {
+                message: "baml.fs.File.truncate: len cannot be negative".to_string(),
+            }));
+        };
+        match &self.inner {
+            fs::FileInner::Host(file) => file.truncate_to(len).await,
+            fs::FileInner::Os(file_arc) => {
+                let file_arc = Arc::clone(file_arc);
+                spawn_blocking(move || {
+                    let guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    let Some(file) = guard.as_ref() else {
+                        return Err(TruncateError::Io(Io::Owned {
+                            message: "File handle is closed".to_string(),
+                        }));
+                    };
+                    file.set_len(len).map_err(|e| {
+                        TruncateError::Io(Io::Owned {
+                            message: format!("Failed to truncate file: {e}"),
+                        })
+                    })
                 })
                 .await
             }

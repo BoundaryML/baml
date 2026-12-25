@@ -162,6 +162,7 @@ export const FsOp = Object.freeze({
   WRITE_ATOMIC: 20,
   LOCK: 21,
   FILE_CLOSE: 22,
+  FILE_TRUNCATE: 23,
 });
 
 export const FsErr = Object.freeze({
@@ -615,6 +616,14 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
           if (next < 0) throw { code: FsErr.INVALID_PATH, message: "seek before start of file" };
           rec.pos = next;
           return fsCodec.encodeU64(next);
+        }
+        case FsOp.FILE_TRUNCATE: {
+          const rec = handles.get(v.getUint32(0, true));
+          if (!rec) throw { code: FsErr.OTHER, message: "closed handle" };
+          const next = new Uint8Array(Number(v.getBigUint64(4, true)));
+          next.set(rec.file.data.subarray(0, next.length));
+          rec.file.data = next;
+          return new Uint8Array(0);
         }
         case FsOp.FILE_FLUSH:
         case FsOp.CHMOD:

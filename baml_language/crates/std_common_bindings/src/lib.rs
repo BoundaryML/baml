@@ -11624,6 +11624,8 @@ pub mod fs {
         WPlus,
         A,
         APlus,
+        X,
+        XPlus,
     }
     impl Mode {
         #[inline]
@@ -11635,6 +11637,8 @@ pub mod fs {
                 Self::WPlus => "w+",
                 Self::A => "a",
                 Self::APlus => "a+",
+                Self::X => "x",
+                Self::XPlus => "x+",
             }
         }
     }
@@ -11656,6 +11660,8 @@ pub mod fs {
                 "w+" => Self::WPlus,
                 "a" => Self::A,
                 "a+" => Self::APlus,
+                "x" => Self::X,
+                "x+" => Self::XPlus,
                 other => panic!("invalid literal value {other:?} for {}", "fs.Mode"),
             }
         }
@@ -11685,6 +11691,12 @@ pub mod fs {
                 },
                 Self::APlus => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("a+", ctx)
+                },
+                Self::X => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("x", ctx)
+                },
+                Self::XPlus => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("x+", ctx)
                 },
             }
         }
