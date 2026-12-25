@@ -73,36 +73,31 @@ function options(ty: reflect.Type) -> ChoiceOption[] {
             },
         ];
     }
+    if let ev: reflect.EnumVariant = ty.as_enum_variant() {
+        let variant = ev.value();
+        if (variant.has_tag<sap.Skip>()) {
+            return [];
+        }
+        let alias_tag = variant.tag<sap.Alias>();
+        let desc_tag = variant.tag<sap.Description>();
+        return [
+            ChoiceOption {
+                key: if (alias_tag != null) {
+                    alias_tag.name
+                } else {
+                    variant.name
+                },
+                description: if (desc_tag != null) {
+                    desc_tag.text
+                } else {
+                    null
+                },
+                value: ev.variant_value(),
+            },
+        ];
+    }
     if let literal: reflect.Literal = ty.as_literal() {
         let value = literal.value();
-        if let en: reflect.Enum = reflect.Type.of_value(value).as_enum() {
-            let name = reflect.Enum.get_value(value);
-            for (let variant in en.values()) {
-                if (variant.name == name) {
-                    if (variant.has_tag<sap.Skip>()) {
-                        return [];
-                    }
-                    let alias_tag = variant.tag<sap.Alias>();
-                    let desc_tag = variant.tag<sap.Description>();
-                    return [
-                        ChoiceOption {
-                            key: if (alias_tag != null) {
-                                alias_tag.name
-                            } else {
-                                variant.name
-                            },
-                            description: if (desc_tag != null) {
-                                desc_tag.text
-                            } else {
-                                null
-                            },
-                            value: value,
-                        },
-                    ];
-                }
-            }
-            throw reject("JEV could not reflect the literal enum variant");
-        }
         let key = match (value) {
             let text: string => text,
             let number: int => number.to_string(),
@@ -114,7 +109,6 @@ function options(ty: reflect.Type) -> ChoiceOption[] {
                     "false"
                 }
             },
-            _ => throw reject("JEV cannot format this literal value"),
         };
         return [
             ChoiceOption {

@@ -51,10 +51,18 @@ class Type {
     rust function kind(self) -> root.TypeKind throws never
 
     /// The class view of this type, or `null` when it does not describe
-    /// a class.
+    /// a concrete class.
     function as_class(self) -> root.Class? throws never {
         match (self.kind()) {
             let view: root.Class => view,
+            _ => null,
+        }
+    }
+    /// The generic-class view of this type, or `null` when it does not
+    /// describe an uninstantiated generic class declaration.
+    function as_generic_class(self) -> root.GenericClass? throws never {
+        match (self.kind()) {
+            let view: root.GenericClass => view,
             _ => null,
         }
     }
@@ -63,6 +71,14 @@ class Type {
     function as_enum(self) -> root.Enum? throws never {
         match (self.kind()) {
             let view: root.Enum => view,
+            _ => null,
+        }
+    }
+    /// The enum-variant view of this type, or `null` when it does not
+    /// describe a single enum variant type (such as `Color.Red`).
+    function as_enum_variant(self) -> root.EnumVariant? throws never {
+        match (self.kind()) {
+            let view: root.EnumVariant => view,
             _ => null,
         }
     }
@@ -99,10 +115,18 @@ class Type {
         }
     }
     /// The interface view of this type, or `null` when it does not describe
-    /// an interface.
+    /// a concrete interface.
     function as_interface(self) -> root.Interface? throws never {
         match (self.kind()) {
             let view: root.Interface => view,
+            _ => null,
+        }
+    }
+    /// The generic-interface view of this type, or `null` when it does not
+    /// describe an uninstantiated or unpinned generic interface declaration.
+    function as_generic_interface(self) -> root.GenericInterface? throws never {
+        match (self.kind()) {
+            let view: root.GenericInterface => view,
             _ => null,
         }
     }

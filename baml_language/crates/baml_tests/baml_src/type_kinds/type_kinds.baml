@@ -43,12 +43,15 @@ type Callback = (x: int, label: string) -> bool throws string;
 function classify(t: reflect.Type) -> string {
     match (t.kind()) {
         reflect.Class => "class",
+        reflect.GenericClass => "generic_class",
         reflect.Enum => "enum",
+        reflect.EnumVariant => "enum_variant",
         reflect.Union => "union",
         reflect.Literal => "literal",
         reflect.Array => "array",
         reflect.Map => "map",
         reflect.Interface => "interface",
+        reflect.GenericInterface => "generic_interface",
         reflect.Primitive => "primitive",
         reflect.Function => "function",
         reflect.Tuple => "tuple",
@@ -59,7 +62,9 @@ function classify(t: reflect.Type) -> string {
 function walk(t: reflect.Type) -> int {
     match (t.kind()) {
         let class_view: reflect.Class => 1,
+        let generic_class_view: reflect.GenericClass => 1,
         let enum_view: reflect.Enum => 1,
+        let enum_variant_view: reflect.EnumVariant => 1,
         let union_view: reflect.Union => {
             let count = 1;
             for (let member in union_view.member_types()) {
@@ -71,6 +76,7 @@ function walk(t: reflect.Type) -> int {
         let array_view: reflect.Array => 1 + walk(array_view.element_type()),
         let map_view: reflect.Map => 1,
         let interface_view: reflect.Interface => 1,
+        let generic_interface_view: reflect.GenericInterface => 1,
         let primitive_view: reflect.Primitive => 1,
         let function_view: reflect.Function => 1,
         let tuple_view: reflect.Tuple => {
@@ -221,12 +227,17 @@ test "literal_values_preserve_primitive_values_and_types" {
 }
 
 test "literal_values_preserve_enum_identity_not_alias_or_name_strings" {
-    let red = reflect.Type.of<Color.Red>().as_literal() ?? throw "literal";
-    let hidden = reflect.Type.of<WithSkippedVariant.Hidden>().as_literal() ?? throw "literal";
-    assert.equal(red.value(), Color.Red);
-    assert.equal(reflect.Type.of_value(red.value()), Color.type());
-    assert.equal(reflect.Enum.get_value(red.value()), "Red");
-    assert.equal(hidden.value(), WithSkippedVariant.Hidden)
+    assert.is_true(reflect.Type.of<Color.Red>().as_literal() == null);
+    let red = reflect.Type.of<Color.Red>().as_enum_variant() ?? throw "enum variant";
+    let hidden = reflect.Type.of<WithSkippedVariant.Hidden>().as_enum_variant()
+        ?? throw "enum variant";
+    assert.equal(red.variant_value(), Color.Red);
+    assert.equal(reflect.Type.of_value(red.variant_value()), Color.type());
+    assert.equal(red.name(), "Red");
+    assert.equal(red.enum_type().as_type(), Color.type());
+    assert.equal(red.value().docstring(), "Red docs");
+    assert.equal(reflect.Enum.get_value(red.variant_value()), "Red");
+    assert.equal(hidden.variant_value(), WithSkippedVariant.Hidden)
 }
 
 test "enum_get_value_rejects_a_non_enum_with_reflect_invalid_argument" {
@@ -251,9 +262,10 @@ test "runtime_package_enum_literal_values_keep_their_declaration" {
         },
     );
     let fn_view = package.functions().get("root.pick") ?? throw "missing function";
-    let literal = fn_view.return_type().as_literal() ?? throw "literal";
+    let variant_view = fn_view.return_type().as_enum_variant() ?? throw "enum variant";
     let en = package.get_enum("root.Choice");
-    let value = literal.value();
+    let value = variant_view.variant_value();
+    assert.equal(variant_view.enum_type().as_type(), en.as_type());
     assert.equal(reflect.Type.of_value(value), en.as_type());
     assert.equal(reflect.Enum.get_value(value), "FIRST")
 }
@@ -385,7 +397,8 @@ test "nested_class_of_a_runtime_package_type_reads_back" {
     let package = reflect.Package.compile(
         { "schema.baml": `class Leaf { name string } class Root { leaf Leaf }` },
     );
-    let root_decl = package.get_class("root.Root");
+    let root_decl = package.get_class("root.Root").as_type().as_class()
+        ?? throw "expected a class view";
     let field = root_decl.fields().at(0) ?? throw "missing field";
     let field_type = field.type;
     let leaf = field_type.as_class() ?? throw "expected a class view";

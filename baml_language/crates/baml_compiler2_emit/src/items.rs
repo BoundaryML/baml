@@ -449,6 +449,8 @@ pub(crate) fn build_interface_def(
             .into_iter()
             .map(|(name, bound)| (name, anchor.anchor_interface(&bound)))
             .collect(),
+        assoc_count: u16::try_from(interface.associated_types.len())
+            .expect("interface assoc count fits u16"),
         fields: fields
             .into_iter()
             .map(|(name, ty, docstring)| InterfaceFieldDef {

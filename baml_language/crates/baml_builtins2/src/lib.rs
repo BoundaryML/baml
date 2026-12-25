@@ -221,6 +221,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("reflect", "enum/enum.baml"),
     builtin!("reflect", "interface/interface.baml"),
     builtin!("reflect", "function/function.baml"),
+    builtin!("reflect", "primitive/primitive.baml"),
     builtin!("reflect", "errors/errors.baml"),
     // --- trace package ---
     builtin!("trace", "trace.baml"),

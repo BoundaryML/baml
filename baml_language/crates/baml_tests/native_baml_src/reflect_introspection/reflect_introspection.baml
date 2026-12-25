@@ -102,15 +102,38 @@ class IntSeq {
 
 type SampleFn = (x: int) -> string throws CustomErr;
 
+/// Primary color enum.
+enum Shade {
+    /// Crimson shade.
+    Red @sap.Alias("r") @sap.Description("red shade"),
+    Blue,
+}
+
+/// A generic container.
+class TaggedBox<T> {
+    value: T,
+
+    @@sap.Alias("TBox")
+}
+
+interface Converter<To> {
+    function convert(self) -> To throws never;
+}
+
+interface PlainMarker {}
+
 function classify_all(t: reflect.Type) -> string throws never {
     match (t.kind()) {
         reflect.Class => "class",
+        reflect.GenericClass => "generic_class",
         reflect.Enum => "enum",
+        reflect.EnumVariant => "enum_variant",
         reflect.Union => "union",
         reflect.Literal => "literal",
         reflect.Array => "array",
         reflect.Map => "map",
         reflect.Interface => "interface",
+        reflect.GenericInterface => "generic_interface",
         reflect.Primitive => "primitive",
         reflect.Function => "function",
         reflect.Tuple => "tuple",
@@ -329,4 +352,187 @@ test "Type.associated_type resolves unpinned and generic interface associated ty
     assert.is_true(Money.type().associated_type(has_shape, "Missing") == null);
     assert.is_true(Money.type().associated_type(int.type(), "Shape") == null);
     assert.is_true(has_shape.associated_type(has_shape, "Shape") == null);
+}
+
+// ----------------------------------------------------------------------------
+// 6. `reflect.EnumVariant` (and primitive-only `reflect.Literal`)
+// ----------------------------------------------------------------------------
+
+test "EnumVariant classifies enum variant types and exposes enum, descriptor, name, and value" {
+    let red_ty = reflect.Type.of<Shade.Red>();
+    assert.equal(classify_all(red_ty), "enum_variant");
+    assert.is_true(red_ty.as_literal() == null);
+    assert.is_true(red_ty.as_enum() == null);
+
+    let ev = red_ty.as_enum_variant() ?? throw "expected Shade.Red to be an EnumVariant";
+    assert.equal(ev.as_type(), red_ty);
+    assert.equal(ev.name(), "Red");
+    assert.equal(ev.to_string(), red_ty.to_string());
+    assert.equal(ev.enum_type().as_type(), Shade.type());
+    assert.equal(ev.variant_value(), Shade.Red);
+
+    let desc = ev.value();
+    assert.equal(desc.name, "Red");
+    assert.equal(desc.docstring(), "Crimson shade.");
+    let alias_tag = desc.tag<sap.Alias>();
+    let desc_tag = desc.tag<sap.Description>();
+    assert.equal(if (alias_tag != null) { alias_tag.name } else { null }, "r");
+    assert.equal(if (desc_tag != null) { desc_tag.text } else { null }, "red shade");
+
+    // Non-enum-variant types return null from `as_enum_variant()`.
+    assert.is_true(Shade.type().as_enum_variant() == null);
+    assert.is_true(reflect.Type.of<"Red">().as_enum_variant() == null);
+
+    // `Literal.value()` is narrowed to `string | int | bigint | bool`.
+    let lit = reflect.Type.of<42>().as_literal() ?? throw "expected int literal";
+    let rendered = match (lit.value()) {
+        let s: string => "s:" + s,
+        let i: int => "i:" + i.to_string(),
+        let b: bigint => "n:" + b.to_string(),
+        let flag: bool => if (flag) { "b:true" } else { "b:false" },
+    };
+    assert.equal(rendered, "i:42");
+}
+
+// ----------------------------------------------------------------------------
+// 7. `reflect.GenericClass`
+// ----------------------------------------------------------------------------
+
+test "GenericClass separates uninstantiated generic class declarations from concrete Class" {
+    let pkg = reflect.Package.current();
+    let raw_box = pkg.find_class("reflect_introspection.TaggedBox")
+        ?? throw "expected TaggedBox in package";
+    let raw_other = pkg.find_class("reflect_introspection.Other")
+        ?? throw "expected Other in package";
+    let raw_pair = pkg.find_class("reflect_introspection.Pair")
+        ?? throw "expected Pair in package";
+    let raw_user = pkg.find_class("reflect_introspection.User")
+        ?? throw "expected User in package";
+
+    assert.equal(classify_all(raw_box.as_type()), "generic_class");
+    assert.is_true(raw_box.as_type().as_class() == null);
+    let gc = raw_box.as_type().as_generic_class() ?? throw "expected GenericClass";
+    let gc_other = raw_other.as_type().as_generic_class() ?? throw "expected Other GenericClass";
+    let gc_pair = raw_pair.as_type().as_generic_class() ?? throw "expected Pair GenericClass";
+
+    assert.equal(gc.as_type(), raw_box.as_type());
+    assert.equal(gc.declaration_name(), "reflect_introspection.TaggedBox");
+    assert.equal(gc.name(), "reflect_introspection.TaggedBox");
+    assert.equal(gc.to_string(), "reflect_introspection.TaggedBox");
+    assert.equal(gc.type_param_count(), 1);
+    assert.equal(gc_pair.type_param_count(), 2);
+    assert.equal(gc.class_kind(), reflect.class.Kind.Baml);
+    assert.equal(gc.docstring(), "A generic container.");
+    assert.is_true(gc.has_tag<sap.Alias>());
+    let alias_tag = gc.tag<sap.Alias>();
+    assert.equal(if (alias_tag != null) { alias_tag.name } else { null }, "TBox");
+    assert.equal(gc.tags().length(), 1);
+    assert.is_true(gc.same_declaration(gc));
+    assert.equal(gc.same_declaration(gc_other), false);
+
+    // Concrete instantiations and non-generic classes stay `reflect.Class`.
+    assert.equal(classify_all(raw_user.as_type()), "class");
+    assert.is_true(raw_user.as_type().as_generic_class() == null);
+    assert.equal(classify_all(TaggedBox<int>.type()), "class");
+    assert.is_true(TaggedBox<int>.type().as_generic_class() == null);
+}
+
+// ----------------------------------------------------------------------------
+// 8. `reflect.Interface` & `reflect.GenericInterface`
+// ----------------------------------------------------------------------------
+
+test "Interface exposes name, declaration_name, type_args, and same_declaration; GenericInterface handles unpinned/uninstantiated declarations" {
+    let pkg = reflect.Package.current();
+
+    // Concrete / pinned interfaces classify as `reflect.Interface`.
+    let plain_if = reflect.Type.of<PlainMarker>().as_interface()
+        ?? throw "expected PlainMarker Interface";
+    assert.equal(plain_if.name(), "reflect_introspection.PlainMarker");
+    assert.equal(plain_if.declaration_name(), "reflect_introspection.PlainMarker");
+    assert.equal(plain_if.type_args().length(), 0);
+    assert.is_true(plain_if.same_declaration(plain_if));
+
+    let shape_str = reflect.Type.of<HasShape<Shape = string>>().as_interface()
+        ?? throw "expected pinned HasShape<Shape = string>";
+    let shape_int = reflect.Type.of<HasShape<Shape = int>>().as_interface()
+        ?? throw "expected pinned HasShape<Shape = int>";
+    assert.equal(shape_str.declaration_name(), "reflect_introspection.HasShape");
+    assert.equal(shape_str.type_args().length(), 0);
+    assert.is_true(shape_str.same_declaration(shape_int));
+    assert.equal(shape_str.same_declaration(plain_if), false);
+
+    let conv_int = reflect.Type.of<Converter<int>>().as_interface()
+        ?? throw "expected Converter<int>";
+    let conv_str = reflect.Type.of<Converter<string>>().as_interface()
+        ?? throw "expected Converter<string>";
+    assert.equal(conv_int.declaration_name(), "reflect_introspection.Converter");
+    assert.equal(conv_int.name(), "reflect_introspection.Converter<int>");
+    assert.equal(conv_int.type_args().length(), 1);
+    assert.equal(conv_int.type_args()[0], int.type());
+    assert.equal(conv_str.type_args()[0], string.type());
+    assert.is_true(conv_int.same_declaration(conv_str));
+    assert.equal(conv_int.same_declaration(plain_if), false);
+
+    // Uninstantiated / unpinned interfaces from `Package` classify as `reflect.GenericInterface`.
+    let raw_conv = pkg.find_interface("reflect_introspection.Converter")
+        ?? throw "expected Converter in package";
+    let raw_shape = pkg.find_interface("reflect_introspection.HasShape")
+        ?? throw "expected HasShape in package";
+    let raw_plain = pkg.find_interface("reflect_introspection.PlainMarker")
+        ?? throw "expected PlainMarker in package";
+
+    assert.equal(classify_all(raw_conv.as_type()), "generic_interface");
+    assert.is_true(raw_conv.as_type().as_interface() == null);
+    let gi_conv = raw_conv.as_type().as_generic_interface() ?? throw "expected GenericInterface";
+    assert.equal(gi_conv.declaration_name(), "reflect_introspection.Converter");
+    assert.equal(gi_conv.name(), "reflect_introspection.Converter");
+    assert.equal(gi_conv.to_string(), "reflect_introspection.Converter");
+    assert.equal(gi_conv.type_param_count(), 1);
+
+    assert.equal(classify_all(raw_shape.as_type()), "generic_interface");
+    let gi_shape = raw_shape.as_type().as_generic_interface()
+        ?? throw "expected HasShape GenericInterface";
+    assert.equal(gi_shape.declaration_name(), "reflect_introspection.HasShape");
+    assert.equal(gi_shape.type_param_count(), 0);
+    assert.is_true(gi_shape.same_declaration(gi_shape));
+    assert.equal(gi_shape.same_declaration(gi_conv), false);
+
+    // A non-generic, assoc-free interface from `Package` is concrete `reflect.Interface`.
+    assert.equal(classify_all(raw_plain.as_type()), "interface");
+    assert.is_true(raw_plain.as_type().as_generic_interface() == null);
+
+    // `Type.associated_type` accepts `GenericInterface` via `TypeView`.
+    assert.equal(Money.type().associated_type(gi_shape, "Shape"), string.type());
+}
+
+// ----------------------------------------------------------------------------
+// 9. `reflect.Primitive.kind()`
+// ----------------------------------------------------------------------------
+
+test "Primitive.kind distinguishes all primitive kinds" {
+    assert.equal((int.type().as_primitive() ?? throw "int").kind(), reflect.primitive.Kind.Int);
+    assert.equal((bigint.type().as_primitive() ?? throw "bigint").kind(), reflect.primitive.Kind.Bigint);
+    assert.equal((float.type().as_primitive() ?? throw "float").kind(), reflect.primitive.Kind.Float);
+    assert.equal((string.type().as_primitive() ?? throw "string").kind(), reflect.primitive.Kind.String);
+    assert.equal((bool.type().as_primitive() ?? throw "bool").kind(), reflect.primitive.Kind.Bool);
+    assert.equal((reflect.Type.of<null>().as_primitive() ?? throw "null").kind(), reflect.primitive.Kind.Null);
+    assert.equal((reflect.Type.of<never>().as_primitive() ?? throw "never").kind(), reflect.primitive.Kind.Never);
+    assert.equal((reflect.Type.of<unknown>().as_primitive() ?? throw "unknown").kind(), reflect.primitive.Kind.Unknown);
+    assert.equal((reflect.Type.of<uint8array>().as_primitive() ?? throw "bytes").kind(), reflect.primitive.Kind.Uint8Array);
+    assert.equal((reflect.Type.of<reflect.Type>().as_primitive() ?? throw "type").kind(), reflect.primitive.Kind.Type);
+    assert.equal((reflect.Type.of<baml.future.Future<int, never>>().as_primitive() ?? throw "future").kind(), reflect.primitive.Kind.Future);
+}
+
+// ----------------------------------------------------------------------------
+// 10. `reflect.TypeAlias.same_declaration`
+// ----------------------------------------------------------------------------
+
+test "TypeAlias.same_declaration compares nominal alias identity" {
+    let json_a = reflect.Type.of<JsonValue>().as_type_alias() ?? throw "expected JsonValue";
+    let json_b = reflect.Type.of<JsonValue>().as_type_alias() ?? throw "expected JsonValue";
+    let tree = reflect.Type.of<NodeTree>().as_type_alias() ?? throw "expected NodeTree";
+
+    assert.is_true(json_a.same_declaration(json_b));
+    assert.equal(json_a.same_declaration(tree), false);
+    assert.is_true(tree.same_declaration(tree));
 }

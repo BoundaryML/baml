@@ -131,6 +131,25 @@ fn reflect_class_type_obj(w: &mut OSWorker, ns: &str, name: &str) -> Option<Thin
     Some(w.alloc_type(None, RealizedTy::Class(head, Box::new([]))))
 }
 
+fn reflect_class_union_type_obj(
+    w: &mut OSWorker,
+    first: &str,
+    second: &str,
+) -> Option<ThinPtr<TypeObject>> {
+    let p = program_of(w)?;
+    let c1 = p.find_reflect_class("", first)?;
+    let c2 = p.find_reflect_class("", second)?;
+    let h1 = unsafe { TypeHead::new(*c1.as_ref().type_tag(), c1.cast::<Object>()) };
+    let h2 = unsafe { TypeHead::new(*c2.as_ref().type_tag(), c2.cast::<Object>()) };
+    Some(w.alloc_type(
+        None,
+        RealizedTy::Union(Box::new([
+            RealizedTy::Class(h1, Box::new([])),
+            RealizedTy::Class(h2, Box::new([])),
+        ])),
+    ))
+}
+
 // ============================================================================
 // C-ABI: `Rvalue::CurrentPackage`
 // ============================================================================
@@ -223,11 +242,16 @@ pub unsafe extern "C" fn reflect_package_find_class(
 
     let res = if let Some(cls_ptr) = found {
         let cls_ref = unsafe { cls_ptr.as_ref() };
+        let kind = if *cls_ref.type_args() > 0 {
+            TypeKind::GenericClass
+        } else {
+            TypeKind::Class
+        };
         let head = unsafe { TypeHead::new(*cls_ref.type_tag(), cls_ptr.cast::<Object>()) };
         let mark = w.root_mark();
         let tv = alloc_type_val(w, RealizedTy::Class(head, Box::new([])));
         let r_tv = w.push_root(tv);
-        let view = alloc_kind_view(w, TypeKind::Class, w.get_root(r_tv));
+        let view = alloc_kind_view(w, kind, w.get_root(r_tv));
         w.pop_roots_to(mark);
         view
     } else {
@@ -317,11 +341,16 @@ pub unsafe extern "C" fn reflect_package_find_interface(
 
     let res = if let Some(if_ptr) = found {
         let if_ref = unsafe { if_ptr.as_ref() };
+        let kind = if *if_ref.type_args() > 0 || *if_ref.associated_types() > 0 {
+            TypeKind::GenericInterface
+        } else {
+            TypeKind::Interface
+        };
         let head = unsafe { TypeHead::new(*if_ref.type_tag(), if_ptr.cast::<Object>()) };
         let mark = w.root_mark();
         let tv = alloc_type_val(w, RealizedTy::Interface(head, Box::new([]), Box::new([])));
         let r_tv = w.push_root(tv);
-        let view = alloc_kind_view(w, TypeKind::Interface, w.get_root(r_tv));
+        let view = alloc_kind_view(w, kind, w.get_root(r_tv));
         w.pop_roots_to(mark);
         view
     } else {
@@ -446,7 +475,7 @@ pub unsafe extern "C" fn reflect_package_classes(
         return;
     };
     let pkg = unsafe { pkg_ptr.as_ref() };
-    let entries: Vec<(String, TypeHead)> = unsafe { pkg.classes.as_slice_unchecked() }
+    let entries: Vec<(String, TypeHead, TypeKind)> = unsafe { pkg.classes.as_slice_unchecked() }
         .iter()
         .map(
             |MapEntry {
@@ -454,25 +483,30 @@ pub unsafe extern "C" fn reflect_package_classes(
                  value: cls_ptr,
              }| {
                 let cls_ref = unsafe { cls_ptr.as_ref() };
+                let kind = if *cls_ref.type_args() > 0 {
+                    TypeKind::GenericClass
+                } else {
+                    TypeKind::Class
+                };
                 let head = unsafe { TypeHead::new(*cls_ref.type_tag(), cls_ptr.cast::<Object>()) };
-                (format_local_name(local), head)
+                (format_local_name(local), head, kind)
             },
         )
         .collect();
 
     let mark = w.root_mark();
-    let val_ty =
-        reflect_class_type_obj(w, "", "Class").unwrap_or_else(|| w.sentinels().unknown_type);
+    let val_ty = reflect_class_union_type_obj(w, "Class", "GenericClass")
+        .unwrap_or_else(|| w.sentinels().unknown_type);
     let str_ty = w.sentinels().string_type;
     let map_val = w.alloc_map_val(entries.len(), str_ty, val_ty);
     let r_map = w.push_root(map_val);
-    for (k, head) in entries {
+    for (k, head, kind) in entries {
         let iter_mark = w.root_mark();
         let kv = w.alloc_string_val(&k);
         let r_k = w.push_root(kv);
         let tv = alloc_type_val(w, RealizedTy::Class(head, Box::new([])));
         let r_tv = w.push_root(tv);
-        let view = alloc_kind_view(w, TypeKind::Class, w.get_root(r_tv));
+        let view = alloc_kind_view(w, kind, w.get_root(r_tv));
         let r_v = w.push_root(view);
         unsafe { map_set(w, w.get_root(r_map), w.get_root(r_k), w.get_root(r_v)) };
         w.pop_roots_to(iter_mark);
@@ -554,7 +588,7 @@ pub unsafe extern "C" fn reflect_package_interfaces(
         return;
     };
     let pkg = unsafe { pkg_ptr.as_ref() };
-    let entries: Vec<(String, TypeHead)> = unsafe { pkg.interfaces.as_slice_unchecked() }
+    let entries: Vec<(String, TypeHead, TypeKind)> = unsafe { pkg.interfaces.as_slice_unchecked() }
         .iter()
         .map(
             |MapEntry {
@@ -562,25 +596,30 @@ pub unsafe extern "C" fn reflect_package_interfaces(
                  value: if_ptr,
              }| {
                 let if_ref = unsafe { if_ptr.as_ref() };
+                let kind = if *if_ref.type_args() > 0 || *if_ref.associated_types() > 0 {
+                    TypeKind::GenericInterface
+                } else {
+                    TypeKind::Interface
+                };
                 let head = unsafe { TypeHead::new(*if_ref.type_tag(), if_ptr.cast::<Object>()) };
-                (format_local_name(local), head)
+                (format_local_name(local), head, kind)
             },
         )
         .collect();
 
     let mark = w.root_mark();
-    let val_ty =
-        reflect_class_type_obj(w, "", "Interface").unwrap_or_else(|| w.sentinels().unknown_type);
+    let val_ty = reflect_class_union_type_obj(w, "Interface", "GenericInterface")
+        .unwrap_or_else(|| w.sentinels().unknown_type);
     let str_ty = w.sentinels().string_type;
     let map_val = w.alloc_map_val(entries.len(), str_ty, val_ty);
     let r_map = w.push_root(map_val);
-    for (k, head) in entries {
+    for (k, head, kind) in entries {
         let iter_mark = w.root_mark();
         let kv = w.alloc_string_val(&k);
         let r_k = w.push_root(kv);
         let tv = alloc_type_val(w, RealizedTy::Interface(head, Box::new([]), Box::new([])));
         let r_tv = w.push_root(tv);
-        let view = alloc_kind_view(w, TypeKind::Interface, w.get_root(r_tv));
+        let view = alloc_kind_view(w, kind, w.get_root(r_tv));
         let r_v = w.push_root(view);
         unsafe { map_set(w, w.get_root(r_map), w.get_root(r_k), w.get_root(r_v)) };
         w.pop_roots_to(iter_mark);

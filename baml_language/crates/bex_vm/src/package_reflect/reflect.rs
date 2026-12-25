@@ -541,12 +541,17 @@ fn package_class_type(vm: &mut BexVm, class_ptr: HeapPtr) -> Value {
     let Object::Class(class) = vm.get_object(class_ptr) else {
         unreachable!("Package.classes only contains class pointers")
     };
+    let kind = if class.generic_param_count > 0 {
+        baml_type::type_kind::TypeKind::GenericClass
+    } else {
+        baml_type::type_kind::TypeKind::Class
+    };
     let ty = RealizedTy::Class(
         bex_vm_types::TypeHead::new(class_ptr, class.type_tag),
         Box::new([]),
     );
     let ty_value = Value::object(vm.tlab.alloc_type(TypeValue::new(ty)));
-    super::type_kinds::alloc_kind_view(vm, baml_type::type_kind::TypeKind::Class, ty_value)
+    super::type_kinds::alloc_kind_view(vm, kind, ty_value)
 }
 
 fn package_enum_type(vm: &mut BexVm, enum_ptr: HeapPtr) -> Value {
@@ -562,13 +567,18 @@ fn package_interface_type(vm: &mut BexVm, interface_ptr: HeapPtr) -> Value {
     let Object::Interface(interface) = vm.get_object(interface_ptr) else {
         unreachable!("Package.interfaces only contains interface pointers")
     };
+    let kind = if !interface.args.is_empty() || interface.assoc_count > 0 {
+        baml_type::type_kind::TypeKind::GenericInterface
+    } else {
+        baml_type::type_kind::TypeKind::Interface
+    };
     let ty = RealizedTy::Interface(
         bex_vm_types::TypeHead::new(interface_ptr, interface.type_tag),
         Box::new([]),
         Box::new([]),
     );
     let ty_value = Value::object(vm.tlab.alloc_type(TypeValue::new(ty)));
-    super::type_kinds::alloc_kind_view(vm, baml_type::type_kind::TypeKind::Interface, ty_value)
+    super::type_kinds::alloc_kind_view(vm, kind, ty_value)
 }
 
 fn package_function_value(vm: &mut BexVm, package_ptr: HeapPtr, name: &LocalName) -> Option<Value> {
