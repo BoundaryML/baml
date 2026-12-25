@@ -164,14 +164,24 @@ pub(crate) fn wire_ty(
         Ty::Type => leaf(quote! { MetaType(::baml_bridge::wire::BamlTyMetaType {}) }),
         Ty::Resource => leaf(quote! { Resource(::baml_bridge::wire::BamlTyResource {}) }),
         Ty::PromptAst => leaf(quote! { PromptAst(::baml_bridge::wire::BamlTyPromptAst {}) }),
+        // `T.Item` over a type parameter in scope: the associated type's own
+        // wire type, as for the type parameter itself.
+        Ty::AssociatedTypeProjection { base, .. } if matches!(base.as_ref(), Ty::TypeVar(param) if type_var(param.as_str()).is_some()) =>
+        {
+            let rust = crate::translate_ty::translate(ty, ctx)?;
+            quote! { <#rust as #internal::__BamlValuePrivate>::baml_ty() }
+        }
         Ty::Unknown | Ty::AssociatedTypeProjection { .. } => {
             leaf(quote! { Unknown(::baml_bridge::wire::BamlTyUnknown {}) })
         }
         Ty::Never => leaf(quote! { Never(::baml_bridge::wire::BamlTyNever {}) }),
-        // Only a recursive alias exists as a declaration at run time: the
-        // stdlib's `json` is spelled by name, and a statement spells any other
-        // emitted alias by its body.
-        Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name) => {
+        // Only a recursive alias exists as a declaration at run time: it
+        // (the stdlib's `json` too) is spelled by name, and a statement
+        // spells any other emitted alias by its body.
+        Ty::TypeAlias(name)
+            if crate::translate_ty::is_canonical_json(name)
+                || ctx.analysis.is_recursive_alias(name) =>
+        {
             let fqn = name.to_string();
             quote! { #internal::type_alias_ty(#fqn) }
         }
