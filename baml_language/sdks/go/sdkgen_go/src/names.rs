@@ -418,6 +418,8 @@ impl GoNames {
                 Symbol::Class(_) => GoNameKind::Class,
                 Symbol::Enum(_) => GoNameKind::Enum,
                 Symbol::TypeAlias(_) => GoNameKind::TypeAlias,
+                // An interface is a table for generators: it takes no name.
+                Symbol::Interface(_) => continue,
             };
             requests.push(NameRequest::new(fqn.clone(), kind, GoVisibility::Exported));
 
@@ -606,9 +608,11 @@ impl GoNames {
                 Symbol::Class(class) if class.crossing == ClassCrossing::Prompt => {
                     Some(BamlFqn::symbol(name))
                 }
-                Symbol::Class(_) | Symbol::Enum(_) | Symbol::Function(_) | Symbol::TypeAlias(_) => {
-                    None
-                }
+                Symbol::Class(_)
+                | Symbol::Enum(_)
+                | Symbol::Function(_)
+                | Symbol::TypeAlias(_)
+                | Symbol::Interface(_) => None,
             })
             .collect();
         // An opaque class renders as a reference wrapper, whose own methods
@@ -619,9 +623,11 @@ impl GoNames {
                 Symbol::Class(class) if class.crossing == ClassCrossing::Opaque => {
                     Some(BamlFqn::symbol(name))
                 }
-                Symbol::Class(_) | Symbol::Enum(_) | Symbol::Function(_) | Symbol::TypeAlias(_) => {
-                    None
-                }
+                Symbol::Class(_)
+                | Symbol::Enum(_)
+                | Symbol::Function(_)
+                | Symbol::TypeAlias(_)
+                | Symbol::Interface(_) => None,
             })
             .collect();
         let mut names = Self::allocate(

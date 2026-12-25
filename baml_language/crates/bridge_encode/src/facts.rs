@@ -77,7 +77,7 @@ impl Facts {
             .map(|alias| {
                 (
                     alias.name.clone(),
-                    (RuntimeTy::from(&alias.resolves_to), alias.recursive),
+                    (alias.resolves_to.to_runtime(), alias.recursive),
                 )
             })
             .collect();
@@ -94,7 +94,7 @@ impl Facts {
                 .map(|param| {
                     Ok(Param {
                         name: param.name.as_str().to_string(),
-                        ty: state(RuntimeTy::from(&param.ty))?,
+                        ty: state(param.ty.to_runtime())?,
                         has_default: param.has_default,
                     })
                 })
@@ -105,8 +105,8 @@ impl Facts {
                     class_generic_params: function.class_generic_params.clone(),
                     generic_params: function.generic_params.clone(),
                     params,
-                    ret: state(RuntimeTy::from(&function.ret))?,
-                    throws: state(RuntimeTy::from(&function.throws))?,
+                    ret: state(function.ret.to_runtime())?,
+                    throws: state(function.throws.to_runtime())?,
                 },
             );
         }
@@ -117,7 +117,7 @@ impl Facts {
                 .map(|field| {
                     Ok((
                         field.name.as_str().to_string(),
-                        state(RuntimeTy::from(&field.ty))?,
+                        state(field.ty.to_runtime())?,
                     ))
                 })
                 .collect::<Result<_, FactsError>>()?;
