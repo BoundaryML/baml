@@ -29,6 +29,25 @@ pub(crate) struct TypeScriptClass {
     pub(crate) static_methods: Vec<TypeScriptMethodBinding>,
     /// Instance method bindings, same shape as `static_methods`.
     pub(crate) instance_methods: Vec<TypeScriptMethodBinding>,
+    /// The class through each interface it implements (native back end):
+    /// `obj.upcast(Interface)`, BAML's `obj.upcast<Interface>()`.
+    pub(crate) views: Vec<TsView>,
+}
+
+/// A class seen through one interface it implements: every method of that
+/// implementation (also the ones the class offers as plain methods),
+/// called on the instance `upcast` was called on.
+pub(crate) struct TsView {
+    /// The interface; its token is what `upcast` takes.
+    pub(crate) interface: Name,
+    /// The token's `__baml_interface_fqn__`.
+    pub(crate) interface_key: String,
+    /// The interface's arguments as BAML writes them (`["string"]` for
+    /// `Into<string>`), empty for a plain interface.
+    pub(crate) args: Vec<String>,
+    /// How BAML writes the interface (`Into<string>`).
+    pub(crate) interface_text: String,
+    pub(crate) instance_methods: Vec<TypeScriptMethodBinding>,
 }
 
 pub(crate) struct TypeScriptClassProperty {

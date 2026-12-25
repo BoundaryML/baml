@@ -44,6 +44,45 @@ pub(crate) struct PyClass {
     pub(crate) static_methods: Vec<PyMethodBinding>,
     /// Instance method bindings, same shape as `static_methods`.
     pub(crate) instance_methods: Vec<PyMethodBinding>,
+    /// The class through each interface it implements (native back end):
+    /// `obj.upcast(Interface)`, BAML's `obj.upcast<Interface>()`.
+    pub(crate) views: Vec<PyView>,
+}
+
+impl PyClass {
+    /// The method bindings of every view.
+    pub(crate) fn view_methods(&self) -> impl Iterator<Item = &PyMethodBinding> {
+        self.views
+            .iter()
+            .flat_map(|v| v.static_methods.iter().chain(&v.instance_methods))
+    }
+
+    /// Every type a signature of the class's views names, and each view's
+    /// interface token (as a class type, for its import).
+    pub(crate) fn view_interface_tys(&self) -> impl Iterator<Item = Ty> + '_ {
+        self.views
+            .iter()
+            .map(|v| Ty::Class(v.interface.clone(), Vec::new().into()))
+    }
+}
+
+/// A class seen through one interface it implements: every method of that
+/// implementation (also the ones the class offers as plain methods), bound
+/// to the instance `upcast` was called on.
+pub(crate) struct PyView {
+    /// The view's class name (private: `_CyborgAsAnimal`).
+    pub(crate) py_name: String,
+    /// The interface; its token is what `upcast` takes.
+    pub(crate) interface: Name,
+    /// The token's `__baml_interface_fqn__`.
+    pub(crate) interface_key: String,
+    /// The interface's arguments as BAML writes them (`["string"]` for
+    /// `Into<string>`), empty for a plain interface.
+    pub(crate) args: Vec<String>,
+    /// How BAML writes the interface (`Into<string>`), for docs and errors.
+    pub(crate) interface_text: String,
+    pub(crate) static_methods: Vec<PyMethodBinding>,
+    pub(crate) instance_methods: Vec<PyMethodBinding>,
 }
 
 /// What an emitted class holds, decided by the class's crossing.

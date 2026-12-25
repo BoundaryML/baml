@@ -191,6 +191,17 @@ def test_generic_calls_genericbox_new_static_explicit():
     assert box.value == 5
 
 
+# SDK_PARITY_LINT(skip): the class-TypeVar static is covered by Go's Test_generic methods test and by Python and TypeScript here (review/gap-ledger)
+def test_generic_calls_genericbox_static_class_type_param():
+    # `static_echo(value: T) -> T` uses its class's `T` with no receiver: the
+    # value binds it, or `_types=` names it; `static_pair(left: T, right: U)`
+    # binds both from the values.
+    assert GenericBox.static_echo_sync(11) == 11
+    assert GenericBox.static_echo_sync("x") == "x"
+    assert GenericBox.static_echo_sync(11, _types={"T": int}) == 11  # pyright: ignore[reportCallIssue]
+    assert GenericBox.static_pair_sync(11, "text") == "int | string"
+
+
 def test_generic_calls_generic_static_infers_binding():
     # A generic static method's own `V` appears in a parameter (`value: V`), so
     # a bare call now INFERS it from the value — no subscript needed. (Was a hard

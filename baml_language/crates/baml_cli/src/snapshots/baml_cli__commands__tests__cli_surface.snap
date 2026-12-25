@@ -117,6 +117,7 @@ baml bridge build
   --embed-telemetry [default: false]
   --language <LANGUAGE>
   --sdk-import-path <IMPORT_PATH>
+  --sdk-only [default: false]
   --show-all-skips [default: false]
   -F, --features <FEATURES>
   -p, --package <NAME>

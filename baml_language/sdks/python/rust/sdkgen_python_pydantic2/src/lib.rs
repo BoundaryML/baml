@@ -17,6 +17,7 @@
 mod emit;
 mod leaf;
 mod names;
+mod native;
 mod routing;
 mod translate_ty;
 mod utils;
@@ -28,7 +29,7 @@ use std::{
     rc::Rc,
 };
 
-use baml_sdkgen_types::{Name, Symbol, SymbolPool, public_interface_tokens};
+use baml_sdkgen_types::{Name, RuntimeImport, Symbol, SymbolPool, public_interface_tokens};
 pub use baml_sdkgen_types::{NamingConvention, OutputType};
 pub use names::{IdentifierRename, IdentifierRenameReason};
 
@@ -156,12 +157,18 @@ pub type UserBamlFile = (PathBuf, String);
 pub struct GeneratedPythonSdk {
     pub files: HashMap<PathBuf, String>,
     pub renames: Vec<IdentifierRename>,
+    /// Native back end only: functions that got a body raising
+    /// `NativeUnavailableError` instead of a call into the library.
+    pub skipped: Vec<baml_sdkgen_types::SkipWarning>,
 }
 
 #[derive(Clone, Copy)]
 enum RuntimePayload<'a> {
     SourceFiles(&'a [UserBamlFile]),
     Bytecode(&'a [u8], Option<&'a str>, &'a [UserBamlFile]),
+    /// The native back end: the program is a shared library built apart
+    /// (`baml pack --native --shared`), so the SDK embeds no program.
+    Native(&'a [UserBamlFile]),
 }
 impl<'a> RuntimePayload<'a> {
     fn is_bytecode(self) -> bool {
@@ -170,8 +177,14 @@ impl<'a> RuntimePayload<'a> {
 
     fn source_files(self) -> &'a [UserBamlFile] {
         match self {
-            RuntimePayload::SourceFiles(files) | RuntimePayload::Bytecode(_, _, files) => files,
+            RuntimePayload::SourceFiles(files)
+            | RuntimePayload::Bytecode(_, _, files)
+            | RuntimePayload::Native(files) => files,
         }
+    }
+
+    fn is_native(self) -> bool {
+        matches!(self, RuntimePayload::Native(_))
     }
 }
 
@@ -238,14 +251,47 @@ pub fn generate_with_bytecode_and_metadata_and_source_files(
     )
 }
 
+/// Build the Python SDK for the native back end (`backend = "native"`): the
+/// same classes, stubs and layout, with functions that call the program
+/// compiled to a shared library (`baml pack --native --shared`) through its C
+/// functions. See `native.rs`.
+pub fn generate_native(
+    pool: &SymbolPool,
+    user_baml_files: &[UserBamlFile],
+    naming_convention: NamingConvention,
+) -> GeneratedPythonSdk {
+    to_source_code_internal(
+        pool,
+        RuntimePayload::Native(user_baml_files),
+        naming_convention,
+    )
+}
+
 fn to_source_code_internal(
     pool: &SymbolPool,
     runtime_payload: RuntimePayload<'_>,
     naming_convention: NamingConvention,
 ) -> GeneratedPythonSdk {
     let mut out: HashMap<PathBuf, String> = HashMap::new();
-    let pool = &baml_sdkgen_types::without_projections(pool);
-    let names = Rc::new(PythonNames::build(pool, naming_convention));
+    let projected = pool;
+    let erased = baml_sdkgen_types::without_projections(pool);
+    // Native back end: the methods of interface implementations, the plain
+    // ones among each class's own methods. The default back end's bridge
+    // does not call them.
+    let exported = if runtime_payload.is_native() {
+        baml_sdkgen_types::exported_methods(projected)
+    } else {
+        Vec::new()
+    };
+    let pool = &baml_sdkgen_types::with_plain_methods(&erased, &exported).0;
+    let mut names = PythonNames::build_for(
+        pool,
+        naming_convention,
+        runtime_payload.is_native(),
+        &exported,
+    );
+    names.set_projection_instances(projected);
+    let names = Rc::new(names);
 
     // Every symbol in the pool routes to exactly one leaf. Dedup via
     // `BTreeSet` so leaf and directory enumeration below is stable.
@@ -253,7 +299,9 @@ fn to_source_code_internal(
     for key in pool.keys() {
         leaves.insert(names.route(key));
     }
-    let interface_tokens = public_interface_tokens(pool);
+    let mut interface_tokens = public_interface_tokens(pool);
+    // `upcast` takes the token of each interface a class implements.
+    interface_tokens.extend(exported.iter().map(|m| m.interface.clone()));
     for name in &interface_tokens {
         leaves.insert(names.route(name));
     }
@@ -301,7 +349,21 @@ fn to_source_code_internal(
     // at least one routed symbol ends up with a `LeafBody` here; all
     // others render with G1-identical content.
     let triples = build_emitted(pool, &names);
-    let bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort_with_names(triples, &names);
+    let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort_with_names(triples, &names);
+    let native = runtime_payload
+        .is_native()
+        .then(|| Rc::new(native::NativeCtx::build(pool, &exported)));
+    if let Some(ctx) = &native {
+        for body in bodies.values_mut() {
+            body.native = Some(ctx.clone());
+        }
+    }
+
+    let runtime_import = if native.is_some() {
+        RuntimeImport::RelativeFromRoot("_baml_native".to_string())
+    } else {
+        RuntimeImport::Package("baml_bridge".to_string())
+    };
 
     // Emit every directory's `__init__.py` and a sibling `__init__.pyi`.
     for dir in &all_dirs {
@@ -313,18 +375,32 @@ fn to_source_code_internal(
             leaf: leaf_path.clone(),
             symbols: Vec::new(),
             names: Some(names.clone()),
+            native: native.clone(),
         };
         let body = bodies.get(&leaf_path).unwrap_or(&empty_body);
         let callable_child_names = body.callable_child_names(&kids);
 
-        let mut content = if dir.is_empty() {
+        let mut content = if dir.is_empty() && native.is_some() {
+            let mut init = native::render_root_init_native();
+            if !kids.is_empty() {
+                append_lazy_children_block(&mut init, &kids, true);
+            }
+            init
+        } else if dir.is_empty() {
             render_root_init(&kids, runtime_payload.is_bytecode())
         } else {
             render_package_init(&kids)
         };
         content.push_str(&render_leaf_body(body, &callable_child_names));
         if dir == &["vendor".to_string(), "trace".to_string()] {
-            content.push_str("\n# Host inspection reads the dispatch frame without another invocation.\nfrom baml_bridge._execution_context import current_context as current_context_sync, current_cancel_token as current_cancel_token\nfrom baml_bridge._instrumentation import instrument as instrument, TraceUsageError as TraceUsageError, register_capture as register_capture, capture_for as capture_for\n\nasync def current_context():\n    return current_context_sync()\n");
+            let exec_ctx =
+                leaf::py_runtime_module(&runtime_import, dir.len(), Some("_execution_context"));
+            let instr =
+                leaf::py_runtime_module(&runtime_import, dir.len(), Some("_instrumentation"));
+            let _ = write!(
+                content,
+                "\n# Host inspection reads the dispatch frame without another invocation.\nfrom {exec_ctx} import current_context as current_context_sync, current_cancel_token as current_cancel_token\nfrom {instr} import instrument as instrument, TraceUsageError as TraceUsageError, register_capture as register_capture, capture_for as capture_for\n\nasync def current_context():\n    return current_context_sync()\n"
+            );
         }
         content.push_str(&render_interface_tokens(
             interface_tokens
@@ -357,8 +433,13 @@ fn to_source_code_internal(
         let callable_child_bodies = callable_child_bodies(dir, &callable_child_names, &bodies);
         pyi_content.push_str(&render_leaf_body_pyi(body, &callable_child_bodies));
         if dir == &["vendor".to_string(), "trace".to_string()] {
+            let instr =
+                leaf::py_runtime_module(&runtime_import, dir.len(), Some("_instrumentation"));
             pyi_content.push_str("\nfrom ...baml.spawn import CancelToken as _CancelToken\n\ndef current_cancel_token() -> typing.Optional[_CancelToken]: ...\n");
-            pyi_content.push_str("\nfrom baml_bridge._instrumentation import TraceUsageError as TraceUsageError, register_capture as register_capture, capture_for as capture_for\n\n_HostP = typing_extensions.ParamSpec(\"_HostP\")\n_HostR = typing.TypeVar(\"_HostR\")\n\n@typing.overload\ndef instrument(function_or_options: typing.Callable[_HostP, _HostR], *, name: typing.Optional[str] = ...) -> typing.Callable[_HostP, _HostR]: ...\n@typing.overload\ndef instrument(function_or_options: typing.Optional[Options] = ..., *, name: typing.Optional[str] = ...) -> typing.Callable[[typing.Callable[_HostP, _HostR]], typing.Callable[_HostP, _HostR]]: ...\n");
+            let _ = write!(
+                pyi_content,
+                "\nfrom {instr} import TraceUsageError as TraceUsageError, register_capture as register_capture, capture_for as capture_for\n\n_HostP = typing_extensions.ParamSpec(\"_HostP\")\n_HostR = typing.TypeVar(\"_HostR\")\n\n@typing.overload\ndef instrument(function_or_options: typing.Callable[_HostP, _HostR], *, name: typing.Optional[str] = ...) -> typing.Callable[_HostP, _HostR]: ...\n@typing.overload\ndef instrument(function_or_options: typing.Optional[Options] = ..., *, name: typing.Optional[str] = ...) -> typing.Callable[[typing.Callable[_HostP, _HostR]], typing.Callable[_HostP, _HostR]]: ...\n"
+            );
         }
         pyi_content.push_str(&render_interface_tokens(
             interface_tokens
@@ -379,13 +460,19 @@ fn to_source_code_internal(
         PathBuf::from("_invocation_types.py"),
         include_str!("invocation_types.py").into(),
     );
+    let root_rt = leaf::py_runtime_module(&runtime_import, 0, None);
     out.insert(
         PathBuf::from("_invocation_types.pyi"),
-        include_str!("invocation_types.pyi").into(),
+        include_str!("invocation_types.pyi")
+            .replace("from baml_bridge import", &format!("from {root_rt} import")),
     );
+    let exp_inv = leaf::py_runtime_module(&runtime_import, 1, Some("_invocation"));
     out.insert(
         PathBuf::from("experimental/__init__.py"),
-        include_str!("experimental_facade.py").into(),
+        include_str!("experimental_facade.py").replace(
+            "from baml_bridge._invocation import",
+            &format!("from {exp_inv} import"),
+        ),
     );
     out.insert(
         PathBuf::from("experimental/__init__.pyi"),
@@ -397,10 +484,12 @@ fn to_source_code_internal(
     // (25b2 Phase 2). After Phase 4 drops the eager leaf cascade, the
     // root init's only relative imports are `_inlinedbaml` and `_typemap`
     // — both root-level data modules.
-    out.insert(
-        PathBuf::from("_inlinedbaml.py"),
-        render_inlinedbaml(runtime_payload),
-    );
+    if native.is_none() {
+        out.insert(
+            PathBuf::from("_inlinedbaml.py"),
+            render_inlinedbaml(runtime_payload),
+        );
+    }
     out.insert(
         PathBuf::from("_baml_sources.py"),
         render_inlinedbaml_source(runtime_payload.source_files()),
@@ -413,13 +502,25 @@ fn to_source_code_internal(
     // import so the per-leaf `_register_class(...)` trailers (still
     // emitted in Phase 2) mutate the same typemap the lazy entries
     // pre-populated.
-    out.insert(
-        PathBuf::from("_typemap.py"),
-        render_typemap_module(
-            &bodies,
-            &baml_sdkgen_types::ProgramDescriptor::describe(pool).encode_embedded(),
-        ),
-    );
+    if let Some(ctx) = &native {
+        out.insert(
+            PathBuf::from("_baml_native.py"),
+            include_str!("native_runtime.py").into(),
+        );
+        out.insert(
+            PathBuf::from("_baml_codecs.py"),
+            native::render_codecs(ctx, &bodies, &names),
+        );
+        native::extend_public_surface(&mut out);
+    } else {
+        out.insert(
+            PathBuf::from("_typemap.py"),
+            render_typemap_module(
+                &bodies,
+                &baml_sdkgen_types::ProgramDescriptor::describe(pool).encode_embedded(),
+            ),
+        );
+    }
     out.insert(
         PathBuf::from("_function_registry.py"),
         render_function_registry(pool, &names),
@@ -436,13 +537,30 @@ fn to_source_code_internal(
             .and_then(|e| e.to_str())
             .is_some_and(|e| e == "py" || e == "pyi");
         if is_python {
-            content.insert_str(0, PYTHON_BANNER);
+            content.insert_str(
+                0,
+                if native.is_some() {
+                    native::PYTHON_BANNER
+                } else {
+                    PYTHON_BANNER
+                },
+            );
         }
     }
 
+    let skipped = native
+        .as_ref()
+        .map(|ctx| {
+            ctx.unsupported()
+                .into_iter()
+                .map(|(fqn, local, reason)| baml_sdkgen_types::SkipWarning { fqn, local, reason })
+                .collect()
+        })
+        .unwrap_or_default();
     GeneratedPythonSdk {
         files: out,
         renames: names.renames().to_vec(),
+        skipped,
     }
 }
 
@@ -728,7 +846,7 @@ struct InlinedEntry {
 
 fn render_inlinedbaml(payload: RuntimePayload<'_>) -> String {
     match payload {
-        RuntimePayload::SourceFiles(_) => {
+        RuntimePayload::SourceFiles(_) | RuntimePayload::Native(_) => {
             "from __future__ import annotations\n\nfrom ._baml_sources import FILES\n".to_string()
         }
         RuntimePayload::Bytecode(bytecode, embedded_baml_toml, _) => {
