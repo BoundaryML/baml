@@ -8,7 +8,7 @@ extern crate bex2_runtime;
 
 use std::{borrow::Cow, collections::HashMap, fmt};
 
-use baml_native_rt::{Any, AsyncCx, AsyncRoot, AsyncType, Gc, Root, Str};
+use baml_native_rt::{Any, Gc, Root, Str};
 use num_bigint::BigInt as NumBigInt;
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
@@ -804,27 +804,6 @@ impl crate::bindings::json::Rust for Natives {
                     .into())
             }
         }
-    }
-
-    async fn _schema<'s>(
-        cx: &mut AsyncCx<'s>,
-        _t: AsyncType<'s>,
-        _aliased: bool,
-    ) -> Result<
-        AsyncRoot<'s, Any>,
-        crate::bindings::AsyncGcThrow<
-            's,
-            AsyncRoot<'s, crate::bindings::errors::Unsupported::Instance>,
-        >,
-    > {
-        Err(cx
-            .with_gc(|gc| {
-                gc.alloc_async(crate::bindings::errors::Unsupported::Owned {
-                    message: "baml.json.schema is not yet supported in the native runtime"
-                        .to_string(),
-                })
-            })
-            .into())
     }
 }
 
