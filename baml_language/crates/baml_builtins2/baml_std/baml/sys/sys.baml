@@ -471,6 +471,8 @@ class HostInfo {
     platform: string,
     architecture: string,
     cpu_count: int,
+    stdin_is_terminal: bool,
+    stdout_is_terminal: bool,
     stderr_is_terminal: bool,
 }
 

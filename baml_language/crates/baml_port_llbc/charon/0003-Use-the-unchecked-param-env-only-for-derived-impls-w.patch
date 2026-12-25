@@ -1,0 +1,109 @@
+Subject: [PATCH 3/5] Use the unchecked param env only for derived impls, whose
+ clauses rustc never checked
+
+---
+ charon/rustc_const_uneval/src/eval.rs         |  5 ++-
+ charon/rustc_trait_elaboration/src/utils.rs   | 33 +++++++++++++++----
+ .../charon-driver/frontend/types/def_id.rs    | 14 +++++---
+ 3 files changed, 39 insertions(+), 13 deletions(-)
+
+diff --git a/charon/rustc_const_uneval/src/eval.rs b/charon/rustc_const_uneval/src/eval.rs
+index bef6ec188..ee0627828 100644
+--- a/charon/rustc_const_uneval/src/eval.rs
++++ b/charon/rustc_const_uneval/src/eval.rs
+@@ -166,7 +166,10 @@ impl<'tcx> ConstReader<'tcx> {
+                     && tcx.anon_const_kind(def_id) == ty::AnonConstKind::NonTypeSystemInline
+                     && args.has_non_region_param();
+                 let val = (!generic_inline)
+-                    .then(|| tcx.const_eval_resolve(self.eval_typing_env(args), uv, span).ok())
++                    .then(|| {
++                        tcx.const_eval_resolve(self.eval_typing_env(args), uv, span)
++                            .ok()
++                    })
+                     .flatten();
+                 let evaluated = val.map(|val| (val, ty));
+                 // Otherwise, we can still read the value of "trivial" consts, which rustc
+diff --git a/charon/rustc_trait_elaboration/src/utils.rs b/charon/rustc_trait_elaboration/src/utils.rs
+index e84ab8d7e..be0e7957a 100644
+--- a/charon/rustc_trait_elaboration/src/utils.rs
++++ b/charon/rustc_trait_elaboration/src/utils.rs
+@@ -32,21 +32,40 @@ use rustc_middle::ty::*;
+ pub fn param_env_from_clauses<'tcx>(
+     tcx: TyCtxt<'tcx>,
+     predicates: impl Iterator<Item = Clause<'tcx>>,
++) -> ParamEnv<'tcx> {
++    use rustc_middle::traits::ObligationCause;
++    use rustc_trait_selection::traits::normalize_param_env_or_error;
++
++    normalize_param_env_or_error(tcx, predicates.collect(), ObligationCause::dummy())
++}
++
++/// Like [`param_env_from_clauses`], for clauses rustc never checked, such as those of the `Clone`
++/// impl Charon derives for a function pointer whose output is a projection. Those need not
++/// hold, and `normalize_param_env_or_error` would report the ones that fail to normalize as
++/// rustc errors, which fail the whole crate; this keeps them unnormalized instead.
++pub fn param_env_from_unchecked_clauses<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    predicates: impl Iterator<Item = Clause<'tcx>>,
+ ) -> ParamEnv<'tcx> {
+     use rustc_infer::infer::TyCtxtInferExt;
++    use rustc_infer::traits::util::elaborate;
+     use rustc_middle::traits::ObligationCause;
+     use rustc_trait_selection::traits::{ObligationCtxt, normalize_param_env_or_error};
+ 
+     let clauses: Vec<Clause<'tcx>> = predicates.collect();
+-    // `normalize_param_env_or_error` reports clauses that fail to normalize as rustc errors,
+-    // which fail the whole crate. The clauses of a derived item, such as the `Clone` impl of a
+-    // function pointer whose output is a projection, need not hold: keep those unnormalized.
+-    let raw = ParamEnv::new(tcx, clauses.iter().copied());
+-    let infcx = tcx.infer_ctxt().build(TypingMode::non_body_analysis());
++    let elaborated = ParamEnv::new(tcx, elaborate(tcx, clauses.iter().copied()));
++    let infcx = tcx
++        .infer_ctxt()
++        .ignoring_regions()
++        .build(TypingMode::non_body_analysis());
+     let ocx = ObligationCtxt::new(&infcx);
+-    let _ = ocx.normalize(&ObligationCause::dummy(), raw, Unnormalized::new(clauses.clone()));
++    let _ = ocx.normalize(
++        &ObligationCause::dummy(),
++        elaborated,
++        Unnormalized::new_wip(clauses.clone()),
++    );
+     if ocx.evaluate_obligations_error_on_ambiguity().has_errors() {
+-        return raw;
++        return elaborated;
+     }
+     normalize_param_env_or_error(tcx, clauses, ObligationCause::dummy())
+ }
+diff --git a/charon/src/bin/charon-driver/frontend/types/def_id.rs b/charon/src/bin/charon-driver/frontend/types/def_id.rs
+index f2bdd13c7..1ec8decdf 100644
+--- a/charon/src/bin/charon-driver/frontend/types/def_id.rs
++++ b/charon/src/bin/charon-driver/frontend/types/def_id.rs
+@@ -11,7 +11,9 @@ pub use rustc_middle::mir::Promoted as PromotedId;
+ pub use rustc_middle::mir::interpret::AllocId as RAllocId;
+ use rustc_middle::ty::CallerBoundsIterator;
+ use rustc_span::DUMMY_SP;
+-use rustc_trait_elaboration::{GenericParams, param_env_from_clauses};
++use rustc_trait_elaboration::{
++    GenericParams, param_env_from_clauses, param_env_from_unchecked_clauses,
++};
+ use {rustc_hir as hir, rustc_hir::def_id::DefId as RDefId, rustc_middle::ty};
+ 
+ sinto_reexport!(
+@@ -1162,10 +1164,12 @@ impl DefId {
+                     .item_decl_id
+                     .predicates_defined_on(&s.base_state(), PredicateDirection::Required)
+                     .instantiate(tcx, item_args);
+-                param_env_from_clauses(
+-                    tcx,
+-                    impl_predicates.chain(item_predicates.iter().map(|pred| pred.clause)),
+-                )
++                let clauses = impl_predicates.chain(item_predicates.iter().map(|pred| pred.clause));
++                if let DefIdBase::Real(_) = id.trait_impl_id.base {
++                    param_env_from_clauses(tcx, clauses)
++                } else {
++                    param_env_from_unchecked_clauses(tcx, clauses)
++                }
+             }
+             DefIdBase::Synthetic(synthetic) => synthetic.param_env(s),
+             DefIdBase::Alloc(..) => ty::ParamEnv::empty(),

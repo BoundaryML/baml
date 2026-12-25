@@ -198,6 +198,7 @@ jobs:
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
           --exclude "sdk_test_*"
+          -E 'not (package(=baml_port_llbc) & kind(test))'
         working-directory: baml_language
 
       # These five tests still run in the regular workspace suite. Keep the
@@ -242,6 +243,99 @@ jobs:
           name: cargo-timings-test-linux
           path: baml_language/target/cargo-timings/cargo-timing-test-linux.html
           if-no-files-found: ignore
+
+  # The porter's end-to-end suites drive Charon, a rustc driver built here from
+  # a pinned revision and this repository's patches. The jobs above and below
+  # run its unit tests only.
+  cargo-test-port:
+    name: "Rust porter tests (x86_64-unknown-linux-gnu)"
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=xlarge
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A Trunk runner starts from a warm checkout of canary with a built
+          # target/ tree. Keep the untracked build output so cargo reuses it.
+          clean: false
+          persist-credentials: false
+
+      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # checkout rewrites both, which makes cargo rebuild every crate that
+      # depends on baml_artifact. Backdate the refs so the warm target/ tree
+      # stays fresh, and stamp the SHA that the warm tree was built from.
+      - name: "Backdate the git refs baml_artifact tracks"
+        run: |
+          echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
+          basis="$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-basis-sha" 2>/dev/null || true)"
+          git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
+          p=("$(git rev-parse --git-path HEAD)")
+          if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
+          touch -t 197001010000 "${p[@]}"
+          ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
+          if [ -n "${basis}" ]; then
+            echo "BAML_GIT_SHA=${basis}" >> "$GITHUB_ENV"
+            echo "stamping BAML_GIT_SHA=${basis}"
+          else
+            echo "no warm template; build.rs reads HEAD, which matches a cold tree"
+          fi
+
+      - name: "Install Rust toolchain"
+        run: rustup show
+        working-directory: baml_language
+
+      # mise installs sccache/direnv AND cargo-nextest (cargo: backend ->
+      # cargo-binstall prebuilt), replacing taiki-e/install-action.
+      - name: "Install tools (mise)"
+        uses: ./.github/actions/setup-mise
+        with:
+          cache: "false"
+          install_args: "sccache direnv cargo:cargo-nextest"
+
+      - name: "Verify sccache"
+        run: sccache --version
+
+      - name: "Load .envrc with direnv"
+        run: |
+          set -euo pipefail
+
+          direnv allow .envrc
+          direnv export gha >> "$GITHUB_ENV"
+
+      # Separate step so if fetch is slow, build is fast.
+      - name: "Fetch cargo dependencies"
+        run: cargo fetch
+        working-directory: baml_language
+
+      - name: "Build Charon"
+        run: |
+          set -euo pipefail
+          charon="$(crates/baml_port_llbc/build-charon.sh "$RUNNER_TEMP/charon")"
+          echo "CHARON=$charon" >> "$GITHUB_ENV"
+        working-directory: baml_language
+
+      - name: "Build the CLI and native runtime libraries"
+        run: |
+          set -euo pipefail
+          cargo build -p baml_cli --bin baml-cli
+          NEXTEST_ENV="$GITHUB_ENV" crates/baml_cli/tests/build-runtime-lib.sh
+          echo "BAML_CLI=$PWD/target/debug/baml-cli" >> "$GITHUB_ENV"
+        working-directory: baml_language
+
+      - name: "Run porter tests"
+        run: cargo nextest run -p baml_port_llbc --no-fail-fast
+        working-directory: baml_language
+
+      - name: "Show sccache stats"
+        if: always()
+        run: sccache --show-stats
 
   cargo-test-linux-musl:
     name: "cargo test (x86_64-unknown-linux-musl)"
@@ -397,6 +491,7 @@ jobs:
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
           --exclude "sdk_test_*"
+          -E 'not (package(=baml_port_llbc) & kind(test))'
         working-directory: baml_language
 
       - name: "Upload test results on failure"
@@ -679,6 +774,7 @@ jobs:
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
           --exclude "sdk_test_*"
+          -E 'not (package(=baml_port_llbc) & kind(test))'
         working-directory: baml_language
 
       - name: "Run non-VM CLI tests (windows)"

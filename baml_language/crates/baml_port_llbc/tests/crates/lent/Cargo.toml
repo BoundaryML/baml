@@ -1,0 +1,11 @@
+[package]
+name = "lent"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+keyring = { path = "keyring" }
+
+[workspace]
+members = ["keyring"]

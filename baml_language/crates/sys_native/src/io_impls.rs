@@ -1715,6 +1715,8 @@ impl io::IoNamespaceSys for NativeSysOps {
                 .ok()
                 .and_then(|n| i64::try_from(n.get()).ok())
                 .unwrap_or(0),
+            stdin_is_terminal: std::io::stdin().is_terminal(),
+            stdout_is_terminal: std::io::stdout().is_terminal(),
             stderr_is_terminal: std::io::stderr().is_terminal(),
         })
     }

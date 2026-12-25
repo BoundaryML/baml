@@ -1,0 +1,11 @@
+[package]
+name = "args"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+lexopt = "0.3"
+anyhow = "1"
+
+[workspace]

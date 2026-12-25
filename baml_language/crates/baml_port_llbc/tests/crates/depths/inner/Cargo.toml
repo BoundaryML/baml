@@ -1,0 +1,8 @@
+[package]
+name = "inner"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+num = { version = "=0.4.3", default-features = false }

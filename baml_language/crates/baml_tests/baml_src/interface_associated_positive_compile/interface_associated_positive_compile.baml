@@ -1622,3 +1622,49 @@ test "associated_interface_alias_projection_compiles" {
         },
     )
 }
+
+test "rigid_projection_reduces_through_associated_type_bound_binding" {
+    root.compiler.AssertCompiles(
+        {
+            "rigid_projection_reduces_through_associated_type_bound_binding.baml": `
+                interface Printable {
+                    function print(self) -> string throws never
+                }
+
+                interface Element {
+                    type Ok
+                    type Error
+
+                    function element(self) -> int throws Self.Error
+                    function push<V extends Printable>(self, value: V) -> int throws Self.Error
+                }
+
+                interface Source {
+                    type Ok
+                    type Error
+                    type Elements extends Element<Ok = Self.Ok, Error = Self.Error>
+
+                    function elements(self) -> Self.Elements throws Self.Error
+                }
+
+                class Word {
+                    text: string
+
+                    implements Printable {
+                        function print(self) -> string {
+                            self.text
+                        }
+                    }
+                }
+
+                function first<T extends Source>(source: T) -> int throws T.Error {
+                    source.elements().element()
+                }
+
+                function pushed<T extends Source>(source: T) -> int throws T.Error {
+                    source.elements().push(Word { text: "a" })
+                }
+            `,
+        },
+    )
+}

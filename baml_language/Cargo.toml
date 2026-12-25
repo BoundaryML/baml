@@ -94,6 +94,8 @@ baml_type_runtime = { path = "crates/baml_type_runtime" }
 baml_type_macros = { path = "crates/baml_type_macros" }
 baml_parser = { path = "crates/baml_parser" }
 baml_syntax = { path = "crates/baml_syntax" }
+baml_codegen = { path = "crates/baml_codegen" }
+baml_port_llbc = { path = "crates/baml_port_llbc" }
 baml_syntax_macros = { path = "crates/baml_syntax_macros" }
 baml_builtins2 = { path = "crates/baml_builtins2" }
 baml_builtins2_codegen = { path = "crates/baml_builtins2_codegen" }
@@ -219,6 +221,8 @@ cargo_metadata = { version = "0.23.1" }
 caseless = "0.2.2"
 cbindgen = "=0.29.0"
 cc = "1.2"
+# Charon reads Rust into LLBC for `baml_port_llbc`; its library must match the `charon` binary's revision.
+charon = { git = "https://github.com/AeneasVerif/charon", rev = "53716fd984254d368f4f1aa80c3726c0e2b94b77", default-features = false }
 clap = { version = "4.4.6", features = [ "cargo", "derive" ] }
 console = "0.16"
 console_error_panic_hook = "0.1"
@@ -226,6 +230,9 @@ cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"
 cranelift-module = "0.138"
 cranelift-object = "0.138"
+derive_generic_visitor = "2.0"
+jobserver = "0.1"
+petgraph = "0.8"
 target-lexicon = "0.13"
 miette = { version = "7.6", default-features = false, features = [ "fancy-no-syscall" ] }
 owo-colors = "4"
@@ -238,6 +245,7 @@ divan = "0.1.21"
 # crate rustc and rust-analyzer build their inference tables on.
 ena = "0.14"
 find-msvc-tools = "0.1"
+fixedbitset = "0.5.7"
 flate2 = { version = "1" }
 fs2 = "0.4"
 futures = { version = "0.3.30", features = [ "executor" ] }

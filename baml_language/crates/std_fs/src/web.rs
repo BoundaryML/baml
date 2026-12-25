@@ -12,13 +12,14 @@ use std::{
 use baml_native_rt::host::{self, FsHandle, HostOp, Message, Status, fs_proto};
 
 use crate::bindings::{
-    OwnedPanic, OwnedThrow,
+    BigInt, OwnedPanic, OwnedThrow,
     errors::{InvalidArgument, Io, ParseError},
     fs::{
         ChmodError, DirEntry, MakeTempDirError, Metadata, MkdirOptions, Mode, OpenError, ReadError,
         Whence,
     },
     panics::HostUnavailable,
+    time::Instant as BamlInstant,
 };
 
 const MAX_READ_LIMIT: usize = 16 * 1024 * 1024;
@@ -494,6 +495,12 @@ impl Natives {
             is_dir: kind == fs_proto::KIND_DIR,
             is_executable,
             modified_ms,
+            // The host reports milliseconds, and no other times.
+            modified: modified_ms.map(|ms| BamlInstant::Owned {
+                _nanoseconds: BigInt::from_i128(i128::from(ms) * 1_000_000),
+            }),
+            accessed: None,
+            created: None,
         })
     }
 

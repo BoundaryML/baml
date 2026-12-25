@@ -28,9 +28,9 @@ use bex2_heap_types::{
 };
 
 use crate::ops::{
-    array_push, format_float, instance_class_ref, map_set_lean_host, read_str,
-    sentinel_type_ptr_for_realized, snapshot_array_len_and_storage, snapshot_map_entries_rooted,
-    unwrap_cells,
+    HookKind, array_push, format_float, instance_class_ref, lookup_class_hook, map_set_lean_host,
+    read_str, sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
+    snapshot_map_entries_rooted, unwrap_cells,
 };
 
 const MAX_DEPTH: usize = 128;
@@ -1030,10 +1030,11 @@ fn encode_map_key_text(val: Value) -> Result<String, String> {
     }
 }
 
-/// Safety bounds on lean JSON serialization so shared DAGs (`x = [x, x]`)
+/// Safety bounds on host-boundary JSON serialization so shared DAGs (`x = [x, x]`)
 /// return a clean render error instead of exhausting Wasm linear memory.
 const JSON_MAX_NODES: usize = 1_000_000;
 const JSON_MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const JSON_LIMIT_MESSAGE: &str = "JSON serialization output limit exceeded";
 
 /// Encodes a live BAML [`Value`] directly into JSON text (no `resumable::Driver`,
 /// no `baml_type::normalize`, no `num_bigint`).
@@ -1045,6 +1046,125 @@ pub(crate) unsafe fn encode_value_json_lean(
     let mut active = Vec::new();
     let mut nodes = 0usize;
     unsafe { encode_value_json_depth(w, val, &mut active, &mut nodes, 0, out) }
+}
+
+/// Whether `val`, written out as a tree, is over the bounds
+/// [`encode_value_json_lean`] keeps to. The full resumable codec builds the
+/// whole tree in memory before it writes any text, so this is asked first.
+///
+/// An instance with a `ToJson` hook counts as one node, as the hook decides what
+/// is written for it. Cycles and values nested too deeply are left for the codec
+/// to report.
+pub(crate) unsafe fn exceeds_json_limits(w: &mut OSWorker, val: Value) -> bool {
+    let mark = w.root_mark();
+    let mut size = JsonSize { nodes: 0, bytes: 0 };
+    let exceeded = matches!(
+        unsafe { measure_json(w, val, &mut Vec::new(), &mut size, 0) },
+        Err(MeasureStop::LimitExceeded)
+    );
+    w.pop_roots_to(mark);
+    exceeded
+}
+
+struct JsonSize {
+    nodes: usize,
+    bytes: usize,
+}
+
+enum MeasureStop {
+    LimitExceeded,
+    /// The codec fails on this value, so its size does not matter.
+    CodecReports,
+}
+
+/// Leaves its roots for [`exceeds_json_limits`] to pop when it stops early.
+unsafe fn measure_json(
+    w: &mut OSWorker,
+    val: Value,
+    active: &mut Vec<usize>,
+    size: &mut JsonSize,
+    depth: usize,
+) -> Result<(), MeasureStop> {
+    if depth >= MAX_DEPTH {
+        return Err(MeasureStop::CodecReports);
+    }
+    size.nodes += 1;
+    if size.nodes > JSON_MAX_NODES || size.bytes > JSON_MAX_OUTPUT_BYTES {
+        return Err(MeasureStop::LimitExceeded);
+    }
+    let val = unwrap_cells(val).ok_or(MeasureStop::CodecReports)?;
+    let layout = match unsafe { value_layout(val) } {
+        Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => {
+            size.bytes += unsafe { read_str(val) }.map_or(0, str::len);
+            return Ok(());
+        }
+        Some(
+            layout @ (ObjectLayout::Array
+            | ObjectLayout::Tuple
+            | ObjectLayout::Map
+            | ObjectLayout::Instance),
+        ) => layout,
+        _ => return Ok(()),
+    };
+
+    let raw = value_as_raw_ptr(val);
+    if active
+        .iter()
+        .any(|&r| value_as_raw_ptr(w.get_root(r)) == raw)
+    {
+        return Err(MeasureStop::CodecReports);
+    }
+    let mark = w.root_mark();
+    let r_val = w.push_root(val);
+    active.push(r_val);
+    match layout {
+        ObjectLayout::Array => {
+            let mut i = 0;
+            while let Some(elem) = unsafe { rooted_array_element(w, r_val, i) } {
+                i += 1;
+                unsafe { measure_json(w, elem, active, size, depth + 1) }?;
+            }
+        }
+        ObjectLayout::Tuple => {
+            let tup =
+                unsafe { ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            let len = unsafe { *tup.as_ref().len() } as usize;
+            for i in 0..len {
+                let cur_raw = value_as_raw_ptr(w.get_root(r_val));
+                let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
+                unsafe { measure_json(w, elem, active, size, depth + 1) }?;
+            }
+        }
+        ObjectLayout::Map => {
+            let entries: Vec<(usize, usize)> = unsafe { snapshot_map_entries_rooted(w, r_val) }
+                .into_iter()
+                .map(|(k, v, _)| (w.push_root(k), w.push_root(v)))
+                .collect();
+            for (r_k, r_v) in entries {
+                size.bytes += unsafe { read_str(w.get_root(r_k)) }.map_or(0, str::len);
+                unsafe { measure_json(w, w.get_root(r_v), active, size, depth + 1) }?;
+            }
+        }
+        ObjectLayout::Instance => {
+            let inst =
+                unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            let cls_ref = unsafe { inst.as_ref().class().as_ref() };
+            if lookup_class_hook(w, cls_ref, HookKind::ToJson).is_none() {
+                let type_args = usize::from(*cls_ref.type_args());
+                for (i, field) in cls_ref.fields().iter().enumerate() {
+                    size.bytes += field_json_key(field).len();
+                    let cur_raw = value_as_raw_ptr(w.get_root(r_val));
+                    let fv =
+                        unsafe { (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed() };
+                    unsafe { measure_json(w, fv, active, size, depth + 1) }?;
+                }
+            }
+        }
+        _ => unreachable!("only containers get here"),
+    }
+    active.pop();
+    w.pop_roots_to(mark);
+    Ok(())
 }
 
 /// Element `i` of the rooted array `arr`, or `None` if the array is now
@@ -1070,7 +1190,7 @@ unsafe fn encode_value_json_depth(
         return Err("maximum recursion depth exceeded in JSON serialization".into());
     }
     if *nodes >= JSON_MAX_NODES || out.len() >= JSON_MAX_OUTPUT_BYTES {
-        return Err("JSON serialization output limit exceeded".into());
+        return Err(JSON_LIMIT_MESSAGE.into());
     }
     *nodes += 1;
     if val.is_null() {

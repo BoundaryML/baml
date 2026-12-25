@@ -1,0 +1,11 @@
+[package]
+name = "opaques"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+locker = { path = "locker" }
+
+[workspace]
+members = ["locker"]

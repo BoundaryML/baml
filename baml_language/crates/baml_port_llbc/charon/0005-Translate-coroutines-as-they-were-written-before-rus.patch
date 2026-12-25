@@ -1,0 +1,397 @@
+Subject: [PATCH 5/5] Translate coroutines as they were written, before rustc
+ lowers them to state machines
+
+---
+ charon/rustc_bodysnatcher/src/lib.rs          | 25 +++++-
+ .../translate/translate_bodies.rs             | 85 ++++++++++---------
+ .../translate/translate_coroutines.rs         | 84 ++++--------------
+ .../translate/translate_drops.rs              | 23 ++---
+ .../translate/translate_items.rs              |  2 +-
+ .../translate/translate_types.rs              | 18 ++--
+ 6 files changed, 96 insertions(+), 141 deletions(-)
+
+diff --git a/charon/rustc_bodysnatcher/src/lib.rs b/charon/rustc_bodysnatcher/src/lib.rs
+index de68a9ca7..31dde1573 100644
+--- a/charon/rustc_bodysnatcher/src/lib.rs
++++ b/charon/rustc_bodysnatcher/src/lib.rs
+@@ -21,6 +21,7 @@ extern crate rustc_hir;
+ extern crate rustc_index;
+ extern crate rustc_interface;
+ extern crate rustc_middle;
++extern crate rustc_mir_transform;
+ 
+ use rustc_data_structures::steal::Steal;
+ use rustc_hash::FxHashMap;
+@@ -111,9 +112,25 @@ fn stealable_mir<'tcx>(
+     }
+ }
+ 
++/// The body of a coroutine as it was written, with its suspension points still `Yield`
++/// terminators, and the passes that follow borrow-checking applied.
++///
++/// Rustc lowers a coroutine to a state machine in the middle of these passes, so no query
++/// returns such a body. The lowering only looks at bodies that have a yield type.
++pub fn read_whole_coroutine<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> Option<Body<'tcx>> {
++    let mut body = read_stealable(def, None, tcx.mir_promoted(def).0, |body| body)?;
++    let yield_ty = body.coroutine.as_mut()?.yield_ty.take();
++    rustc_mir_transform::run_analysis_to_runtime_passes(tcx, &mut body);
++    body.coroutine.as_mut()?.yield_ty = yield_ty;
++    Some(body)
++}
++
+ /// The body of an item, at the level configured in [`start_snatching`].
+ pub fn read_body<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) -> Option<Body<'tcx>> {
+     let level = STOLEN.read().unwrap().as_ref()?.level;
++    if level == MirLevel::Elaborated && tcx.is_coroutine(def.to_def_id()) {
++        return read_whole_coroutine(tcx, def);
++    }
+     match level {
+         // Rustc doesn't steal optimized MIR, so we just return the body.
+         MirLevel::Optimized => (!tcx.is_trivial_const(def)).then(|| {
+@@ -162,10 +179,16 @@ fn read_stealable<'tcx, T>(
+ 
+ /// Called by the providers that steal the body of `def` at `level`, before they steal it.
+ fn copy_body(tcx: TyCtxt<'_>, def: LocalDefId, level: MirLevel) {
++    // At the elaborated level, we make the bodies of coroutines from the promoted ones.
++    let is_coroutine = tcx.is_coroutine(def.to_def_id());
+     // Run the query before taking the lock, as it may steal bodies.
+     if let Some(steal) = stealable_mir(tcx, def, level)
+         && let Some(stolen) = &mut *STOLEN.write().unwrap()
+-        && stolen.level == level
++        && level == if is_coroutine && stolen.level == MirLevel::Elaborated {
++            MirLevel::Promoted
++        } else {
++            stolen.level
++        }
+         && !steal.is_stolen()
+     {
+         stolen.insert((def, None), &steal.borrow());
+diff --git a/charon/src/bin/charon-driver/translate/translate_bodies.rs b/charon/src/bin/charon-driver/translate/translate_bodies.rs
+index c6487639f..fb94e6102 100644
+--- a/charon/src/bin/charon-driver/translate/translate_bodies.rs
++++ b/charon/src/bin/charon-driver/translate/translate_bodies.rs
+@@ -983,43 +983,8 @@ impl<'tcx> BlockTransCtx<'tcx, '_, '_, '_> {
+                         // We get there when we access one of the fields of the state captured by a
+                         // closure.
+                         ty::Closure(..) => ProjectionElem::Field(None, field_id),
+-                        // An upvar from the coroutine, or one of the locals of the state machine.
+-                        ty::Coroutine(_, args) => {
+-                            match place_ty.variant_index {
+-                                // A shared upvar; we (arbitrarily) pick variant 0; we ensure all upvars overlap
+-                                // across all variants. Maybe we could be smarter about the variant used?
+-                                None => ProjectionElem::Field(Some(VariantId::ZERO), field_id),
+-                                // A local in the state machine. We store it as `MaybeUninit`, so we need to
+-                                // project to the field with the data.
+-                                Some(variant) => {
+-                                    let local_ty = projected_place_ty.ty;
+-                                    let variant_id = self.translate_variant_id(variant);
+-                                    // The fields go after all upvars, so we need to offset it!
+-                                    let field_id = field_id + args.as_coroutine().upvar_tys().len();
+-                                    let maybe_uninit_ty = ty::Ty::new_maybe_uninit(tcx, local_ty);
+-                                    place = place.project(
+-                                        ProjectionElem::Field(Some(variant_id), field_id),
+-                                        self.translate_rustc_ty(span, &maybe_uninit_ty)?,
+-                                    );
+-                                    // `MaybeUninit<T>.value: ManuallyDrop<T>`
+-                                    let manually_drop = tcx.adt_def(tcx.require_lang_item(
+-                                        LangItem::ManuallyDrop,
+-                                        rustc_span::DUMMY_SP,
+-                                    ));
+-                                    let manually_drop_ty = ty::Ty::new_adt(
+-                                        tcx,
+-                                        manually_drop,
+-                                        tcx.mk_args(&[local_ty.into()]),
+-                                    );
+-                                    place = place.project(
+-                                        ProjectionElem::Field(None, FieldId::new(1)),
+-                                        self.translate_rustc_ty(span, &manually_drop_ty)?,
+-                                    );
+-                                    // `ManuallyDrop<T>.value: T`
+-                                    ProjectionElem::Field(None, FieldId::new(0))
+-                                }
+-                            }
+-                        }
++                        // An upvar of the coroutine.
++                        ty::Coroutine(..) => ProjectionElem::Field(None, field_id),
+                         _ => panic!(),
+                     }
+                 }
+@@ -1539,8 +1504,7 @@ impl<'tcx> BlockTransCtx<'tcx, '_, '_, '_> {
+                         let item =
+                             front::translate_item_ref(&self.frontend_state, *def_id, *generics);
+                         let tref = self.translate_type_decl_ref(span, &item)?;
+-                        // A new coroutine is in its first state, whose only fields are the upvars.
+-                        let akind = AggregateKind::Adt(tref, Some(VariantId::ZERO), None);
++                        let akind = AggregateKind::Adt(tref, None, None);
+                         Ok(Rvalue::Aggregate(akind, operands_t))
+                     }
+                     mir::AggregateKind::CoroutineClosure(..) => {
+@@ -1998,9 +1962,46 @@ impl<'tcx> BlockTransCtx<'tcx, '_, '_, '_> {
+                     on_unwind,
+                 }
+             }
+-            TerminatorKind::CoroutineDrop
+-            | TerminatorKind::TailCall { .. }
+-            | TerminatorKind::Yield { .. } => {
++            TerminatorKind::Yield {
++                value,
++                resume,
++                resume_arg,
++                drop,
++            } => {
++                // A call of an opaque function from what is yielded to what the coroutine is
++                // resumed with. Dropping a suspended coroutine is an unwind out of that call.
++                let value = self.translate_operand(span, value)?;
++                let dest = self.translate_place(span, resume_arg)?;
++                let sig = FunSig {
++                    is_unsafe: false,
++                    abi: from_rustc::ExternAbi::rust(),
++                    is_variadic: false,
++                    inputs: [value.ty().clone()].into(),
++                    output: dest.ty().clone(),
++                };
++                let func = ConstantExpr::new(
++                    ConstantExprKind::Opaque("yield".to_string()),
++                    TyKind::FnPtr(RegionBinder::empty(sig)).into_ty(),
++                );
++                ullbc_ast::TerminatorKind::Call {
++                    call: Call {
++                        func: FnOperand::Dynamic(
++                            Box::new(Operand::Const(func)),
++                            RegionArgs::erased(0),
++                        ),
++                        args: vec![value],
++                        safety: CallSafety::Inherit,
++                    },
++                    dest,
++                    target: self.translate_basic_block_id(*resume),
++                    on_unwind: self.translate_unwind_action(
++                        span,
++                        &drop.map_or(mir::UnwindAction::Continue, mir::UnwindAction::Cleanup),
++                    )?,
++                }
++            }
++            TerminatorKind::CoroutineDrop => ullbc_ast::TerminatorKind::UnwindResume,
++            TerminatorKind::TailCall { .. } => {
+                 raise_error!(self, span, "Unsupported terminator: {:?}", terminator.kind);
+             }
+         };
+diff --git a/charon/src/bin/charon-driver/translate/translate_coroutines.rs b/charon/src/bin/charon-driver/translate/translate_coroutines.rs
+index 6de72e5a9..f309ef78a 100644
+--- a/charon/src/bin/charon-driver/translate/translate_coroutines.rs
++++ b/charon/src/bin/charon-driver/translate/translate_coroutines.rs
+@@ -1,8 +1,12 @@
+-//! Coroutines are the state machines behind `#[coroutine]` closures, `async` blocks and `gen`
+-//! blocks. For now we only translate them *after rustc has lowered them*:
+-//! the coroutine type becomes an enum with one variant per state, and the coroutine body becomes
+-//! a function that switches on the current state, runs until the next suspension point, and sets
+-//! the new state.
++//! Coroutines are behind `#[coroutine]` closures, `async` blocks and `gen` blocks. Rustc lowers them
++//! to state machines; we translate them *as they were before that*: the coroutine type becomes a
++//! struct of its captured variables, like a closure, and the function that resumes it has the body
++//! that was written. That body takes the coroutine by value and its first resume argument, returns
++//! what the coroutine returns, and suspends itself by calling an opaque function named `yield`, from
++//! what it yields to its next resume argument.
++//!
++//! The signature of the resume function stays that of the trait method it implements, so its body
++//! does not have the locals its signature announces.
+ //!
+ //! For example, given:
+ //! ```ignore
+@@ -18,28 +22,16 @@
+ //!
+ //! We generate:
+ //! ```text
+-//! enum {closure} {
+-//!   Unresumed { _0: u8 },
+-//!   Returned { _0: u8 },
+-//!   Panicked { _0: u8 },
+-//!   Suspend0 { _0: u8, _s0: MaybeUninit<u8> },
+-//!   Suspend1 { _0: u8 },
+-//! }
++//! struct {closure} { _0: u8 }
+ //!
+-//! fn {closure}::resume<'a>(_1: Pin<&'a mut {closure}>, _2: ()) -> CoroutineState<u8, ()> {
+-//!     let _6 = _1.0;
+-//!     match *_6 {
+-//!         Unresumed => {}
+-//!         Suspend0 => { ...; _4 = ((*_6) as Suspend0)._s0.value.value; ... }
+-//!         ...
+-//!     }
+-//!     ((*_6) as Suspend0)._s0.value.value = 1;
+-//!     ...
++//! fn {closure}::resume<'a>(_1: {closure}, _2: ()) {
++//!     let y = 1;
++//!     _2 = yield(_1._0);
++//!     _2 = yield(y);
+ //! }
+ //! ```
+-use crate::frontend::{self as front, UnderOwnerState};
++use crate::frontend as front;
+ use rustc_hir as hir;
+-use rustc_middle::ty::{self, CoroutineArgsExt};
+ 
+ use super::translate_ctx::*;
+ use charon_lib::ast::*;
+@@ -60,7 +52,6 @@ impl<'tcx> ItemTransCtx<'tcx, '_> {
+     pub fn translate_coroutine_adt(
+         &mut self,
+         span: Span,
+-        def: &front::FullDef<'tcx>,
+         coroutine: &front::Coroutine<'tcx>,
+     ) -> Result<TypeDeclKind, Error> {
+         if self.t_ctx.options.mir_level < MirLevel::Elaborated {
+@@ -70,15 +61,6 @@ impl<'tcx> ItemTransCtx<'tcx, '_> {
+                 "Coroutines are only supported with `--mir elaborated|optimized`"
+             );
+         }
+-        let tcx = self.tcx;
+-        let ty = def.type_of(&self.frontend_state).unwrap();
+-        let ty::Coroutine(def_id, args) = *ty.kind() else {
+-            unreachable!()
+-        };
+-        let Ok(layout) = tcx.coroutine_layout(def_id, args) else {
+-            raise_error!(self, span, "Could not compute the states of this coroutine")
+-        };
+-
+         let upvars: IndexVec<FieldId, Field> = coroutine
+             .upvar_tys()
+             .iter()
+@@ -94,41 +76,7 @@ impl<'tcx> ItemTransCtx<'tcx, '_> {
+             })
+             .try_collect()?;
+ 
+-        let mut variants = IndexVec::new();
+-        for (variant_idx, saved_locals) in layout.variant_fields.iter_enumerated() {
+-            let mut fields = upvars.clone();
+-            for &local in saved_locals {
+-                // Use `MaybeUninit`: the local may be uninitialised
+-                let local_ty = front::inst_binder(
+-                    tcx,
+-                    self.frontend_state.typing_env(),
+-                    Some(args),
+-                    ty::EarlyBinder::bind(tcx, layout.field_tys[local].ty),
+-                );
+-                let ty = ty::Ty::new_maybe_uninit(tcx, local_ty);
+-                fields.push(Field {
+-                    span,
+-                    attr_info: AttrInfo::dummy_private(),
+-                    name: format!("_s{}", local.as_usize()),
+-                    is_positional: true,
+-                    ty: self.translate_rustc_ty(span, &ty)?,
+-                });
+-            }
+-            let discr = args
+-                .as_coroutine()
+-                .discriminant_for_variant(def_id, tcx, variant_idx);
+-            let discr_ty = self.translate_rustc_ty(span, &discr.ty)?;
+-            let discr_ty = *discr_ty.kind().as_scalar().unwrap().as_integer().unwrap();
+-            variants.push_with(|id| Variant {
+-                id,
+-                span,
+-                attr_info: AttrInfo::dummy_private(),
+-                name: ty::CoroutineArgs::variant_name(variant_idx).into_owned(),
+-                fields,
+-                discriminant: IntegerValue::from_bits(discr_ty, discr.val),
+-            });
+-        }
+-        Ok(TypeDeclKind::Enum(variants))
++        Ok(TypeDeclKind::Struct(upvars))
+     }
+ 
+     pub fn translate_coroutine_info(
+diff --git a/charon/src/bin/charon-driver/translate/translate_drops.rs b/charon/src/bin/charon-driver/translate/translate_drops.rs
+index 899e12a8a..f92fca51a 100644
+--- a/charon/src/bin/charon-driver/translate/translate_drops.rs
++++ b/charon/src/bin/charon-driver/translate/translate_drops.rs
+@@ -45,27 +45,16 @@ impl<'tcx> ItemTransCtx<'tcx, '_> {
+         let base = def.this().derived_base(self.frontend_state());
+         let def = &self.frontend_def(&base)?;
+         let (front::FullDefKind::Adt(_)
+-        | front::FullDefKind::Closure(_)
+-        | front::FullDefKind::Coroutine(_)) = def.kind()
++        | front::FullDefKind::Closure(_)) = def.kind()
+         else {
++            // Rustc only makes the drop glue of the state machine it lowers a coroutine to.
+             return Ok(Body::Missing);
+         };
+ 
+-        let body = if let front::FullDefKind::Coroutine(_) = def.kind() {
+-            // Coroutine drop glue is handled via its body -- `drop_glue_shim` panics for it.
+-            let Some(body) = self.get_mir(def.this(), span)? else {
+-                return Ok(Body::Missing);
+-            };
+-            let Some(drop_glue) = body.coroutine_drop() else {
+-                // can happen with async drops or if we're in MIR pre-elaboration.
+-                raise_error!(self, span, "Unsupported coroutine drop");
+-            };
+-            drop_glue.clone()
+-        } else {
+-            def.this()
+-                .derived_base(self.frontend_state())
+-                .drop_glue_shim(self.frontend_state())
+-        };
++        let body = def
++            .this()
++            .derived_base(self.frontend_state())
++            .drop_glue_shim(self.frontend_state());
+         Ok(self.translate_body(span, body, &def.source_text(self.frontend_state())))
+     }
+ 
+diff --git a/charon/src/bin/charon-driver/translate/translate_items.rs b/charon/src/bin/charon-driver/translate/translate_items.rs
+index 135799c2a..a69032fcb 100644
+--- a/charon/src/bin/charon-driver/translate/translate_items.rs
++++ b/charon/src/bin/charon-driver/translate/translate_items.rs
+@@ -390,7 +390,7 @@ impl<'tcx> ItemTransCtx<'tcx, '_> {
+             }
+             front::FullDefKind::Adt(_) => self.translate_adt_def(trans_id, span, &item_meta, def),
+             front::FullDefKind::Closure(c) => self.translate_closure_adt(span, c),
+-            front::FullDefKind::Coroutine(c) => self.translate_coroutine_adt(span, def, c),
++            front::FullDefKind::Coroutine(c) => self.translate_coroutine_adt(span, c),
+             _ => panic!("Unexpected item when translating types: {def:?}"),
+         };
+ 
+diff --git a/charon/src/bin/charon-driver/translate/translate_types.rs b/charon/src/bin/charon-driver/translate/translate_types.rs
+index e889aac0d..04c9838dc 100644
+--- a/charon/src/bin/charon-driver/translate/translate_types.rs
++++ b/charon/src/bin/charon-driver/translate/translate_types.rs
+@@ -850,6 +850,10 @@ impl<'tcx, 'ctx> ItemTransCtx<'tcx, 'ctx> {
+         // `fn f(&self) -> Option<&dyn Trait>`.
+         let ty = erase_free_regions(tcx, ty);
+         let ty = front::normalize(tcx, ty_env, ty);
++        if ty.is_coroutine() {
++            // Rustc only knows the layout of the state machine, not of the upvars alone.
++            return None;
++        }
+         // Change the typing mode, to ensure coroutines get layouts. This shouldn't affect other types.
+         let ty_env = ty::TypingEnv::new(ty_env.param_env, ty::TypingMode::Codegen);
+         let pseudo_input = ty_env.as_query_input(ty);
+@@ -952,10 +956,6 @@ impl<'tcx, 'ctx> ItemTransCtx<'tcx, 'ctx> {
+                         r_abi::TagEncoding::Direct => {
+                             let value = if uninhabited {
+                                 None
+-                            } else if ty.is_coroutine() {
+-                                // `tag_for_variant` only supports enums.
+-                                let discr = ty.discriminant_for_variant(tcx, id).unwrap();
+-                                Some(tag_from_bits(discr.val))
+                             } else {
+                                 let tag = tcx
+                                     .tag_for_variant(ty_env.as_query_input((ty, id)))
+@@ -1011,15 +1011,9 @@ impl<'tcx, 'ctx> ItemTransCtx<'tcx, 'ctx> {
+                         vec![]
+                     };
+ 
+-                    // We include coroutine upvars in all variants
+-                    let upvar_offsets = if ty.is_coroutine() {
+-                        &offsets.raw[..tag_field.index()]
+-                    } else {
+-                        &[]
+-                    };
+-                    let field_offsets = upvar_offsets
++                    let field_offsets = variant_layout
++                        .field_offsets
+                         .iter()
+-                        .chain(&variant_layout.field_offsets)
+                         .map(|o| OffsetExpr::new(o.bytes()))
+                         .collect();
+                     variant_layouts[variant_id] = Some(VariantLayout {

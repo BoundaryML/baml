@@ -77,6 +77,8 @@ allowed_crates = [
     # validation helpers and caller-facing context.
     "baml",
     "baml_release",
+    # `baml_port_llbc` is a command-line tool, not a library.
+    "baml_port_llbc",
 ]
 regular_deps_only = true
 reason = "Use thiserror for proper error types in library crates."
@@ -98,9 +100,10 @@ name = "baml"
 approved_prefixes = ["compiler", "builtins", "builtins2", "compiler2", "type", "query", "fmt", "syntax", "parser", "native", "rust", "wasm"]
 # The type provider crate: `hir_ty` is one name (rust-analyzer's crate of
 # the same shape), not a prefix + word.
+# `port_llbc` is one name: the Rust porter that reads Charon's LLBC.
 # `test_impact` is one name: `baml_test_impact`, the test-selection analysis
 # behind `baml test --since REV --incremental`.
-approved_suffixes = ["artifact", "bcu", "compiler2_hir_ty", "cranelift", "mir_linker", "project_root", "test_impact", "test_support", "wasm"]
+approved_suffixes = ["artifact", "bcu", "compiler2_hir_ty", "cranelift", "mir_linker", "port_llbc", "project_root", "test_impact", "test_support", "wasm"]
 test_crate_exceptions = ["baml_tests"]
 embed_crates = ["bex_project"]
 # The Rust SDK runtime crate keeps the `bridge_rust` folder (mirroring
@@ -268,7 +271,7 @@ reason = "Library crates (including baml_cranelift) must not depend on baml_pack
 [[namespaces.dependency_rules]]
 pattern = "baml_parser"
 allowed_prefixes = ["compiler", "compiler2"]
-allowed_crates = ["baml_builtins2_codegen", "baml_cli", "baml_db", "baml_fmt", "baml_ide", "baml_test_impact"]
+allowed_crates = ["baml_builtins2_codegen", "baml_cli", "baml_db", "baml_fmt", "baml_ide", "baml_test_impact", "baml_port_llbc"]
 reason = "baml_cranelift must not depend on baml_parser."
 
 [[namespaces.dependency_rules]]

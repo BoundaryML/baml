@@ -1,0 +1,11 @@
+[package]
+name = "depths"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+inner = { path = "inner" }
+
+[workspace]
+members = ["inner"]

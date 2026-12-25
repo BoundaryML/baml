@@ -1,0 +1,10 @@
+[package]
+name = "threads"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+crossbeam-deque = "0.8"
+
+[workspace]

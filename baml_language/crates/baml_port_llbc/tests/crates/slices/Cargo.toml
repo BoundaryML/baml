@@ -1,0 +1,10 @@
+[package]
+name = "slices"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+memchr = "2"
+
+[workspace]

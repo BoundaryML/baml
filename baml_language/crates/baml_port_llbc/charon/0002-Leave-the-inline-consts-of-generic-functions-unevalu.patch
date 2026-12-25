@@ -1,0 +1,30 @@
+Subject: [PATCH 2/5] Leave the inline consts of generic functions unevaluated,
+ as rustc does until instantiation
+
+---
+ charon/rustc_const_uneval/src/eval.rs | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/charon/rustc_const_uneval/src/eval.rs b/charon/rustc_const_uneval/src/eval.rs
+index 607ccb779..bef6ec188 100644
+--- a/charon/rustc_const_uneval/src/eval.rs
++++ b/charon/rustc_const_uneval/src/eval.rs
+@@ -159,9 +159,15 @@ impl<'tcx> ConstReader<'tcx> {
+                     .type_of(def_id)
+                     .instantiate_identity()
+                     .skip_normalization();
+-                let val = tcx
+-                    .const_eval_resolve(self.eval_typing_env(args), uv, span)
+-                    .ok();
++                // rustc evaluates the inline consts of a generic function only once it is
++                // instantiated, so one that fails, such as `const { panic!() }` in a method
++                // nothing calls, is no error. Evaluating it here would report one.
++                let generic_inline = tcx.def_kind(def_id) == rustc_hir::def::DefKind::AnonConst
++                    && tcx.anon_const_kind(def_id) == ty::AnonConstKind::NonTypeSystemInline
++                    && args.has_non_region_param();
++                let val = (!generic_inline)
++                    .then(|| tcx.const_eval_resolve(self.eval_typing_env(args), uv, span).ok())
++                    .flatten();
+                 let evaluated = val.map(|val| (val, ty));
+                 // Otherwise, we can still read the value of "trivial" consts, which rustc
+                 // stores directly. This works even for generic consts.

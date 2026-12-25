@@ -143,6 +143,13 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
         let checker = |sub: &DeclRuntimeTy| self.facts.is_subtype(&Ty::from(sub), &Ty::from(sup));
         let is = match self.get(member) {
+            Member::Is(DeclRuntimeTy::Literal(Literal::Float(text), _))
+                if text
+                    .parse::<f64>()
+                    .is_ok_and(|value| holds_float(sup, value.to_bits())) =>
+            {
+                true
+            }
             Member::Is(sub) => checker(&sub),
             Member::All(parts) => parts.iter().any(|part| self.is_subtype(*part, sup)),
             Member::OfKind(_) | Member::TupleOf(_) => checker(&DeclRuntimeTy::Unknown),
@@ -966,7 +973,16 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         match operand {
             Operand::Copy(place) | Operand::Move(place) => self.value_of(known, place),
             Operand::Constant(constant) => {
-                let ty = constant_ty(self.types.lookup, constant);
+                // A float literal type keeps its written digits, so a float
+                // constant is the literal type of its value, which
+                // `is_subtype` compares by value.
+                let ty = match constant {
+                    Constant::Float(value) => Some(DeclRuntimeTy::Literal(
+                        Literal::Float(format!("{value:?}")),
+                        Freshness::Regular,
+                    )),
+                    _ => constant_ty(self.types.lookup, constant),
+                };
                 let possible = self.types.members(&ty.unwrap_or(DeclRuntimeTy::Unknown));
                 (Places::new(), possible)
             }
@@ -1344,9 +1360,10 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             _ => {
                 // Direct integer value switch (`switch copy _1 { 92 => bb1, 34 => bb1, ... }`):
                 // each arm proves the switched operand equals its singleton integer literal,
-                // and `otherwise` excludes all matched integer literals.
+                // and `otherwise` excludes all matched integer literals. A constant that was
+                // propagated into the switch has no holder, but reaches only its own arm.
                 let (holders, possible) = self.operand_value(known, discriminant);
-                if holders.is_empty()
+                if (holders.is_empty() && read(discriminant).is_some())
                     || !arms.iter().all(|(key, _)| matches!(key, SwitchKey::Int(_)))
                 {
                     return to_every_target();
@@ -1677,7 +1694,13 @@ pub(super) fn unproven<'db>(
                 } => Some(*local),
                 _ => None,
             });
-        for place in &bound[before..] {
+        // A switch on a value tests it here, so what the test shows is
+        // carried to the arms.
+        let switched = match &block.terminator {
+            Some(Terminator::Switch { discriminant, .. }) => read(discriminant),
+            _ => None,
+        };
+        for place in bound[before..].iter().chain(switched) {
             place_blocks
                 .entry(place.clone())
                 .and_modify(|only| *only = only.filter(|only| *only == block.id))
@@ -1868,6 +1891,19 @@ pub(super) fn unproven<'db>(
         }
     }
     found
+}
+
+/// Whether `ty` holds the float whose bits are `bits`: `float`, or a float
+/// literal type spelling that value, alone or in a union.
+fn holds_float(ty: &DeclRuntimeTy, bits: u64) -> bool {
+    match ty {
+        DeclRuntimeTy::Float => true,
+        DeclRuntimeTy::Literal(Literal::Float(text), _) => text
+            .parse::<f64>()
+            .is_ok_and(|value| value.to_bits() == bits),
+        DeclRuntimeTy::Union(parts) => parts.iter().any(|part| holds_float(part, bits)),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

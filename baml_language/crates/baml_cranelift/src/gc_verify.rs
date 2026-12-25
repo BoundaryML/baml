@@ -25,6 +25,10 @@
 //!      buffers) are defined by their writing call and consumed by their subsequent
 //!      load/call; any *intervening* safepoint between writer and reader fails
 //!      verification.
+//!    - A call that is the first to touch a slot defines its contents, even when
+//!      stores append to them later (`virtual_resolve` writes the frame's type
+//!      arguments, and the caller stores the method's own after them), so what an
+//!      earlier loop iteration left in the slot is dead before that call.
 
 use cranelift_codegen::ir::{
     self, Block, ExternalName, Function, Inst, InstructionData, Opcode, StackSlot, StackSlotKind,
@@ -292,6 +296,8 @@ pub(crate) fn verify_gc_safepoints(
         succs.insert(bb, s);
     }
 
+    let definers = defining_calls(func, &slot_alias, &succs);
+
     // 3b. Forward may-be-written analysis for `store_tainted_slots`: a store-populated
     //     `ExplicitSlot` can only hold a stale GC pointer at safepoint `C` if it was
     //     actually stored into on some path BEFORE `C` (prevents false positives when
@@ -363,6 +369,7 @@ pub(crate) fn verify_gc_safepoints(
                     &tainted_vals,
                     &store_tainted_slots,
                     &call_out_slots,
+                    &definers,
                     &mut cur_v,
                     &mut cur_s,
                 );
@@ -423,8 +430,8 @@ pub(crate) fn verify_gc_safepoints(
                 let call_slots = explicit_slots_in_call_args(func, inst, &slot_alias);
                 let rooted_slots = func.dfg.user_stack_map_entries(inst).unwrap_or(&[]);
                 for &slot in &cur_s {
-                    let is_own_out_slot =
-                        call_out_slots.contains(&slot) && call_slots.contains(&slot);
+                    let is_own_out_slot = definers.get(&slot) == Some(&inst)
+                        || (call_out_slots.contains(&slot) && call_slots.contains(&slot));
                     let is_gc_rooted = rooted_slots.iter().any(|e| e.slot == slot);
                     let is_unwritten_store_slot = store_tainted_slots.contains(&slot)
                         && !written_before_inst[idx].contains(&slot);
@@ -449,6 +456,7 @@ pub(crate) fn verify_gc_safepoints(
                 &tainted_vals,
                 &store_tainted_slots,
                 &call_out_slots,
+                &definers,
                 &mut cur_v,
                 &mut cur_s,
             );
@@ -456,6 +464,51 @@ pub(crate) fn verify_gc_safepoints(
     }
 
     Ok(())
+}
+
+/// The call that is the first to touch each `ExplicitSlot`, for those that no
+/// load or store touches first: nothing is in the slot before it.
+fn defining_calls(
+    func: &Function,
+    slot_alias: &FxHashMap<Value, (StackSlot, i64)>,
+    succs: &FxHashMap<Block, Vec<Block>>,
+) -> FxHashMap<StackSlot, Inst> {
+    // Reverse postorder visits a block that dominates another before it.
+    let mut postorder = Vec::new();
+    let mut visited: FxHashSet<Block> = func.layout.entry_block().into_iter().collect();
+    let mut stack: Vec<(Block, usize)> = visited.iter().map(|&bb| (bb, 0)).collect();
+    while let Some((bb, next)) = stack.last_mut() {
+        if let Some(&succ) = succs.get(bb).and_then(|s| s.get(*next)) {
+            *next += 1;
+            if visited.insert(succ) {
+                stack.push((succ, 0));
+            }
+        } else {
+            postorder.push(*bb);
+            stack.pop();
+        }
+    }
+
+    let mut touched: FxHashSet<StackSlot> = FxHashSet::default();
+    let mut definers = FxHashMap::default();
+    for &bb in postorder.iter().rev() {
+        for inst in func.layout.block_insts(bb) {
+            if let Some((slot, ..)) = store_into_explicit_slot(func, inst, slot_alias) {
+                touched.insert(slot);
+            }
+            if let Some((slot, _)) = load_from_explicit_slot(func, inst, slot_alias) {
+                touched.insert(slot);
+            }
+            if is_any_call(func, inst) {
+                for slot in explicit_slots_in_call_args(func, inst, slot_alias) {
+                    if touched.insert(slot) {
+                        definers.insert(slot, inst);
+                    }
+                }
+            }
+        }
+    }
+    definers
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -466,6 +519,7 @@ fn step_backward(
     tainted_vals: &FxHashSet<Value>,
     store_tainted_slots: &FxHashSet<StackSlot>,
     call_out_slots: &FxHashSet<StackSlot>,
+    definers: &FxHashMap<StackSlot, Inst>,
     cur_v: &mut FxHashSet<Value>,
     cur_s: &mut FxHashSet<StackSlot>,
 ) {
@@ -489,7 +543,9 @@ fn step_backward(
     }
     if is_any_call(func, inst) {
         for slot in explicit_slots_in_call_args(func, inst, slot_alias) {
-            if store_tainted_slots.contains(&slot) {
+            if definers.get(&slot) == Some(&inst) {
+                cur_s.remove(&slot);
+            } else if store_tainted_slots.contains(&slot) {
                 // Store-populated buffer is consumed (read) by this call.
                 cur_s.insert(slot);
             } else if call_out_slots.contains(&slot) {
@@ -890,6 +946,60 @@ mod tests {
             "bad_out_slot",
             "ExplicitSlot",
             "verifier MUST reject call-out ExplicitSlot live across intervening safepoint",
+        );
+    }
+
+    /// A loop whose body has a call fill a slot, appends a `Value` to it at an
+    /// offset only known at run time and passes it on, then reaches a safepoint.
+    /// With `bad`, another safepoint comes between the store and its consumer.
+    fn loop_that_appends_to_a_call_out_slot(bad: bool) -> Function {
+        build(
+            9,
+            &[types::I128, types::I64, types::I8],
+            &[],
+            |b, params| {
+                let (value, offset, again) = (params[0], params[1], params[2]);
+                b.declare_value_needs_stack_map(value);
+                let body = b.create_block();
+                let exit = b.create_block();
+                b.ins().jump(body, &[]);
+
+                b.switch_to_block(body);
+                safepoint(b, 10);
+                let base = explicit_slot(b, 32);
+                call_user_fn(b, 11, &[types::I64], &[base]);
+                let end = b.ins().iadd(base, offset);
+                let (header, payload) = b.ins().isplit(value);
+                b.ins().store(MemFlagsData::trusted(), header, end, 0);
+                b.ins().store(MemFlagsData::trusted(), payload, end, 8);
+                if bad {
+                    safepoint(b, 10);
+                }
+                call_user_fn(b, 12, &[types::I64], &[base]);
+                b.ins().brif(again, body, &[], exit, &[]);
+
+                b.switch_to_block(exit);
+                b.ins().return_(&[]);
+            },
+        )
+    }
+
+    #[test]
+    fn allows_appending_to_a_call_out_slot_in_a_loop() {
+        verify(
+            &loop_that_appends_to_a_call_out_slot(false),
+            "ok_appended_slot",
+        )
+        .expect("what an earlier iteration left in the slot is dead");
+    }
+
+    #[test]
+    fn catches_an_appended_call_out_slot_across_safepoint() {
+        assert_rejected(
+            &loop_that_appends_to_a_call_out_slot(true),
+            "bad_appended_slot",
+            "ExplicitSlot",
+            "verifier MUST reject an appended slot live across a safepoint",
         );
     }
 
