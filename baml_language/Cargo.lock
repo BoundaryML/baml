@@ -1805,6 +1805,7 @@ dependencies = [
  "tokio-util",
  "toml 0.8.23",
  "toml_edit 0.22.27",
+ "unicode-normalization",
  "wasm-bindgen-futures",
  "yaml_serde",
  "zmij",
@@ -8099,6 +8100,7 @@ dependencies = [
  "bex2_runtime",
  "num-bigint",
  "std_common_bindings",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -23,6 +23,21 @@ test "nullable array index is rejected before runtime" {
     )
 }
 
+test "string normalization rejects unknown forms" {
+    root.compiler.AssertHasMessage(
+        { "public.baml": `
+            function main() -> string { "abc".normalize("NFX") }
+        ` },
+        "mismatched types",
+    );
+    root.compiler.AssertHasMessage(
+        { "internal.baml": `
+            function main() -> string { "abc"._normalize("NFX") }
+        ` },
+        "mismatched types",
+    )
+}
+
 test "integer literals in the 64-bit range are accepted" {
     root.compiler.AssertCompiles({ "edges.baml": `
         function above_inline() -> int { 4611686018427387904 }

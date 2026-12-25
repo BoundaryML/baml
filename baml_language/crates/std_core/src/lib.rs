@@ -648,6 +648,16 @@ impl crate::bindings::String::Rust for Natives {
         this.to_uppercase()
     }
 
+    fn _normalize(this: &str, compose: bool, compatibility: bool) -> String {
+        use unicode_normalization::UnicodeNormalization;
+        match (compose, compatibility) {
+            (true, false) => this.nfc().collect(),
+            (false, false) => this.nfd().collect(),
+            (true, true) => this.nfkc().collect(),
+            (false, true) => this.nfkd().collect(),
+        }
+    }
+
     fn trim(this: &str) -> String {
         this.trim().to_owned()
     }
@@ -1040,6 +1050,22 @@ mod tests {
     #[test]
     fn string_bytes_int_float_basics() {
         assert_eq!(<Natives as StringRust>::to_lower_case("HeLLo"), "hello");
+        assert_eq!(
+            <Natives as StringRust>::_normalize("e\u{0301}", true, false),
+            "\u{00E9}"
+        );
+        assert_eq!(
+            <Natives as StringRust>::_normalize("\u{00E9}", false, false),
+            "e\u{0301}"
+        );
+        assert_eq!(
+            <Natives as StringRust>::_normalize("\u{FB01}", true, true),
+            "fi"
+        );
+        assert_eq!(
+            <Natives as StringRust>::_normalize("\u{FB01}\u{00E9}", false, true),
+            "fie\u{0301}"
+        );
         assert_eq!(<Natives as StringRust>::index_of("héllo", "l"), Some(2));
         assert_eq!(<Natives as StringRust>::code_point_at("abc", -1), Some(99));
         assert_eq!(
