@@ -119,6 +119,28 @@ test "string_normalize_compatibility" {
     assert.equal("\u{FB01}\u{00E9}".normalize("NFKD"), "fie\u{0301}");
 }
 
+test "string_normalize_reorders_marks" {
+    assert.equal("a\u{307}\u{323}".normalize("NFC"), "\u{1EA1}\u{307}");
+    assert.equal("a\u{323}\u{307}".normalize("NFC"), "\u{1EA1}\u{307}")
+}
+
+test "string_normalize_hangul" {
+    assert.equal("\u{AC00}".normalize("NFD"), "\u{1100}\u{1161}");
+    assert.equal("\u{1100}\u{1161}".normalize("NFC"), "\u{AC00}")
+}
+
+test "string_normalize_empty_ascii_and_repeated" {
+    assert.equal("".normalize("NFKC"), "");
+    assert.equal("plain ascii 123".normalize("NFKD"), "plain ascii 123");
+    let once = "\u{FB01}e\u{301}".normalize("NFKC");
+    assert.equal(once.normalize("NFKC"), once)
+}
+
+test "string_normalize_then_strip_accents" {
+    let marks = baml.regex.new("\\p{M}");
+    assert.equal("cr\u{E8}me br\u{FB}l\u{E9}e".normalize("NFKD").replace_all(marks, ""), "creme brulee")
+}
+
 test "string_trim" {
     assert.equal("  hello world  ".trim(), "hello world")
 }

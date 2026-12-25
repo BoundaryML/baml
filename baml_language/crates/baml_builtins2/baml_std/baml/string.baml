@@ -135,6 +135,9 @@ class String {
 
     /// Returns this string in the given Unicode normalization form.
     ///
+    /// Follows UAX #15 with Unicode 17.0.0 data, and is not locale-aware. The result
+    /// can be longer or shorter than `self`.
+    ///
     /// # Examples
     ///
     /// ```baml
