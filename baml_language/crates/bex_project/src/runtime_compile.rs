@@ -299,6 +299,7 @@ fn projected_interface(
                         alias: attrs.alias.clone(),
                         description: attrs.description.clone(),
                         docstring: attrs.docstring.clone(),
+                        ..Default::default()
                     },
                 ))
             })
@@ -308,12 +309,15 @@ fn projected_interface(
             &name,
             ExportedType::Class {
                 qtn: WireName::own(Vec::new(), class.name.clone()),
+                docstring: class.docstring.clone(),
                 // A class built at run time keeps its state in its fields.
                 body: ExportedClassBody::Fields(fields),
                 methods: Vec::new(),
                 generic_params: Vec::new(),
                 generic_param_bounds: Vec::new(),
                 is_panic: false,
+                crossing: baml_type::ClassCrossing::Fields,
+                json_omit_nulls: false,
             },
         )?;
     }
@@ -327,7 +331,18 @@ fn projected_interface(
             &name,
             ExportedType::Enum {
                 qtn: WireName::own(Vec::new(), enm.name.clone()),
+                docstring: enm.docstring.clone(),
                 variants: enm.variants.iter().map(|(name, _)| name.clone()).collect(),
+                variant_attrs: enm
+                    .variants
+                    .iter()
+                    .map(|(_, attrs)| {
+                        baml_compiler2_hir_ty::package_interface::ExportedEnumVariantAttrs {
+                            docstring: attrs.docstring.clone(),
+                            json_rename: attrs.json_rename.clone(),
+                        }
+                    })
+                    .collect(),
             },
         )?;
     }

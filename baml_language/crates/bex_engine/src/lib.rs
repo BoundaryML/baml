@@ -7983,6 +7983,7 @@ impl BexEngine {
                                 baml_type::Name::new(&variant.name),
                                 bex_vm_types::RuntimeMountedVariantAttrs {
                                     docstring: variant.docstring.clone(),
+                                    json_rename: variant.json_rename.clone(),
                                 },
                             )
                         })

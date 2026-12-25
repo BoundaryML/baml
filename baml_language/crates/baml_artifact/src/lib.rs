@@ -224,7 +224,11 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 53: `WellKnownType::OsThread` and `baml.sys.OsThread` heap ops
 /// (`OsThreadIsCurrent`, `OsThreadEq`, `OsThreadHash`, `OsThreadSpawn`,
 /// `OsThreadMain`) added to `baml_bcu`.
-pub const FORMAT_VERSION: u32 = 53;
+/// Version 54: `.bmeta` (`PackageInterface`) carries SDK codegen metadata:
+/// declaration docstrings, `ClassCrossing`, JSON tag attributes (extracted
+/// from `#6140` typed tags), `ExportedFunction::is_llm`, `is_language_internal`,
+/// and `FunctionOrigin`.
+pub const FORMAT_VERSION: u32 = 54;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

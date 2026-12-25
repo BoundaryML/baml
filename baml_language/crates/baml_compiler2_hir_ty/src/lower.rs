@@ -945,7 +945,7 @@ impl<'db> LowerCtx<'db> {
                         })
                 }
                 ResolvedTypeDefinition::Exported(exported) => match *exported {
-                    crate::package_interface::ExportedType::Enum { qtn, variants } => variants
+                    crate::package_interface::ExportedType::Enum { qtn, variants, .. } => variants
                         .iter()
                         .any(|variant| variant == short)
                         .then_some(qtn),
