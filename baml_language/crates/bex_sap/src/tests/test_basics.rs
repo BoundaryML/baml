@@ -1252,3 +1252,97 @@ mod bigint_flag_checks {
         );
     }
 }
+
+#[cfg(test)]
+mod first_match_flag_checks {
+    use crate::{
+        baml_db, baml_ty,
+        deserializer::{coercer::ParsingContext, deserialize_flags::Flag},
+        sap_model::{Ty, TyResolvedRef, TypeRefDb},
+    };
+
+    fn db() -> TypeRefDb<'static, &'static str> {
+        baml_db! {
+            class Foo {
+                a: int,
+            }
+            class Bar {
+                b: string,
+            }
+            class WithColor {
+                color: Color,
+            }
+            enum Color {
+                RED,
+                BLUE
+            }
+        }
+    }
+
+    /// `(has a FirstMatch flag, score)` of `raw` coerced to `target_ty`.
+    fn first_match_and_score(target_ty: &Ty<'_, &str>, raw: &str) -> (bool, i32) {
+        let db = db();
+        let parsed = crate::jsonish::parse(raw, crate::jsonish::ParseOptions::default(), true)
+            .expect("jsonish::parse failed");
+        let ctx = ParsingContext::new(&db);
+        let target = db.resolve(target_ty).unwrap();
+        let value = TyResolvedRef::coerce(&ctx, target, &parsed)
+            .expect("coerce failed")
+            .expect("coerce returned None");
+        let has = value
+            .meta
+            .flags
+            .flags()
+            .iter()
+            .any(|f| matches!(f, Flag::FirstMatch(..)));
+        (has, value.score())
+    }
+
+    #[test]
+    fn single_valid_json_has_no_first_match_and_scores_zero() {
+        assert_eq!(
+            first_match_and_score(&baml_ty!(Foo), r#"{"a": 1}"#),
+            (false, 0)
+        );
+        assert_eq!(
+            first_match_and_score(&baml_ty!(WithColor), r#"{"color": "RED"}"#),
+            (false, 0)
+        );
+        assert_eq!(first_match_and_score(&baml_ty!(Color), "RED"), (false, 0));
+        assert_eq!(first_match_and_score(&baml_ty!(int), "42"), (false, 0));
+        assert_eq!(
+            first_match_and_score(&baml_ty!([int]), "[1, 2, 3]"),
+            (false, 0)
+        );
+        assert_eq!(
+            first_match_and_score(&baml_ty!((Foo | Bar)), r#"{"a": 1}"#),
+            (false, 0)
+        );
+    }
+
+    #[test]
+    fn multiple_candidates_keep_first_match() {
+        let cases = [
+            (baml_ty!(Foo), r#"{"a": 1} {"a": 2}"#),
+            (
+                baml_ty!(Foo),
+                "Here are two candidates:\n```json\n{\"a\": 1}\n```\n```json\n{\"a\": 2}\n```",
+            ),
+            (baml_ty!((Foo | Bar)), r#"{"a": 1} {"b": "hi"}"#),
+        ];
+        for (target_ty, raw) in cases {
+            let (has, score) = first_match_and_score(&target_ty, raw);
+            assert!(has, "expected FirstMatch for {raw:?}");
+            assert!(score > 0, "expected a nonzero score for {raw:?}");
+        }
+    }
+
+    #[test]
+    fn json_array_to_singular_keeps_first_match() {
+        assert_eq!(
+            first_match_and_score(&baml_ty!(Foo), r#"[{"a": 1}]"#),
+            (true, 1)
+        );
+        assert_eq!(first_match_and_score(&baml_ty!(int), "[42]"), (true, 1));
+    }
+}
