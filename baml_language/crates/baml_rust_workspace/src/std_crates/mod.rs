@@ -127,3 +127,484 @@ impl<T: Default> Module<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use baml_base::{ClaimedIdentity, Name, RustDirectives};
+    use baml_bcu::{
+        BcuMeta, BcuModule, BcuModuleTables, ExportedClassBody, ExportedFieldAttrs, ExportedType,
+        FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl, LocalEnumVariant, LocalFunc,
+        LocalTypeDecl, LocalTypeDef, PackageInterface, RustClassMeta, RustFnMeta, SymbolTable,
+        TypeDefId,
+        mir::{
+            BuiltinKind, CallLayout, ClassCrossing, FunctionOrigin, MirFunction, MirFunctionKind,
+            RuntimeSignature,
+        },
+    };
+    use baml_type::{
+        Freshness, Literal, RealizedTy, RuntimeTy, Ty, TyTemplate, TyTemplateFunctionParamTy,
+        WireName,
+        wire::{Dependencies, Digest},
+    };
+
+    use super::generate;
+
+    fn empty_tables() -> BcuModuleTables {
+        BcuModuleTables {
+            meta_digest: Digest::default(),
+            compiler_version: String::new(),
+            claimed_version: None,
+            dependencies: Dependencies::default(),
+            files: Vec::new(),
+            file_line_starts: Vec::new(),
+            foreign_file_owners: Vec::new(),
+            type_defs: SymbolTable::new(),
+            globals: SymbolTable::new(),
+            funcs: SymbolTable::new(),
+            impl_rules: Vec::new(),
+            global_init_order: Vec::new(),
+            init_func: None,
+            test_init: None,
+            well_known_types: Vec::new(),
+        }
+    }
+
+    fn field(name: &str, template: TyTemplate<TypeDefId>) -> LocalClassField {
+        LocalClassField {
+            name: Name::new(name),
+            ty: RuntimeTy::Unknown,
+            template,
+            description: None,
+            alias: None,
+            docstring: None,
+            skip: false,
+            stream_done: false,
+            must_exist: false,
+            json_rename: None,
+            json_flatten: false,
+            json_fallback: false,
+            json_omit_null: false,
+            redact: false,
+            tags: Vec::new(),
+        }
+    }
+
+    fn class_def(
+        namespace: &[&str],
+        name: &str,
+        fields: Vec<LocalClassField>,
+        rust_crate: Option<&str>,
+        is_panic: bool,
+        generic_param_count: u32,
+    ) -> LocalTypeDef {
+        LocalTypeDef {
+            namespace: namespace.iter().map(|s| Name::new(*s)).collect(),
+            name: Name::new(name),
+            decl: LocalTypeDecl::Class(LocalClassDecl {
+                fields,
+                description: None,
+                alias: None,
+                docstring: None,
+                stream_done: false,
+                redact: false,
+                is_panic,
+                declared_crossing: ClassCrossing::Fields,
+                media: None,
+                rust_type__vm_only: None,
+                rust: rust_crate.map(|c| RustClassMeta {
+                    crate_name: Some(Name::new(c)),
+                }),
+                generic_param_count,
+                methods: Vec::new(),
+                cleanup: None,
+                tags: Vec::new(),
+            }),
+        }
+    }
+
+    fn enum_def(namespace: &[&str], name: &str, variants: &[&str]) -> LocalTypeDef {
+        LocalTypeDef {
+            namespace: namespace.iter().map(|s| Name::new(*s)).collect(),
+            name: Name::new(name),
+            decl: LocalTypeDecl::Enum(LocalEnumDecl {
+                variants: variants
+                    .iter()
+                    .map(|v| LocalEnumVariant {
+                        name: Name::new(*v),
+                        description: None,
+                        alias: None,
+                        docstring: None,
+                        skip: false,
+                        json_rename: None,
+                        tags: Vec::new(),
+                    })
+                    .collect(),
+                description: None,
+                alias: None,
+                docstring: None,
+                tags: Vec::new(),
+            }),
+        }
+    }
+
+    fn rust_free_fn(
+        namespace: &[&str],
+        name: &str,
+        crate_name: &str,
+        params: Vec<(&str, TyTemplate<TypeDefId>)>,
+        return_type: TyTemplate<TypeDefId>,
+        throws_type: TyTemplate<TypeDefId>,
+    ) -> LocalFunc {
+        let param_names: Vec<String> = params.iter().map(|(n, _)| (*n).to_owned()).collect();
+        let param_types: Vec<TyTemplate<TypeDefId>> = params.into_iter().map(|(_, t)| t).collect();
+        let arity = param_names.len();
+        LocalFunc {
+            key: FuncKey::Free(WireName::own(
+                namespace.iter().map(|s| Name::new(*s)).collect(),
+                Name::new(name),
+            )),
+            file: None,
+            body: MirFunction {
+                arity,
+                span: None,
+                kind: MirFunctionKind::Builtin {
+                    kind: BuiltinKind::Vm,
+                    native_key__vm_only: None,
+                    rust: Some(RustFnMeta {
+                        crate_name: Some(Name::new(crate_name)),
+                        directives: RustDirectives::default(),
+                    }),
+                },
+                lambdas: Vec::new(),
+                synthetic: None,
+                scoped_type_params: Vec::new(),
+                layout: CallLayout(vec![None; arity]),
+                signature: Some(RuntimeSignature {
+                    param_names,
+                    param_types,
+                    param_has_default: vec![false; arity],
+                    return_type,
+                    throws_type,
+                    docstring: None,
+                    display_type_params: Vec::new(),
+                    type_param_names: Vec::new(),
+                    generic_param_bounds: Vec::new(),
+                    display_param_types: vec![String::new(); arity],
+                    display_return_type: String::new(),
+                }),
+                origin: FunctionOrigin::Builtin,
+                body_meta: None,
+                trace_passthrough: false,
+                has_trace_hook: false,
+                inline_scopes: Vec::new(),
+            },
+        }
+    }
+
+    fn empty_reflect_meta() -> BcuMeta {
+        BcuMeta {
+            claimed: ClaimedIdentity::default(),
+            compiler_version: String::new(),
+            dependencies: Dependencies::default(),
+            rows: PackageInterface::default(),
+        }
+    }
+
+    #[test]
+    fn filters_unreferenced_pure_baml_and_runtime_types_while_keeping_reachable() {
+        let mut baml_tables = empty_tables();
+
+        // Unreferenced pure-BAML helper class (with a literal-union field that must not
+        // synthesize an unused literal enum either).
+        let _helper_id = baml_tables.type_defs.push_local(class_def(
+            &["demo"],
+            "_PureBamlHelper",
+            vec![field(
+                "helper_mode",
+                TyTemplate::Union(Box::new([
+                    TyTemplate::Literal(Literal::String("a".into()), Freshness::Regular),
+                    TyTemplate::Literal(Literal::String("b".into()), Freshness::Regular),
+                ])),
+            )],
+            None,
+            false,
+            0,
+        ));
+        let _unused_enum_id =
+            baml_tables
+                .type_defs
+                .push_local(enum_def(&["demo"], "_UnusedEnum", &["X"]));
+
+        // `baml_runtime`-only class & function: must not pull types into std_common_bindings.
+        let runtime_arg_id = baml_tables.type_defs.push_local(class_def(
+            &["sync"],
+            "RuntimeOnlyArg",
+            vec![field("x", TyTemplate::Int)],
+            None,
+            false,
+            0,
+        ));
+        let _runtime_class_id = baml_tables.type_defs.push_local(class_def(
+            &["sync"],
+            "RuntimeOnlyClass",
+            vec![],
+            Some("baml_runtime"),
+            false,
+            0,
+        ));
+        baml_tables.funcs.push_local(rust_free_fn(
+            &["sync"],
+            "runtime_fn",
+            "baml_runtime",
+            vec![("arg", TyTemplate::Class(runtime_arg_id, Box::new([])))],
+            TyTemplate::Null,
+            TyTemplate::Never,
+        ));
+
+        // Panic class + field type: always reachable for `Panic` / `OwnedPanic`.
+        let panic_detail_id = baml_tables.type_defs.push_local(class_def(
+            &["panics"],
+            "PanicDetail",
+            vec![field("code", TyTemplate::Int)],
+            None,
+            false,
+            0,
+        ));
+        let _panic_class_id = baml_tables.type_defs.push_local(class_def(
+            &["panics"],
+            "SamplePanic",
+            vec![field(
+                "detail",
+                TyTemplate::Class(panic_detail_id, Box::new([])),
+            )],
+            None,
+            true,
+            0,
+        ));
+
+        // Standalone `rust "std_demo" class` with no methods: always reachable.
+        let _rust_handle_id = baml_tables.type_defs.push_local(class_def(
+            &["demo"],
+            "OpaqueHandle",
+            vec![],
+            Some("std_demo"),
+            false,
+            0,
+        ));
+
+        // Transitive chain via class field: Outer -> Inner -> InnerKind.
+        let inner_kind_id =
+            baml_tables
+                .type_defs
+                .push_local(enum_def(&["demo"], "InnerKind", &["Fast", "Slow"]));
+        let inner_id = baml_tables.type_defs.push_local(class_def(
+            &["demo"],
+            "Inner",
+            vec![field("kind", TyTemplate::Enum(inner_kind_id))],
+            None,
+            false,
+            0,
+        ));
+        let outer_id = baml_tables.type_defs.push_local(class_def(
+            &["demo"],
+            "Outer",
+            vec![field("inner", TyTemplate::Class(inner_id, Box::new([])))],
+            None,
+            false,
+            0,
+        ));
+
+        // Union member types (lowered to `StdTy::Any`, still reachable via raw TyTemplate).
+        let host_a_id = baml_tables.type_defs.push_local(class_def(
+            &["demo"],
+            "HostA",
+            vec![field("name", TyTemplate::String)],
+            None,
+            false,
+            0,
+        ));
+        let host_b_id = baml_tables.type_defs.push_local(class_def(
+            &["demo"],
+            "HostB",
+            vec![field("ip", TyTemplate::String)],
+            None,
+            false,
+            0,
+        ));
+
+        // Recursive type alias referenced by a reachable class field (like `toml::Table` -> `Item`).
+        let alias_leaf_id = baml_tables.type_defs.push_local(class_def(
+            &["time"],
+            "AliasLeaf",
+            vec![field("n", TyTemplate::Int)],
+            None,
+            false,
+            0,
+        ));
+        let rec_alias_id = TypeDefId::new(
+            u32::try_from(baml_tables.type_defs.local_len()).expect("local_len fits u32"),
+        );
+        let pushed_alias_id = baml_tables.type_defs.push_local(LocalTypeDef {
+            namespace: vec![Name::new("demo")],
+            name: Name::new("RecItem"),
+            decl: LocalTypeDecl::RecursiveTypeAlias {
+                definition: RealizedTy::Union(Box::new([
+                    RealizedTy::List(Box::new(RealizedTy::TypeAlias(rec_alias_id))),
+                    RealizedTy::Class(alias_leaf_id, Box::new([])),
+                ])),
+            },
+        });
+        assert_eq!(pushed_alias_id, rec_alias_id);
+        let table_id = baml_tables.type_defs.push_local(class_def(
+            &["demo"],
+            "Table",
+            vec![field(
+                "items",
+                TyTemplate::Map {
+                    key: Box::new(TyTemplate::String),
+                    value: Box::new(TyTemplate::TypeAlias(rec_alias_id)),
+                },
+            )],
+            None,
+            false,
+            0,
+        ));
+
+        // Generic class argument + callback param/return + throws class.
+        let generic_box_id = baml_tables.type_defs.push_local(class_def(
+            &["demo"],
+            "GenericBox",
+            vec![],
+            None,
+            false,
+            1,
+        ));
+        let generic_arg_id = baml_tables.type_defs.push_local(class_def(
+            &["demo"],
+            "GenericArg",
+            vec![field("v", TyTemplate::Int)],
+            None,
+            false,
+            0,
+        ));
+        let callback_req_id = baml_tables.type_defs.push_local(class_def(
+            &["demo"],
+            "CallbackReq",
+            vec![field("id", TyTemplate::Int)],
+            None,
+            false,
+            0,
+        ));
+        let demo_err_id = baml_tables.type_defs.push_local(class_def(
+            &["errors"],
+            "DemoError",
+            vec![field("message", TyTemplate::String)],
+            None,
+            false,
+            0,
+        ));
+
+        baml_tables.funcs.push_local(rust_free_fn(
+            &["demo"],
+            "do_work",
+            "std_demo",
+            vec![
+                ("outer", TyTemplate::Class(outer_id, Box::new([]))),
+                ("table", TyTemplate::Class(table_id, Box::new([]))),
+                (
+                    "boxed",
+                    TyTemplate::Class(
+                        generic_box_id,
+                        Box::new([TyTemplate::Class(generic_arg_id, Box::new([]))]),
+                    ),
+                ),
+                (
+                    "cb",
+                    TyTemplate::Function {
+                        params: Box::new([TyTemplateFunctionParamTy::required(
+                            Some(Name::new("req")),
+                            TyTemplate::Class(callback_req_id, Box::new([])),
+                        )]),
+                        ret: Box::new(TyTemplate::Null),
+                        throws: Box::new(TyTemplate::Never),
+                    },
+                ),
+            ],
+            TyTemplate::Union(Box::new([
+                TyTemplate::Class(host_a_id, Box::new([])),
+                TyTemplate::Class(host_b_id, Box::new([])),
+            ])),
+            TyTemplate::Class(demo_err_id, Box::new([])),
+        ));
+
+        let baml: BcuModule = baml_tables.finish().expect("baml module finishes");
+        let sap: BcuModule = empty_tables().finish().expect("sap module finishes");
+
+        // Unreferenced `reflect` class must also be omitted.
+        let mut reflect = empty_reflect_meta();
+        reflect.rows.types.entry(vec![]).or_default().insert(
+            Name::new("UnusedReflectClass"),
+            ExportedType::Class {
+                qtn: WireName::own(vec![], Name::new("UnusedReflectClass")),
+                docstring: None,
+                body: ExportedClassBody::Fields(vec![(
+                    Name::new("x"),
+                    Ty::Int,
+                    ExportedFieldAttrs::default(),
+                )]),
+                methods: Vec::new(),
+                generic_params: Vec::new(),
+                generic_param_bounds: Vec::new(),
+                is_panic: false,
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+            },
+        );
+
+        let generated = generate(&baml, &sap, &reflect);
+        let common = &generated.common_bindings;
+        let demo_bindings = &generated.crates["std_demo"].bindings;
+
+        // Unreferenced types and their literal enums must NOT be emitted.
+        for absent in [
+            "_PureBamlHelper",
+            "HelperMode",
+            "_UnusedEnum",
+            "RuntimeOnlyArg",
+            "RuntimeOnlyClass",
+            "UnusedReflectClass",
+        ] {
+            assert!(
+                !common.contains(absent),
+                "unexpectedly emitted {absent} in std_common_bindings:\n{common}"
+            );
+            assert!(
+                !demo_bindings.contains(absent),
+                "unexpectedly re-exported {absent} in std_demo/bindings.rs:\n{demo_bindings}"
+            );
+        }
+
+        // Directly and transitively referenced types, rust classes, and panics MUST be emitted.
+        for present in [
+            "pub mod SamplePanic",
+            "pub mod PanicDetail",
+            "pub mod OpaqueHandle",
+            "pub mod Outer",
+            "pub mod Inner",
+            "pub enum InnerKind",
+            "pub mod HostA",
+            "pub mod HostB",
+            "pub mod Table",
+            "pub mod AliasLeaf",
+            "pub mod GenericBox",
+            "pub mod GenericArg",
+            "pub mod CallbackReq",
+            "pub mod DemoError",
+        ] {
+            assert!(
+                common.contains(present),
+                "expected {present} in std_common_bindings:\n{common}"
+            );
+        }
+    }
+}
