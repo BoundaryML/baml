@@ -190,6 +190,24 @@ pub(crate) fn visible_binding_at_in_scopes(
     at_offset: TextSize,
     name: &Name,
 ) -> Option<BindingId> {
+    find_visible_binding_in_scopes(
+        scopes,
+        scope_bindings,
+        scope_id,
+        at_offset,
+        |_, candidate| candidate == name,
+    )
+}
+
+/// The first visible binding `matches` accepts, in the order a name lookup
+/// tries them.
+fn find_visible_binding_in_scopes(
+    scopes: &[Scope],
+    scope_bindings: &[ScopeBindings],
+    scope_id: FileScopeId,
+    at_offset: TextSize,
+    matches: impl Fn(BindingId, &Name) -> bool,
+) -> Option<BindingId> {
     let mut current = Some(scope_id);
     while let Some(ancestor_id) = current {
         let scope = &scopes[ancestor_id.index() as usize];
@@ -200,13 +218,15 @@ pub(crate) fn visible_binding_at_in_scopes(
 
         let bindings = &scope_bindings[ancestor_id.index() as usize];
         for (binding_idx, binding) in bindings.bindings.iter().enumerate().rev() {
-            if &binding.name == name && binding.visible_from <= at_offset {
-                return Some(BindingId::local(ancestor_id, binding_idx));
+            let id = BindingId::local(ancestor_id, binding_idx);
+            if binding.visible_from <= at_offset && matches(id, &binding.name) {
+                return Some(id);
             }
         }
         for (param_name, param_idx) in &bindings.params {
-            if param_name == name {
-                return Some(BindingId::parameter(ancestor_id, *param_idx));
+            let id = BindingId::parameter(ancestor_id, *param_idx);
+            if matches(id, param_name) {
+                return Some(id);
             }
         }
         current = scope.parent;
@@ -412,6 +432,14 @@ impl FileSemanticIndex<'_> {
             .map(|idx| self.path_resolutions[idx].1)
     }
 
+    /// The innermost scope that owns an expression.
+    pub fn expr_scope(&self, key: ExprMetadataKey) -> Option<FileScopeId> {
+        self.expr_scopes
+            .binary_search_by_key(&key, |(candidate, _)| *candidate)
+            .ok()
+            .map(|idx| self.expr_scopes[idx].1)
+    }
+
     /// Walk ancestor scopes from `scope_id` upward to the root.
     pub fn ancestor_scopes(&self, scope_id: FileScopeId) -> Vec<FileScopeId> {
         let mut ancestors = vec![scope_id];
@@ -439,6 +467,24 @@ impl FileSemanticIndex<'_> {
             scope_id,
             at_offset,
             name,
+        )
+    }
+
+    /// The binding `name` would find at `at_offset` if `renamed` were also
+    /// spelled `name`.
+    pub fn visible_binding_after_rename(
+        &self,
+        scope_id: FileScopeId,
+        at_offset: TextSize,
+        name: &Name,
+        renamed: BindingId,
+    ) -> Option<BindingId> {
+        find_visible_binding_in_scopes(
+            &self.scopes,
+            &self.scope_bindings,
+            scope_id,
+            at_offset,
+            |id, candidate| id == renamed || candidate == name,
         )
     }
 

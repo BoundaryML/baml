@@ -36,7 +36,7 @@
 //! pattern-resolution record in `baml_compiler2_hir_ty`, not more searching
 //! here.
 
-use baml_base::{Name, SourceFile};
+use baml_base::{Name, PathOrigin, SourceFile};
 use baml_compiler2_ast::{Expr, ExprBody};
 use baml_compiler2_hir::{
     contributions::Definition,
@@ -185,6 +185,35 @@ fn find_local_usages(
     func_scope: FileScopeId,
     target_binding: BindingId,
 ) -> Vec<Location> {
+    let index = baml_compiler2_hir::file_semantic_index(db, owner.file(db));
+    let Some(name) = binding_name(index, target_binding, db, owner) else {
+        return Vec::new();
+    };
+    names_in_body(db, owner, func_scope, &name)
+        .into_iter()
+        .filter(|used| used.resolution == PathResolution::Local(target_binding))
+        .map(|used| used.location)
+        .collect()
+}
+
+/// A name written in value position inside a body: a whole `x`, or the first
+/// segment of `x.y`.
+pub(crate) struct NameInBody {
+    pub(crate) location: Location,
+    /// The scope the name is looked up from.
+    pub(crate) scope: FileScopeId,
+    pub(crate) resolution: PathResolution,
+}
+
+/// Every [`NameInBody`] spelled `name` in `owner`'s body, nested lambdas and
+/// parameter defaults included. Type positions are not values, and a path the
+/// compiler wrote is looked up in no scope, so neither is here.
+pub(crate) fn names_in_body(
+    db: &dyn baml_compiler2_hir::Db,
+    owner: baml_compiler2_hir::body::BodyOwnerId<'_>,
+    func_scope: FileScopeId,
+    name: &Name,
+) -> Vec<NameInBody> {
     let file = owner.file(db);
     let index = baml_compiler2_hir::file_semantic_index(db, file);
 
@@ -196,16 +225,10 @@ fn find_local_usages(
         return Vec::new();
     };
 
-    let name = binding_name(index, target_binding, db, owner);
-    let Some(name) = name else {
-        return Vec::new();
-    };
-
-    let mut collector = LocalUsageCollector {
+    let mut collector = BodyNameCollector {
         file,
         index,
         name,
-        target_binding,
         results: Vec::new(),
     };
     collector.collect(
@@ -269,15 +292,14 @@ fn binding_name(
     }
 }
 
-struct LocalUsageCollector<'index, 'db> {
+struct BodyNameCollector<'index, 'db> {
     file: SourceFile,
     index: &'index FileSemanticIndex<'db>,
-    name: Name,
-    target_binding: BindingId,
-    results: Vec<Location>,
+    name: &'index Name,
+    results: Vec<NameInBody>,
 }
 
-impl LocalUsageCollector<'_, '_> {
+impl BodyNameCollector<'_, '_> {
     /// Walk the expressions belonging to `owner_scope`, recursing into
     /// lambda bodies under *their* scope.
     ///
@@ -302,7 +324,10 @@ impl LocalUsageCollector<'_, '_> {
             };
             let expr = &expr_body.exprs[expr_id];
             match expr {
-                Expr::Path(segments) if segments.first() == Some(&self.name) => {
+                Expr::Path(segments)
+                    if segments.first() == Some(self.name)
+                        && matches!(segments.origin(), PathOrigin::Written) =>
+                {
                     let segment_range = source_map.path_segment_span(expr_id, 0);
                     let range =
                         TextRange::at(segment_range.start(), TextSize::of(segments[0].as_str()));
@@ -311,12 +336,16 @@ impl LocalUsageCollector<'_, '_> {
                     }
 
                     let key = ExprMetadataKey::new(metadata_scope, expr_id);
-                    if self.index.path_resolution(key)
-                        == Some(PathResolution::Local(self.target_binding))
+                    if let Some(resolution) = self.index.path_resolution(key)
+                        && let Some(scope) = self.index.expr_scope(key)
                     {
-                        self.results.push(Location {
-                            file: self.file,
-                            range,
+                        self.results.push(NameInBody {
+                            location: Location {
+                                file: self.file,
+                                range,
+                            },
+                            scope,
+                            resolution,
                         });
                     }
                 }
