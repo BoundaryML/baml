@@ -135,9 +135,9 @@ class Subprocess {
     }
 
     /// Request termination. Safe to call repeatedly or after the child exits.
-    /// With `group = true`, requests termination of the child's whole process group. Throws Io
-    /// on Windows or if the child was not started with `detached = true`, and does nothing if the
-    /// child has already exited. Success does not guarantee that every group member was stopped.
+    /// With `group = true`, requests termination of the child's whole process group. Throws Io on
+    /// Windows or if the child was not started with `detached = true`, and does nothing once BAML
+    /// has recorded the child's exit. Processes that left the group or can't be signaled may survive.
     function kill(self, group: bool = false) -> void throws root.errors.Io {
         self._state.kill(group)
     }
