@@ -78,6 +78,31 @@ impl OutputType {
             }
         }
     }
+
+    /// Whether this target supports `backend = "native"` (`baml build --shared`).
+    pub const fn supports_native_backend(self) -> bool {
+        matches!(
+            self,
+            Self::PythonPydantic
+                | Self::PythonPydanticV1
+                | Self::TypescriptNode
+                | Self::Go
+                | Self::Rust
+        )
+    }
+}
+
+/// Which runtime a generated SDK calls. Surfaces as `backend = "bridge"` or
+/// `backend = "native"` in a `[bridge.<name>]` section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, strum::EnumString, strum::Display)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Backend {
+    /// Default runtime: the embedded engine behind the protobuf bridge.
+    #[default]
+    Bridge,
+    /// Native AOT shared library (`baml build --shared`), called through its
+    /// `baml_lib_*` C ABI.
+    Native,
 }
 
 /// Identifier-casing policy a code generator must respect. Surfaces as
