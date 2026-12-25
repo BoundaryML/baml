@@ -398,6 +398,47 @@ pub mod fs {
                 }
             }
         }
+        #[derive(Debug)]
+        pub enum TruncateError {
+            InvalidArgument(crate::bindings::errors::InvalidArgument::Owned),
+            Io(crate::bindings::errors::Io::Owned),
+            Panic(crate::bindings::OwnedPanic),
+        }
+        impl ::core::convert::From<crate::bindings::errors::InvalidArgument::Owned> for TruncateError {
+            fn from(err: crate::bindings::errors::InvalidArgument::Owned) -> Self {
+                Self::InvalidArgument(err)
+            }
+        }
+        impl ::core::convert::From<crate::bindings::errors::Io::Owned> for TruncateError {
+            fn from(err: crate::bindings::errors::Io::Owned) -> Self {
+                Self::Io(err)
+            }
+        }
+        impl ::core::convert::From<crate::bindings::OwnedPanic> for TruncateError {
+            fn from(panic: crate::bindings::OwnedPanic) -> Self {
+                Self::Panic(panic)
+            }
+        }
+        unsafe impl ::baml_native_rt::__glue::__IntoThrownRawVal for TruncateError {
+            unsafe fn into_thrown_raw(
+                self,
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
+                match self {
+                    Self::InvalidArgument(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::Io(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::Panic(panic) => unsafe {
+                        ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(panic, ctx)
+                    },
+                }
+            }
+        }
         pub trait Rust:
             ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
         {
@@ -432,6 +473,28 @@ pub mod fs {
                 offset: i64,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<i64, SeekFromError>,
+            > + ::core::marker::Send;
+            fn sync_data(
+                &self,
+            ) -> impl ::core::future::Future<
+                Output = ::core::result::Result<
+                    (),
+                    crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
+                >,
+            > + ::core::marker::Send;
+            fn sync_all(
+                &self,
+            ) -> impl ::core::future::Future<
+                Output = ::core::result::Result<
+                    (),
+                    crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
+                >,
+            > + ::core::marker::Send;
+            fn truncate(
+                &self,
+                len: i64,
+            ) -> impl ::core::future::Future<
+                Output = ::core::result::Result<(), TruncateError>,
             > + ::core::marker::Send;
             fn _write_some(
                 &self,

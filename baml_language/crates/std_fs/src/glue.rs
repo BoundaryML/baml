@@ -456,6 +456,58 @@ pub extern "C" fn __baml_rust_M_4_baml_1_2_fs_4_File_10_seek_ufrom(
     }
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_M_4_baml_1_2_fs_4_File_10_sync_udata(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(ctx, || {
+            let this_arc: ::std::sync::Arc<crate::fs::File> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            __glue::spawn_owned_async_result(ctx, async move {
+                <crate::fs::File as crate::bindings::fs::File::Rust>::sync_data(&*this_arc).await
+            })
+        })
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_M_4_baml_1_2_fs_4_File_9_sync_uall(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(ctx, || {
+            let this_arc: ::std::sync::Arc<crate::fs::File> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            __glue::spawn_owned_async_result(ctx, async move {
+                <crate::fs::File as crate::bindings::fs::File::Rust>::sync_all(&*this_arc).await
+            })
+        })
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_M_4_baml_1_2_fs_4_File_8_truncate(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(ctx, || {
+            let this_arc: ::std::sync::Arc<crate::fs::File> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            let val_0 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize))
+            };
+            __glue::spawn_owned_async_result(ctx, async move {
+                <crate::fs::File as crate::bindings::fs::File::Rust>::truncate(&*this_arc, val_0)
+                    .await
+            })
+        })
+    }
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_2_fs_4_File_13__uwrite_usome(
     ctx: *mut BamlCtx,
     argv: *const RawVal,

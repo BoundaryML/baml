@@ -456,6 +456,44 @@ impl FileResource for FsFileHandle {
         })
     }
 
+    fn sync_data(self: Arc<Self>) -> OpOutput<()> {
+        OpOutput::async_op(async move {
+            let guard = self.0.lock().await;
+            let f = guard.as_ref().ok_or_else(closed_err)?;
+            f.sync_data().await.map_err(|e| VmBamlError::Io {
+                message: format!("Failed to sync file data: {e}"),
+            })?;
+            Ok(())
+        })
+    }
+
+    fn sync_all(self: Arc<Self>) -> OpOutput<()> {
+        OpOutput::async_op(async move {
+            let guard = self.0.lock().await;
+            let f = guard.as_ref().ok_or_else(closed_err)?;
+            f.sync_all().await.map_err(|e| VmBamlError::Io {
+                message: format!("Failed to sync file: {e}"),
+            })?;
+            Ok(())
+        })
+    }
+
+    fn truncate(self: Arc<Self>, len: i64) -> OpOutput<()> {
+        let Ok(len) = u64::try_from(len) else {
+            return OpOutput::err(VmBamlError::InvalidArgument {
+                message: format!("baml.fs.File.truncate: len cannot be negative: {len}"),
+            });
+        };
+        OpOutput::async_op(async move {
+            let guard = self.0.lock().await;
+            let f = guard.as_ref().ok_or_else(closed_err)?;
+            f.set_len(len).await.map_err(|e| VmBamlError::Io {
+                message: format!("Failed to truncate: {e}"),
+            })?;
+            Ok(())
+        })
+    }
+
     fn _write_some(self: Arc<Self>, data: Vec<u8>) -> OpOutput<i64> {
         OpOutput::async_op(async move {
             use tokio::io::AsyncWriteExt;
@@ -572,7 +610,7 @@ impl io::IoNamespaceFs for NativeSysOps {
             };
             // Modes that create the file also auto-create missing parent dirs,
             // matching Bun's `Bun.write` behavior.
-            let creates = matches!(mode.as_str(), "w" | "w+" | "a" | "a+");
+            let creates = matches!(mode.as_str(), "w" | "w+" | "a" | "a+" | "x" | "x+");
             if creates {
                 if let Some(parent) = path.parent() {
                     if !parent.as_os_str().is_empty() {
@@ -628,10 +666,25 @@ impl io::IoNamespaceFs for NativeSysOps {
                         .open(&path)
                         .await
                 }
+                "x" => {
+                    tokio::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                        .await
+                }
+                "x+" => {
+                    tokio::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                        .await
+                }
                 _ => {
                     return Err(VmRustFnError::from(VmBamlError::InvalidArgument {
                         message: format!(
-                            "Unsupported file mode '{mode}': expected \"r\", \"r+\", \"w\", \"w+\", \"a\", or \"a+\""
+                            "Unsupported file mode '{mode}': expected \"r\", \"r+\", \"w\", \"w+\", \"a\", \"a+\", \"x\", or \"x+\""
                         ),
                     }));
                 }

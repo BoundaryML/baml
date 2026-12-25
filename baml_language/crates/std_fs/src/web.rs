@@ -346,6 +346,20 @@ impl Natives {
                     can_write: true,
                 },
             ),
+            Mode::X => (
+                fs_proto::OPEN_WRITE | fs_proto::OPEN_CREATE_NEW,
+                self::fs::FileAccess {
+                    can_read: false,
+                    can_write: true,
+                },
+            ),
+            Mode::XPlus => (
+                fs_proto::OPEN_READ | fs_proto::OPEN_WRITE | fs_proto::OPEN_CREATE_NEW,
+                self::fs::FileAccess {
+                    can_read: true,
+                    can_write: true,
+                },
+            ),
         };
         let mut req = encode_path(&path);
         req.extend_from_slice(&flags.to_le_bytes());
@@ -778,6 +792,32 @@ impl self::fs::File {
         Ok(i64::try_from(n).unwrap_or(i64::MAX))
     }
 
+    pub(crate) async fn truncate_to(
+        &self,
+        len: u64,
+    ) -> Result<(), crate::bindings::fs::File::TruncateError> {
+        use crate::bindings::fs::File::TruncateError;
+
+        let io = |message: String| TruncateError::Io(Io::Owned { message });
+        let Some(handle) = self.raw() else {
+            return Err(io("File handle is closed".to_string()));
+        };
+        if !self.access.can_write {
+            return Err(io("File is not open for writing".to_string()));
+        }
+        let mut req = Vec::with_capacity(12);
+        req.extend_from_slice(&handle.to_le_bytes());
+        req.extend_from_slice(&len.to_le_bytes());
+        call_fs("baml.fs.File.truncate", fs_proto::FILE_TRUNCATE, &req)
+            .await
+            .map_err(|e| match e {
+                FsErr::Unavailable(what) => TruncateError::Panic(unavailable_panic(&what)),
+                FsErr::Io(msg) => io(format!("Failed to truncate file: {msg}")),
+            })?;
+        Ok(())
+    }
+
+    /// Also backs `sync_data` and `sync_all`: hosts implement `FILE_FLUSH` as a full sync.
     pub(crate) async fn flush_handle(&self) -> Result<(), OwnedThrow<Io::Owned>> {
         let Some(handle) = self.raw() else {
             return Err(io_owned("File handle is closed".to_string()));
@@ -881,6 +921,22 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
         offset: i64,
     ) -> Result<i64, crate::bindings::fs::File::SeekFromError> {
         self.seek_from_pos(whence, offset).await
+    }
+    async fn sync_data(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+        self.flush_handle().await
+    }
+    async fn sync_all(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+        self.flush_handle().await
+    }
+    async fn truncate(&self, len: i64) -> Result<(), crate::bindings::fs::File::TruncateError> {
+        let Ok(len) = u64::try_from(len) else {
+            return Err(crate::bindings::fs::File::TruncateError::InvalidArgument(
+                InvalidArgument::Owned {
+                    message: "baml.fs.File.truncate: len cannot be negative".to_string(),
+                },
+            ));
+        };
+        self.truncate_to(len).await
     }
     async fn _write_some(&self, data: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
         self.write_some(data).await

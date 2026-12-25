@@ -840,6 +840,18 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
               rec.chain = next.catch(() => {});
               return await next;
             }
+            case FsOp.FILE_TRUNCATE: {
+              const rec = handles.get(v.getUint32(0, true)), len = v.getBigUint64(4, true);
+              if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
+              if (len > BigInt(Number.MAX_SAFE_INTEGER)) throw { code: FsErr.OTHER, message: "length exceeds exact JavaScript integer range" };
+              const next = rec.chain.then(async () => {
+                if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
+                await rec.fh.truncate(Number(len));
+                return new Uint8Array(0);
+              });
+              rec.chain = next.catch(() => {});
+              return await next;
+            }
             case FsOp.FILE_CLOSE: {
               const h = v.getUint32(0, true), rec = handles.get(h);
               if (!rec || rec.kind !== "file") return new Uint8Array(0);
@@ -1280,6 +1292,7 @@ export declare const FsOp: Readonly<{
   WRITE_ATOMIC: 20;
   LOCK: 21;
   FILE_CLOSE: 22;
+  FILE_TRUNCATE: 23;
 }>;
 
 export declare const FsErr: Readonly<{
