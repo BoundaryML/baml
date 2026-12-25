@@ -12,7 +12,7 @@ use crate::{
     EncodeError, Value, decode_dynamic, encode_dynamic,
     error::DecodeError,
     library::{FunctionDecl, Linked, Program, TypeDecl},
-    wire::{Reader, Writer},
+    wire::{EncodeBuf, INLINE_CAP, Reader, Writer},
 };
 
 fn describe() -> serde_json::Value {
@@ -86,11 +86,11 @@ fn linked(shape: &'static str) -> Arc<Linked> {
 const WALK: &str = r#"(a:@Node,?pick:<lit:"red"|lit:7>)->@Node"#;
 
 fn write(linked: &Arc<Linked>, f: impl FnOnce(&mut Writer<'_>)) -> (Vec<u8>, Option<EncodeError>) {
-    let mut buf = Vec::new();
+    let mut buf = EncodeBuf::new();
     let mut w = Writer::new(&mut buf, linked);
     f(&mut w);
     let error = w.finish_sent().err().map(|(e, _)| e);
-    (buf, error)
+    (buf.into_vec(), error)
 }
 
 #[test]
@@ -442,13 +442,13 @@ fn a_cancel_token_is_sent_in_the_options_block_when_the_library_takes_it() {
     })
     .unwrap();
     assert_eq!(kind, 0x101);
-    let mut bytes = Vec::new();
+    let mut bytes = EncodeBuf::new();
     let mut w = crate::wire::Writer::new(&mut bytes, &new);
     encode(&mut w).unwrap();
     drop(w);
     assert_eq!(
-        bytes,
-        [1, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0xAA],
+        bytes.as_slice(),
+        &[1, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0xAA],
         "options block"
     );
 }
@@ -511,7 +511,7 @@ fn a_generic_union_is_laid_out_per_instantiation() {
 #[test]
 fn a_host_value_sent_twice_in_one_call_is_one_token() {
     let l = linked(WALK);
-    let mut buf = Vec::new();
+    let mut buf = EncodeBuf::new();
     let sent = crate::HostValue::new(3_i32);
     let other = crate::HostValue::new(3_i32);
     {
@@ -681,7 +681,7 @@ fn retire_generation_clears_target_generation_and_respects_other_libs_and_window
 
     let hv_dropped = Arc::new(AtomicBool::new(false));
     let hv = crate::HostValue::new(Flag(Arc::clone(&hv_dropped)));
-    let mut buf = Vec::new();
+    let mut buf = EncodeBuf::new();
     let token = {
         let mut w = Writer::new(&mut buf, &l);
         hv.send(&mut w);
@@ -759,7 +759,7 @@ fn tuples_through_arity_32_implement_baml_value() {
 
     let l = linked(WALK);
     let t9 = (1i64, 2, 3, 4, 5, 6, 7, 8, 9);
-    let mut buf = Vec::new();
+    let mut buf = EncodeBuf::new();
     {
         let mut w = Writer::new(&mut buf, &l);
         <(_, _, _, _, _, _, _, _, _) as crate::codec::Encode>::encode(&t9, &mut w);
@@ -816,7 +816,7 @@ fn generic_field_substitution_normalizes_and_round_trips() {
             },
         )],
     };
-    let mut buf = Vec::new();
+    let mut buf = EncodeBuf::new();
     {
         let mut w = Writer::new(&mut buf, &l);
         encode_dynamic(&env, &mut w);
@@ -847,11 +847,130 @@ fn generic_field_substitution_normalizes_and_round_trips() {
         }
     );
 
-    let mut out = Vec::new();
+    let mut out = EncodeBuf::new();
     let mut w = Writer::new(&mut out, &l);
     encode_dynamic(&decoded, &mut w);
     assert!(matches!(
         w.finish_sent(),
         Err((EncodeError::WrongValue { .. }, _))
     ));
+}
+
+#[test]
+fn encode_buf_stays_inline_up_to_cap_and_spills_cleanly() {
+    let mut buf = EncodeBuf::new();
+    assert!(buf.is_inline());
+
+    // Fill exactly to INLINE_CAP without spilling to the heap.
+    let exact = vec![0xABu8; INLINE_CAP];
+    buf.extend_from_slice(&exact);
+    assert!(buf.is_inline());
+    assert_eq!(buf.as_slice(), exact.as_slice());
+
+    // Inline splice: shrink, replace, and insert while staying within INLINE_CAP.
+    buf.splice(4, 10, &[1, 2, 3]);
+    assert!(buf.is_inline());
+    assert_eq!(buf.len(), INLINE_CAP - 7);
+    assert_eq!(&buf.as_slice()[..7], &[0xAB, 0xAB, 0xAB, 0xAB, 1, 2, 3]);
+
+    // Splice that pushes past INLINE_CAP promotes to Heap cleanly.
+    let spill = [9u8; 16];
+    buf.splice(4, 0, &spill);
+    assert!(!buf.is_inline());
+    assert_eq!(buf.len(), INLINE_CAP - 7 + 16);
+    assert_eq!(&buf.as_slice()[..4], &[0xAB; 4]);
+    assert_eq!(&buf.as_slice()[4..20], &spill);
+    assert_eq!(&buf.as_slice()[20..23], &[1, 2, 3]);
+    assert_eq!(&buf.as_slice()[23..], &vec![0xABu8; INLINE_CAP - 14][..]);
+
+    // Push spillover from a fresh inline buffer.
+    let mut push_buf = EncodeBuf::new();
+    for i in 0..INLINE_CAP {
+        push_buf.push(u8::try_from(i & 0xFF).unwrap());
+    }
+    assert!(push_buf.is_inline());
+    push_buf.push(0xFE);
+    assert!(!push_buf.is_inline());
+    assert_eq!(push_buf.len(), INLINE_CAP + 1);
+    assert_eq!(push_buf.as_slice()[INLINE_CAP], 0xFE);
+}
+
+#[test]
+fn bulk_scalar_vecs_round_trip_and_validate_bounds() {
+    use crate::codec::{Decode, Encode};
+
+    let l = linked(WALK);
+
+    // Small lists stay inline in EncodeBuf.
+    let small_ints = vec![-100i64, 0, 42, i64::MIN, i64::MAX];
+    let small_floats = vec![-0.0f64, 0.0, 1.5, f64::INFINITY, f64::NEG_INFINITY];
+    let small_bools = vec![true, false, true, true, false];
+
+    let mut small_buf = EncodeBuf::new();
+    {
+        let mut w = Writer::new(&mut small_buf, &l);
+        small_ints.encode(&mut w);
+        small_floats.encode(&mut w);
+        small_bools.encode(&mut w);
+        assert!(w.finish_sent().is_ok());
+    }
+    assert!(small_buf.is_inline());
+
+    let mut r = Reader::new(&small_buf, &l);
+    assert_eq!(Vec::<i64>::decode(&mut r), Ok(small_ints));
+    let got_floats = Vec::<f64>::decode(&mut r).unwrap();
+    assert_eq!(got_floats.len(), small_floats.len());
+    for (a, b) in got_floats.iter().zip(&small_floats) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+    assert_eq!(Vec::<bool>::decode(&mut r), Ok(small_bools));
+    assert_eq!(r.finish(), Ok(()));
+
+    // Large lists spill to heap and round-trip identically (including NaN bits and empty lists).
+    let large_ints: Vec<i64> = (-200..200).map(|i| i * 1_000_003).collect();
+    let large_floats: Vec<f64> = (0..100)
+        .map(|i| {
+            if i == 50 {
+                f64::NAN
+            } else {
+                f64::from(i) * 0.25
+            }
+        })
+        .collect();
+    let large_bools: Vec<bool> = (0..400).map(|i| i % 3 == 0).collect();
+
+    let mut big_buf = EncodeBuf::new();
+    {
+        let mut w = Writer::new(&mut big_buf, &l);
+        Vec::<i64>::new().encode(&mut w);
+        large_ints.encode(&mut w);
+        large_floats.encode(&mut w);
+        large_bools.encode(&mut w);
+        assert!(w.finish_sent().is_ok());
+    }
+    assert!(!big_buf.is_inline());
+
+    let mut r = Reader::new(&big_buf, &l);
+    assert_eq!(Vec::<i64>::decode(&mut r), Ok(vec![]));
+    assert_eq!(Vec::<i64>::decode(&mut r), Ok(large_ints));
+    let got_large_floats = Vec::<f64>::decode(&mut r).unwrap();
+    assert_eq!(got_large_floats.len(), large_floats.len());
+    for (a, b) in got_large_floats.iter().zip(&large_floats) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+    assert_eq!(Vec::<bool>::decode(&mut r), Ok(large_bools));
+    assert_eq!(r.finish(), Ok(()));
+
+    // Error paths: invalid bool byte and truncated payload / huge count.
+    let mut bad_bool = Reader::new(&[3, 0, 0, 0, 0, 1, 7], &l);
+    assert_eq!(
+        bad_bool.bool_vec(),
+        Err(DecodeError::InvalidBool { byte: 7 })
+    );
+
+    let mut truncated_ints = Reader::new(&[2, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9], &l);
+    assert_eq!(truncated_ints.i64_vec(), Err(DecodeError::Truncated));
+
+    let mut overflow_ints = Reader::new(&[0xFF, 0xFF, 0xFF, 0xFF], &l);
+    assert_eq!(overflow_ints.i64_vec(), Err(DecodeError::Truncated));
 }

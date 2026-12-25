@@ -39,9 +39,212 @@ pub mod tag {
     pub const HOST_VALUE: u8 = 17;
 }
 
+/// Inline capacity of [`EncodeBuf`] before spilling to a heap `Vec<u8>`.
+pub(crate) const INLINE_CAP: usize = 256;
+
+/// Stack-first byte buffer for wire encoding.
+///
+/// Payloads up to [`INLINE_CAP`] bytes stay inline on the stack with zero heap
+/// allocation; larger payloads promote once to a heap `Vec<u8>`.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum EncodeBuf {
+    Inline { buf: [u8; INLINE_CAP], len: usize },
+    Heap(Vec<u8>),
+}
+
+impl Default for EncodeBuf {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::ops::Deref for EncodeBuf {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl EncodeBuf {
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self::Inline {
+            buf: [0u8; INLINE_CAP],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_slice(bytes: &[u8]) -> Self {
+        if bytes.len() <= INLINE_CAP {
+            let mut buf = [0u8; INLINE_CAP];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self::Inline {
+                buf,
+                len: bytes.len(),
+            }
+        } else {
+            Self::Heap(bytes.to_vec())
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len,
+            Self::Heap(vec) => vec.len(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        match self {
+            Self::Inline { len, .. } => *len = 0,
+            Self::Heap(vec) => vec.clear(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, index: usize) -> Option<&u8> {
+        self.as_slice().get(index)
+    }
+
+    #[inline]
+    pub(crate) fn reserve(&mut self, additional: usize) {
+        match self {
+            Self::Inline { buf, len } => {
+                if additional > INLINE_CAP - *len {
+                    let cap = len.saturating_add(additional).max(INLINE_CAP * 2);
+                    let mut vec = Vec::with_capacity(cap);
+                    vec.extend_from_slice(&buf[..*len]);
+                    *self = Self::Heap(vec);
+                }
+            }
+            Self::Heap(vec) => vec.reserve(additional),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, byte: u8) {
+        match self {
+            Self::Inline { buf, len } if *len < INLINE_CAP => {
+                buf[*len] = byte;
+                *len += 1;
+            }
+            _ => {
+                self.reserve(1);
+                if let Self::Heap(vec) = self {
+                    vec.push(byte);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn extend_from_slice(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Inline { buf, len } if bytes.len() <= INLINE_CAP - *len => {
+                let end = *len + bytes.len();
+                buf[*len..end].copy_from_slice(bytes);
+                *len = end;
+            }
+            _ => {
+                self.reserve(bytes.len());
+                if let Self::Heap(vec) = self {
+                    vec.extend_from_slice(bytes);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn extend_chunks<const K: usize, T>(
+        &mut self,
+        items: &[T],
+        mut encode: impl FnMut(&T) -> [u8; K],
+    ) {
+        let Some(total) = items.len().checked_mul(K) else {
+            return;
+        };
+        if total == 0 {
+            return;
+        }
+        self.reserve(total);
+        match self {
+            Self::Inline { buf, len } => {
+                let start = *len;
+                let end = start + total;
+                for (chunk, item) in buf[start..end].as_chunks_mut::<K>().0.iter_mut().zip(items) {
+                    *chunk = encode(item);
+                }
+                *len = end;
+            }
+            Self::Heap(vec) => {
+                let start = vec.len();
+                vec.resize(start + total, 0);
+                for (chunk, item) in vec[start..].as_chunks_mut::<K>().0.iter_mut().zip(items) {
+                    *chunk = encode(item);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn splice(&mut self, at: usize, remove: usize, bytes: &[u8]) {
+        match self {
+            Self::Inline { buf, len } => {
+                let at = at.min(*len);
+                let end = at.saturating_add(remove).min(*len);
+                let removed = end - at;
+                let new_len = (*len - removed).saturating_add(bytes.len());
+                if new_len <= INLINE_CAP {
+                    let tail_dest = at + bytes.len();
+                    buf.copy_within(end..*len, tail_dest);
+                    buf[at..tail_dest].copy_from_slice(bytes);
+                    *len = new_len;
+                } else {
+                    let mut vec = Vec::with_capacity(new_len.max(INLINE_CAP * 2));
+                    vec.extend_from_slice(&buf[..at]);
+                    vec.extend_from_slice(bytes);
+                    vec.extend_from_slice(&buf[end..*len]);
+                    *self = Self::Heap(vec);
+                }
+            }
+            Self::Heap(vec) => {
+                let at = at.min(vec.len());
+                let end = at.saturating_add(remove).min(vec.len());
+                vec.splice(at..end, bytes.iter().copied());
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_inline(&self) -> bool {
+        matches!(self, Self::Inline { .. })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_vec(self) -> Vec<u8> {
+        match self {
+            Self::Inline { buf, len } => buf[..len].to_vec(),
+            Self::Heap(vec) => vec,
+        }
+    }
+}
+
 /// Writes argument bytes (host → library).
 pub struct Writer<'a> {
-    buf: &'a mut Vec<u8>,
+    buf: &'a mut EncodeBuf,
     linked: &'a Arc<Linked>,
     error: Option<EncodeError>,
     /// What the bytes hand over to the library (host values, host
@@ -72,7 +275,7 @@ impl Drop for Writer<'_> {
 pub(crate) const MAX_DEPTH: usize = 256;
 
 impl<'a> Writer<'a> {
-    pub(crate) fn new(buf: &'a mut Vec<u8>, linked: &'a Arc<Linked>) -> Self {
+    pub(crate) fn new(buf: &'a mut EncodeBuf, linked: &'a Arc<Linked>) -> Self {
         buf.clear();
         Self {
             buf,
@@ -168,8 +371,7 @@ impl<'a> Writer<'a> {
 
     /// Replaces `remove` bytes at `at` with `bytes`.
     pub(crate) fn splice(&mut self, at: usize, remove: usize, bytes: &[u8]) {
-        let end = (at + remove).min(self.buf.len());
-        self.buf.splice(at..end, bytes.iter().copied());
+        self.buf.splice(at, remove, bytes);
     }
 
     #[inline]
@@ -243,6 +445,41 @@ impl<'a> Writer<'a> {
     pub fn bytes(&mut self, b: &[u8]) {
         self.count(b.len());
         self.buf.extend_from_slice(b);
+    }
+
+    /// Writes a length-prefixed slice of `i64` values with a single upfront
+    /// capacity reservation.
+    #[inline]
+    pub fn i64_slice(&mut self, values: &[i64]) {
+        if values.len().checked_mul(8).is_none() {
+            self.fail(EncodeError::TooLong);
+            self.u32(0);
+            return;
+        }
+        self.count(values.len());
+        self.buf.extend_chunks(values, |&v| v.to_le_bytes());
+    }
+
+    /// Writes a length-prefixed slice of `f64` values with a single upfront
+    /// capacity reservation.
+    #[inline]
+    pub fn f64_slice(&mut self, values: &[f64]) {
+        if values.len().checked_mul(8).is_none() {
+            self.fail(EncodeError::TooLong);
+            self.u32(0);
+            return;
+        }
+        self.count(values.len());
+        self.buf
+            .extend_chunks(values, |&v| v.to_bits().to_le_bytes());
+    }
+
+    /// Writes a length-prefixed slice of `bool` values with a single upfront
+    /// capacity reservation.
+    #[inline]
+    pub fn bool_slice(&mut self, values: &[bool]) {
+        self.count(values.len());
+        self.buf.extend_chunks(values, |&v| [u8::from(v)]);
     }
 
     pub fn bigint(&mut self, v: &BigInt) {
@@ -561,6 +798,48 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn bytes(&mut self) -> Result<Vec<u8>, DecodeError> {
         Ok(self.byte_slice()?.to_vec())
+    }
+
+    /// Reads a length-prefixed list of `i64` values with a single upfront
+    /// bounds check and contiguous little-endian conversion.
+    #[inline]
+    pub fn i64_vec(&mut self) -> Result<Vec<i64>, DecodeError> {
+        let n = self.count()?;
+        let byte_len = n.checked_mul(8).ok_or(DecodeError::Truncated)?;
+        let bytes = self.take(byte_len)?;
+        Ok(bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|&chunk| i64::from_le_bytes(chunk))
+            .collect())
+    }
+
+    /// Reads a length-prefixed list of `f64` values with a single upfront
+    /// bounds check and contiguous little-endian conversion.
+    #[inline]
+    pub fn f64_vec(&mut self) -> Result<Vec<f64>, DecodeError> {
+        let n = self.count()?;
+        let byte_len = n.checked_mul(8).ok_or(DecodeError::Truncated)?;
+        let bytes = self.take(byte_len)?;
+        Ok(bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|&chunk| f64::from_bits(u64::from_le_bytes(chunk)))
+            .collect())
+    }
+
+    /// Reads a length-prefixed list of `bool` values with a single upfront
+    /// bounds check and bulk byte validation before allocating.
+    #[inline]
+    pub fn bool_vec(&mut self) -> Result<Vec<bool>, DecodeError> {
+        let n = self.count()?;
+        let bytes = self.take(n)?;
+        if let Some(&byte) = bytes.iter().find(|&&b| b > 1) {
+            return Err(DecodeError::InvalidBool { byte });
+        }
+        Ok(bytes.iter().map(|&b| b != 0).collect())
     }
 
     #[inline]

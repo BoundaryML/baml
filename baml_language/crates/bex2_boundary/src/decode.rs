@@ -107,12 +107,16 @@ pub fn decode_arguments(
                 ARG_OMITTED if p.has_default => slots.push(None),
                 ARG_OMITTED => return Err(format!("missing required argument `{name}`")),
                 ARG_PRESENT => {
-                    let dv = d
-                        .read_typed_dyn(&p.ty, 0)
-                        .map_err(|e| format!("argument `{name}`: {e}"))?;
-                    let v = d
-                        .build(&dv, &p.ty, 0)
-                        .map_err(|e| format!("argument `{name}`: {e}"))?;
+                    let v = if is_direct_typed(inputs.program, &p.ty) {
+                        d.decode_typed_direct(&p.ty, 0)
+                            .map_err(|e| format!("argument `{name}`: {e}"))?
+                    } else {
+                        let dv = d
+                            .read_typed_dyn(&p.ty, 0)
+                            .map_err(|e| format!("argument `{name}`: {e}"))?;
+                        d.build(&dv, &p.ty, 0)
+                            .map_err(|e| format!("argument `{name}`: {e}"))?
+                    };
                     slots.push(Some(d.w().push_root(v)));
                 }
                 other => {
@@ -450,8 +454,10 @@ struct Decoder<'a, 'c> {
 /// Up to [`TypeCache::SLOTS`] type objects, each rooted through its slot.
 struct TypeCache {
     keys: Vec<Ty>,
-    /// Heap memory, so a slot's address stays put when the decoder moves.
-    slots: Box<[Value; TypeCache::SLOTS]>,
+    /// Heap memory, so a slot's address stays put when the decoder moves;
+    /// made on the first type object cached, so a call that makes none
+    /// pays nothing.
+    slots: Option<Box<[Value; TypeCache::SLOTS]>>,
     /// The worker's external-root mark before the first slot was rooted.
     mark: Option<usize>,
 }
@@ -462,7 +468,7 @@ impl TypeCache {
     fn new() -> Self {
         Self {
             keys: Vec::new(),
-            slots: Box::new([Value::NULL; Self::SLOTS]),
+            slots: None,
             mark: None,
         }
     }
@@ -477,6 +483,50 @@ impl Drop for Decoder<'_, '_> {
         if let Some(mark) = self.types.mark {
             self.cx.worker().pop_external_roots_to(mark);
         }
+    }
+}
+
+/// Maximum type-graph nodes visited when checking direct-decode eligibility so
+/// shared DAG-shaped class graphs never incur exponential traversal time.
+const DIRECT_TYPED_BUDGET: usize = 256;
+
+/// True when a typed value of `ty` can be decoded straight into BAML heap
+/// [`Value`]s without building an intermediate [`Dyn`] tree: no unions,
+/// interfaces, `unknown`, host values, handles, recursive aliases, or generic
+/// class arguments anywhere inside `ty`.
+fn is_direct_typed(program: &Program, ty: &Ty) -> bool {
+    let mut budget = DIRECT_TYPED_BUDGET;
+    is_direct_typed_bounded(program, ty, 0, &mut budget)
+}
+
+fn is_direct_typed_bounded(program: &Program, ty: &Ty, depth: usize, budget: &mut usize) -> bool {
+    if depth >= MAX_DEPTH || *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    match ty {
+        Ty::Int | Ty::Float | Ty::Bool | Ty::Null | Ty::String | Ty::Bytes | Ty::Enum(_) => true,
+        Ty::Alias(_, body) => is_direct_typed_bounded(program, body, depth + 1, budget),
+        Ty::Optional(inner) => {
+            let (members, _) = flat_view(ty);
+            matches!(members, [only] if is_direct_typed_bounded(program, only, depth + 1, budget))
+                && !matches!(inner.as_ref(), Ty::Optional(_) | Ty::Union(_) | Ty::Null)
+        }
+        Ty::List(elem) => is_direct_typed_bounded(program, elem, depth + 1, budget),
+        Ty::Class(id) => {
+            if is_host_value_type(program, *id) {
+                return false;
+            }
+            let def = program.type_def(*id);
+            matches!(def.runtime, RuntimeType::Class(_))
+                && match &def.kind {
+                    TypeKind::Class { fields } => fields
+                        .iter()
+                        .all(|f| is_direct_typed_bounded(program, &f.ty, depth + 1, budget)),
+                    _ => false,
+                }
+        }
+        _ => false,
     }
 }
 
@@ -1216,6 +1266,146 @@ impl<'a, 'c> Decoder<'a, 'c> {
         Ok(())
     }
 
+    /// Tree-free direct decode for non-union typed shapes (`is_direct_typed`):
+    /// reads bytes directly into BAML [`Value`]s without allocating an
+    /// intermediate [`Dyn`] tree or `Vec<Dyn>`.
+    fn decode_typed_direct(&mut self, ty: &Ty, depth: usize) -> Result<Value, String> {
+        match ty {
+            Ty::Alias(_, body) => return self.decode_typed_direct(body, depth),
+            Ty::Optional(inner) => {
+                if depth >= MAX_DEPTH {
+                    return Err(nested());
+                }
+                if !self.r.present()? {
+                    return Ok(Value::NULL);
+                }
+                return self.decode_typed_direct(inner, depth + 1);
+            }
+            _ => {}
+        }
+        self.enter(depth)?;
+        match ty {
+            Ty::Null => Ok(Value::NULL),
+            Ty::Bool => Ok(Value::boolean(self.r.bool()?)),
+            Ty::Int => Ok(Value::int(self.r.i64()?)),
+            Ty::Float => Ok(Value::float(self.r.f64()?)),
+            Ty::String => {
+                let s = self.r.str()?;
+                Ok(self.w().alloc_string_val(s))
+            }
+            Ty::Bytes => {
+                let b = self.r.blob()?;
+                Ok(self.w().alloc_bytes_val(b))
+            }
+            Ty::Enum(id) => {
+                let idx = self.r.u32()?;
+                self.check_variant(*id, idx)?;
+                self.enum_value(*id, idx)
+            }
+            Ty::List(elem) => self.decode_list_direct(elem, depth),
+            Ty::Class(id) => self.decode_class_direct(*id, depth),
+            _ => unreachable!("is_direct_typed only permits direct non-union shapes"),
+        }
+    }
+
+    fn decode_list_direct(&mut self, elem: &Ty, depth: usize) -> Result<Value, String> {
+        let (n, cap) = self.r.count()?;
+        if n > 0 && depth + 1 >= MAX_DEPTH {
+            return Err(format!("[0]: {}", nested()));
+        }
+        // Bulk scalar list fast path: decode immediate `int`/`float`/`bool`
+        // straight into `self.scratch` without per-element GC root pushes.
+        if matches!(elem, Ty::Int | Ty::Float | Ty::Bool) {
+            let elem_bytes = if matches!(elem, Ty::Bool) { 1 } else { 8 };
+            if n.saturating_mul(elem_bytes) > self.r.remaining() {
+                return Err("unexpected end of buffer".to_string());
+            }
+            let mark = self.w().root_mark();
+            let r = (|| {
+                let ty = self.type_object(elem).map(|v| self.w().push_root(v));
+                let mut values = std::mem::take(&mut self.scratch);
+                values.clear();
+                values.reserve(n);
+                match elem {
+                    Ty::Int => {
+                        for _ in 0..n {
+                            self.r.charge()?;
+                            values.push(Value::int(self.r.i64()?));
+                        }
+                    }
+                    Ty::Float => {
+                        for _ in 0..n {
+                            self.r.charge()?;
+                            values.push(Value::float(self.r.f64()?));
+                        }
+                    }
+                    _ => {
+                        for i in 0..n {
+                            self.r.charge()?;
+                            let b = self.r.bool().map_err(|e| format!("[{i}]: {e}"))?;
+                            values.push(Value::boolean(b));
+                        }
+                    }
+                }
+                let w = self.w();
+                let ty_ptr = match ty {
+                    Some(r) => type_ptr(w.get_root(r)),
+                    None => w.sentinels().unknown_type,
+                };
+                let arr = w.alloc_array(ty_ptr, &values);
+                self.scratch = values;
+                Ok(unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) })
+            })();
+            self.w().pop_roots_to(mark);
+            return r;
+        }
+
+        let mark = self.w().root_mark();
+        let r = (|| {
+            let ty = self.type_object(elem).map(|v| self.w().push_root(v));
+            let first = self.w().root_mark();
+            let _ = cap;
+            for i in 0..n {
+                let v = self
+                    .decode_typed_direct(elem, depth + 1)
+                    .map_err(|e| format!("[{i}]: {e}"))?;
+                self.w().push_root(v);
+            }
+            let values = self.root_values(first, n);
+            let w = self.w();
+            let ty_ptr = match ty {
+                Some(r) => type_ptr(w.get_root(r)),
+                None => w.sentinels().unknown_type,
+            };
+            let arr = w.alloc_array(ty_ptr, &values);
+            self.scratch = values;
+            Ok(unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) })
+        })();
+        self.w().pop_roots_to(mark);
+        r
+    }
+
+    fn decode_class_direct(&mut self, id: TypeId, depth: usize) -> Result<Value, String> {
+        let program = self.program;
+        let def = program.type_def(id);
+        let RuntimeType::Class(class) = def.runtime else {
+            return Err("class without a run-time object".to_string());
+        };
+        let fields = program.fields(id);
+        let mark = self.w().root_mark();
+        let r = (|| {
+            for f in fields {
+                let v = self
+                    .decode_typed_direct(&f.ty, depth + 1)
+                    .map_err(|e| format!("field `{}`: {e}", f.name))?;
+                self.w().push_root(v);
+            }
+            self.alloc_instance(class, mark, 0, fields.len())
+        })();
+        self.w().pop_roots_to(mark);
+        r
+    }
+
     /// Reads a value of declared type `ty` in the typed form.
     fn read_typed_dyn(&mut self, ty: &Ty, depth: usize) -> Result<Dyn<'a>, String> {
         match ty {
@@ -1748,8 +1938,11 @@ impl<'a, 'c> Decoder<'a, 'c> {
     /// type object is immutable, so values of one type can share it). The
     /// caller roots the value as before; the cache keeps its own root.
     fn type_object(&mut self, ty: &Ty) -> Option<Value> {
-        if let Some(i) = self.types.keys.iter().position(|k| k == ty) {
-            return Some(self.types.slots[i]);
+        if let (Some(i), Some(slots)) = (
+            self.types.keys.iter().position(|k| k == ty),
+            self.types.slots.as_ref(),
+        ) {
+            return Some(slots[i]);
         }
         let realized = self.program.realized(ty)?;
         if matches!(realized, RealizedTy::Unknown) {
@@ -1760,8 +1953,12 @@ impl<'a, 'c> Decoder<'a, 'c> {
         let v = unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) };
         let i = self.types.keys.len();
         if i < TypeCache::SLOTS {
-            self.types.slots[i] = v;
-            let slot: *mut Value = &raw mut self.types.slots[i];
+            let slots = self
+                .types
+                .slots
+                .get_or_insert_with(|| Box::new([Value::NULL; TypeCache::SLOTS]));
+            slots[i] = v;
+            let slot: *mut Value = &raw mut slots[i];
             let w = self.cx.worker();
             self.types
                 .mark

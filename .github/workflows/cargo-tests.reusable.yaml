@@ -1973,6 +1973,222 @@ jobs:
           path: sccache-stats-wasm-backend-e2e-${{ matrix.target }}.json
           if-no-files-found: ignore
 
+  native-sdk-e2e:
+    name: "native SDKs & boundary E2E (${{ matrix.target }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os-label: linux
+            runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=xlarge..memory=high
+            rust-cache-key: linux-cargo
+          - target: aarch64-apple-darwin
+            os-label: macos
+            runs-on: blacksmith-6vcpu-macos-latest
+            rust-cache-key: macos-cargo
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
+          persist-credentials: false
+
+      - name: "Backdate the git refs baml_artifact tracks"
+        if: startsWith(matrix.runs-on, 'trunk=')
+        run: |
+          echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
+          basis="$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-basis-sha" 2>/dev/null || true)"
+          git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
+          p=("$(git rev-parse --git-path HEAD)")
+          if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
+          touch -t 197001010000 "${p[@]}"
+          ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
+          if [ -n "${basis}" ]; then
+            echo "BAML_GIT_SHA=${basis}" >> "$GITHUB_ENV"
+            echo "stamping BAML_GIT_SHA=${basis}"
+          else
+            echo "no warm template; build.rs reads HEAD, which matches a cold tree"
+          fi
+
+      - name: "Install Rust toolchain"
+        run: rustup show
+        working-directory: baml_language
+
+      - name: "Install tools (mise)"
+        uses: ./.github/actions/setup-mise
+        with:
+          cache: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
+          install_args: "sccache direnv python uv node go cargo:cargo-nextest"
+
+      - name: "Verify toolchains"
+        run: |
+          sccache --version
+          python3 --version
+          uv --version
+          node --version
+          go version
+
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
+        with:
+          workspaces: "baml_language -> target"
+          cache-all-crates: true
+          cache-targets: false
+          save-if: false
+          shared-key: ${{ matrix.rust-cache-key }}
+
+      - name: "Load .envrc with direnv"
+        run: |
+          set -euo pipefail
+          direnv allow .envrc
+          direnv export gha >> "$GITHUB_ENV"
+
+      - name: "Fetch cargo dependencies"
+        run: cargo fetch
+        working-directory: baml_language
+
+      - name: "Resolve Python 3.13 interpreter for E2E cache key"
+        id: py-ver
+        run: |
+          set -euo pipefail
+          PY_BIN="$(uv python find 3.13)"
+          KEY="$("$PY_BIN" -c 'import hashlib, sys; print(f"py{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}-{hashlib.sha256(sys.executable.encode()).hexdigest()[:8]}")')"
+          echo "key=${KEY}" >> "$GITHUB_OUTPUT"
+
+      - name: "Cache Python native SDK E2E venv"
+        id: py-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/native-sdk-py-venv
+          key: native-sdk-py-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.py-ver.outputs.key }}
+
+      - name: "Create Python native SDK E2E venv"
+        if: steps.py-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          uv venv "$RUNNER_TEMP/native-sdk-py-venv" --python 3.13
+          uv pip install --python "$RUNNER_TEMP/native-sdk-py-venv/bin/python" \
+            pydantic pytest pytest-asyncio pytest-timeout cffi pyright
+
+      - name: "Cache Node native SDK E2E modules"
+        id: node-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/native-sdk-node/node_modules
+          key: native-sdk-node-v1-${{ runner.os }}-${{ runner.arch }}-node22-ts5
+
+      - name: "Install Node native SDK E2E modules"
+        if: steps.node-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/native-sdk-node"
+          npm --prefix "$RUNNER_TEMP/native-sdk-node" install --no-save \
+            koffi vitest "typescript@^5.8" @types/node
+
+      - name: "Cache Go module and build cache"
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/native-sdk-go-cache
+          key: native-sdk-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('baml_language/sdks/go/baml_go/go.mod', 'baml_language/sdks/go/baml_go/go.sum') }}
+          restore-keys: |
+            native-sdk-go-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: "Warm Go module cache"
+        env:
+          GOMODCACHE: ${{ runner.temp }}/native-sdk-go-cache/mod
+          GOCACHE: ${{ runner.temp }}/native-sdk-go-cache/build
+        run: |
+          set -euo pipefail
+          mkdir -p "$GOMODCACHE" "$GOCACHE"
+          {
+            echo "GOMODCACHE=$GOMODCACHE"
+            echo "GOCACHE=$GOCACHE"
+          } >> "$GITHUB_ENV"
+          go mod download
+        working-directory: baml_language/sdks/go/baml_go
+
+      # Build the shared-library runtime (`libbex2_boundary.a` with `--features
+      # library`), all stdlib static archives, and `baml-cli` once per platform
+      # so every boundary and SDK E2E suite reuses them without rebuilding.
+      - name: "Build native boundary library, stdlib archives, and baml-cli"
+        run: |
+          set -euo pipefail
+          cargo build -p bex2_boundary --features library
+          mkdir -p "$RUNNER_TEMP/native-sdk-libs"
+          cp target/debug/libbex2_boundary.a "$RUNNER_TEMP/native-sdk-libs/libbex2_boundary.a"
+          cargo build -p baml_cli --bin baml-cli
+          cargo build --lib \
+            -p std_core -p std_env -p std_io -p std_sys -p std_process \
+            -p std_fs -p std_net -p std_http -p std_ws -p std_json \
+            -p std_time -p std_random -p std_regex -p std_crypto -p std_csv \
+            -p std_toml -p std_yaml -p std_glob -p std_archive -p std_sap
+          {
+            echo "BAML_CLI=$(pwd)/target/debug/baml-cli"
+            echo "BAML_BOUNDARY_LIB=$RUNNER_TEMP/native-sdk-libs/libbex2_boundary.a"
+            echo "BAML_NATIVE_STD_LIB_DIR=$(pwd)/target/debug"
+          } >> "$GITHUB_ENV"
+        working-directory: baml_language
+
+      - name: "Run boundary, embed, and native SDK generator unit tests"
+        run: |
+          set -euo pipefail
+          cargo nextest run \
+            -p bex2_embed \
+            -p bex2_boundary \
+            -p baml_sdkpool \
+            -p baml_sdkgen_types \
+            -p baml_native \
+            -p sdkgen_python_pydantic2 \
+            -p sdkgen_typescript_shared \
+            -p sdkgen_go \
+            -p sdkgen_rust
+        working-directory: baml_language
+
+      - name: "Run Go bamllib unit tests"
+        run: go test ./...
+        working-directory: baml_language/sdks/go/baml_go/bamllib
+
+      - name: "Run live native SDK E2E tests (Python, TypeScript, Go, Rust)"
+        env:
+          BAML_NATIVE_E2E_PYTHON: ${{ runner.temp }}/native-sdk-py-venv/bin/python
+          BAML_NATIVE_E2E_NODE_MODULES: ${{ runner.temp }}/native-sdk-node/node_modules
+          BAML_NATIVE_E2E_GO: go
+        run: |
+          set -euo pipefail
+          cargo nextest run -p baml_cli \
+            --test symbol_pool \
+            --test native_sdk_codegen \
+            --test native_sdk_e2e \
+            --test native_go_e2e \
+            --test native_sdk_run
+        working-directory: baml_language
+
+      - name: "Show sccache stats"
+        if: always()
+        run: sccache --show-stats
+
+      - name: "Dump sccache stats (json)"
+        if: always()
+        run: sccache --show-stats --stats-format json > sccache-stats-native-sdk-e2e-${{ matrix.target }}.json
+
+      - name: "Upload sccache stats"
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sccache-stats-native-sdk-e2e-${{ matrix.target }}
+          path: sccache-stats-native-sdk-e2e-${{ matrix.target }}.json
+          if-no-files-found: ignore
+
   # Size-gate jobs live in size-gate.reusable.yaml — they are intentionally
   # decoupled from cargo-tests so a violation never blocks the test workflow.
 
@@ -2114,6 +2330,7 @@ jobs:
       - cargo-test-wasm
       - wasm-backend-libs
       - wasm-backend-e2e
+      - native-sdk-e2e
       - cargo-doc
       - snapshot-tests
     steps:

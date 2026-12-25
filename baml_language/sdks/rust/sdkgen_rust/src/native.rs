@@ -902,14 +902,19 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
         Ty::Class(..) | Ty::Enum(_) => {
             quote! { ::baml_bridge::codec::Encode::encode(#place, __w); }
         }
-        Ty::List(inner) => {
-            let item = encode(inner, &quote! { __item }, ctx);
-            let place = recv(place);
-            quote! {
-                __w.count(#place.len());
-                for __item in #place.iter() { #item }
+        Ty::List(inner) => match resolve(inner, analysis) {
+            Ty::Int => quote! { __w.i64_slice(#place); },
+            Ty::Float => quote! { __w.f64_slice(#place); },
+            Ty::Bool => quote! { __w.bool_slice(#place); },
+            _ => {
+                let item = encode(inner, &quote! { __item }, ctx);
+                let place = recv(place);
+                quote! {
+                    __w.count(#place.len());
+                    for __item in #place.iter() { #item }
+                }
             }
-        }
+        },
         Ty::Map { value, .. } => {
             let item = encode(value, &quote! { __value }, ctx);
             let place = recv(place);
@@ -1057,15 +1062,20 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
         }
         // A function value BAML returned: its handle.
         Ty::Function { .. } => quote! { ::baml_bridge::BamlFunction::decode(__r)? },
-        Ty::List(inner) => {
-            let item = decode(inner, ctx);
-            quote! {{
-                let __n = __r.count()?;
-                let mut __items = ::std::vec::Vec::with_capacity(__r.capacity(__n));
-                for _ in 0..__n { __items.push(#item); }
-                __items
-            }}
-        }
+        Ty::List(inner) => match resolve(inner, analysis) {
+            Ty::Int => quote! { __r.i64_vec()? },
+            Ty::Float => quote! { __r.f64_vec()? },
+            Ty::Bool => quote! { __r.bool_vec()? },
+            _ => {
+                let item = decode(inner, ctx);
+                quote! {{
+                    let __n = __r.count()?;
+                    let mut __items = ::std::vec::Vec::with_capacity(__r.capacity(__n));
+                    for _ in 0..__n { __items.push(#item); }
+                    __items
+                }}
+            }
+        },
         Ty::Map { value, .. } => {
             let item = decode(value, ctx);
             quote! {{

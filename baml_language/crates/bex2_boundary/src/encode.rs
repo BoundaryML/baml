@@ -1032,12 +1032,14 @@ impl Enc<'_> {
         }
         let n = Worker::list_len(v).unwrap_or(0);
         let mut items = Vec::with_capacity(n);
-        for i in 0..n {
-            match Worker::list_get(v, i) {
-                Some(x) => items.push(x),
-                None => break,
-            }
-        }
+        // SAFETY: callback only pushes `Value`s into a Rust `Vec` without touching
+        // the BAML heap or triggering a GC safepoint.
+        let _ = unsafe {
+            Worker::for_each_list_item::<std::convert::Infallible>(v, |_, x| {
+                items.push(x);
+                Ok(())
+            })
+        };
         self.out.put_count(items.len())?;
         for (i, x) in items.into_iter().enumerate() {
             self.elem(x, elem, depth + 1)
@@ -1046,12 +1048,9 @@ impl Enc<'_> {
         Ok(())
     }
 
-    /// A list of `int`, `float` or `bool` in the typed form, each element
-    /// written as it is read: no copy of the elements and no per-element
-    /// dispatch. The same refusals as `typed` per element (`[i]: expected
-    /// int, ...`, the depth limit). An array that shrinks while it is read
-    /// (another task) ends where it ends, as in `list`: the count is
-    /// patched to the elements written.
+    /// A list of `int`, `float` or `bool` in the typed form, snapshotting the
+    /// backing storage once and writing each element directly without per-item
+    /// layout checks or recursive dispatch.
     fn scalar_list(&mut self, list: Value, elem_ty: &Ty, depth: usize) -> Result<(), String> {
         let len = Worker::list_len(list).unwrap_or(0);
         if len > 0 && depth + 1 >= MAX_DEPTH {
@@ -1061,35 +1060,46 @@ impl Enc<'_> {
         self.out.put_count(len)?;
         self.out
             .reserve(len * if matches!(elem_ty, Ty::Bool) { 1 } else { 8 });
-        let mut written = len;
-        for i in 0..len {
-            let Some(item) = Worker::list_get(list, i) else {
-                written = i;
-                break;
-            };
-            match elem_ty {
-                Ty::Int => {
-                    let int = item
-                        .as_int()
-                        .ok_or_else(|| format!("[{i}]: {}", mismatch("int", item)))?;
-                    self.out.put_u64(int as u64);
+        // SAFETY: callback only reads scalar `Value` payloads and writes into the
+        // Rust wire buffer without touching the BAML heap or triggering GC.
+        let written = match unsafe {
+            Worker::for_each_list_item(list, |i, item| {
+                // Re-check depth on the first actually-observed item in case a
+                // concurrent task appended to an initially empty list at depth MAX_DEPTH - 1.
+                if i == 0 && depth + 1 >= MAX_DEPTH {
+                    return Err(format!("[0]: {}", nested()));
                 }
-                Ty::Float => {
-                    #[allow(clippy::cast_precision_loss)]
-                    let float = item
-                        .as_float()
-                        .or_else(|| item.as_int().map(|int| int as f64))
-                        .ok_or_else(|| format!("[{i}]: {}", mismatch("float", item)))?;
-                    self.out.put_u64(float.to_bits());
+                match elem_ty {
+                    Ty::Int => {
+                        let int = item
+                            .as_int()
+                            .ok_or_else(|| format!("[{i}]: {}", mismatch("int", item)))?;
+                        self.out.put_u64(int as u64);
+                        Ok(())
+                    }
+                    Ty::Float => {
+                        #[allow(clippy::cast_precision_loss)]
+                        let float = item
+                            .as_float()
+                            .or_else(|| item.as_int().map(|int| int as f64))
+                            .ok_or_else(|| format!("[{i}]: {}", mismatch("float", item)))?;
+                        self.out.put_u64(float.to_bits());
+                        Ok(())
+                    }
+                    _ => {
+                        let flag = item
+                            .as_boolean()
+                            .ok_or_else(|| format!("[{i}]: {}", mismatch("bool", item)))?;
+                        self.out.put_u8(u8::from(flag));
+                        Ok(())
+                    }
                 }
-                _ => {
-                    let flag = item
-                        .as_boolean()
-                        .ok_or_else(|| format!("[{i}]: {}", mismatch("bool", item)))?;
-                    self.out.put_u8(u8::from(flag));
-                }
-            }
-        }
+            })
+        } {
+            Some(Ok(n)) => n,
+            Some(Err(e)) => return Err(e),
+            None => 0,
+        };
         if written != len {
             // Fits: `written < len`, and `len` fitted.
             #[allow(clippy::cast_possible_truncation)]

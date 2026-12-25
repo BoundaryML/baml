@@ -47,7 +47,7 @@ use crate::{
     host::{CANCELLED_CLASS, CANCELLED_MESSAGE, Window},
     sysops::{InitConfig, SysopCompleteFn, SysopRuntime},
     value::{DescribedTy, Value, decode_dynamic},
-    wire::{Reader, Writer},
+    wire::{EncodeBuf, Reader, Writer},
 };
 
 // Return codes and statuses of `baml_lib.h`.
@@ -1785,20 +1785,16 @@ fn call_target_sync_inner<T, E>(
     // Results and host-call arguments of this call can carry host values.
     let _window = Window::open();
     // The function value called stays pinned until the call ends.
-    let pins: Vec<Handle> = pin.into_iter().collect();
     BUFFERS.with(|cell| {
-        // A host call can make another sync call on this thread: it takes
-        // a fresh pair.
-        let mut fresh = Buffers::default();
+        // A host call can make another sync call on this thread: use small
+        // stack buffers so re-entrant calls avoid heap allocation too.
+        let mut reentrant_args = EncodeBuf::new();
+        let mut reentrant_out = [0u8; 1024];
         let mut borrowed = cell.try_borrow_mut();
-        let buffers = match borrowed.as_deref_mut() {
-            Ok(b) => b,
-            Err(_) => &mut fresh,
+        let (args, out): (&mut EncodeBuf, &mut [u8]) = match borrowed.as_deref_mut() {
+            Ok(Buffers { args, out }) => (args, out.as_mut_slice()),
+            Err(_) => (&mut reentrant_args, &mut reentrant_out[..]),
         };
-        if buffers.out.is_empty() {
-            buffers.out.resize(16 * 1024, 0);
-        }
-        let Buffers { args, out } = buffers;
         let sent = encode_args(args, linked, encode)?;
         if !sent.host_fns.is_empty() {
             if let Err(e) = shared.start_reader() {
@@ -1873,7 +1869,7 @@ fn call_target_sync_inner<T, E>(
             };
             if !host_call {
                 let result = finish(linked, res.status, bytes, throws, decode, thrown);
-                drop(pins);
+                drop(pin);
                 return result;
             }
             // Past the deadline or once any attached cancel token fires, drop
@@ -1948,7 +1944,7 @@ fn any_token_cancelled(shared: &Shared, is_cancelled_fid: u32, tokens: &[Handle]
 /// Encodes a call's arguments; on an error, gives back what the encoding
 /// registered or counted.
 fn encode_args(
-    args: &mut Vec<u8>,
+    args: &mut EncodeBuf,
     linked: &Arc<Linked>,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
 ) -> Result<crate::host::Sent, ArgumentError> {
@@ -2006,7 +2002,7 @@ async fn call_target_inner<T, E>(
     let Some(timeout_ms) = deadline(options.timeout_ms_value())? else {
         return finish(&linked, TIMED_OUT, &[], throws.as_deref(), decode, thrown);
     };
-    let mut args = Vec::new();
+    let mut args = EncodeBuf::new();
     let sent = encode_args(&mut args, &linked, encode)?;
     if let Err(e) = shared.start_reader() {
         sent.undo();
@@ -2139,39 +2135,44 @@ fn dynamic(linked: &Arc<Linked>, bytes: &[u8]) -> Value {
     decode_dynamic(&mut r).unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>")))
 }
 
-/// What writes a call's argument bytes.
-type ArgumentWriter<'a> = Box<dyn FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError> + 'a>;
-
 /// The options block of a call (`BAML_LIB_TARGET_OPTIONS`): written in
 /// front of the arguments when a cancel token is given, and the flag OR-ed
 /// into the target kind. A library without `call_options` cannot take it.
+#[allow(clippy::type_complexity)]
 pub(crate) fn apply_options<'a>(
     linked: &Linked,
-    options: &crate::CallOptions,
+    options: &'a crate::CallOptions,
     kind: u32,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError> + 'a,
-) -> Result<(u32, ArgumentWriter<'a>), SdkError> {
-    let tokens: Vec<Handle> = options.cancel_handles().to_vec();
-    if tokens.is_empty() {
-        return Ok((kind, Box::new(encode)));
-    }
-    if !linked.call_options {
-        return Err(SdkError::new(
-            "the BAML library cannot take a cancel token with a call (its `describe` lists no \
-             `call_options` capability); repack it with a newer toolchain",
-        ));
-    }
-    Ok((
-        kind | TARGET_OPTIONS,
-        Box::new(move |w: &mut Writer<'_>| {
+) -> Result<
+    (
+        u32,
+        impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError> + 'a,
+    ),
+    SdkError,
+> {
+    let tokens = options.cancel_handles();
+    let effective_kind = if tokens.is_empty() {
+        kind
+    } else {
+        if !linked.call_options {
+            return Err(SdkError::new(
+                "the BAML library cannot take a cancel token with a call (its `describe` lists no \
+                 `call_options` capability); repack it with a newer toolchain",
+            ));
+        }
+        kind | TARGET_OPTIONS
+    };
+    Ok((effective_kind, move |w: &mut Writer<'_>| {
+        if !tokens.is_empty() {
             w.u32(OPTION_CANCEL);
             w.count(tokens.len());
-            for token in &tokens {
+            for token in tokens {
                 w.handle(token);
             }
-            encode(w)
-        }),
-    ))
+        }
+        encode(w)
+    }))
 }
 
 /// The deadline a call's `timeout_ms` option gives the library (0: none),
@@ -2187,15 +2188,14 @@ fn deadline(timeout_ms: Option<u32>) -> Result<Option<u64>, SdkError> {
     }
 }
 
-#[derive(Default)]
 struct Buffers {
-    args: Vec<u8>,
+    args: EncodeBuf,
     out: Vec<u8>,
 }
 
 thread_local! {
     static BUFFERS: RefCell<Buffers> = RefCell::new(Buffers {
-        args: Vec::with_capacity(4096),
+        args: EncodeBuf::new(),
         out: vec![0u8; 16 * 1024],
     });
 }
@@ -2217,7 +2217,7 @@ struct CallFuture {
     drain: Drain,
     kind: u32,
     target: u64,
-    args: Vec<u8>,
+    args: EncodeBuf,
     timeout_ms: u64,
     call: Option<u64>,
     /// Host values and host functions the arguments sent, until the call
@@ -2276,7 +2276,7 @@ impl CallFuture {
         drop(calls);
         self.sent = None;
         self.call = Some(call);
-        self.args = Vec::new();
+        self.args = EncodeBuf::new();
         self.pins.clear();
         Ok(())
     }

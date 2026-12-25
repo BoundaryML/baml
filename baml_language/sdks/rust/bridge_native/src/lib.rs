@@ -187,6 +187,19 @@ pub mod codec {
         /// one presence byte).
         const NULLABLE: bool = false;
         fn encode(&self, w: &mut Writer<'_>);
+
+        /// Encodes a contiguous slice of `Self` as a BAML list. Scalar types
+        /// override this with a bulk fast path.
+        #[inline]
+        fn encode_slice(slice: &[Self], w: &mut Writer<'_>)
+        where
+            Self: Sized,
+        {
+            w.count(slice.len());
+            for item in slice {
+                item.encode(w);
+            }
+        }
     }
 
     /// The typed form, library → host.
@@ -194,6 +207,18 @@ pub mod codec {
         /// See [`Encode::NULLABLE`].
         const NULLABLE: bool = false;
         fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError>;
+
+        /// Decodes a BAML list of `Self`. Scalar types override this with a
+        /// single bounds check and bulk little-endian decoding.
+        #[inline]
+        fn decode_vec(r: &mut Reader<'_>) -> Result<Vec<Self>, DecodeError> {
+            let n = r.count()?;
+            let mut items = Vec::with_capacity(r.capacity(n));
+            for _ in 0..n {
+                items.push(Self::decode(r)?);
+            }
+            Ok(items)
+        }
     }
 
     /// The self-describing form, host → library (union members).

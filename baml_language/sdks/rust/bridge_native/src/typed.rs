@@ -16,17 +16,25 @@ use crate::{
 };
 
 macro_rules! scalar {
-    ($ty:ty, $kind:literal, $write:ident, $read:ident) => {
+    ($ty:ty, $kind:literal, $write:ident, $read:ident, $write_slice:ident, $read_vec:ident) => {
         impl Encode for $ty {
             #[inline]
             fn encode(&self, w: &mut Writer<'_>) {
                 w.$write(*self);
+            }
+            #[inline]
+            fn encode_slice(slice: &[Self], w: &mut Writer<'_>) {
+                w.$write_slice(slice);
             }
         }
         impl Decode for $ty {
             #[inline]
             fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
                 r.$read()
+            }
+            #[inline]
+            fn decode_vec(r: &mut Reader<'_>) -> Result<Vec<Self>, DecodeError> {
+                r.$read_vec()
             }
         }
         impl BamlType for $ty {
@@ -37,9 +45,9 @@ macro_rules! scalar {
     };
 }
 
-scalar!(i64, "int", i64, i64);
-scalar!(f64, "float", f64, f64);
-scalar!(bool, "bool", bool, bool);
+scalar!(i64, "int", i64, i64, i64_slice, i64_vec);
+scalar!(f64, "float", f64, f64, f64_slice, f64_vec);
+scalar!(bool, "bool", bool, bool, bool_slice, bool_vec);
 
 impl Encode for String {
     #[inline]
@@ -217,22 +225,16 @@ impl<T: BamlType> BamlType for Option<T> {
 }
 
 impl<T: Encode> Encode for Vec<T> {
+    #[inline]
     fn encode(&self, w: &mut Writer<'_>) {
-        w.count(self.len());
-        for item in self {
-            item.encode(w);
-        }
+        T::encode_slice(self, w);
     }
 }
 
 impl<T: Decode> Decode for Vec<T> {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let n = r.count()?;
-        let mut items = Vec::with_capacity(r.capacity(n));
-        for _ in 0..n {
-            items.push(T::decode(r)?);
-        }
-        Ok(items)
+        T::decode_vec(r)
     }
 }
 
@@ -521,9 +523,8 @@ impl UnionLayout {
     /// value gets its member number after its presence byte.
     pub fn after_value(&self, w: &mut Writer<'_>, arm: usize, start: usize) {
         if self.optional(arm) && !self.single() && w.byte_at(start) == Some(1) {
-            let mut header = vec![crate::tag::MEMBER];
-            header.extend_from_slice(&self.number(arm).to_le_bytes());
-            w.splice(start + 1, 0, &header);
+            let [b0, b1, b2, b3] = self.number(arm).to_le_bytes();
+            w.splice(start + 1, 0, &[crate::tag::MEMBER, b0, b1, b2, b3]);
         }
     }
 
@@ -546,9 +547,8 @@ impl UnionLayout {
     pub fn dynamic_end(&self, w: &mut Writer<'_>, arm: usize, start: usize) {
         if self.optional(arm) {
             if w.byte_at(start) == Some(1) {
-                let mut header = vec![crate::tag::MEMBER];
-                header.extend_from_slice(&self.number(arm).to_le_bytes());
-                w.splice(start, 1, &header);
+                let [b0, b1, b2, b3] = self.number(arm).to_le_bytes();
+                w.splice(start, 1, &[crate::tag::MEMBER, b0, b1, b2, b3]);
             } else {
                 w.splice(start, 1, &[crate::tag::NULL]);
             }

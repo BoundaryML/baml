@@ -43,14 +43,15 @@ threads-required = 4
 
 [[profile.default.overrides]]
 filter = '''
-package(=baml_cli) & (
+(package(=bex2_boundary) & not (kind(lib) | binary(=header)))
+| (package(=baml_cli) & (
   binary(=pack_e2e) | binary(=pack_native_e2e) | binary(=rust_packages_e2e) | binary(=embedded_telemetry_e2e)
   | binary(=native_sdk_e2e) | binary(=native_go_e2e) | binary(=native_sdk_run)
   | (binary(=telemetry_recording_e2e) & test(/^packed_/))
   | (binary(=signal_e2e) & test(=pack_signal_cancels_main_and_runs_defer))
   | (binary(=signal_forwarding_e2e) & test(/^(packed_run_|wrapper_)/))
   | (binary(=boundary_telemetry_e2e) & test(=standalone_binary_reports_initial_refusal_after_a_fast_main))
-)'''
+))'''
 test-group = 'baml-pack'
 
 [[profile.default.overrides]]
