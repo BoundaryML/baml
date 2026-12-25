@@ -15,16 +15,14 @@ mod test_backing {
     }
 }
 
-// The exported natives use tungstenite on native targets and the host's
-// `WebSocket` on wasm. Native test builds compile both backends and test the
-// host backend against an in-process host, without changing what a native
-// build exports.
+// The exported natives use tungstenite on native targets (and delegate to
+// `web` when `SysopPolicy::HostDelegated` is active) and the host's
+// `WebSocket` on wasm.
 #[cfg(not(target_family = "wasm"))]
 mod os;
 #[cfg(not(target_family = "wasm"))]
 pub use os::{Natives, ws};
 
-#[cfg(any(test, target_family = "wasm"))]
 #[cfg_attr(not(target_family = "wasm"), allow(unreachable_pub, dead_code))]
 mod web;
 use std::time::Duration;

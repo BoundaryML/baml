@@ -1407,6 +1407,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bex2_embed"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "baml_type",
+ "bex2_abi",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_runtime",
+ "bex2_scheduler",
+]
+
+[[package]]
 name = "bex2_heap"
 version = "0.0.0-beta"
 dependencies = [
@@ -8090,6 +8103,7 @@ name = "std_env"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_abi",
  "bex2_runtime",
  "std_common_bindings",
 ]

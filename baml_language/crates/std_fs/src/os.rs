@@ -29,28 +29,52 @@ pub struct Natives;
 pub mod fs {
     use std::sync::{Arc, Mutex};
 
-    /// Zero-Tokio file handle backed by `std::fs::File` and `bex2_blocking`.
+    pub(crate) enum FileInner {
+        Os(Arc<Mutex<Option<std::fs::File>>>),
+        Host(crate::web::fs::File),
+    }
+
+    /// Zero-Tokio file handle backed by `std::fs::File` (or host filesystem
+    /// provider when `SysopPolicy::HostDelegated` is active).
     pub struct File {
-        pub(crate) file: Arc<Mutex<Option<std::fs::File>>>,
+        pub(crate) inner: FileInner,
     }
 
     impl File {
         pub(crate) fn new(file: std::fs::File) -> Self {
             Self {
-                file: Arc::new(Mutex::new(Some(file))),
+                inner: FileInner::Os(Arc::new(Mutex::new(Some(file)))),
+            }
+        }
+
+        pub(crate) fn from_host(file: crate::web::fs::File) -> Self {
+            Self {
+                inner: FileInner::Host(file),
             }
         }
     }
 
-    /// Zero-Tokio advisory filesystem lock backed by `std::fs::File`.
+    pub(crate) enum LockInner {
+        Os(Arc<Mutex<Option<std::fs::File>>>),
+        Host(crate::web::fs::Lock),
+    }
+
+    /// Zero-Tokio advisory filesystem lock backed by `std::fs::File` (or host
+    /// filesystem provider when `SysopPolicy::HostDelegated` is active).
     pub struct Lock {
-        pub(crate) file: Arc<Mutex<Option<std::fs::File>>>,
+        pub(crate) inner: LockInner,
     }
 
     impl Lock {
         pub(crate) fn new(file: std::fs::File) -> Self {
             Self {
-                file: Arc::new(Mutex::new(Some(file))),
+                inner: LockInner::Os(Arc::new(Mutex::new(Some(file)))),
+            }
+        }
+
+        pub(crate) fn from_host(lock: crate::web::fs::Lock) -> Self {
+            Self {
+                inner: LockInner::Host(lock),
             }
         }
     }
@@ -60,8 +84,27 @@ fn io_owned(message: String) -> OwnedThrow<Io::Owned> {
     OwnedThrow::Error(Io::Owned { message })
 }
 
+const FS_DENIED_MSG: &str = "sysop 'filesystem' is disabled by host policy";
+
+fn fs_policy() -> baml_native_rt::sysop::Policy {
+    baml_native_rt::sysop::policy(baml_native_rt::sysop::FILESYSTEM)
+}
+
 impl crate::bindings::fs::Rust for Natives {
     async fn open(path: String, mode: Mode) -> Result<crate::fs::File, OpenError> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::open(path, mode)
+                    .await
+                    .map(crate::fs::File::from_host);
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(OpenError::Io(Io::Owned {
+                    message: FS_DENIED_MSG.to_string(),
+                }));
+            }
+        }
         let mut opts = std::fs::OpenOptions::new();
         match mode {
             Mode::R => {
@@ -97,6 +140,15 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn exists(path: String) -> Result<bool, OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::exists(path).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || {
             std::fs::exists(&path).map_err(|e| io_owned(format!("Failed to check '{path}': {e}")))
         })
@@ -104,6 +156,15 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn remove(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::remove(path).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || {
             std::fs::remove_file(&path)
                 .map_err(|e| io_owned(format!("Failed to remove '{path}': {e}")))
@@ -112,6 +173,15 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn size(path: String) -> Result<i64, OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::size(path).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || {
             let meta = std::fs::metadata(&path)
                 .map_err(|e| io_owned(format!("Failed to stat '{path}': {e}")))?;
@@ -121,6 +191,17 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn read(path: String) -> Result<String, ReadError> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::read(path).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(ReadError::Io(Io::Owned {
+                    message: FS_DENIED_MSG.to_string(),
+                }));
+            }
+        }
         spawn_blocking(move || {
             let bytes = std::fs::read(&path).map_err(|e| {
                 ReadError::Io(Io::Owned {
@@ -137,6 +218,15 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn write_bytes(path: String, content: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::write_bytes(path, content).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || {
             let n = i64::try_from(content.len()).unwrap_or(i64::MAX);
             std::fs::write(&path, &content)
@@ -147,6 +237,15 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn read_dir(path: String) -> Result<Vec<DirEntry::Owned>, OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::read_dir(path).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || {
             let dir = std::fs::read_dir(&path)
                 .map_err(|e| io_owned(format!("Failed to read directory '{path}': {e}")))?;
@@ -174,6 +273,15 @@ impl crate::bindings::fs::Rust for Natives {
         path: String,
         options: MkdirOptions::Owned,
     ) -> Result<(), OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::mkdir(path, options).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || {
             let res = if options.recursive {
                 std::fs::create_dir_all(&path)
@@ -186,6 +294,15 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn remove_dir(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::remove_dir(path).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || {
             std::fs::remove_dir(&path)
                 .map_err(|e| io_owned(format!("Failed to remove directory '{path}': {e}")))
@@ -194,6 +311,15 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn remove_dir_all(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::remove_dir_all(path).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || match std::fs::remove_dir_all(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -205,6 +331,17 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn chmod(path: String, mode: i64) -> Result<(), ChmodError> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::chmod(path, mode).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(ChmodError::Io(Io::Owned {
+                    message: FS_DENIED_MSG.to_string(),
+                }));
+            }
+        }
         if !(0..=0o7777).contains(&mode) {
             return Err(ChmodError::InvalidArgument(InvalidArgument::Owned {
                 message: format!("baml.fs.chmod: mode {mode} out of range 0..=0o7777"),
@@ -244,6 +381,15 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn symlink(target: String, path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::symlink(target, path).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || {
             #[cfg(unix)]
             {
@@ -276,6 +422,15 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn metadata(path: String) -> Result<Metadata::Owned, OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::metadata(path).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || {
             let meta = std::fs::metadata(&path)
                 .map_err(|e| io_owned(format!("Failed to stat '{path}': {e}")))?;
@@ -304,6 +459,15 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn rename(source: String, destination: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::rename(source, destination).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || {
             std::fs::rename(&source, &destination).map_err(|e| {
                 io_owned(format!(
@@ -315,6 +479,15 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn canonicalize(path: String) -> Result<String, OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::canonicalize(path).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || {
             let canon = std::fs::canonicalize(&path)
                 .map_err(|e| io_owned(format!("Failed to canonicalize '{path}': {e}")))?;
@@ -324,6 +497,15 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn write_atomic(path: String, content: Vec<u8>) -> Result<(), OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::write_atomic(path, content).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         spawn_blocking(move || {
             let dest = PathBuf::from(&path);
             let parent = dest
@@ -358,6 +540,17 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn make_temp_dir(prefix: String) -> Result<String, MakeTempDirError> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::make_temp_dir(prefix).await;
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(MakeTempDirError::Io(Io::Owned {
+                    message: FS_DENIED_MSG.to_string(),
+                }));
+            }
+        }
         if prefix.contains(std::path::is_separator) {
             return Err(MakeTempDirError::InvalidArgument(InvalidArgument::Owned {
                 message: format!("Temporary directory prefix '{prefix}' contains a path separator"),
@@ -389,6 +582,17 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn lock(path: String, timeout_ms: i64) -> Result<crate::fs::Lock, OwnedThrow<Io::Owned>> {
+        match fs_policy() {
+            baml_native_rt::sysop::Policy::Native => {}
+            baml_native_rt::sysop::Policy::HostDelegated => {
+                return crate::web::Natives::lock(path, timeout_ms)
+                    .await
+                    .map(crate::fs::Lock::from_host);
+            }
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(io_owned(FS_DENIED_MSG.to_string()));
+            }
+        }
         let res =
             spawn_blocking_cancellable(move |cancel| acquire_lock(&path, timeout_ms, &cancel))
                 .await;
@@ -439,61 +643,76 @@ fn acquire_lock(path: &str, timeout_ms: i64, cancel: &CancelFlag) -> Result<std:
 
 impl crate::bindings::fs::File::Rust for crate::fs::File {
     async fn _read(&self, limit: i64) -> Result<Option<Vec<u8>>, OwnedThrow<Io::Owned>> {
-        let file_arc = Arc::clone(&self.file);
-        spawn_blocking(move || {
-            let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(file) = guard.as_mut() else {
-                return Err(io_owned("File handle is closed".to_string()));
-            };
-            if limit <= 0 {
-                return Ok(Some(Vec::new()));
+        match &self.inner {
+            fs::FileInner::Host(file) => file.read_chunk(limit).await,
+            fs::FileInner::Os(file_arc) => {
+                let file_arc = Arc::clone(file_arc);
+                spawn_blocking(move || {
+                    let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    let Some(file) = guard.as_mut() else {
+                        return Err(io_owned("File handle is closed".to_string()));
+                    };
+                    if limit <= 0 {
+                        return Ok(Some(Vec::new()));
+                    }
+                    let cap = usize::try_from(limit)
+                        .unwrap_or(usize::MAX)
+                        .min(MAX_READ_LIMIT);
+                    let mut buf = vec![0u8; cap];
+                    let n = file
+                        .read(&mut buf)
+                        .map_err(|e| io_owned(format!("Failed to read file: {e}")))?;
+                    if n == 0 {
+                        Ok(None)
+                    } else {
+                        buf.truncate(n);
+                        Ok(Some(buf))
+                    }
+                })
+                .await
             }
-            let cap = usize::try_from(limit)
-                .unwrap_or(usize::MAX)
-                .min(MAX_READ_LIMIT);
-            let mut buf = vec![0u8; cap];
-            let n = file
-                .read(&mut buf)
-                .map_err(|e| io_owned(format!("Failed to read file: {e}")))?;
-            if n == 0 {
-                Ok(None)
-            } else {
-                buf.truncate(n);
-                Ok(Some(buf))
-            }
-        })
-        .await
+        }
     }
 
     async fn _bytes(&self) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
-        let file_arc = Arc::clone(&self.file);
-        spawn_blocking(move || {
-            let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(file) = guard.as_mut() else {
-                return Err(io_owned("File handle is closed".to_string()));
-            };
-            let mut buf = Vec::new();
-            file.read_to_end(&mut buf)
-                .map_err(|e| io_owned(format!("Failed to read file: {e}")))?;
-            Ok(buf)
-        })
-        .await
+        match &self.inner {
+            fs::FileInner::Host(file) => file.read_all_bytes().await,
+            fs::FileInner::Os(file_arc) => {
+                let file_arc = Arc::clone(file_arc);
+                spawn_blocking(move || {
+                    let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    let Some(file) = guard.as_mut() else {
+                        return Err(io_owned("File handle is closed".to_string()));
+                    };
+                    let mut buf = Vec::new();
+                    file.read_to_end(&mut buf)
+                        .map_err(|e| io_owned(format!("Failed to read file: {e}")))?;
+                    Ok(buf)
+                })
+                .await
+            }
+        }
     }
 
     async fn close(&self) -> Result<(), OwnedThrow<Io::Owned>> {
-        let file_arc = Arc::clone(&self.file);
-        spawn_blocking(move || {
-            let taken = file_arc
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            if let Some(mut file) = taken {
-                file.flush()
-                    .map_err(|e| io_owned(format!("Failed to flush file on close: {e}")))?;
+        match &self.inner {
+            fs::FileInner::Host(file) => file.close_handle().await,
+            fs::FileInner::Os(file_arc) => {
+                let file_arc = Arc::clone(file_arc);
+                spawn_blocking(move || {
+                    let taken = file_arc
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take();
+                    if let Some(mut file) = taken {
+                        file.flush()
+                            .map_err(|e| io_owned(format!("Failed to flush file on close: {e}")))?;
+                    }
+                    Ok(())
+                })
+                .await
             }
-            Ok(())
-        })
-        .await
+        }
     }
 
     async fn seek_from(
@@ -503,78 +722,98 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
     ) -> Result<i64, crate::bindings::fs::File::SeekFromError> {
         use crate::bindings::fs::File::SeekFromError;
 
-        let seek_pos = match whence {
-            Whence::Start => {
-                let Ok(pos) = u64::try_from(offset) else {
-                    return Err(SeekFromError::InvalidArgument(InvalidArgument::Owned {
-                        message:
-                            "baml.fs.File.seek_from: offset cannot be negative for whence=\"start\""
-                                .to_string(),
-                    }));
+        match &self.inner {
+            fs::FileInner::Host(file) => file.seek_from_pos(whence, offset).await,
+            fs::FileInner::Os(file_arc) => {
+                let seek_pos = match whence {
+                    Whence::Start => {
+                        let Ok(pos) = u64::try_from(offset) else {
+                            return Err(SeekFromError::InvalidArgument(InvalidArgument::Owned {
+                                message:
+                                    "baml.fs.File.seek_from: offset cannot be negative for whence=\"start\""
+                                        .to_string(),
+                            }));
+                        };
+                        SeekFrom::Start(pos)
+                    }
+                    Whence::Current => SeekFrom::Current(offset),
+                    Whence::End => SeekFrom::End(offset),
                 };
-                SeekFrom::Start(pos)
-            }
-            Whence::Current => SeekFrom::Current(offset),
-            Whence::End => SeekFrom::End(offset),
-        };
 
-        let file_arc = Arc::clone(&self.file);
-        spawn_blocking(move || {
-            let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(file) = guard.as_mut() else {
-                return Err(SeekFromError::Io(Io::Owned {
-                    message: "File handle is closed".to_string(),
-                }));
-            };
-            let pos = file.seek(seek_pos).map_err(|e| {
-                SeekFromError::Io(Io::Owned {
-                    message: format!("Failed to seek file: {e}"),
+                let file_arc = Arc::clone(file_arc);
+                spawn_blocking(move || {
+                    let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    let Some(file) = guard.as_mut() else {
+                        return Err(SeekFromError::Io(Io::Owned {
+                            message: "File handle is closed".to_string(),
+                        }));
+                    };
+                    let pos = file.seek(seek_pos).map_err(|e| {
+                        SeekFromError::Io(Io::Owned {
+                            message: format!("Failed to seek file: {e}"),
+                        })
+                    })?;
+                    Ok(i64::try_from(pos).unwrap_or(i64::MAX))
                 })
-            })?;
-            Ok(i64::try_from(pos).unwrap_or(i64::MAX))
-        })
-        .await
+                .await
+            }
+        }
     }
 
     async fn _write_some(&self, data: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
-        let file_arc = Arc::clone(&self.file);
-        spawn_blocking(move || {
-            let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(file) = guard.as_mut() else {
-                return Err(io_owned("File handle is closed".to_string()));
-            };
-            let n = file
-                .write(&data)
-                .map_err(|e| io_owned(format!("Failed to write file: {e}")))?;
-            Ok(i64::try_from(n).unwrap_or(i64::MAX))
-        })
-        .await
+        match &self.inner {
+            fs::FileInner::Host(file) => file.write_some(data).await,
+            fs::FileInner::Os(file_arc) => {
+                let file_arc = Arc::clone(file_arc);
+                spawn_blocking(move || {
+                    let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    let Some(file) = guard.as_mut() else {
+                        return Err(io_owned("File handle is closed".to_string()));
+                    };
+                    let n = file
+                        .write(&data)
+                        .map_err(|e| io_owned(format!("Failed to write file: {e}")))?;
+                    Ok(i64::try_from(n).unwrap_or(i64::MAX))
+                })
+                .await
+            }
+        }
     }
 
     async fn _flush(&self) -> Result<(), OwnedThrow<Io::Owned>> {
-        let file_arc = Arc::clone(&self.file);
-        spawn_blocking(move || {
-            let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(file) = guard.as_mut() else {
-                return Err(io_owned("File handle is closed".to_string()));
-            };
-            file.flush()
-                .map_err(|e| io_owned(format!("Failed to flush file: {e}")))
-        })
-        .await
+        match &self.inner {
+            fs::FileInner::Host(file) => file.flush_handle().await,
+            fs::FileInner::Os(file_arc) => {
+                let file_arc = Arc::clone(file_arc);
+                spawn_blocking(move || {
+                    let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    let Some(file) = guard.as_mut() else {
+                        return Err(io_owned("File handle is closed".to_string()));
+                    };
+                    file.flush()
+                        .map_err(|e| io_owned(format!("Failed to flush file: {e}")))
+                })
+                .await
+            }
+        }
     }
 }
 
 impl crate::bindings::fs::Lock::Rust for crate::fs::Lock {
     async fn close(&self) {
-        let file_arc = Arc::clone(&self.file);
-        spawn_blocking(move || {
-            let _ = file_arc
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-        })
-        .await;
+        match &self.inner {
+            fs::LockInner::Host(lock) => lock.close_lock(),
+            fs::LockInner::Os(file_arc) => {
+                let file_arc = Arc::clone(file_arc);
+                spawn_blocking(move || {
+                    let _ = file_arc
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take();
+                })
+                .await;
+            }
+        }
     }
 }
 

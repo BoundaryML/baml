@@ -49,9 +49,15 @@ pub unsafe fn call_on_thread_stack(
     }
 }
 
-/// Cold fatal abort reached from `return_to_scheduler` if compiled code ever
-/// attempts to suspend outside an active `BexTask` (`current_task == null`) or
-/// with Rust frames on the task stack (`rust_depth != 0`) (`NB-93`/`NB-94`).
+/// Cold handler reached from `return_to_scheduler` if compiled code attempts to
+/// suspend outside an active `BexTask` (`current_task == null`) or with Rust
+/// frames on the task stack (`rust_depth != 0`) (`NB-93`/`NB-94`).
+///
+/// When `current_task == null && rust_depth == 0` and the embedder opted into
+/// [`bex2_abi::PARK_FLAG_INLINE_ERROR`] on this guest worker, records
+/// [`bex2_abi::PARK_FLAG_INLINE_PARKED`] and sets a pending zero-alloc
+/// exception so the inline call unwinds cleanly instead of aborting the host
+/// process. All other invalid park states abort immediately.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[cold]
 #[inline(never)]
@@ -59,8 +65,19 @@ unsafe extern "C" fn baml_rt_park_invalid_state(
     worker: *mut OSWorker,
     current_task: *mut core::ffi::c_void,
     rust_depth: u32,
-) -> ! {
+) {
     use std::io::Write;
+    if !worker.is_null() && current_task.is_null() && rust_depth == 0 {
+        // SAFETY: `worker` is the running guest worker on this thread.
+        let w = unsafe { &mut *worker };
+        if (w.ext.park_flags & bex2_abi::PARK_FLAG_INLINE_ERROR) != 0 {
+            w.ext.park_flags |= bex2_abi::PARK_FLAG_INLINE_PARKED;
+            w.ext.has_exception = 1;
+            w.ext.thrown_value = bex2_heap_types::Value::NULL;
+            w.ext.thrown_context = bex2_heap_types::Value::NULL;
+            return;
+        }
+    }
     let _ = writeln!(
         std::io::stderr(),
         "FATAL(bex2_scheduler): invalid park state in return_to_scheduler \
@@ -211,7 +228,23 @@ mod aarch64_impl {
             "mov x0, x21",
             "mov x1, x10",
             "mov w2, w11",
-            "b {park_invalid}",
+            "bl {park_invalid}",
+            // Returned cleanly via `PARK_FLAG_INLINE_ERROR`: pop `SwitchFrame`
+            // and return `Value::NULL` so compiled BAML unwinds on `has_exception`.
+            "ldp d14, d15, [sp, #160]",
+            "ldp d12, d13, [sp, #144]",
+            "ldp d10, d11, [sp, #128]",
+            "ldp d8, d9, [sp, #112]",
+            "ldr x28, [sp, #80]",
+            "ldp x26, x27, [sp, #64]",
+            "ldp x24, x25, [sp, #48]",
+            "ldp x22, x23, [sp, #32]",
+            "ldp x19, x20, [sp, #16]",
+            "ldp x29, x30, [sp, #0]",
+            "add sp, sp, #176",
+            "mov x0, xzr",
+            "mov x1, xzr",
+            "ret",
 
             CUR_TASK_OFF = const OS_WORKER_CURRENT_TASK_OFFSET,
             RUST_DEPTH_OFF = const OS_WORKER_RUST_DEPTH_OFFSET,
@@ -688,6 +721,20 @@ mod x86_64_sysv_impl {
             "mov rsi, rax",
             "mov edx, r8d",
             "call {park_invalid}",
+            // Returned cleanly via `PARK_FLAG_INLINE_ERROR`: pop `SwitchFrame`
+            // and return `Value::NULL` so compiled BAML unwinds on `has_exception`.
+            "ldmxcsr [rsp + 52]",
+            "fldcw [rsp + 48]",
+            "mov r14, [rsp + 24]",
+            "mov r13, [rsp + 16]",
+            "mov r12, [rsp + 8]",
+            "mov rbx, [rsp + 0]",
+            "mov rbp, [rsp + 64]",
+            "mov r11, [rsp + 72]",
+            "add rsp, 80",
+            "xor eax, eax",
+            "xor edx, edx",
+            "jmp r11",
 
             CUR_TASK_OFF = const OS_WORKER_CURRENT_TASK_OFFSET,
             RUST_DEPTH_OFF = const OS_WORKER_RUST_DEPTH_OFFSET,

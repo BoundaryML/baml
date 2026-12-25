@@ -675,6 +675,16 @@ fn emit_export_table<M: Module>(
                 at!(F, i, return_ty),
                 ret_idx,
             ));
+
+            let throws_key = sig.map_or(TypeKey::Unknown, |sig| {
+                template_to_type_key(&sig.throws_type)
+            });
+            let throws_idx = type_idx(reach, &throws_key);
+            patches.push(PendingExportPatch::new(
+                funcs_did,
+                at!(F, i, throws_ty),
+                throws_idx,
+            ));
         }
 
         fw.define(module, funcs_did, 8)?;

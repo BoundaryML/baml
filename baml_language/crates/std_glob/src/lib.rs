@@ -10,13 +10,7 @@ mod glue;
 
 #[cfg(not(target_family = "wasm"))]
 mod os;
-#[cfg(any(target_family = "wasm", test))]
 mod web;
-
-#[cfg(not(target_family = "wasm"))]
-type Platform = os::Os;
-#[cfg(target_family = "wasm")]
-type Platform = web::Web;
 
 #[cfg(test)]
 mod test_backing {
@@ -102,7 +96,38 @@ impl crate::bindings::glob::Glob::Rust for crate::glob::Glob {
         });
 
         let pattern = Arc::clone(&self.0);
-        match Platform::scan(pattern, cfg).await {
+        #[cfg(target_family = "wasm")]
+        let scan_res = {
+            if let Err(message) =
+                baml_native_rt::sysop::require(baml_native_rt::sysop::FILESYSTEM, "filesystem")
+            {
+                return Err(AsyncGcThrow::Panic(
+                    crate::bindings::AsyncPanic::HostUnavailable(cx.with_gc(|gc| {
+                        gc.alloc_async(crate::bindings::panics::HostUnavailable::Owned {
+                            resource: "filesystem".to_string(),
+                            message,
+                        })
+                    })),
+                ));
+            }
+            web::Web::scan(pattern, cfg).await
+        };
+        #[cfg(not(target_family = "wasm"))]
+        let scan_res = match baml_native_rt::sysop::policy(baml_native_rt::sysop::FILESYSTEM) {
+            baml_native_rt::sysop::Policy::Native => os::Os::scan(pattern, cfg).await,
+            baml_native_rt::sysop::Policy::HostDelegated => web::Web::scan(pattern, cfg).await,
+            baml_native_rt::sysop::Policy::Denied => {
+                return Err(AsyncGcThrow::Panic(
+                    crate::bindings::AsyncPanic::HostUnavailable(cx.with_gc(|gc| {
+                        gc.alloc_async(crate::bindings::panics::HostUnavailable::Owned {
+                            resource: "filesystem".to_string(),
+                            message: "sysop 'filesystem' is disabled by host policy".to_string(),
+                        })
+                    })),
+                ));
+            }
+        };
+        match scan_res {
             Ok(paths) => Ok(cx.with_gc(|gc| gc.alloc_async(paths))),
             Err(ScanErr::Io(message)) => Err(AsyncGcThrow::Error(
                 cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),

@@ -8,6 +8,7 @@
 use std::{
     cell::UnsafeCell,
     collections::{BTreeMap, VecDeque},
+    ffi::c_void,
     num::NonZeroU64,
     ptr::NonNull,
     sync::{
@@ -377,6 +378,8 @@ pub struct Heap {
     pub(crate) old_cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
     /// GC-traced FIFO queue of revived cleanup instances awaiting `run_finalizer_queue`.
     pub(crate) finalizer_queue: FinalizerQueue,
+    /// Settled failed futures watched until GC so embedders can report unobserved errors.
+    pub(crate) watched_futures: Mutex<Vec<WatchedFuture>>,
     pub user_drops: crate::collector::UserDrops,
     /// Latch set on the first `register_cleanup_instance` call so programs without
     /// `baml.Cleanup` classes pay zero exit-drain overhead.
@@ -488,6 +491,7 @@ impl Heap {
             young_cleanup_instances: Mutex::new(Vec::new()),
             old_cleanup_instances: Mutex::new(Vec::new()),
             finalizer_queue: FinalizerQueue::new(),
+            watched_futures: Mutex::new(Vec::new()),
             user_drops: crate::collector::UserDrops::default(),
             ever_registered_cleanup: AtomicBool::new(false),
             external_bytes_since_gc: AtomicUsize::new(0),
@@ -1287,6 +1291,30 @@ impl Heap {
 
     /// Returns the GC-traced FIFO [`FinalizerQueue`] for this heap.
     #[inline]
+    /// Registers a settled [`FutureObject`] to be watched until it becomes garbage.
+    ///
+    /// When the future is collected without `FutureFlags::OBSERVED`, `on_unobserved(data)`
+    /// runs after the world resumes; otherwise `on_observed(data)` runs (including on heap drop).
+    /// Exactly one callback runs once.
+    ///
+    /// # Safety
+    /// `data` must remain valid for the invoked callback (`on_unobserved` or `on_observed`),
+    /// which may execute on any GC/teardown thread until exactly one callback fires.
+    pub unsafe fn watch_future(
+        &self,
+        future: ThinPtr<FutureObject>,
+        on_unobserved: unsafe extern "C" fn(*mut c_void),
+        on_observed: unsafe extern "C" fn(*mut c_void),
+        data: *mut c_void,
+    ) {
+        self.watched_futures.lock().unwrap().push(WatchedFuture {
+            future,
+            on_unobserved,
+            on_observed,
+            data,
+        });
+    }
+
     pub fn finalizer_queue(&self) -> &FinalizerQueue {
         &self.finalizer_queue
     }
@@ -1429,8 +1457,24 @@ impl Default for Heap {
     }
 }
 
+/// One watched settled future (see [`Heap::watch_future`]).
+pub(crate) struct WatchedFuture {
+    pub(crate) future: ThinPtr<FutureObject>,
+    pub(crate) on_unobserved: unsafe extern "C" fn(*mut c_void),
+    pub(crate) on_observed: unsafe extern "C" fn(*mut c_void),
+    pub(crate) data: *mut c_void,
+}
+
+// SAFETY: `future` is only read and updated by the STW collector; `data` belongs
+// to the embedder's callbacks.
+unsafe impl Send for WatchedFuture {}
+
 impl Drop for Heap {
     fn drop(&mut self) {
+        for w in self.watched_futures.get_mut().unwrap().drain(..) {
+            // SAFETY: embedder callback contract, runs once on teardown.
+            unsafe { (w.on_observed)(w.data) };
+        }
         // 1. Entomb every remaining live droppable object across all generations
         // BEFORE releasing registered arenas or unmapping VA reservations.
         for obj in self.young_droppables.get_mut().unwrap().drain(..) {

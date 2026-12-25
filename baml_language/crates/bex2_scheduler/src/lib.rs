@@ -74,24 +74,27 @@ pub use park::{
     SetPollerParkedOutcome, VyukovMpscQueue,
 };
 pub use park::{TIMER_SLOT_EXTERNAL, TimerEntry, TimerHandle, TimerHeap, TimerTarget};
+#[cfg(not(stackless))]
+pub use pkg_init::{
+    ASYNC_START_PENDING, ASYNC_START_READY, ASYNC_START_THREW, RustAsyncStartFn,
+    RustAsyncStartOutcome, alloc_rust_async_closure, alloc_rust_task_closure,
+    baml_rt_program_init_once, baml_rt_rust_async_closure_trampoline,
+    baml_rt_rust_closure_trampoline, call_program_init_in_task, ensure_package_initialized,
+    task_await_future, task_io_wait, task_program_init_once, task_sleep_ns, task_spawn_simple,
+    task_yield,
+};
 pub use pkg_init::{
     DynamicPackageDesc, DynamicPackageSlot, PKG_INIT_ERROR, PKG_INIT_RUN, PKG_INIT_SKIP,
     PKG_INIT_WAIT, PackageInitState, PackageInitTable, RustTaskTrampolineFn,
     allocate_dynamic_package_id, baml_rt_pkg_init_begin, baml_rt_pkg_init_end,
 };
 #[cfg(not(stackless))]
-pub use pkg_init::{
-    alloc_rust_task_closure, baml_rt_program_init_once, baml_rt_rust_closure_trampoline,
-    call_program_init_in_task, ensure_package_initialized, task_await_future, task_io_wait,
-    task_program_init_once, task_sleep_ns, task_spawn_simple, task_yield,
-};
-#[cfg(not(stackless))]
 pub use scheduler::StackfulInitOutcome;
 pub use scheduler::{
     BexScheduler, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn, DiagnosticWriterFn,
     ExternalPumpFn, IoPollerOps, IoWakeCallbackFn, NATIVE_ASYNC_DONE, NATIVE_ASYNC_THREW,
-    NATIVE_ASYNC_WAIT, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate, TelemetryHooks,
-    WakeGateDropFn, WakeGateWakeFn, baml_rt_arm_native_timer_cancellable,
+    NATIVE_ASYNC_WAIT, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate, TaskFailedHook,
+    TelemetryHooks, WakeGateDropFn, WakeGateWakeFn, baml_rt_arm_native_timer_cancellable,
     baml_rt_cancel_native_future, baml_rt_cancel_native_timer, baml_rt_clone_wake_gate,
     baml_rt_current_wake_gate, baml_rt_drop_native_future_handle, baml_rt_drop_wake_gate,
     baml_rt_nf_waker_clone, baml_rt_nf_waker_drop, baml_rt_nf_waker_wake,
@@ -100,7 +103,8 @@ pub use scheduler::{
     extract_permit_hold, extract_rust_handle_arc, extract_rust_handle_ref, get_or_init_io_poller,
     io_poller_state, monotonic_now_ns, register_external_pump, register_io_poller,
     register_io_poller_raw, register_native_async_ops, register_net_wait_ops,
-    set_diagnostic_writer, wake_bex_task_global, wake_task_from_io,
+    set_diagnostic_writer, wake_bex_task_global, wake_task_from_io, with_active_os_worker,
+    with_worker_in_native_if_running,
 };
 #[cfg(stackless)]
 pub use scheduler::{DriverStatus, RootTaskId, RootTaskOutcome};
@@ -134,16 +138,17 @@ pub use sync::{
     instance_identity_id, snapshot_array_len_and_storage,
 };
 pub use task::{
-    ActiveWait, BexTask, BexTaskHandle, BexTaskRef, BexTaskSlab, CHANNEL_WAIT_CLOSED,
+    ActiveWait, BexTask, BexTaskHandle, BexTaskRef, BexTaskSlab, BootSlots, CHANNEL_WAIT_CLOSED,
     CHANNEL_WAIT_OK, CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_BATCH, LOCAL_TASK_CACHE_CAP,
     MAX_TASK_SLAB_CHUNKS, NET_WAIT_CLOSED, NET_WAIT_READY, NET_WAIT_TIMED_OUT, NativeFutureHandle,
     NativeFutureTask, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY,
     PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE,
     PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE,
     PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN, PARK_OP_SPAWN_SIMPLE, PARK_OP_YIELD,
-    RUN_ITEM_TAG_NATIVE_FUTURE, RunItem, SWITCH_FRAME_SIZE, SwitchFrame, TASK_DEAD, TASK_FREE,
-    TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB,
-    pack_state_gen, pack_task_handle, unpack_state_gen, unpack_task_handle,
+    RUN_ITEM_TAG_NATIVE_FUTURE, RootCall, RootCallEnd, RunItem, SWITCH_FRAME_SIZE, SwitchFrame,
+    TASK_DEAD, TASK_FREE, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING,
+    TASKS_PER_SLAB, pack_state_gen, pack_task_handle, set_task_embedder_data, task_embedder_data,
+    unpack_state_gen, unpack_task_handle,
 };
 pub use task_report::{StuckTask, TaskReport, Waiting, WaitsOn};
 #[cfg(stackless)]

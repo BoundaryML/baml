@@ -39,8 +39,8 @@ use bex2_heap::{FRAME_SITE_OFFSET, RootVisitor, RunningStack, lookup_site, set_r
 use bex2_heap_types::Value;
 
 use super::{
-    BexScheduler, EXTERNAL_PUMPS, ExternalPumpFn, HAS_EXTERNAL_PUMPS, Ordering, WorkerSlot,
-    WorkerSlotGuard,
+    ActiveOsWorkerGuard, BexScheduler, EXTERNAL_PUMPS, ExternalPumpFn, HAS_EXTERNAL_PUMPS,
+    Ordering, WorkerSlot, WorkerSlotGuard,
 };
 pub(super) use crate::task_stack::{
     BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,
@@ -613,6 +613,7 @@ impl BexScheduler {
 
         REGISTER_RUNNING_STACK.call_once(|| set_running_stack_fn(running_stack));
         let _active = ActiveWorkerGuard::enter(ptr::from_mut(worker));
+        let _active_os_worker = ActiveOsWorkerGuard::enter(ptr::from_ref(worker));
         let _slot = WorkerSlotGuard::enter(ptr::from_ref(&**self), 0);
         let _tick_polls = TickPollGuard::enter(
             &self.workers[0].extra,
@@ -704,6 +705,7 @@ impl BexScheduler {
     ) -> DriverStatus {
         REGISTER_RUNNING_STACK.call_once(|| set_running_stack_fn(running_stack));
         let _active = ActiveWorkerGuard::enter(ptr::from_mut(worker));
+        let _active_os_worker = ActiveOsWorkerGuard::enter(ptr::from_ref(worker));
         let _slot = WorkerSlotGuard::enter(ptr::from_ref(&**self), 0);
         let _tick_polls = TickPollGuard::enter(
             &self.workers[0].extra,

@@ -148,10 +148,17 @@ pub struct Natives;
 
 pub(crate) enum ResponseBodyState {
     Live(Incoming),
+    /// A response body streamed from a native host sysop override (`HostDelegated`).
+    Host(crate::fetch::BodyState),
     Buffered(Vec<u8>),
     /// A server response built with `Response.new_streaming`.
     Streaming(StreamingBody),
     Consumed,
+}
+
+pub(crate) enum SseBackend {
+    Native(Arc<Mutex<SseInner>>),
+    Host(Arc<Mutex<crate::fetch::SseInner>>),
 }
 
 /// Backs a [`ResponseBodyState::Streaming`] body, as `StreamingBody` backs
@@ -191,6 +198,13 @@ pub mod http {
             }
         }
 
+        pub(crate) fn from_host(body: crate::fetch::BodyState) -> Self {
+            Self {
+                state: Arc::new(Mutex::new(ResponseBodyState::Host(body))),
+                deadline: None,
+            }
+        }
+
         pub(crate) fn from_buffered(bytes: Vec<u8>) -> Self {
             Self {
                 state: Arc::new(Mutex::new(ResponseBodyState::Buffered(bytes))),
@@ -200,7 +214,7 @@ pub mod http {
     }
 
     pub struct _SseState {
-        pub(crate) inner: Arc<Mutex<super::SseInner>>,
+        pub(crate) inner: super::SseBackend,
     }
 
     pub struct _ServerState {
@@ -245,6 +259,21 @@ enum HttpRequestError {
         duration: Option<Duration>,
         timeout_type: &'static str,
     },
+}
+
+fn from_fetch_error(err: crate::fetch::HttpRequestError) -> HttpRequestError {
+    match err {
+        crate::fetch::HttpRequestError::Io(message) => HttpRequestError::Io(message),
+        crate::fetch::HttpRequestError::Timeout {
+            message,
+            duration,
+            timeout_type,
+        } => HttpRequestError::Timeout {
+            message,
+            duration,
+            timeout_type,
+        },
+    }
 }
 
 fn origin_key(u: &url::Url) -> (String, Option<String>, Option<u16>) {
@@ -972,6 +1001,32 @@ async fn execute_http_request_with_options(
     connect_timeout: Option<Duration>,
     transport: &RequestTransportOptions,
 ) -> Result<CompletedHttpResponse, HttpRequestError> {
+    match baml_native_rt::sysop::policy(baml_native_rt::sysop::HTTP) {
+        baml_native_rt::sysop::Policy::Native => {}
+        baml_native_rt::sysop::Policy::HostDelegated => {
+            let resp = crate::fetch::execute_http_request(
+                method.as_str(),
+                url_str,
+                headers,
+                body,
+                total_timeout,
+                connect_timeout,
+            )
+            .await
+            .map_err(from_fetch_error)?;
+            return Ok(CompletedHttpResponse {
+                status_code: resp.status_code,
+                headers: resp.headers,
+                url: resp.url,
+                body: crate::http::_ResponseBody::from_host(resp.body),
+            });
+        }
+        baml_native_rt::sysop::Policy::Denied => {
+            return Err(HttpRequestError::Io(
+                "sysop 'http' is disabled by host policy".to_string(),
+            ));
+        }
+    }
     let mut current_url = validate_http_url(&url_str).map_err(HttpRequestError::Io)?;
     let requested = without_credentials(&current_url);
 
@@ -1152,6 +1207,11 @@ async fn consume_response_bytes(
         ResponseBodyState::Consumed | ResponseBodyState::Streaming(_) => Err(HttpRequestError::Io(
             crate::messages::BODY_CONSUMED.to_string(),
         )),
+        ResponseBodyState::Host(body_state) => {
+            crate::fetch::consume_response_bytes(Arc::new(Mutex::new(body_state)))
+                .await
+                .map_err(from_fetch_error)
+        }
         ResponseBodyState::Live(incoming) => {
             let collect_fut = incoming.collect();
             let collected = if let Some(deadline) = deadline {
@@ -1529,7 +1589,13 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
 
 impl crate::bindings::http::_SseState::Rust for crate::http::_SseState {
     async fn next(&self) -> Result<Option<String>, NextError> {
-        next_sse_batch(&self.inner).await.map_err(|err| match err {
+        let res = match &self.inner {
+            SseBackend::Native(inner) => next_sse_batch(inner).await,
+            SseBackend::Host(inner) => crate::fetch::next_sse_batch(inner)
+                .await
+                .map_err(from_fetch_error),
+        };
+        res.map_err(|err| match err {
             HttpRequestError::Io(message) => NextError::Io(Io::Owned { message }),
             HttpRequestError::Timeout {
                 message,
@@ -1544,13 +1610,20 @@ impl crate::bindings::http::_SseState::Rust for crate::http::_SseState {
     }
 
     async fn close(&self) {
-        let closed = {
-            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            inner.close();
-            inner.closed.clone()
-        };
-        // Dropping the body is not guaranteed to wake a `next` parked on it.
-        closed.cancel();
+        match &self.inner {
+            SseBackend::Native(inner) => {
+                let closed = {
+                    let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.close();
+                    guard.closed.clone()
+                };
+                // Dropping the body is not guaranteed to wake a `next` parked on it.
+                closed.cancel();
+            }
+            SseBackend::Host(inner) => {
+                inner.lock().unwrap_or_else(PoisonError::into_inner).close();
+            }
+        }
     }
 }
 
@@ -1803,8 +1876,14 @@ async fn read_body_preview(
         &mut *body.state.lock().unwrap_or_else(PoisonError::into_inner),
         ResponseBodyState::Consumed,
     );
-    let ResponseBodyState::Live(mut incoming) = state else {
-        return Ok((Vec::new(), false));
+    let mut incoming = match state {
+        ResponseBodyState::Live(incoming) => incoming,
+        ResponseBodyState::Host(body_state) => {
+            return crate::fetch::consume_response_preview(body_state, limit)
+                .await
+                .map_err(from_fetch_error);
+        }
+        _ => return Ok((Vec::new(), false)),
     };
     let read = async {
         let mut out = Vec::new();
@@ -1860,22 +1939,24 @@ fn alloc_sse_stream<'s>(
     let r_headers = builder.finish();
     let r_url = gc.alloc_str(&resp.url);
     let deadline = resp.body.deadline;
-    let incoming = match std::mem::replace(
+    let body_state = std::mem::replace(
         &mut *resp
             .body
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner),
         ResponseBodyState::Consumed,
-    ) {
-        ResponseBodyState::Live(incoming) => Some(incoming),
-        _ => None,
-    };
+    );
     let content_type = crate::sse::content_type_header(&resp.headers);
-    let inner = match incoming {
-        Some(incoming) => SseInner::new(incoming, content_type, deadline, total_timeout),
-        // `open_sse` only returns live bodies; an empty stream otherwise.
-        None => SseInner {
+    let inner = match body_state {
+        ResponseBodyState::Live(incoming) => SseBackend::Native(Arc::new(Mutex::new(
+            SseInner::new(incoming, content_type, deadline, total_timeout),
+        ))),
+        ResponseBodyState::Host(host_body) => SseBackend::Host(Arc::new(Mutex::new(
+            crate::fetch::SseInner::new(host_body, content_type),
+        ))),
+        // `open_sse` only returns live or host bodies; an empty stream otherwise.
+        _ => SseBackend::Native(Arc::new(Mutex::new(SseInner {
             body: None,
             deadline: None,
             total_timeout: None,
@@ -1885,11 +1966,9 @@ fn alloc_sse_stream<'s>(
             error: None,
             reader: Arc::default(),
             closed: CancellationToken::new(),
-        },
+        }))),
     };
-    let state = crate::http::_SseState {
-        inner: Arc::new(Mutex::new(inner)),
-    };
+    let state = crate::http::_SseState { inner };
     let r_state = SseStateBindings::instance(gc, state);
     let local = SseStream::alloc(gc, r_url, resp.status_code, r_headers, r_state);
     gc.promote(local)
@@ -3102,7 +3181,11 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             bex2_async_io::sleep(Duration::from_millis(100)).await;
             assert!(results.lock().unwrap().is_empty());
 
-            crate::http::_SseState { inner }.close().await;
+            crate::http::_SseState {
+                inner: SseBackend::Native(inner),
+            }
+            .close()
+            .await;
             let seen = wait_for_results(&results, 3).await;
             release.store(true, Ordering::Release);
             seen
