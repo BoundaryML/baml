@@ -326,4 +326,61 @@ mod rejection_tests {
             );
         }
     }
+
+    /// `let _: Type => ...` formats cleanly and round-trips idempotently in
+    /// match arms, nested patterns, and statements.
+    #[test]
+    fn typed_wildcard_patterns_format_and_round_trip() {
+        let source = "\
+class Box {
+    value: int | string,
+}
+
+function classify(v: int | string, xs: (int | string)[], b: Box) -> int {
+    let _ : int = 1;
+    let a = match (v) {
+        let _ : int => 1,
+        let _ : string => 2,
+    };
+    let c = match (xs) {
+        [let _ : int, ..] => 3,
+        let _ => 4,
+    };
+    let d = match (b) {
+        Box { value: let _ : string } => 5,
+        _ => 6,
+    };
+    a + c + d
+}
+";
+        let expected = "\
+class Box {
+    value: int | string,
+}
+
+function classify(v: int | string, xs: (int | string)[], b: Box) -> int {
+    let _: int = 1;
+    let a = match (v) {
+        let _: int => 1,
+        let _: string => 2,
+    };
+    let c = match (xs) {
+        [let _: int, ..] => 3,
+        let _ => 4,
+    };
+    let d = match (b) {
+        Box {
+            value: let _: string,
+        } => 5,
+        _ => 6,
+    };
+    a + c + d
+}
+";
+        let options = FormatOptions::default();
+        let once = format(source, &options).expect("typed wildcard patterns must format");
+        assert_eq!(once, expected);
+        let twice = format(&once, &options).expect("formatted output must round-trip");
+        assert_eq!(twice, once);
+    }
 }

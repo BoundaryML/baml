@@ -5074,6 +5074,19 @@ impl<'db> InferenceContext<'db> {
                 };
                 self.lower_pattern(body, pattern, &settled);
             }
+            // Typed wildcard `let _: T = expr` (lowered to a pure type
+            // ascription pattern): check the initializer against the written
+            // type just like `let x: T = expr`, without introducing a binding.
+            Pattern::Type(_) | Pattern::Or(_) => {
+                if let Some(annotation_ty) = self.pattern_ascription_ty(body, pattern) {
+                    if let Some(init) = initializer {
+                        self.check_expr(body, init, &annotation_ty);
+                    }
+                    self.lower_pattern(body, pattern, &annotation_ty);
+                } else {
+                    self.infer_let_destructure(body, pattern, initializer, false);
+                }
+            }
             // Destructures: the pattern walk records each binding's type
             // itself; the let-level entry keeps the initializer type for
             // the pattern node (refutability is S17's diagnostic).

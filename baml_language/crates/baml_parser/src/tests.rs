@@ -862,3 +862,66 @@ class Plain {
         "expected parse error for `builtin \"http\" function`"
     );
 }
+
+#[test]
+fn typed_wildcard_match_patterns_parse_cleanly() {
+    use baml_syntax::nodes::WildcardPattern;
+
+    let source = r#"
+class Box {
+    value: int | string,
+}
+
+function f(v: int | string, xs: (int | string)[], b: Box, pair: (int | string, string)) -> int {
+    let _: int = 1;
+    let _: int | string = v;
+    let a = match (v) {
+        let _: int => 1,
+        let _: string => 2,
+    };
+    let b1 = match (v) {
+        let _: int | string => 3,
+    };
+    let b2 = match (v) {
+        (let _: int) | (let _: string) => 4,
+    };
+    let c = match (xs) {
+        [let _: int, ..] => 5,
+        let _ => 6,
+    };
+    let d = match (b) {
+        Box { value: let _: string } => 7,
+        _ => 8,
+    };
+    let e = match (pair) {
+        (let _: int, let _: string) => 9,
+        _ => 10,
+    };
+    a + b1 + b2 + c + d + e
+}
+"#;
+    let parsed = parse(source);
+    assert_eq!(parsed.errors, [], "expected zero parse errors");
+
+    let ascribed_count = parsed
+        .tree
+        .arenas()
+        .ids::<WildcardPattern>()
+        .filter(|&id| parsed.tree.get(id).ascription.is_some())
+        .count();
+    assert_eq!(ascribed_count, 11, "expected 11 ascribed wildcard patterns");
+
+    // Incomplete `let _:` reports a clean missing-pattern error.
+    let missing_ty = parse("function g(v: int) -> int { match (v) { let _: => 1 } }\n");
+    assert!(
+        !missing_ty.errors.is_empty(),
+        "expected parse error for incomplete `let _:`"
+    );
+
+    // Bare `_: Type` without `let` remains rejected.
+    let bare_ascribed = parse("function g(v: int) -> int { match (v) { _: int => 1 } }\n");
+    assert!(
+        !bare_ascribed.errors.is_empty(),
+        "expected parse error for bare `_: int` without `let`"
+    );
+}

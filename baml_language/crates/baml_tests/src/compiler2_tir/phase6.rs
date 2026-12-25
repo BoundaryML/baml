@@ -1760,3 +1760,137 @@ function f() -> int {
         "no error sentinel in a clean program; got:\n{tir}"
     );
 }
+
+#[test]
+fn typed_wildcard_match_exhaustiveness_narrowing_and_nested_patterns() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+interface Named {
+    name: string,
+}
+
+class Dog {
+    name: string,
+    bark: int,
+    implements Named {}
+}
+
+class Cat {
+    name: string,
+    lives: int,
+    implements Named {}
+}
+
+class Box {
+    value: int | string,
+}
+
+function union_exhaustive_and_narrowed(v: int | string) -> int {
+    match (v) {
+        let _: int => v + 1,
+        let _: string => v.length(),
+    }
+}
+
+function class_union_exhaustive(p: Dog | Cat) -> int {
+    match (p) {
+        let _: Dog => p.bark,
+        let _: Cat => p.lives,
+    }
+}
+
+function interface_narrowing(x: Named | int) -> int {
+    match (x) {
+        let _: Named => x.name.length(),
+        let _: int => x,
+    }
+}
+
+function nested_typed_wildcards(xs: (int | string)[], b: Box, pair: (int | string, string)) -> int {
+    let _: int[] = [];
+    let a = match (xs) {
+        [let _: int, ..] => 1,
+        _ => 2,
+    };
+    let c = match (b) {
+        Box { value: let _: string } => 3,
+        _ => 4,
+    };
+    let d = match (pair) {
+        (let _: int, let s: string) => s.length(),
+        _ => 0,
+    };
+    a + c + d
+}
+"#,
+    );
+    let tir = render_tir(&db, file);
+    assert!(
+        !tir.contains("  !! ") && !tir.contains("!error"),
+        "typed wildcard patterns should typecheck cleanly and exhaustively, got:\n{tir}"
+    );
+}
+
+#[test]
+fn typed_wildcard_non_exhaustive_and_does_not_bind_underscore() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+function missing_bool(v: int | string | bool) -> int {
+    match (v) {
+        let _: int => 1,
+        let _: string => 2,
+    }
+}
+
+function unreachable_duplicate(v: int | string) -> int {
+    match (v) {
+        let _: int => 1,
+        let _: int => 2,
+        let _: string => 3,
+    }
+}
+
+function stmt_type_mismatch() -> int {
+    let _: int = "nope";
+    0
+}
+"#,
+    );
+    let tir = render_tir(&db, file);
+    assert!(
+        tir.contains("non-exhaustive match"),
+        "missing bool branch must report non-exhaustive match, got:\n{tir}"
+    );
+    assert!(
+        tir.contains("unreachable arm"),
+        "duplicate `let _: int` arm must report unreachable arm, got:\n{tir}"
+    );
+    assert!(
+        tir.contains("expected int") || tir.contains("type mismatch") || tir.contains("  !! "),
+        "mismatched `let _: int = \"nope\"` must report a type error, got:\n{tir}"
+    );
+
+    // Ensure `let _: int` does not introduce a binding named `_` into scope.
+    let mut db2 = make_db();
+    let f2 = db2.file(
+        "no_bind.baml",
+        r#"
+function tries_to_use_wildcard(v: int | string) -> int {
+    match (v) {
+        let _: int => _ + 1,
+        let _: string => 0,
+    }
+}
+"#,
+    );
+    let errors = baml_parser::typed_parse_errors(&db2, f2);
+    let tir2 = render_tir(&db2, f2);
+    assert!(
+        !errors.is_empty() || tir2.contains("  !! ") || tir2.contains("!error"),
+        "`let _: int` must not introduce a usable `_` variable in scope, got:\n{tir2}"
+    );
+}

@@ -41,7 +41,7 @@ impl FormatNode for BindingPattern {
     }
 }
 
-/// `_` or `let _`
+/// `_`, `let _`, or `let _: int | string`
 impl FormatNode for WildcardPattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -49,6 +49,7 @@ impl FormatNode for WildcardPattern {
             node.introducer
                 .map_or(Doc::NIL, |kw| f.docs.concat([f.token(kw), Doc::SPACE])),
             f.token(node.underscore),
+            ascription(f, node.ascription),
         ])
     }
 }
