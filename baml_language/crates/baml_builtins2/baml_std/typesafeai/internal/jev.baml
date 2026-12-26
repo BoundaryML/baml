@@ -109,6 +109,9 @@ function options(ty: reflect.Type) -> ChoiceOption[] {
                     "false"
                 }
             },
+            let _: float => {
+                throw reject(`JEV cannot convert Choice member ${ty.to_string()}`);
+            },
         };
         return [
             ChoiceOption {

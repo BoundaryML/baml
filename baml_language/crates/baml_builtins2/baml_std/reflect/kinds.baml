@@ -442,9 +442,9 @@ class Literal {
         }
     }
 
-    /// Returns the string, int, bigint, or bool value represented by this literal type.
+    /// Returns the string, int, bigint, float, or bool value represented by this literal type.
     //rust:allow_object_writes
-    rust function value(self) -> string | int | bigint | bool throws never
+    rust function value(self) -> string | int | bigint | float | bool throws never
 }
 
 /// An array-kind view of a `type` value. Users never construct this class.
