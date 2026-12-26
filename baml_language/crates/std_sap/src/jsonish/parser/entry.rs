@@ -19,18 +19,14 @@ pub(super) fn parse_func(
         return Err(JsonishError::DepthLimitReached);
     }
 
-    // When the input literally contains `serde_json`'s `arbitrary_precision`
-    // sentinel key, parse strict RFC-8259 JSON directly so real JSON objects
-    // like `{"$serde_json::private::Number":"42"}` remain `Value::Object`,
-    // while still delegating string tokens to `serde_json::from_str::<String>`
-    // (preserving `\uXXXX` / surrogate decoding) and number tokens to
-    // `serde_json::Number` (preserving arbitrary-precision bigints).
-    let strict_parsed = if str.contains("$serde_json::private::Number") {
-        parse_strict_json(str)
-    } else {
-        serde_json::from_str(str).ok()
-    };
-    if let Some(mut v) = strict_parsed {
+    // Parse strict RFC-8259 JSON directly so real JSON objects whose key
+    // decodes to `serde_json`'s `arbitrary_precision` sentinel (including
+    // Unicode escapes like `\u0024serde_json::private::Number`) remain
+    // `Value::Object`, while still delegating string tokens to
+    // `serde_json::from_str::<String>` (preserving `\uXXXX` / surrogate
+    // decoding) and number tokens to `serde_json::Number` (preserving
+    // arbitrary-precision bigints).
+    if let Some(mut v) = parse_strict_json(str) {
         match &mut v {
             Value::String(_, completion_state) => {
                 // The string must have been contained in quotes in order
@@ -246,11 +242,11 @@ pub fn parse(str: &str, options: ParseOptions, is_done: bool) -> Result<Value<'_
     Ok(res)
 }
 
-/// Strict RFC-8259 JSON parser used only when the input contains
-/// `serde_json`'s internal `$serde_json::private::Number` sentinel string.
+/// Strict RFC-8259 JSON parser used for the fast strict-JSON path.
 /// Delegates string decoding to `serde_json::from_str::<String>` and number
 /// storage to `serde_json::Number` so Unicode escapes and arbitrary-precision
-/// integers match `serde_json` exactly without misclassifying real objects.
+/// integers match `serde_json` exactly without misclassifying real objects
+/// whose key decodes to `$serde_json::private::Number`.
 fn parse_strict_json(input: &str) -> Option<Value<'static>> {
     struct Parser<'a> {
         src: &'a str,
@@ -658,6 +654,25 @@ i"#;
         assert!(
             has_decoded_unicode,
             "expected Unicode escape to decode cleanly on sentinel path, got {choices:#?}"
+        );
+
+        let escaped_sentinel = r#"{"\u0024serde_json::private::Number":"123"}"#;
+        let res = parse_func(escaped_sentinel, ParseOptions::default(), true).unwrap();
+        let Value::AnyOf(choices, _) = res else {
+            panic!("Expected AnyOf, got {res:#?}");
+        };
+        let has_escaped_object = choices.iter().any(|v| {
+            matches!(
+                v,
+                Value::Object(entries, _)
+                    if entries.len() == 1
+                        && entries[0].0.as_ref() == "$serde_json::private::Number"
+                        && matches!(&entries[0].1, Value::String(s, _) if s.as_ref() == "123")
+            )
+        });
+        assert!(
+            has_escaped_object,
+            "expected Unicode-escaped sentinel key to remain Value::Object, got {choices:#?}"
         );
     }
 }
