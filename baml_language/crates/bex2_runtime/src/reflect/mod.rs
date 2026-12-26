@@ -89,17 +89,42 @@ pub(crate) fn alloc_instance_with_fields(
 pub(crate) const fn kind_class_name(kind: TypeKind) -> &'static str {
     match kind {
         TypeKind::Class => "Class",
+        TypeKind::GenericClass => "GenericClass",
         TypeKind::Enum => "Enum",
+        TypeKind::EnumVariant => "EnumVariant",
         TypeKind::Union => "Union",
         TypeKind::Literal => "Literal",
         TypeKind::Array => "Array",
         TypeKind::Map => "Map",
         TypeKind::Interface => "Interface",
+        TypeKind::GenericInterface => "GenericInterface",
         TypeKind::Primitive => "Primitive",
         TypeKind::Function => "Function",
         TypeKind::Tuple => "Tuple",
         TypeKind::TypeAlias => "TypeAlias",
     }
+}
+
+/// Classify a native realized type into its reflection kind, consulting the
+/// class/interface declarations to distinguish `Class` vs `GenericClass` and
+/// `Interface` vs `GenericInterface`.
+pub(crate) fn classify_native_type(ty: &RealizedTy<TypeHead>) -> TypeKind {
+    baml_type::type_kind::classify_type_with(
+        ty,
+        |head| {
+            type_context::as_class_ptr(*head)
+                .map_or(0, |cls| usize::from(unsafe { *cls.as_ref().type_args() }))
+        },
+        |head| {
+            type_context::as_interface_ptr(*head).map_or((0, 0), |iface| {
+                let r = unsafe { iface.as_ref() };
+                (
+                    usize::from(*r.type_args()),
+                    usize::from(*r.associated_types()),
+                )
+            })
+        },
+    )
 }
 
 /// Allocates an instance of `reflect.<Kind>` wrapping `ty_val` in its `_ty` slot.
@@ -487,7 +512,7 @@ pub(crate) fn view_type_val(
         );
         return None;
     };
-    let actual = baml_type::type_kind::classify_type(&ty);
+    let actual = classify_native_type(&ty);
     if actual != expected {
         throw_user_panic(
             w,

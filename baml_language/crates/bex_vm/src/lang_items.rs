@@ -72,6 +72,7 @@ pub const REFLECT_ENUM_VALUE: LangItem = lang_item!(Reflect: enum.Value);
 pub const REFLECT_ERRORS_COMPILATION_ERROR: LangItem = lang_item!(Reflect: errors.CompilationError);
 pub const REFLECT_INTERFACE_IMPLEMENTATION: LangItem =
     lang_item!(Reflect: interface.Implementation);
+pub const REFLECT_PRIMITIVE_KIND: LangItem = lang_item!(Reflect: primitive.Kind);
 pub const SAP_FROM_LLM_OUTPUT: LangItem = lang_item!(Sap: FromLlmOutput);
 pub const SAP_NO_YIELD: LangItem = lang_item!(Sap: _NoYield);
 pub const SAP_PARSE_CACHE: LangItem = lang_item!(Sap: _ParseCache);
@@ -142,6 +143,7 @@ pub const ALL: &[LangItem] = &[
     REFLECT_ENUM_VALUE,
     REFLECT_ERRORS_COMPILATION_ERROR,
     REFLECT_INTERFACE_IMPLEMENTATION,
+    REFLECT_PRIMITIVE_KIND,
     SAP_FROM_LLM_OUTPUT,
     SAP_NO_YIELD,
     SAP_PARSE_CACHE,

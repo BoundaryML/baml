@@ -14,12 +14,15 @@
 /// conformance suite notices if the classification of a spelling changes.
 enum Kind {
     Class,
+    GenericClass,
     Enum,
+    EnumVariant,
     Union,
     Literal,
     Array,
     Map,
     Interface,
+    GenericInterface,
     Primitive,
     Function,
     Tuple,
@@ -29,12 +32,15 @@ enum Kind {
 function kind_of(t: reflect.Type) -> Kind throws never {
     match (t.kind()) {
         reflect.Class => Kind.Class,
+        reflect.GenericClass => Kind.GenericClass,
         reflect.Enum => Kind.Enum,
+        reflect.EnumVariant => Kind.EnumVariant,
         reflect.Union => Kind.Union,
         reflect.Literal => Kind.Literal,
         reflect.Array => Kind.Array,
         reflect.Map => Kind.Map,
         reflect.Interface => Kind.Interface,
+        reflect.GenericInterface => Kind.GenericInterface,
         reflect.Primitive => Kind.Primitive,
         reflect.Function => Kind.Function,
         reflect.Tuple => Kind.Tuple,
@@ -47,7 +53,8 @@ function kind_of(t: reflect.Type) -> Kind throws never {
 function expected_kind(ty: Ty) -> Kind? throws never {
     match (ty) {
         Prim | Never | Top => Kind.Primitive,
-        Lit | EnumLit => Kind.Literal,
+        Lit => Kind.Literal,
+        EnumLit => Kind.EnumVariant,
         Union => Kind.Union,
         Array => Kind.Array,
         Map => Kind.Map,

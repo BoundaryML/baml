@@ -1309,6 +1309,7 @@ mod tests {
             args: Vec::new(),
             requires: Vec::new(),
             assoc: Vec::new(),
+            assoc_count: 0,
             fields: Vec::new(),
             methods: Vec::new(),
             in_class_only: false,

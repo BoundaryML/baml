@@ -1320,6 +1320,7 @@ fn build_linked_interface(
                     .map(|b| (name.clone(), anchor_provisional_interface(b)))
             })
             .collect(),
+        assoc_count: u16::try_from(iface.assoc.len()).expect("interface assoc count fits u16"),
         fields: iface
             .fields
             .iter()

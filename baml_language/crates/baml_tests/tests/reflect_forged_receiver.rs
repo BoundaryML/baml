@@ -13,7 +13,7 @@ async fn a_forged_package_receiver_is_an_internal_error() {
         r##"
         function main() -> string {
             let p = reflect.Package { _inner: 1 };
-            p.get_class("X").name()
+            p.get_class("X").to_string()
         }
         "##
     );
