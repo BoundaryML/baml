@@ -25,6 +25,9 @@ pub struct InterfaceDef {
 
     // Member Types
     pub assoc: Vec<(baml_type::Name, crate::RuntimeInterface)>,
+    /// Total number of associated types declared on this interface (including
+    /// unbounded ones not listed in [`Self::assoc`]).
+    pub assoc_count: u16,
     /// The interface's declared fields, in declaration order. **Position is
     /// identity**: a field's index here is the index every implementation's
     /// [`RuntimeImplRule::field_links`] is baked against, and the index a

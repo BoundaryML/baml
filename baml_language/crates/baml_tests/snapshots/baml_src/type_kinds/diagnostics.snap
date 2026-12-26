@@ -5,28 +5,28 @@ source: crates/baml_tests/src/corpus.rs
   [type] E0097
 
   ⚠ extraneous throws declaration: reflect.errors.CompilationError
-     ╭─[type_kinds.baml:93:50]
-  93 │ ╭─▶ ) -> bool throws reflect.errors.CompilationError {
-  94 │ │       let params = function_view.params();
-  95 │ │       let function_schema = match (reflect.Function.type().kind()) {
-  96 │ │           let class_view: reflect.Class => class_view,
-  97 │ │           _ => {
-  98 │ │               return false;
-  99 │ │           },
- 100 │ │       };
- 101 │ │       union_view.member_types().length() == 2
- 102 │ │           && array_view.element_type() == Foo.type()
- 103 │ │           && map_view.key_type() == string.type()
- 104 │ │           && map_view.value_type() == Foo.type()
- 105 │ │           && interface_view.implemented_by(Foo.type())
- 106 │ │           && params.length() == 2
- 107 │ │           && params[0].name == "x"
- 108 │ │           && params[0].type == int.type()
- 109 │ │           && params[0].optional == false
- 110 │ │           && params[1].name == "label"
- 111 │ │           && params[1].type == string.type()
- 112 │ │           && function_view.return_type() == bool.type()
- 113 │ │           && function_schema.fields().length() == 1
- 114 │ │           && function_schema.fields()[0].name == "_ty"
- 115 │ ╰─▶ }
+     ╭─[type_kinds.baml:99:50]
+  99 │ ╭─▶ ) -> bool throws reflect.errors.CompilationError {
+ 100 │ │       let params = function_view.params();
+ 101 │ │       let function_schema = match (reflect.Function.type().kind()) {
+ 102 │ │           let class_view: reflect.Class => class_view,
+ 103 │ │           _ => {
+ 104 │ │               return false;
+ 105 │ │           },
+ 106 │ │       };
+ 107 │ │       union_view.member_types().length() == 2
+ 108 │ │           && array_view.element_type() == Foo.type()
+ 109 │ │           && map_view.key_type() == string.type()
+ 110 │ │           && map_view.value_type() == Foo.type()
+ 111 │ │           && interface_view.implemented_by(Foo.type())
+ 112 │ │           && params.length() == 2
+ 113 │ │           && params[0].name == "x"
+ 114 │ │           && params[0].type == int.type()
+ 115 │ │           && params[0].optional == false
+ 116 │ │           && params[1].name == "label"
+ 117 │ │           && params[1].type == string.type()
+ 118 │ │           && function_view.return_type() == bool.type()
+ 119 │ │           && function_schema.fields().length() == 1
+ 120 │ │           && function_schema.fields()[0].name == "_ty"
+ 121 │ ╰─▶ }
      ╰────

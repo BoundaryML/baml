@@ -159,12 +159,15 @@ function _as_type_map(fields: map<string, root.TypeView>) -> map<string, root.Ty
 
 /// The closed set of reflection views for a runtime `type` value.
 type TypeKind = root.Class
+    | root.GenericClass
     | root.Enum
+    | root.EnumVariant
     | root.Union
     | root.Literal
     | root.Array
     | root.Map
     | root.Interface
+    | root.GenericInterface
     | root.Primitive
     | root.Function
     | root.Tuple
@@ -469,8 +472,10 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package exports no class called
     ///   `name`.
-    function get_class(self, name: string) -> root.Class throws root.errors.NotFound {
-        let found: root.Class = self.find_class(name) else {
+    function get_class(self, name: string) -> root.Class | root.GenericClass
+        throws root.errors.NotFound
+    {
+        let found: root.Class | root.GenericClass = self.find_class(name) else {
             throw root.errors.NotFound {
                 message: "no class named " + name + " in this package",
             };
@@ -481,7 +486,7 @@ class Package {
     /// The exported class called `name`, or `null` if the package exports
     /// none.
     //rust:allow_object_writes
-    rust function find_class(self, name: string) -> root.Class? throws never
+    rust function find_class(self, name: string) -> (root.Class | root.GenericClass)? throws never
 
     /// The exported enum called `name`. A name the package exports as some
     /// other kind of declaration is a miss. `find_enum` returns `null` instead
@@ -512,8 +517,10 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package exports no interface called
     ///   `name`.
-    function get_interface(self, name: string) -> root.Interface throws root.errors.NotFound {
-        let found: root.Interface = self.find_interface(name) else {
+    function get_interface(self, name: string) -> root.Interface | root.GenericInterface
+        throws root.errors.NotFound
+    {
+        let found: root.Interface | root.GenericInterface = self.find_interface(name) else {
             throw root.errors.NotFound {
                 message: "no interface named " + name + " in this package",
             };
@@ -524,7 +531,8 @@ class Package {
     /// The exported interface called `name`, or `null` if the package exports
     /// none.
     //rust:allow_object_writes
-    rust function find_interface(self, name: string) -> root.Interface? throws never
+    rust function find_interface(self, name: string) -> (root.Interface | root.GenericInterface)?
+        throws never
 
     /// A package that exports everything this one does, plus `types` under
     /// the given names, for a later `Package.compile` to mount: a bare class,
@@ -589,7 +597,7 @@ class Package {
 
     /// Exported class types, keyed by package-local name.
     //rust:allow_object_writes
-    rust function classes(self) -> map<string, root.Class> throws never
+    rust function classes(self) -> map<string, root.Class | root.GenericClass> throws never
 
     /// Exported enum types, keyed by package-local name.
     //rust:allow_object_writes
@@ -597,7 +605,8 @@ class Package {
 
     /// Exported interface types, keyed by package-local name.
     //rust:allow_object_writes
-    rust function interfaces(self) -> map<string, root.Interface> throws never
+    rust function interfaces(self) -> map<string, root.Interface | root.GenericInterface>
+        throws never
 
     /// Exported free-function signatures, keyed by package-local name.
     //rust:allow_object_writes

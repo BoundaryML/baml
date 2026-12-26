@@ -9,13 +9,14 @@ use baml_type::{
         JsonVariant,
     },
     template::TyTemplateOrigins,
-    type_kind::{TypeKind, classify_type},
+    type_kind::TypeKind,
 };
 use bex2_abi::OSWorker;
 use bex2_heap_types::{ClassKind, TypeHead, Value};
 
 use crate::reflect::{
-    alloc_kind_view, alloc_type_val, read_string_arg, read_type_ty, throw_compilation_error,
+    alloc_kind_view, alloc_type_val, classify_native_type, read_string_arg, read_type_ty,
+    throw_compilation_error,
     type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
     value_concrete_ty,
 };
@@ -114,7 +115,7 @@ pub unsafe extern "C" fn reflect_type_kind(
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let ty = read_type_ty(self_val).expect("reflect.Type.kind receiver must be TypeObject");
-    let kind = classify_type(&ty);
+    let kind = classify_native_type(&ty);
     let mark = w.root_mark();
     let r_self = w.push_root(self_val);
     let view = alloc_kind_view(w, kind, w.get_root(r_self));

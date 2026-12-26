@@ -1126,6 +1126,7 @@ fn a_rule_body_aimed_at_a_named_function_is_an_invalid_unit() {
             args: Vec::new(),
             requires: Vec::new(),
             assoc: Vec::new(),
+            assoc_count: 0,
             fields: Vec::new(),
             methods: Vec::new(),
             in_class_only: false,

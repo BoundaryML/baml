@@ -600,7 +600,7 @@ class DynRow {
         },
         packages = { "host": reflect.Package.current() },
     );
-    let dcls = dyn_pkg.find_class("root.DynRow");
+    let dcls = dyn_pkg.find_class("root.DynRow")?.as_type().as_class();
     if (dcls == null) { return "no-dcls"; }
     let dtbl = dcls.tag<TableTag>();
     if (dtbl == null || dtbl.name != "dyn_tbl") { return "bad-dtbl"; }

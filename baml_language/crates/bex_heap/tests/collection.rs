@@ -745,6 +745,7 @@ fn an_interface_witness_keeps_and_follows_its_interface() {
         args: Vec::new(),
         requires: Vec::new(),
         assoc: Vec::new(),
+        assoc_count: 0,
         fields: Vec::new(),
         methods: Vec::new(),
         in_class_only: false,
@@ -810,6 +811,7 @@ fn impl_rule_edges_are_traced_and_forwarded() {
         args: Vec::new(),
         requires: Vec::new(),
         assoc: Vec::new(),
+        assoc_count: 0,
         fields: Vec::new(),
         methods: Vec::new(),
         in_class_only: false,
@@ -887,6 +889,7 @@ fn interface_owner_and_default_bodies_are_traced_and_forwarded() {
         args: Vec::new(),
         requires: Vec::new(),
         assoc: Vec::new(),
+        assoc_count: 0,
         fields: Vec::new(),
         in_class_only: false,
         methods: vec![bex_vm_types::types::InterfaceMethodDef {

@@ -369,7 +369,7 @@ class DynRow {
         packages = { "host": reflect.Package.current() },
     );
 
-    let cls = dyn_pkg.find_class("root.DynRow");
+    let cls = dyn_pkg.find_class("root.DynRow")?.as_type().as_class();
     if (cls == null) {
         baml.sys.panic("expected DynRow");
     }

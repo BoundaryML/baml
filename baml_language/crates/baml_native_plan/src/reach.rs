@@ -463,12 +463,15 @@ const DEFAULT_CRATE: &str = "default";
 const REFLECT_NATIVE_CLASSES: &[&str] = &[
     "Type",
     "Class",
+    "GenericClass",
     "Enum",
+    "EnumVariant",
     "Union",
     "Literal",
     "Array",
     "Map",
     "Interface",
+    "GenericInterface",
     "Primitive",
     "Function",
     "Tuple",
@@ -494,6 +497,7 @@ const REFLECT_RUNTIME_TYPES: &[(&[&str], &[&str])] = &[
     (&["class"], &["Field", "Kind"]),
     (&["enum"], &["Value"]),
     (&["function"], &["Parameter"]),
+    (&["primitive"], &["Kind"]),
     (
         &["errors"],
         &[

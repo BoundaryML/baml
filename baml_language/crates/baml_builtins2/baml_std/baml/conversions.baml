@@ -46,8 +46,22 @@ implement root.ToString for reflect.Class {
     }
 }
 
+/// Renders a `reflect.GenericClass` as the type it wraps, like `reflect.Type`.
+implement root.ToString for reflect.GenericClass {
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
+}
+
 /// Renders a `reflect.Enum` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Enum {
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
+}
+
+/// Renders a `reflect.EnumVariant` as the type it wraps, like `reflect.Type`.
+implement root.ToString for reflect.EnumVariant {
     function to_string(self) -> string throws never {
         self.as_type()._to_string_impl()
     }
@@ -83,6 +97,13 @@ implement root.ToString for reflect.Map {
 
 /// Renders a `reflect.Interface` as the type it wraps, like `reflect.Type`.
 implement root.ToString for reflect.Interface {
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
+}
+
+/// Renders a `reflect.GenericInterface` as the type it wraps, like `reflect.Type`.
+implement root.ToString for reflect.GenericInterface {
     function to_string(self) -> string throws never {
         self.as_type()._to_string_impl()
     }

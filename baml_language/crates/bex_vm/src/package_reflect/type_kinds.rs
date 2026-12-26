@@ -19,9 +19,10 @@ use indexmap::IndexMap;
 
 use super::{
     BamlClassArray, BamlClassClass, BamlClassClassField, BamlClassEnum, BamlClassEnumValue,
-    BamlClassFunction, BamlClassInterface, BamlClassInterfaceImplementation, BamlClassLiteral,
-    BamlClassMap, BamlClassPrimitive, BamlClassTuple, BamlClassTypeAlias, BamlClassUnion,
-    BamlNamespaceClass, BamlNamespaceEnum, BamlNamespaceInterface, PackageReflectImpl, copy,
+    BamlClassEnumVariant, BamlClassFunction, BamlClassGenericClass, BamlClassGenericInterface,
+    BamlClassInterface, BamlClassInterfaceImplementation, BamlClassLiteral, BamlClassMap,
+    BamlClassPrimitive, BamlClassTuple, BamlClassTypeAlias, BamlClassUnion, BamlNamespaceClass,
+    BamlNamespaceEnum, BamlNamespaceInterface, PackageReflectImpl, copy,
 };
 use crate::{BexVm, errors::VmRustFnError, package_load::StdlibClass};
 
@@ -1009,6 +1010,92 @@ impl BamlClassClass for PackageReflectImpl {
         ))
     }
 }
+
+impl BamlClassGenericClass for PackageReflectImpl {
+    impl_as_type!(GenericClass);
+
+    fn declaration_name(vm: &mut BexVm, r#type: &Value) -> Result<bex_str::BexStr, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::GenericClass)?;
+        let bex_vm_types::RealizedTy::Class(head, _) = ty else {
+            unreachable!("a GenericClass-classified type is RealizedTy::Class")
+        };
+        Ok(bex_str::BexStr::from(
+            baml_type::HeadDisplay::head_display_name(&head),
+        ))
+    }
+
+    fn type_param_count(vm: &mut BexVm, r#type: &Value) -> Result<i64, VmRustFnError> {
+        let class =
+            reflected_class_ref_for(vm, *r#type, baml_type::type_kind::TypeKind::GenericClass)?;
+        Ok(i64::try_from(class.generic_param_count).unwrap_or(i64::MAX))
+    }
+
+    fn class_kind(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
+        let is_rust = matches!(
+            reflected_class_ref_for(vm, *r#type, baml_type::type_kind::TypeKind::GenericClass)?
+                .body,
+            bex_vm_types::types::ClassBody::RustType(_)
+        );
+        let variant_name = if is_rust { "Rust" } else { "Baml" };
+        let enm = vm.lang_object(crate::lang_items::REFLECT_CLASS_KIND);
+        let Object::Enum(def) = vm.get_object(enm) else {
+            unreachable!("reflect.class.Kind must be an enum")
+        };
+        let index = def
+            .variants
+            .iter()
+            .position(|v| v.name.as_str() == variant_name)
+            .unwrap_or_else(|| panic!("reflect.class.Kind.{variant_name} missing"));
+        Ok(Value::object(vm.alloc_variant(enm, index)))
+    }
+
+    fn docstring(vm: &mut BexVm, r#type: &Value) -> Result<Option<bex_str::BexStr>, VmRustFnError> {
+        let class =
+            reflected_class_ref_for(vm, *r#type, baml_type::type_kind::TypeKind::GenericClass)?;
+        Ok(class.docstring.as_deref().map(bex_str::BexStr::from))
+    }
+
+    fn has_tag(vm: &mut BexVm, r#type: &Value) -> Result<bool, VmRustFnError> {
+        let Some(target) = tag_query_head(vm) else {
+            return Ok(false);
+        };
+        let class =
+            reflected_class_ref_for(vm, *r#type, baml_type::type_kind::TypeKind::GenericClass)?;
+        Ok(class.tags.iter().any(|t| t.tag_class == target))
+    }
+
+    fn _tag_builder(vm: &mut BexVm, r#type: &Value) -> Result<Option<Value>, VmRustFnError> {
+        let Some(target) = tag_query_head(vm) else {
+            return Ok(None);
+        };
+        let class =
+            reflected_class_ref_for(vm, *r#type, baml_type::type_kind::TypeKind::GenericClass)?;
+        Ok(find_tag_builder(&class.tags, target))
+    }
+
+    fn _tag_builders(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
+        let class =
+            reflected_class_ref_for(vm, *r#type, baml_type::type_kind::TypeKind::GenericClass)?;
+        Ok(all_tag_builders(&class.tags))
+    }
+
+    fn same_declaration(
+        vm: &mut BexVm,
+        r#type: &Value,
+        other: &Value,
+    ) -> Result<bool, VmRustFnError> {
+        let self_ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::GenericClass)?;
+        let other_ty = reflected_ty(vm, *other, baml_type::type_kind::TypeKind::GenericClass)?;
+        let (
+            bex_vm_types::RealizedTy::Class(head_a, _),
+            bex_vm_types::RealizedTy::Class(head_b, _),
+        ) = (self_ty, other_ty)
+        else {
+            unreachable!("a GenericClass-classified type is RealizedTy::Class")
+        };
+        Ok(head_a == head_b)
+    }
+}
 impl BamlClassEnum for PackageReflectImpl {
     impl_as_type!(Enum);
 
@@ -1212,6 +1299,77 @@ impl BamlClassEnum for PackageReflectImpl {
     fn _tag_builders(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
         let enm = reflected_enum_ref(vm, *r#type)?;
         Ok(all_tag_builders(&enm.tags))
+    }
+}
+
+impl BamlClassEnumVariant for PackageReflectImpl {
+    impl_as_type!(EnumVariant);
+
+    fn enum_type(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::EnumVariant)?;
+        let bex_vm_types::RealizedTy::EnumVariant(head, _) = ty else {
+            unreachable!("an EnumVariant-classified type is RealizedTy::EnumVariant")
+        };
+        let ty_value = Value::object(vm.alloc_type(bex_vm_types::types::TypeValue::new(
+            bex_vm_types::RealizedTy::Enum(head),
+        )));
+        Ok(alloc_kind_view(
+            vm,
+            baml_type::type_kind::TypeKind::Enum,
+            ty_value,
+        ))
+    }
+
+    #[allow(clippy::used_underscore_items)]
+    fn value(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::EnumVariant)?;
+        let bex_vm_types::RealizedTy::EnumVariant(head, vname) = ty else {
+            unreachable!("an EnumVariant-classified type is RealizedTy::EnumVariant")
+        };
+        let idx = {
+            let Object::Enum(enm) = vm.get_object(head.ptr()) else {
+                unreachable!("an enum variant type's head points at Object::Enum")
+            };
+            enm.variants
+                .iter()
+                .position(|variant| variant.name == vname)
+                .expect("an enum variant type names a declared variant")
+        };
+        let name = Value::object(vm.alloc_string(vname.as_str()));
+        let owner_ty = Value::object(vm.alloc_type(bex_vm_types::types::TypeValue::new(
+            bex_vm_types::RealizedTy::Enum(head),
+        )));
+        Ok(copy::r#enum::Value {
+            name,
+            _owner_ty: owner_ty,
+            _index: i64::try_from(idx).unwrap_or(0),
+        }
+        .to_value(vm))
+    }
+
+    fn name(vm: &mut BexVm, r#type: &Value) -> Result<bex_str::BexStr, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::EnumVariant)?;
+        let bex_vm_types::RealizedTy::EnumVariant(_, vname) = ty else {
+            unreachable!("an EnumVariant-classified type is RealizedTy::EnumVariant")
+        };
+        Ok(bex_str::BexStr::from(vname.as_str()))
+    }
+
+    fn variant_value(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::EnumVariant)?;
+        let bex_vm_types::RealizedTy::EnumVariant(head, vname) = ty else {
+            unreachable!("an EnumVariant-classified type is RealizedTy::EnumVariant")
+        };
+        let index = {
+            let Object::Enum(enm) = vm.get_object(head.ptr()) else {
+                unreachable!("an enum variant type's head points at Object::Enum")
+            };
+            enm.variants
+                .iter()
+                .position(|variant| variant.name == vname)
+                .expect("an enum variant type names a declared variant")
+        };
+        Ok(Value::object(vm.alloc_variant(head.ptr(), index)))
     }
 }
 impl BamlClassClassField for PackageReflectImpl {
@@ -1456,6 +1614,98 @@ impl BamlClassInterface for PackageReflectImpl {
         }
         .to_value(vm))
     }
+
+    fn declaration_name(vm: &mut BexVm, r#type: &Value) -> Result<bex_str::BexStr, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Interface)?;
+        let bex_vm_types::RealizedTy::Interface(head, _, _) = ty else {
+            unreachable!("an Interface-classified type is RealizedTy::Interface")
+        };
+        Ok(bex_str::BexStr::from(
+            baml_type::HeadDisplay::head_display_name(&head),
+        ))
+    }
+
+    fn type_args(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Interface)?;
+        let bex_vm_types::RealizedTy::Interface(_, args, _) = ty else {
+            unreachable!("an Interface-classified type is RealizedTy::Interface")
+        };
+        Ok(args
+            .into_iter()
+            .map(|ty| Value::object(vm.alloc_type(bex_vm_types::types::TypeValue::new(ty))))
+            .collect())
+    }
+
+    fn same_declaration(
+        vm: &mut BexVm,
+        r#type: &Value,
+        other: &Value,
+    ) -> Result<bool, VmRustFnError> {
+        let self_ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Interface)?;
+        let other_ty = reflected_ty(vm, *other, baml_type::type_kind::TypeKind::Interface)?;
+        let (
+            bex_vm_types::RealizedTy::Interface(head_a, _, _),
+            bex_vm_types::RealizedTy::Interface(head_b, _, _),
+        ) = (self_ty, other_ty)
+        else {
+            unreachable!("an Interface-classified type is RealizedTy::Interface")
+        };
+        Ok(head_a == head_b)
+    }
+}
+
+impl BamlClassGenericInterface for PackageReflectImpl {
+    impl_as_type!(GenericInterface);
+
+    fn declaration_name(vm: &mut BexVm, r#type: &Value) -> Result<bex_str::BexStr, VmRustFnError> {
+        let ty = reflected_ty(
+            vm,
+            *r#type,
+            baml_type::type_kind::TypeKind::GenericInterface,
+        )?;
+        let bex_vm_types::RealizedTy::Interface(head, _, _) = ty else {
+            unreachable!("a GenericInterface-classified type is RealizedTy::Interface")
+        };
+        Ok(bex_str::BexStr::from(
+            baml_type::HeadDisplay::head_display_name(&head),
+        ))
+    }
+
+    fn type_param_count(vm: &mut BexVm, r#type: &Value) -> Result<i64, VmRustFnError> {
+        let ty = reflected_ty(
+            vm,
+            *r#type,
+            baml_type::type_kind::TypeKind::GenericInterface,
+        )?;
+        let bex_vm_types::RealizedTy::Interface(head, _, _) = ty else {
+            unreachable!("a GenericInterface-classified type is RealizedTy::Interface")
+        };
+        let Object::Interface(interface) = vm.get_object(head.ptr()) else {
+            unreachable!("an interface type's head points at Object::Interface")
+        };
+        Ok(i64::try_from(interface.args.len()).unwrap_or(i64::MAX))
+    }
+
+    fn same_declaration(
+        vm: &mut BexVm,
+        r#type: &Value,
+        other: &Value,
+    ) -> Result<bool, VmRustFnError> {
+        let self_ty = reflected_ty(
+            vm,
+            *r#type,
+            baml_type::type_kind::TypeKind::GenericInterface,
+        )?;
+        let other_ty = reflected_ty(vm, *other, baml_type::type_kind::TypeKind::GenericInterface)?;
+        let (
+            bex_vm_types::RealizedTy::Interface(head_a, _, _),
+            bex_vm_types::RealizedTy::Interface(head_b, _, _),
+        ) = (self_ty, other_ty)
+        else {
+            unreachable!("a GenericInterface-classified type is RealizedTy::Interface")
+        };
+        Ok(head_a == head_b)
+    }
 }
 impl BamlClassLiteral for PackageReflectImpl {
     impl_as_type!(Literal);
@@ -1492,18 +1742,7 @@ impl BamlClassLiteral for PackageReflectImpl {
                         .expect("a float literal has a valid representation"),
                 ),
             }),
-            bex_vm_types::RealizedTy::EnumVariant(head, name) => {
-                let Object::Enum(enm) = vm.get_object(head.ptr()) else {
-                    unreachable!("an enum variant type's head points at Object::Enum")
-                };
-                let index = enm
-                    .variants
-                    .iter()
-                    .position(|variant| variant.name == name)
-                    .expect("an enum variant type names a declared variant");
-                Ok(Value::object(vm.alloc_variant(head.ptr(), index)))
-            }
-            _ => unreachable!("a Literal-classified type is a literal or enum variant"),
+            _ => unreachable!("a Literal-classified type is RealizedTy::Literal"),
         }
     }
 }
@@ -1812,6 +2051,28 @@ pub(crate) fn alloc_kind_view(
     Value::object(vm.alloc_instance(class.ptr(), vec![type_value]))
 }
 
+/// Classify a VM realized type into its reflection kind, consulting the VM's
+/// class/interface declarations to distinguish `Class` vs `GenericClass` and
+/// `Interface` vs `GenericInterface`.
+pub(crate) fn classify_vm_type(
+    vm: &BexVm,
+    ty: &bex_vm_types::RealizedTy,
+) -> baml_type::type_kind::TypeKind {
+    baml_type::type_kind::classify_type_with(
+        ty,
+        |head| match vm.get_object(head.ptr()) {
+            Object::Class(class) => class.generic_param_count,
+            _ => 0,
+        },
+        |head| match vm.get_object(head.ptr()) {
+            Object::Interface(interface) => {
+                (interface.args.len(), usize::from(interface.assoc_count))
+            }
+            _ => (0, 0),
+        },
+    )
+}
+
 /// Enforce a view's kind invariant on its `_ty` value: `_ty` is private by
 /// invariant, so a held type that does not classify as `expected` means user
 /// code overwrote the field — a BAML panic, never an answer computed from a
@@ -1836,7 +2097,7 @@ pub(crate) fn check_kind_invariant(
     let Object::Type(type_value) = vm.get_object(ty_ptr) else {
         return Err(invariant_panic("non-`reflect.Type`"));
     };
-    let actual = baml_type::type_kind::classify_type(&type_value.ty);
+    let actual = classify_vm_type(vm, &type_value.ty);
     if actual != expected {
         return Err(invariant_panic(&format!("{}-kind", actual.name())));
     }
@@ -1861,7 +2122,15 @@ pub(crate) fn view_type_value(
 }
 
 fn reflected_class_ref(vm: &BexVm, view: Value) -> Result<&bex_vm_types::Class, VmRustFnError> {
-    let ty_value = view_type_value(vm, view, baml_type::type_kind::TypeKind::Class)?;
+    reflected_class_ref_for(vm, view, baml_type::type_kind::TypeKind::Class)
+}
+
+fn reflected_class_ref_for(
+    vm: &BexVm,
+    view: Value,
+    expected: baml_type::type_kind::TypeKind,
+) -> Result<&bex_vm_types::Class, VmRustFnError> {
+    let ty_value = view_type_value(vm, view, expected)?;
     let ptr = ty_value
         .as_object_ptr()
         .unwrap_or_else(|| unreachable!("view_type_value returns an Object::Type"));
@@ -1869,7 +2138,7 @@ fn reflected_class_ref(vm: &BexVm, view: Value) -> Result<&bex_vm_types::Class, 
         unreachable!("view_type_value returns an Object::Type")
     };
     let bex_vm_types::RealizedTy::Class(head, _) = &type_value.ty else {
-        unreachable!("a Class-classified type is RealizedTy::Class")
+        unreachable!("a Class/GenericClass-classified type is RealizedTy::Class")
     };
     debug_assert!(head.is_resolved());
     let Object::Class(class) = vm.get_object(head.ptr()) else {
@@ -2409,6 +2678,36 @@ impl BamlClassFunction for PackageReflectImpl {
 
 impl BamlClassPrimitive for PackageReflectImpl {
     impl_as_type!(Primitive);
+
+    fn kind(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Primitive)?;
+        let variant_name = match ty {
+            bex_vm_types::RealizedTy::Int => "Int",
+            bex_vm_types::RealizedTy::Bigint => "Bigint",
+            bex_vm_types::RealizedTy::Float => "Float",
+            bex_vm_types::RealizedTy::String => "String",
+            bex_vm_types::RealizedTy::Bool => "Bool",
+            bex_vm_types::RealizedTy::Null => "Null",
+            bex_vm_types::RealizedTy::Never => "Never",
+            bex_vm_types::RealizedTy::Unknown => "Unknown",
+            bex_vm_types::RealizedTy::Uint8Array => "Uint8Array",
+            bex_vm_types::RealizedTy::Type => "Type",
+            bex_vm_types::RealizedTy::Future(..) => "Future",
+            bex_vm_types::RealizedTy::Resource => "Resource",
+            bex_vm_types::RealizedTy::PromptAst => "PromptAst",
+            _ => unreachable!("a Primitive-classified type is a primitive RealizedTy"),
+        };
+        let enm = vm.lang_object(crate::lang_items::REFLECT_PRIMITIVE_KIND);
+        let Object::Enum(def) = vm.get_object(enm) else {
+            unreachable!("reflect.primitive.Kind must be an enum")
+        };
+        let index = def
+            .variants
+            .iter()
+            .position(|v| v.name.as_str() == variant_name)
+            .unwrap_or_else(|| panic!("reflect.primitive.Kind.{variant_name} missing"));
+        Ok(Value::object(vm.alloc_variant(enm, index)))
+    }
 }
 
 impl BamlClassTypeAlias for PackageReflectImpl {
@@ -2427,6 +2726,23 @@ impl BamlClassTypeAlias for PackageReflectImpl {
         Ok(Value::object(
             vm.alloc_type(bex_vm_types::types::TypeValue::new(target)),
         ))
+    }
+
+    fn same_declaration(
+        vm: &mut BexVm,
+        r#type: &Value,
+        other: &Value,
+    ) -> Result<bool, VmRustFnError> {
+        let self_ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::TypeAlias)?;
+        let other_ty = reflected_ty(vm, *other, baml_type::type_kind::TypeKind::TypeAlias)?;
+        let (
+            bex_vm_types::RealizedTy::TypeAlias(head_a),
+            bex_vm_types::RealizedTy::TypeAlias(head_b),
+        ) = (self_ty, other_ty)
+        else {
+            unreachable!("a TypeAlias-classified type is RealizedTy::TypeAlias")
+        };
+        Ok(head_a == head_b)
     }
 }
 

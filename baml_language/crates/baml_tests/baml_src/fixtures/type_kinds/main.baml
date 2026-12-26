@@ -14,12 +14,15 @@ type Callback = (value: int) -> bool throws never
 function classify(t: reflect.Type) -> string {
   match (t.kind()) {
     reflect.Class => "class",
+    reflect.GenericClass => "generic_class",
     reflect.Enum => "enum",
+    reflect.EnumVariant => "enum_variant",
     reflect.Union => "union",
     reflect.Literal => "literal",
     reflect.Array => "array",
     reflect.Map => "map",
     reflect.Interface => "interface",
+    reflect.GenericInterface => "generic_interface",
     reflect.Primitive => "primitive",
     reflect.Function => "function",
     reflect.Tuple => "tuple",

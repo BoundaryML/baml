@@ -73,7 +73,7 @@ impl BamlClassType for PackageReflectImpl {
     fn kind(vm: &mut BexVm, self_value: &Value) -> Result<Value, VmRustFnError> {
         let ty = type_value_ty(vm, *self_value)
             .unwrap_or_else(|| unreachable!("kind receiver must be Object::Type"));
-        let kind = baml_type::type_kind::classify_type(&ty);
+        let kind = super::type_kinds::classify_vm_type(vm, &ty);
         Ok(super::type_kinds::alloc_kind_view(vm, kind, *self_value))
     }
 
@@ -126,9 +126,9 @@ impl BamlClassType for PackageReflectImpl {
     /// collide on this string — package names are unique within a workspace,
     /// so eliding the implicit `user.` prefix is unambiguous.
     ///
-    /// This identity guarantee makes the result usable as a stable key in
-    /// `map<string, V>` until generic-K interfaces enable a real
-    /// `map<reflect.Type, V>`.
+    /// This identity guarantee also makes the result usable as a stable key in
+    /// `map<string, V>`, in addition to `map<reflect.Type, V>` which is
+    /// supported directly.
     fn _to_string_impl(
         vm: &mut BexVm,
         self_value: &Value,
