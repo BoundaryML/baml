@@ -7778,7 +7778,9 @@ fn render_union_conversions(
             continue;
         }
         let big = renderer.names.union(&package, key);
-        let small = renderer.names.union(&package, &small_key);
+        let Some(small) = renderer.names.try_union(&package, &small_key) else {
+            continue;
+        };
         let big_name = big
             .type_name()
             .identifier(renderer.current_package)

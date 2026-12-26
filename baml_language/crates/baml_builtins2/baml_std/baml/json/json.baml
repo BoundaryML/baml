@@ -672,11 +672,5 @@ function path_or<T>(j: json, selector: string, default: T) -> T throws never {
 function schema(t: reflect.Type, naming: Naming = Naming.Declared) -> json
     throws root.errors.Unsupported
 {
-    _schema(t, _aliased(naming))
+    _build_schema(t, naming)
 }
-
-/// `schema`, with `naming` as a flag: aliased names when `aliased` holds.
-//baml:effects none
-//rust:async
-rust "std_json" function _schema(t: reflect.Type, aliased: bool) -> json
-    throws root.errors.Unsupported

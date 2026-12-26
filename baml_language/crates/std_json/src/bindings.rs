@@ -39,9 +39,7 @@ pub mod csv {
     };
 }
 pub mod errors {
-    pub use ::std_common_bindings::errors::{
-        InvalidArgument, Io, LlmClient, ParseError, Timeout, Unsupported,
-    };
+    pub use ::std_common_bindings::errors::{InvalidArgument, Io, LlmClient, ParseError, Timeout};
 }
 pub mod fs {
     pub use ::std_common_bindings::fs::{
@@ -76,22 +74,6 @@ pub mod json {
                 crate::bindings::__rt::Root<'s, crate::bindings::json::ParseError::Instance>,
             >,
         >;
-        fn _schema<'s>(
-            cx: &mut crate::bindings::__rt::AsyncCx<'s>,
-            t: crate::bindings::__rt::AsyncType<'s>,
-            aliased: bool,
-        ) -> impl ::core::future::Future<
-            Output = ::core::result::Result<
-                crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Any>,
-                crate::bindings::AsyncGcThrow<
-                    's,
-                    crate::bindings::__rt::AsyncRoot<
-                        's,
-                        crate::bindings::errors::Unsupported::Instance,
-                    >,
-                >,
-            >,
-        > + ::core::marker::Send;
     }
 }
 pub mod net {

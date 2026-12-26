@@ -515,6 +515,11 @@ pub(crate) fn render_index_ts_with(
         }
         out.push_str(&body_str);
     }
+    // Keep empty namespace leaves valid ES/TS modules when re-exported by
+    // parent barrels (`export * as host from "./host/index.js"`).
+    if out.is_empty() {
+        out.push_str("export {};\n");
+    }
     out
 }
 
