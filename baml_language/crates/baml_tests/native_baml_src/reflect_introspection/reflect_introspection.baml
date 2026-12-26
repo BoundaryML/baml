@@ -105,7 +105,7 @@ type SampleFn = (x: int) -> string throws CustomErr;
 /// Primary color enum.
 enum Shade {
     /// Crimson shade.
-    Red @sap.Alias("r") @sap.Description("red shade"),
+    Red @sap.Alias(name = "r") @sap.Description(text = "red shade"),
     Blue,
 }
 
@@ -113,7 +113,7 @@ enum Shade {
 class TaggedBox<T> {
     value: T,
 
-    @@sap.Alias("TBox")
+    @@sap.Alias(name = "TBox")
 }
 
 interface Converter<To> {

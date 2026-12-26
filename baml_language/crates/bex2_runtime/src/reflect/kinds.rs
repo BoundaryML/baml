@@ -1158,10 +1158,6 @@ pub unsafe extern "C" fn reflect_enum_variant_value(
             w.get_root(r_name),
             w.get_root(r_owner_ty),
             Value::int(i64::try_from(idx).unwrap_or(i64::MAX)),
-            Value::NULL,
-            Value::NULL,
-            Value::NULL,
-            Value::NULL,
         ],
     );
     w.pop_roots_to(mark);
