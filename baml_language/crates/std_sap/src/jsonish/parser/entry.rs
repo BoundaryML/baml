@@ -19,23 +19,18 @@ pub(super) fn parse_func(
         return Err(JsonishError::DepthLimitReached);
     }
 
-    // Skip `serde_json::from_str` when the input literally contains
-    // `serde_json`'s `arbitrary_precision` sentinel key, so real JSON objects
-    // like `{"$serde_json::private::Number":"42"}` parse directly via
-    // `fixing_parser` and remain `Value::Object` with zero fix flags rather
-    // than being misread as `Value::Number`.
-    if str.contains("$serde_json::private::Number") {
-        if let Ok(mut items) = fixing_parser::parse(str, &options)
-            && items.len() == 1
-        {
-            let (v, fixes) = items
-                .pop()
-                .unwrap_or_else(|| unreachable!("checked len == 1"));
-            if fixes.is_empty() && !matches!(&v, Value::String(s, _) if s.as_ref() == str) {
-                return Ok(Value::AnyOf(vec![v], str.to_string().into()));
-            }
-        }
-    } else if let Ok(mut v) = serde_json::from_str(str) {
+    // When the input literally contains `serde_json`'s `arbitrary_precision`
+    // sentinel key, parse strict RFC-8259 JSON directly so real JSON objects
+    // like `{"$serde_json::private::Number":"42"}` remain `Value::Object`,
+    // while still delegating string tokens to `serde_json::from_str::<String>`
+    // (preserving `\uXXXX` / surrogate decoding) and number tokens to
+    // `serde_json::Number` (preserving arbitrary-precision bigints).
+    let strict_parsed = if str.contains("$serde_json::private::Number") {
+        parse_strict_json(str)
+    } else {
+        serde_json::from_str(str).ok()
+    };
+    if let Some(mut v) = strict_parsed {
         match &mut v {
             Value::String(_, completion_state) => {
                 // The string must have been contained in quotes in order
@@ -407,12 +402,8 @@ i"#;
             panic!("Expected AnyOf, got {res:#?}");
         };
         let has_object = choices.iter().any(|v| {
-            let inner = match v {
-                Value::FixedJson(inner, _) => inner.as_ref(),
-                other => other,
-            };
             matches!(
-                inner,
+                v,
                 Value::Object(entries, _)
                     if entries.len() == 1
                         && entries[0].0.as_ref() == "$serde_json::private::Number"
@@ -423,5 +414,250 @@ i"#;
             has_object,
             "expected literal object to be preserved as Value::Object, got {choices:#?}"
         );
+
+        let precision_input = r#"{"note":"$serde_json::private::Number","n":18446744073709551617}"#;
+        let res = parse_func(precision_input, ParseOptions::default(), true).unwrap();
+        let Value::AnyOf(choices, _) = res else {
+            panic!("Expected AnyOf, got {res:#?}");
+        };
+        let has_exact_bigint = choices.iter().any(|v| {
+            matches!(
+                v,
+                Value::Object(entries, _)
+                    if entries.len() == 2
+                        && matches!(&entries[1].1, Value::Number(n, _) if n.to_string() == "18446744073709551617")
+            )
+        });
+        assert!(
+            has_exact_bigint,
+            "expected arbitrary-precision integer to survive sentinel path, got {choices:#?}"
+        );
+
+        let unicode_input = r#"["$serde_json::private::Number","\u0041"]"#;
+        let res = parse_func(unicode_input, ParseOptions::default(), true).unwrap();
+        let Value::AnyOf(choices, _) = res else {
+            panic!("Expected AnyOf, got {res:#?}");
+        };
+        let has_decoded_unicode = choices.iter().any(|v| {
+            matches!(
+                v,
+                Value::Array(items, _)
+                    if items.len() == 2
+                        && matches!(&items[1], Value::String(s, _) if s.as_ref() == "A")
+            )
+        });
+        assert!(
+            has_decoded_unicode,
+            "expected Unicode escape to decode cleanly on sentinel path, got {choices:#?}"
+        );
+    }
+}
+
+/// Strict RFC-8259 JSON parser used only when the input contains
+/// `serde_json`'s internal `$serde_json::private::Number` sentinel string.
+/// Delegates string decoding to `serde_json::from_str::<String>` and number
+/// storage to `serde_json::Number` so Unicode escapes and arbitrary-precision
+/// integers match `serde_json` exactly without misclassifying real objects.
+fn parse_strict_json(input: &str) -> Option<Value<'static>> {
+    struct Parser<'a> {
+        src: &'a str,
+        bytes: &'a [u8],
+        pos: usize,
+        depth: usize,
+    }
+
+    impl Parser<'_> {
+        const MAX_DEPTH: usize = 128;
+        const MAX_BIGINT_DECIMAL_DIGITS: usize = (1usize << 28) / 3 + 2;
+
+        fn skip_ws(&mut self) {
+            while let Some(&b) = self.bytes.get(self.pos) {
+                if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        fn parse_value(&mut self) -> Option<Value<'static>> {
+            self.skip_ws();
+            let &b = self.bytes.get(self.pos)?;
+            match b {
+                b'{' => self.parse_object(),
+                b'[' => self.parse_array(),
+                b'"' => self
+                    .parse_string()
+                    .map(|s| Value::String(s.into(), CompletionState::Complete)),
+                b't' => {
+                    if self.src[self.pos..].starts_with("true") {
+                        self.pos += 4;
+                        Some(Value::Boolean(true))
+                    } else {
+                        None
+                    }
+                }
+                b'f' => {
+                    if self.src[self.pos..].starts_with("false") {
+                        self.pos += 5;
+                        Some(Value::Boolean(false))
+                    } else {
+                        None
+                    }
+                }
+                b'n' => {
+                    if self.src[self.pos..].starts_with("null") {
+                        self.pos += 4;
+                        Some(Value::Null)
+                    } else {
+                        None
+                    }
+                }
+                b'-' | b'0'..=b'9' => self.parse_number(),
+                _ => None,
+            }
+        }
+
+        fn parse_string(&mut self) -> Option<String> {
+            let start = self.pos;
+            if *self.bytes.get(self.pos)? != b'"' {
+                return None;
+            }
+            self.pos += 1;
+            let mut escaped = false;
+            while let Some(&b) = self.bytes.get(self.pos) {
+                self.pos += 1;
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    return serde_json::from_str::<String>(&self.src[start..self.pos]).ok();
+                }
+            }
+            None
+        }
+
+        fn parse_number(&mut self) -> Option<Value<'static>> {
+            let start = self.pos;
+            if self.bytes.get(self.pos) == Some(&b'-') {
+                self.pos += 1;
+            }
+            match *self.bytes.get(self.pos)? {
+                b'0' => self.pos += 1,
+                b'1'..=b'9' => {
+                    self.pos += 1;
+                    while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                        self.pos += 1;
+                    }
+                }
+                _ => return None,
+            }
+            if self.bytes.get(self.pos) == Some(&b'.') {
+                self.pos += 1;
+                if !matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                    return None;
+                }
+                while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+                self.pos += 1;
+                if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                    self.pos += 1;
+                }
+                if !matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                    return None;
+                }
+                while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            let raw = &self.src[start..self.pos];
+            if raw.len() > Self::MAX_BIGINT_DECIMAL_DIGITS {
+                return None;
+            }
+            let num = raw.parse::<serde_json::Number>().ok()?;
+            Some(Value::Number(num, CompletionState::Complete))
+        }
+
+        fn parse_array(&mut self) -> Option<Value<'static>> {
+            self.depth += 1;
+            if self.depth > Self::MAX_DEPTH {
+                return None;
+            }
+            self.pos += 1; // '['
+            self.skip_ws();
+            let mut items = Vec::new();
+            if self.bytes.get(self.pos) == Some(&b']') {
+                self.pos += 1;
+                self.depth -= 1;
+                return Some(Value::Array(items, CompletionState::Complete));
+            }
+            loop {
+                items.push(self.parse_value()?);
+                self.skip_ws();
+                match *self.bytes.get(self.pos)? {
+                    b',' => self.pos += 1,
+                    b']' => {
+                        self.pos += 1;
+                        self.depth -= 1;
+                        return Some(Value::Array(items, CompletionState::Complete));
+                    }
+                    _ => return None,
+                }
+            }
+        }
+
+        fn parse_object(&mut self) -> Option<Value<'static>> {
+            self.depth += 1;
+            if self.depth > Self::MAX_DEPTH {
+                return None;
+            }
+            self.pos += 1; // '{'
+            self.skip_ws();
+            let mut entries = Vec::new();
+            if self.bytes.get(self.pos) == Some(&b'}') {
+                self.pos += 1;
+                self.depth -= 1;
+                return Some(Value::Object(entries, CompletionState::Complete));
+            }
+            loop {
+                self.skip_ws();
+                let key = self.parse_string()?;
+                self.skip_ws();
+                if self.bytes.get(self.pos) != Some(&b':') {
+                    return None;
+                }
+                self.pos += 1;
+                let value = self.parse_value()?;
+                entries.push((key.into(), value));
+                self.skip_ws();
+                match *self.bytes.get(self.pos)? {
+                    b',' => self.pos += 1,
+                    b'}' => {
+                        self.pos += 1;
+                        self.depth -= 1;
+                        return Some(Value::Object(entries, CompletionState::Complete));
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+
+    let mut parser = Parser {
+        src: input,
+        bytes: input.as_bytes(),
+        pos: 0,
+        depth: 0,
+    };
+    let value = parser.parse_value()?;
+    parser.skip_ws();
+    if parser.pos == parser.bytes.len() {
+        Some(value)
+    } else {
+        None
     }
 }
