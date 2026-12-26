@@ -383,12 +383,13 @@ test "EnumVariant classifies enum variant types and exposes enum, descriptor, na
     assert.is_true(Shade.type().as_enum_variant() == null);
     assert.is_true(reflect.Type.of<"Red">().as_enum_variant() == null);
 
-    // `Literal.value()` is narrowed to `string | int | bigint | bool`.
+    // `Literal.value()` is narrowed to `string | int | bigint | float | bool`.
     let lit = reflect.Type.of<42>().as_literal() ?? throw "expected int literal";
     let rendered = match (lit.value()) {
         let s: string => "s:" + s,
         let i: int => "i:" + i.to_string(),
         let b: bigint => "n:" + b.to_string(),
+        let f: float => "f:" + f.to_string(),
         let flag: bool => if (flag) { "b:true" } else { "b:false" },
     };
     assert.equal(rendered, "i:42");
