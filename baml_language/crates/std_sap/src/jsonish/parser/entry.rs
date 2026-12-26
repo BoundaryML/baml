@@ -721,13 +721,20 @@ i"#;
 
     #[test]
     fn repair_parser_handles_escaped_quotes_and_unicode_escapes() {
+        fn unwrap_fixed<'a>(v: &'a Value<'a>) -> &'a Value<'a> {
+            match v {
+                Value::FixedJson(inner, _) => unwrap_fixed(inner),
+                other => other,
+            }
+        }
+
         fn has_string_array(v: &Value<'_>, expected: &[&str]) -> bool {
             match v {
                 Value::Array(items, _)
                     if items.len() == expected.len()
-                        && items.iter().zip(expected).all(
-                            |(item, exp)| matches!(item, Value::String(s, _) if s.as_ref() == *exp),
-                        ) =>
+                        && items.iter().zip(expected).all(|(item, exp)| {
+                            matches!(unwrap_fixed(item), Value::String(s, _) if s.as_ref() == *exp)
+                        }) =>
                 {
                     true
                 }
@@ -788,6 +795,34 @@ i"#;
         assert!(
             has_object_field_string(&res, "bad", r"\u00ZZ"),
             "expected invalid escape to preserve trailing chars, got {res:#?}"
+        );
+
+        let escaped_slash = r#"{"url":"https:\/\/example.com""#;
+        let res = parse(escaped_slash, ParseOptions::default(), true).unwrap();
+        assert!(
+            has_object_field_string(&res, "url", "https://example.com"),
+            "expected escaped forward slashes to decode in repair path, got {res:#?}"
+        );
+
+        let max_depth_with_scalar = format!("{}1,{}", "[".repeat(128), "]".repeat(128));
+        let res = parse(&max_depth_with_scalar, ParseOptions::default(), true).unwrap();
+        assert!(
+            !matches!(res, Value::String(_, _)),
+            "expected 128 nested arrays with scalar + trailing comma to parse, got {res:#?}"
+        );
+
+        let commented_brackets = format!("[//{}\n1]", "[".repeat(128));
+        let res = parse(&commented_brackets, ParseOptions::default(), true).unwrap();
+        assert!(
+            !matches!(res, Value::String(_, _)),
+            "expected brackets inside line comment not to trigger depth limit, got {res:#?}"
+        );
+
+        let adjacent_strings = r#""a"'b'"#;
+        let res = parse(adjacent_strings, ParseOptions::default(), true).unwrap();
+        assert!(
+            has_string_array(&res, &["a", "b"]),
+            "expected adjacent quoted strings to infer string array, got {res:#?}"
         );
     }
 }
