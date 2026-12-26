@@ -1805,6 +1805,7 @@ dependencies = [
  "tokio-util",
  "toml 0.8.23",
  "toml_edit 0.22.27",
+ "unicode-normalization",
  "wasm-bindgen-futures",
  "yaml_serde",
  "zmij",
@@ -8281,7 +8282,11 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
  "bex2_runtime",
+ "regex",
+ "serde",
+ "serde_json",
  "std_common_bindings",
+ "unicode-normalization",
 ]
 
 [[package]]

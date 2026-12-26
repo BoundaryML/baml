@@ -3,20 +3,88 @@
 //! below are parser implementation details shared by ordinary SAP and
 //! `ai.stream.Stream`; they are not prompt or transport concepts.
 
-/// (internal) Cached type and assertion data used by incremental schema-aligned
-/// parsing.
-rust class _ParseCache<T> {
+/// (internal) Tag of a node in the jsonish syntax tree returned by `_jsonish_parse`.
+enum _JsonishKind {
+    String,
+    Number,
+    Bool,
+    Null,
+    Object,
+    Array,
+    Markdown,
+    FixedJson,
+    AnyOf,
+    Error,
+}
+
+/// (internal) One node in the jsonish syntax tree produced by `_jsonish_parse`
+/// or lifted from an already-parsed `baml.json.json` value.
+class _JsonishValue {
+    /// Unique per-tree node identifier used for cycle detection without pointer identity.
+    id: int,
+    kind: _JsonishKind,
+    complete: bool,
+    /// String content (String), decimal text (Number), fence tag (Markdown),
+    /// raw source text (AnyOf), or error message (Error).
+    text: string,
+    bool_val: bool,
+    fix_count: int,
+    /// Ordered keys for `Object` nodes (parallel with `items`).
+    keys: string[],
+    /// Child values (`Object` values, `Array` elements, `Markdown`/`FixedJson` inner, `AnyOf` choices).
+    items: _JsonishValue[],
+}
+
+/// (internal) Parses raw LLM output text into a jsonish syntax tree.
+//rust:allow_object_writes
+rust function _jsonish_parse(text: string, is_done: bool) -> _JsonishValue throws never
+
+/// (internal) Strips diacritics and expands common European ligatures for fuzzy matching.
+rust function _remove_accents(s: string) -> string throws never
+
+/// (internal) Cached type model used by incremental schema-aligned parsing.
+class _ParseCache<T> {
+    _model: _ParseModel,
+
     /// (internal) Final SAP operation shared by streams and public SAP.
-    //baml:dispatches from_json from_llm_output
-    //rust:allow_object_writes
-    //rust:async
-    rust function _parse_final(self, json: string) -> T throws baml.errors.LlmClient
+    function _parse_final(self, json: string) -> T throws baml.errors.LlmClient {
+        let parsed = _parse_text_with_model(self._model, json, true) catch (e) {
+            baml.errors.LlmClient => {
+                throw e;
+            },
+        };
+        match (parsed) {
+            let _: _NoYield => {
+                throw baml.errors.LlmClient {
+                    message: "SAP parse returned no value when complete",
+                };
+            },
+            let v: T => v,
+            _ => {
+                baml.sys.panic(
+                    `internal SAP error: final parse produced a value not matching ${self._model.target.to_string()}`,
+                )
+            },
+        }
+    }
 
     /// (internal) Partial SAP operation used by `ai.stream.Stream`.
-    //baml:dispatches from_json from_llm_output
-    //rust:allow_object_writes
-    //rust:async
-    rust function _parse_partial(self, json: string) -> T | _NoYield throws baml.errors.LlmClient
+    function _parse_partial(self, json: string) -> T | _NoYield throws baml.errors.LlmClient {
+        let parsed = _parse_text_with_model(self._model, json, false) catch (e) {
+            baml.errors.LlmClient => {
+                throw e;
+            },
+        };
+        match (parsed) {
+            let ny: _NoYield => ny,
+            let v: T => v,
+            _ => {
+                baml.sys.panic(
+                    `internal SAP error: partial parse produced a value not matching ${self._model.target.to_string()}`,
+                )
+            },
+        }
+    }
 }
 
 /// (internal) sentinel returned when an incremental parse needs more text.
@@ -40,21 +108,23 @@ class _Rejected {
 
 /// (internal) Builds a parse cache for `T`, or throws `ParseError` for a `T`
 /// the parser cannot model.
-///
-/// A free function rather than a `_ParseCache` static method: a *static*
-/// method's class type args have no receiver to ride in on, and the call path
-/// derives them from the receiver's type — so a static method would be given
-/// operand slots the call site never fills. Instance methods on a generic
-/// class (`_parse_final`, `_parse_partial`) are threaded correctly.
-//rust:allow_object_writes
-rust function _new_parse_cache<T>() -> _ParseCache<T> throws baml.errors.ParseError
+function _new_parse_cache<T>() -> _ParseCache<T> throws baml.errors.ParseError {
+    let model = _build_model(reflect.Type.of<T>());
+    _ParseCache<T> { _model: model }
+}
 
 /// (internal) Whether a model writes some part of `T` as a
 /// `sap.FromLlmOutput` shape. Then JSON that is already a value of `T` may
 /// still read as another one: for `baml.time.Instant | string`, the string
 /// `"2026-01-01T00:00:00Z"` reads as an `Instant`.
-//rust:allow_object_writes
-rust function _reads_shapes<T>() -> bool throws never
+function _reads_shapes<T>() -> bool throws never {
+    let model = _build_model(reflect.Type.of<T>()) catch (_) {
+        baml.errors.ParseError => {
+            return false;
+        },
+    };
+    model.has_shapes
+}
 
 /// Parse an LLM's raw text output into `T` with Schema-Aligned Parsing.
 ///
@@ -113,7 +183,188 @@ function parse_type(t: reflect.Type, text: string) -> unknown throws baml.errors
 ///   `unknown`, a type with no JSON form or no values, such as `uint8array`,
 ///   `never` or a function, a type that requires one of those, and a class
 ///   with a `@skip` field whose type has no value to fill in.
-//baml:dispatches from_json from_llm_output
-//rust:allow_object_writes
-//rust:async
-rust function coerce<T>(value: baml.json.json) -> T throws baml.errors.ParseError
+function coerce<T>(value: baml.json.json) -> T throws baml.errors.ParseError {
+    let model = _build_model(reflect.Type.of<T>());
+    let tree = _json_to_jsonish(value);
+    let parsed = _coerce_with_model(model, tree);
+    match (parsed) {
+        let v: T => v,
+        _ => {
+            baml.sys.panic(
+                `internal SAP error: coerce produced a value not matching ${model.target.to_string()}`,
+            )
+        },
+    }
+}
+
+/// (internal) Sequential node ID counter for lifting `baml.json.json` to `_JsonishValue`.
+class _IdGen {
+    next: int,
+
+    function alloc(self) -> int throws never {
+        let id = self.next;
+        self.next += 1;
+        id
+    }
+}
+
+/// (internal) Converts an already-parsed `baml.json.json` into a complete `_JsonishValue` tree.
+function _json_to_jsonish(root_val: baml.json.json) -> _JsonishValue throws baml.errors.ParseError {
+    let gen = _IdGen { next: 0 };
+    _json_to_jsonish_rec(root_val, root_val, "", 0, gen)
+}
+
+function _json_to_jsonish_rec(
+    root_val: baml.json.json,
+    val: baml.json.json,
+    path: string,
+    depth: int,
+    gen: _IdGen,
+) -> _JsonishValue throws baml.errors.ParseError {
+    if (depth > 256) {
+        // Check for a cycle via `baml.json.stringify`, which reports the exact cycle path.
+        let _ = baml.json.stringify(root_val) catch (e) {
+            baml.json.SerializationError => {
+                let msg = if (
+                    e.message == "value contains itself, so it has no JSON form"
+                        || e.message.includes("cyclic")
+                ) {
+                    "cyclic json value: the document contains itself"
+                } else {
+                    e.message
+                };
+                let loc = if (e.path.is_empty()) { "" } else { `, at \`${e.path}\`` };
+                throw baml.errors.ParseError {
+                    message: `schema-aligned parsing cannot read this value: ${msg}${loc}`,
+                };
+            },
+        };
+        throw baml.errors.ParseError {
+            message: "schema-aligned parsing cannot read this value: nesting depth exceeded",
+        };
+    }
+    match (val) {
+        null => _JsonishValue {
+            id: gen.alloc(),
+            kind: _JsonishKind.Null,
+            complete: true,
+            text: "",
+            bool_val: false,
+            fix_count: 0,
+            keys: [],
+            items: [],
+        },
+        let b: bool => _JsonishValue {
+            id: gen.alloc(),
+            kind: _JsonishKind.Bool,
+            complete: true,
+            text: "",
+            bool_val: b,
+            fix_count: 0,
+            keys: [],
+            items: [],
+        },
+        let i: int => _JsonishValue {
+            id: gen.alloc(),
+            kind: _JsonishKind.Number,
+            complete: true,
+            text: i.to_string(),
+            bool_val: false,
+            fix_count: 0,
+            keys: [],
+            items: [],
+        },
+        let bi: bigint => _JsonishValue {
+            id: gen.alloc(),
+            kind: _JsonishKind.Number,
+            complete: true,
+            text: bi.to_string(),
+            bool_val: false,
+            fix_count: 0,
+            keys: [],
+            items: [],
+        },
+        let f: float => {
+            if (!f.is_finite()) {
+                let label = if (f.is_nan()) {
+                    "NaN"
+                } else if (f > 0.0) {
+                    "inf"
+                } else {
+                    "-inf"
+                };
+                let loc = if (path.is_empty()) { "" } else { `, at \`${path}\`` };
+                throw baml.errors.ParseError {
+                    message: `schema-aligned parsing cannot read this value: ${label} has no JSON form: a JSON number is finite${loc}`,
+                };
+            }
+            let s = f.to_string();
+            let num_text = if (!s.includes(".") && !s.includes("e") && !s.includes("E")) {
+                s + ".0"
+            } else {
+                s
+            };
+            _JsonishValue {
+                id: gen.alloc(),
+                kind: _JsonishKind.Number,
+                complete: true,
+                text: num_text,
+                bool_val: false,
+                fix_count: 0,
+                keys: [],
+                items: [],
+            }
+        },
+        let s: string => _JsonishValue {
+            id: gen.alloc(),
+            kind: _JsonishKind.String,
+            complete: true,
+            text: s,
+            bool_val: false,
+            fix_count: 0,
+            keys: [],
+            items: [],
+        },
+        let arr: baml.json.json[] => {
+            let items: _JsonishValue[] = [];
+            let i = 0;
+            while (i < arr.length()) {
+                items.push(_json_to_jsonish_rec(root_val, arr[i], `${path}[${i}]`, depth + 1, gen));
+                i += 1;
+            }
+            _JsonishValue {
+                id: gen.alloc(),
+                kind: _JsonishKind.Array,
+                complete: true,
+                text: "",
+                bool_val: false,
+                fix_count: 0,
+                keys: [],
+                items: items,
+            }
+        },
+        let obj: map<string, baml.json.json> => {
+            let keys: string[] = [];
+            let items: _JsonishValue[] = [];
+            for (let (let k, let v) in obj.entries()) {
+                let escaped = baml.json.stringify(k) catch (_) {
+                    _ => `"${k}"`,
+                };
+                keys.push(k);
+                items.push(
+                    _json_to_jsonish_rec(root_val, v, `${path}[${escaped}]`, depth + 1, gen),
+                );
+            }
+            _JsonishValue {
+                id: gen.alloc(),
+                kind: _JsonishKind.Object,
+                complete: true,
+                text: "",
+                bool_val: false,
+                fix_count: 0,
+                keys: keys,
+                items: items,
+            }
+        },
+    }
+}

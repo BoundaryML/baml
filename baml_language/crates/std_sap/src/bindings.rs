@@ -39,7 +39,7 @@ pub mod csv {
     };
 }
 pub mod errors {
-    pub use ::std_common_bindings::errors::{InvalidArgument, Io, LlmClient, ParseError, Timeout};
+    pub use ::std_common_bindings::errors::{InvalidArgument, Io, ParseError, Timeout};
 }
 pub mod fs {
     pub use ::std_common_bindings::fs::{
@@ -81,79 +81,17 @@ pub mod regex {
     pub use ::std_common_bindings::regex::{Error, ErrorKind, Group, Match, Regex};
 }
 pub mod sap {
-    pub use ::std_common_bindings::sap::_NoYield;
+    pub use ::std_common_bindings::sap::{_JsonishKind, _JsonishValue};
     pub trait Rust {
-        fn _new_parse_cache<'s>(
+        fn _jsonish_parse<'s>(
             gc: &mut crate::bindings::__rt::Gc<'s>,
-            type_param_0_t: crate::bindings::__rt::Type<'s>,
+            text: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            is_done: bool,
         ) -> ::core::result::Result<
-            crate::bindings::__rt::Root<'s, crate::bindings::sap::_ParseCache::Instance>,
-            crate::bindings::GcThrow<
-                's,
-                crate::bindings::__rt::Root<'s, crate::bindings::errors::ParseError::Instance>,
-            >,
+            crate::bindings::__rt::Root<'s, crate::bindings::sap::_JsonishValue::Instance>,
+            crate::bindings::Panic<'s>,
         >;
-        fn _reads_shapes<'s>(
-            gc: &mut crate::bindings::__rt::Gc<'s>,
-            type_param_0_t: crate::bindings::__rt::Type<'s>,
-        ) -> ::core::result::Result<bool, crate::bindings::Panic<'s>>;
-        fn coerce<'s>(
-            cx: &mut crate::bindings::__rt::AsyncCx<'s>,
-            type_param_0_t: crate::bindings::__rt::AsyncType<'s>,
-            value: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Any>,
-        ) -> impl ::core::future::Future<
-            Output = ::core::result::Result<
-                crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Any>,
-                crate::bindings::AsyncGcThrow<
-                    's,
-                    crate::bindings::__rt::AsyncRoot<
-                        's,
-                        crate::bindings::errors::ParseError::Instance,
-                    >,
-                >,
-            >,
-        > + ::core::marker::Send;
-    }
-    pub mod _ParseCache {
-        pub use ::std_common_bindings::sap::_ParseCache::*;
-        pub trait Rust:
-            ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
-        {
-            fn _parse_final<'s>(
-                &self,
-                cx: &mut crate::bindings::__rt::AsyncCx<'s>,
-                type_param_0_t: crate::bindings::__rt::AsyncType<'s>,
-                json: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Str>,
-            ) -> impl ::core::future::Future<
-                Output = ::core::result::Result<
-                    crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Any>,
-                    crate::bindings::AsyncGcThrow<
-                        's,
-                        crate::bindings::__rt::AsyncRoot<
-                            's,
-                            crate::bindings::errors::LlmClient::Instance,
-                        >,
-                    >,
-                >,
-            > + ::core::marker::Send;
-            fn _parse_partial<'s>(
-                &self,
-                cx: &mut crate::bindings::__rt::AsyncCx<'s>,
-                type_param_0_t: crate::bindings::__rt::AsyncType<'s>,
-                json: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Str>,
-            ) -> impl ::core::future::Future<
-                Output = ::core::result::Result<
-                    crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Any>,
-                    crate::bindings::AsyncGcThrow<
-                        's,
-                        crate::bindings::__rt::AsyncRoot<
-                            's,
-                            crate::bindings::errors::LlmClient::Instance,
-                        >,
-                    >,
-                >,
-            > + ::core::marker::Send;
-        }
+        fn _remove_accents(s: &str) -> ::std::string::String;
     }
 }
 pub mod sys {

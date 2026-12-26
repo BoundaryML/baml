@@ -229,6 +229,9 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("trace", "tags.baml"),
     // --- sap package ---
     builtin!("sap", "sap.baml"),
+    builtin!("sap", "model.baml"),
+    builtin!("sap", "match_string.baml"),
+    builtin!("sap", "coerce.baml"),
     builtin!("sap", "tags.baml"),
     builtin!("sap", "stream/tags.baml"),
     builtin!("sap", "from_llm_output.baml"),
