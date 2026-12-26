@@ -4,10 +4,10 @@
 
 /// Opaque handle to a prebuilt output-format schema. This supports the
 /// standalone `prompt` tag's parameterized output-format rendering.
-rust class OutputFormat {
-    //baml:effects none
-    //rust:async
-    rust function _render(
+class OutputFormat {
+    _content: root.internal._OutputFormatContent,
+
+    function _render(
         self,
         prefix: string | null | root.internal.OutputFormatDefault,
         or_splitter: string | root.internal.OutputFormatDefault,
@@ -18,7 +18,20 @@ rust class OutputFormat {
         hoist_classes: bool | "auto" | string[] | root.internal.OutputFormatDefault,
         map_style: "angle" | "object" | root.internal.OutputFormatDefault,
         render_null_as: string | null | root.internal.OutputFormatDefault,
-    ) -> string throws never
+    ) -> string throws never {
+        root.internal._render_output_format_handle(
+            self._content,
+            prefix,
+            or_splitter,
+            enum_value_prefix,
+            hoisted_class_prefix,
+            always_hoist_enums,
+            quote_class_fields,
+            hoist_classes,
+            map_style,
+            render_null_as,
+        )
+    }
 }
 
 /// A typed chat-role marker produced by `${role("system")}` in a prompt.
