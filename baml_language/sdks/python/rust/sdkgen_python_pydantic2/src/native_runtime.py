@@ -3562,11 +3562,17 @@ class _State:
         self._cancel_tasks(cid)
 
     def _cancel_tasks(self, cid):
-        tasks = self.call_tasks.get(cid)
-        if tasks:
-            for t in list(tasks):
-                self._cancelled_tasks.add(t)
+        with self.lock:
+            tasks = list(self.call_tasks.get(cid) or ())
+        closed = False
+        for t in tasks:
+            self._cancelled_tasks.add(t)
+            try:
                 t.get_loop().call_soon_threadsafe(t.cancel)
+            except RuntimeError:
+                closed = True
+        if closed:
+            self._prune_call_tasks()
 
     def _discard_with(self, dec, status, data, seq):
         self._discard(status, data, dec, seq)
@@ -3991,10 +3997,12 @@ class _State:
         except BaseException as e:  # noqa: BLE001 - a task factory that fails ends the call with it
             self._send_reply(reply, *self._answer(h, cid, exc=e))
             return
-        tasks = self.call_tasks.setdefault(cid, set())
-        tasks.add(task)
-        self.call_task_adds += 1
-        if self.call_task_adds % 256 == 0:
+        with self.lock:
+            tasks = self.call_tasks.setdefault(cid, set())
+            tasks.add(task)
+            self.call_task_adds += 1
+            prune = self.call_task_adds % 256 == 0
+        if prune:
             self._prune_call_tasks()
 
         def done(t, cid=cid):
@@ -4002,27 +4010,38 @@ class _State:
                 # Cancelled before it ran (a task factory can do that): no
                 # reply will come, so the call ends cancelled.
                 self._cancel(cid)
-            s = self.call_tasks.get(cid)
-            if s is not None:
-                s.discard(t)
-                if not s:
-                    self.call_tasks.pop(cid, None)
+            with self.lock:
+                s = self.call_tasks.get(cid)
+                if s is not None:
+                    s.discard(t)
+                    if not s:
+                        self.call_tasks.pop(cid, None)
 
         task.add_done_callback(done)
 
     def _prune_call_tasks(self):
         """Drops entries of tasks that are done or whose loop closed before
-        their done callback ran (that callback never runs then)."""
-        for cid, tasks in list(self.call_tasks.items()):
-            for t in list(tasks):
-                try:
-                    gone = t.done() or t.get_loop().is_closed()
-                except Exception:  # noqa: BLE001
-                    gone = True
-                if gone:
-                    tasks.discard(t)
-            if not tasks:
-                self.call_tasks.pop(cid, None)
+        their done callback ran (that callback never runs then).
+
+        Removed task objects stay strongly referenced until `self.lock` is
+        released so dropping the last reference (which can synchronously close
+        a suspended coroutine and run its `finally` block) never runs under the
+        runtime lock.
+        """
+        removed = []
+        with self.lock:
+            for cid, tasks in list(self.call_tasks.items()):
+                for t in list(tasks):
+                    try:
+                        gone = t.done() or t.get_loop().is_closed()
+                    except Exception:  # noqa: BLE001
+                        gone = True
+                    if gone:
+                        tasks.discard(t)
+                        removed.append(t)
+                if not tasks:
+                    self.call_tasks.pop(cid, None)
+        removed.clear()
 
     def _ensure_pump_thread(self):
         if self.pump_thread is None:
@@ -4344,8 +4363,9 @@ class _State:
         in a loop's reader callback (`loop` set) or the event thread."""
         if not self.drain_lock.acquire(blocking=block):
             return
+        drained = False
         try:
-            self._drain(loop)
+            drained = self._drain(loop)
         except Exception as e:  # noqa: BLE001 - a pump that stops must not strand its calls
             self.fail_all(f"the event pump stopped: {e!r}")
             traceback.print_exc()
@@ -4356,6 +4376,8 @@ class _State:
                     pass
         finally:
             self.drain_lock.release()
+        if drained and self.call_tasks:
+            self._prune_call_tasks()
 
     def _drain(self, loop):
         ev, pev = self.ev, self.pev
@@ -4365,13 +4387,13 @@ class _State:
             if rc == _EMPTY:
                 if len(buf) > 65536:
                     self.evbuf = ctypes.create_string_buffer(4096)
-                return
+                return True
             if rc == _TOO_SMALL:
                 self.evbuf = ctypes.create_string_buffer(max(ev.len, 2 * len(buf)))
                 continue
             if rc != _OK:
                 self.fail_all(f"the event pump stopped: baml_lib_next_event returned {rc}")
-                return
+                return False
             kind = ev.kind
             if kind == _EVENT_HOST_CALL:
                 self._on_host_call(ev, buf[: ev.len])
