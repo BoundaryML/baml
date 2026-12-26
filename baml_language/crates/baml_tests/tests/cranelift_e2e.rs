@@ -4445,7 +4445,7 @@ function classify_nested(xs: (int | string)[], b: Box) -> int {
     a + c
 }
 
-function main_test() -> int {
+function main_test() -> string {
     let _: int = 999;
     let p1 = classify_prim(5);
     let p2 = classify_prim("abc");
@@ -4455,14 +4455,14 @@ function main_test() -> int {
     let if2 = classify_iface(2);
     let n1 = classify_nested([1, "x"], Box { value: "hi" });
     let n2 = classify_nested(["x", 1], Box { value: 42 });
-    p1 + p2 + pet1 + pet2 + if1 + if2 + n1 + n2
+    `${p1}|${p2}|${pet1}|${pet2}|${if1}|${if2}|${n1}|${n2}`
 }
 "#;
     let program = link_single_package(src, OptLevel::Two);
     let pack = single(&program, "main_test", "typed_wildcard");
     let obj = compile_root(&program, Some(&pack), &O2);
     let exe = Exe::link("typed_wildcard", &obj);
-    assert_eq!(exe.run_ok(&[], &[]), "340");
+    assert_eq!(exe.run_ok(&[], &[]), "15|3|7|9|4|2|300|0");
 }
 
 /// Built-in pure-BAML `set<T>` (`baml.Set<T>`) and `Array.is_empty()` work

@@ -5310,11 +5310,7 @@ impl<'db> InferenceContext<'db> {
                 let alternatives = alternatives.clone();
                 let mut members = Vec::new();
                 for alt in alternatives {
-                    if !matches!(body.patterns[alt], Pattern::Type(_)) {
-                        return None;
-                    }
-                    let type_ref = self.type_refs.pattern_types.get(&alt).copied()?;
-                    members.push(self.lower_body_annotation(type_ref));
+                    members.push(self.pattern_ascription_ty(body, alt)?);
                 }
                 Some(Ty::union(members))
             }

@@ -646,7 +646,7 @@ mod tests {
                 a + c
             }
 
-            function main() -> int {
+            function main() -> string {
                 let _: int = 999;
                 let p1 = classify_prim(5);
                 let p2 = classify_prim("abc");
@@ -656,7 +656,7 @@ mod tests {
                 let if2 = classify_iface(2);
                 let n1 = classify_nested([1, "x"], Box { value: "hi" });
                 let n2 = classify_nested(["x", 1], Box { value: 42 });
-                p1 + p2 + pet1 + pet2 + if1 + if2 + n1 + n2
+                `${p1}|${p2}|${pet1}|${pet2}|${if1}|${if2}|${n1}|${n2}`
             }
             "#,
             "main",
@@ -665,7 +665,9 @@ mod tests {
         )
         .await;
 
-        // 15 + 3 + 7 + 9 + 4 + 2 + 300 + 0 = 340
-        assert_eq!(output.result, Ok(BexExternalValue::Int(340)));
+        assert_eq!(
+            output.result,
+            Ok(BexExternalValue::String("15|3|7|9|4|2|300|0".into()))
+        );
     }
 }

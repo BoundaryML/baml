@@ -16,26 +16,26 @@ test "set_int_core_operations" {
     let s: set<int> = set.new();
     assert.is_true(s.is_empty());
     assert.equal(s.length(), 0);
-    assert.is_false(s.has(1));
+    assert.equal(s.has(1), false);
 
     assert.is_true(s.add(10));
     assert.is_true(s.add(20));
-    assert.is_false(s.add(10));
+    assert.equal(s.add(10), false);
     assert.is_true(s.add(30));
 
-    assert.is_false(s.is_empty());
+    assert.equal(s.is_empty(), false);
     assert.equal(s.length(), 3);
     assert.is_true(s.has(10));
     assert.is_true(s.has(20));
     assert.is_true(s.has(30));
-    assert.is_false(s.has(99));
+    assert.equal(s.has(99), false);
 
     let vals = s.values();
     let expected_vals = [10, 20, 30];
     assert.equal(vals, expected_vals);
 
     assert.is_true(s.remove(20));
-    assert.is_false(s.remove(20));
+    assert.equal(s.remove(20), false);
     assert.equal(s.length(), 2);
     let after_remove = s.values();
     let expected_after_remove = [10, 30];
@@ -66,11 +66,11 @@ test "set_reflect_type_elements" {
     let ts: set<reflect.Type> = set.new();
     assert.is_true(ts.add(reflect.Type.of<int>()));
     assert.is_true(ts.add(reflect.Type.of<string>()));
-    assert.is_false(ts.add(reflect.Type.of<int>()));
+    assert.equal(ts.add(reflect.Type.of<int>()), false);
     assert.equal(ts.length(), 2);
     assert.is_true(ts.has(reflect.Type.of<int>()));
     assert.is_true(ts.has(reflect.Type.of<string>()));
-    assert.is_false(ts.has(reflect.Type.of<bool>()));
+    assert.equal(ts.has(reflect.Type.of<bool>()), false);
 
     let names = type_set_names(ts);
     let expected = set.from(["int", "string"]);
@@ -125,8 +125,8 @@ test "set_equality_hash_and_to_string" {
     let c = set.from([1, 2, 4]);
 
     assert.is_true(a == b);
-    assert.is_false(a != b);
-    assert.is_false(a == c);
+    assert.equal(a != b, false);
+    assert.equal(a == c, false);
     assert.is_true(a != c);
 
     // Order-independent hashing allows sets to be used as map keys.
@@ -134,7 +134,7 @@ test "set_equality_hash_and_to_string" {
     labels.set(a, "one-two-three");
     assert.equal(labels.get(b), "one-two-three");
     assert.is_true(labels.has(b));
-    assert.is_false(labels.has(c));
+    assert.equal(labels.has(c), false);
 
     let empty: set<int> = set.new();
     assert.equal(string.from(empty), "set {}");
@@ -145,7 +145,7 @@ test "array_is_empty" {
     let empty: int[] = [];
     let non_empty: int[] = [1, 2, 3];
     assert.is_true(empty.is_empty());
-    assert.is_false(non_empty.is_empty());
+    assert.equal(non_empty.is_empty(), false);
     non_empty.clear();
     assert.is_true(non_empty.is_empty())
 }

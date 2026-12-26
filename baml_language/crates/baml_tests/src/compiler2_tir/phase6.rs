@@ -1822,6 +1822,7 @@ function nested_typed_wildcards(xs: (int | string)[], b: Box, pair: (int | strin
         (let _: int, let s: string) => s.length(),
         _ => 0,
     };
+    let _: (int[] | null) | bool = [];
     a + c + d
 }
 "#,
@@ -1853,11 +1854,6 @@ function unreachable_duplicate(v: int | string) -> int {
         let _: string => 3,
     }
 }
-
-function stmt_type_mismatch() -> int {
-    let _: int = "nope";
-    0
-}
 "#,
     );
     let tir = render_tir(&db, file);
@@ -1869,9 +1865,23 @@ function stmt_type_mismatch() -> int {
         tir.contains("unreachable arm"),
         "duplicate `let _: int` arm must report unreachable arm, got:\n{tir}"
     );
+
+    // Check initializer type mismatch on `let _: T = e` in isolation so another
+    // function's error cannot satisfy the assertion.
+    let mut db_mismatch = make_db();
+    let f_mismatch = db_mismatch.file(
+        "mismatch.baml",
+        r#"
+function stmt_type_mismatch() -> int {
+    let _: int = "nope";
+    0
+}
+"#,
+    );
+    let tir_mismatch = render_tir(&db_mismatch, f_mismatch);
     assert!(
-        tir.contains("expected int") || tir.contains("type mismatch") || tir.contains("  !! "),
-        "mismatched `let _: int = \"nope\"` must report a type error, got:\n{tir}"
+        tir_mismatch.contains("  !! ") && tir_mismatch.contains("int"),
+        "mismatched `let _: int = \"nope\"` must report an int type-mismatch diagnostic, got:\n{tir_mismatch}"
     );
 
     // Ensure `let _: int` does not introduce a binding named `_` into scope.
