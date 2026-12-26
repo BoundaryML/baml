@@ -1743,13 +1743,13 @@ impl<'s> AsyncCx<'s> {
     /// Transitions the active polling worker from `IN_NATIVE` to `RUNNING`,
     /// invokes `f` with a `!Send` [`AsyncGc<'s, 'gc>`], pops all local `'gc`
     /// roots, and restores `IN_NATIVE` unconditionally on return or unwind.
+    ///
+    /// # Panics
+    /// If `f` polls a BAML call, because the collector could then move what
+    /// `f` has borrowed. Wait for calls between uses of `with_gc`.
     #[inline]
     pub fn with_gc<R>(&mut self, f: impl for<'gc> FnOnce(&mut AsyncGc<'s, 'gc>) -> R) -> R {
-        let ctx = current_poll_ctx();
-        assert!(
-            !ctx.is_null(),
-            "AsyncCx::with_gc called outside an active BAML worker poll"
-        );
+        let ctx = api::polling_worker();
         // Drop order: `agc` drops FIRST (pops local roots in RUNNING),
         // then `_reenter_native` drops SECOND (re-enters IN_NATIVE).
         let _reenter_native = ExitNativeGuard::enter(ctx);
@@ -1763,6 +1763,7 @@ impl<'s> AsyncCx<'s> {
             op_ptr: self.op_ptr as *mut c_void,
             _brand: PhantomData,
         };
+        let _in_access = api::InAccess::enter();
         f(&mut agc)
     }
 
