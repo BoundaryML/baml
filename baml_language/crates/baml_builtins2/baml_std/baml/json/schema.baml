@@ -833,10 +833,8 @@ class _SchemaAnalysis {
                 }
                 self._enum_leaf_status(enm) == _SchemaStatus.Json
             },
-            let ev: reflect.EnumVariant => _naming_shows(
-                self.naming,
-                ev.value().has_tag<sap.Skip>(),
-            ),
+            let ev: reflect.EnumVariant =>
+                _naming_shows(self.naming, ev.value().has_tag<sap.Skip>()),
             let u: reflect.Union => {
                 let members: reflect.Type[] = [];
                 _flatten_union(u.as_type(), members);
@@ -952,12 +950,9 @@ class _SchemaAnalysis {
         steps.join("") + cause
     }
 
-    function _witness_walk(
-        self,
-        ty: reflect.Type,
-        steps: string[],
-        seen: set<int>,
-    ) -> string throws never {
+    function _witness_walk(self, ty: reflect.Type, steps: string[], seen: set<int>) -> string
+        throws never
+    {
         let st = self.status(ty);
         match (ty.kind()) {
             let u: reflect.Union => {
@@ -1120,11 +1115,7 @@ function _media_schema(kind: string) -> json throws never {
         "name": name_prop,
     };
     let req: json[] = ["kind", "source", "value", "mime"];
-    let out: map<string, json> = {
-        "type": "object",
-        "properties": props,
-        "required": req,
-    };
+    let out: map<string, json> = { "type": "object", "properties": props, "required": req };
     out
 }
 
@@ -1274,17 +1265,11 @@ class _SchemaBuilder {
                 let inner = arr.element_type();
                 match (self.analysis.status(inner)) {
                     _SchemaStatus.Json => {
-                        let out: map<string, json> = {
-                            "type": "array",
-                            "items": self.emit(inner),
-                        };
+                        let out: map<string, json> = { "type": "array", "items": self.emit(inner) };
                         out
                     },
                     _ => {
-                        let out: map<string, json> = {
-                            "type": "array",
-                            "maxItems": 0,
-                        };
+                        let out: map<string, json> = { "type": "array", "maxItems": 0 };
                         out
                     },
                 }
@@ -1312,10 +1297,8 @@ class _SchemaBuilder {
                     _SchemaStatus.Json => self.emit(val_ty),
                     _ => false,
                 };
-                let out: map<string, json> = {
-                    "type": "object",
-                    "additionalProperties": additional,
-                };
+                let out: map<string, json> =
+                    { "type": "object", "additionalProperties": additional };
                 if let lit_keys: string[] = keys {
                     let enum_vals: json[] = [];
                     for (let k in lit_keys) {
@@ -1344,10 +1327,7 @@ class _SchemaBuilder {
                     out
                 },
                 reflect.primitive.Kind.Bigint => {
-                    let out: map<string, json> = {
-                        "type": "string",
-                        "pattern": _bigint_pattern(),
-                    };
+                    let out: map<string, json> = { "type": "string", "pattern": _bigint_pattern() };
                     out
                 },
                 reflect.primitive.Kind.Float => {
@@ -1511,7 +1491,9 @@ class _SchemaBuilder {
         out
     }
 
-    function reference_alias(self, alias: reflect.TypeAlias) -> json throws root.errors.Unsupported {
+    function reference_alias(self, alias: reflect.TypeAlias) -> json
+        throws root.errors.Unsupported
+    {
         let entry = self._alias_entry(alias);
         entry.referenced = true;
         let key = entry.key;
