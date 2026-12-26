@@ -1443,9 +1443,9 @@ pub enum Stmt {
 ///   So if you see `Or(parts)`, `parts.len() >= 2`.
 /// - The `: T` annotation in `let x: T` is carried as the bind's `subpat`
 ///   slot (see [`Pattern::Bind`]) and likewise as `Pattern::Array`'s
-///   `ascription` field for `[…]: T`. `:` is only valid after `let x` or
-///   `[…]` — it is rejected on `_`, `Class { … }`, bare types, and
-///   Or-patterns.
+///   `ascription` field for `[…]: T`. A typed wildcard `let _: P` lowers
+///   directly to `P` without introducing a binding. Bare `:` without `let`
+///   is rejected on `_`, `Class { … }`, bare types, and Or-patterns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pattern {
     // ── Atoms (single-shape patterns) ────────────────────────────────────

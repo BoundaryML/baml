@@ -588,4 +588,86 @@ mod tests {
             output.bytecode
         );
     }
+
+    #[tokio::test]
+    async fn typed_wildcard_match_patterns_execute_on_vm() {
+        let output = run_test(
+            r#"
+            interface Named {
+                name: string,
+            }
+
+            class Dog {
+                name: string,
+                bark: int,
+                implements Named {}
+            }
+
+            class Cat {
+                name: string,
+                lives: int,
+                implements Named {}
+            }
+
+            class Box {
+                value: int | string,
+            }
+
+            function classify_prim(v: int | string) -> int {
+                match (v) {
+                    let _: int => v + 10,
+                    let _: string => v.length(),
+                }
+            }
+
+            function classify_pet(p: Dog | Cat) -> int {
+                match (p) {
+                    let _: Dog => p.bark,
+                    let _: Cat => p.lives,
+                }
+            }
+
+            function classify_iface(x: Named | int) -> int {
+                match (x) {
+                    let _: Named => x.name.length(),
+                    let _: int => x,
+                }
+            }
+
+            function classify_nested(xs: (int | string)[], b: Box) -> int {
+                let a = match (xs) {
+                    [let _: int, ..] => 100,
+                    _ => 0,
+                };
+                let c = match (b) {
+                    Box { value: let _: string } => 200,
+                    _ => 0,
+                };
+                a + c
+            }
+
+            function main() -> string {
+                let _: int = 999;
+                let p1 = classify_prim(5);
+                let p2 = classify_prim("abc");
+                let pet1 = classify_pet(Dog { name: "Rex", bark: 7 });
+                let pet2 = classify_pet(Cat { name: "Milo", lives: 9 });
+                let if1 = classify_iface(Dog { name: "Spot", bark: 1 });
+                let if2 = classify_iface(2);
+                let n1 = classify_nested([1, "x"], Box { value: "hi" });
+                let n2 = classify_nested(["x", 1], Box { value: 42 });
+                `${p1}|${p2}|${pet1}|${pet2}|${if1}|${if2}|${n1}|${n2}`
+            }
+            "#,
+            "main",
+            IndexMap::new(),
+            OptLevel::One,
+        )
+        .await;
+
+        assert_eq!(
+            output.result,
+            Ok(BexExternalValue::String("15|3|7|9|4|2|300|0".into()))
+        );
+    }
 }

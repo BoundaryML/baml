@@ -5074,6 +5074,19 @@ impl<'db> InferenceContext<'db> {
                 };
                 self.lower_pattern(body, pattern, &settled);
             }
+            // Typed wildcard `let _: T = expr` (lowered to a pure type
+            // ascription pattern): check the initializer against the written
+            // type just like `let x: T = expr`, without introducing a binding.
+            Pattern::Type(_) | Pattern::Or(_) => {
+                if let Some(annotation_ty) = self.pattern_ascription_ty(body, pattern) {
+                    if let Some(init) = initializer {
+                        self.check_expr(body, init, &annotation_ty);
+                    }
+                    self.lower_pattern(body, pattern, &annotation_ty);
+                } else {
+                    self.infer_let_destructure(body, pattern, initializer, false);
+                }
+            }
             // Destructures: the pattern walk records each binding's type
             // itself; the let-level entry keeps the initializer type for
             // the pattern node (refutability is S17's diagnostic).
@@ -5297,11 +5310,7 @@ impl<'db> InferenceContext<'db> {
                 let alternatives = alternatives.clone();
                 let mut members = Vec::new();
                 for alt in alternatives {
-                    if !matches!(body.patterns[alt], Pattern::Type(_)) {
-                        return None;
-                    }
-                    let type_ref = self.type_refs.pattern_types.get(&alt).copied()?;
-                    members.push(self.lower_body_annotation(type_ref));
+                    members.push(self.pattern_ascription_ty(body, alt)?);
                 }
                 Some(Ty::union(members))
             }
@@ -9027,6 +9036,19 @@ impl<'db> InferenceContext<'db> {
             (OwnArgs::Call(call), skip) if skip > 0 => OwnArgs::CallSkip(call, skip),
             (own, _) => own,
         };
+        // When a single-segment compiler alias (`set`) is shadowed by a
+        // top-level value binding (`const set: int[] = [1]`), static
+        // constructors (`set.from(...)`, `set.new()`) still resolve to the
+        // alias class, while instance methods (`set.length()`) fall through
+        // to the global receiver instead of being hijacked as UFCS calls.
+        let static_only = matches!(
+            prefix,
+            [single] if baml_type::compiler_aliases::by_spelling(single.as_str()).is_some()
+        ) && self.lower.resolve_type(head, prefix).is_none()
+            && self.lower.resolve_value(head, prefix).is_some();
+        if static_only && self.class_method_takes_self(class, member) {
+            return None;
+        }
         let inherent = match class {
             DeclRef::Source(class) => self.source_class_static_value(
                 class,
@@ -9048,10 +9070,39 @@ impl<'db> InferenceContext<'db> {
         if inherent.is_some() {
             return inherent;
         }
+        if static_only {
+            return None;
+        }
         // TIER: a type-qualified implements-block member on a class, wherever
         // it is declared - the bare spelling of the `(C as I).item` projection
         // with the interface INFERRED.
         self.class_impl_static_value(class, pinned, member, own, anchor, record_at)
+    }
+
+    /// Whether inherent method `member` on `class` takes a `self` receiver.
+    fn class_method_takes_self(&self, class: ClassRef<'db>, member: &baml_type::Name) -> bool {
+        match class {
+            DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(self.db, class)
+                .methods
+                .iter()
+                .copied()
+                .find(|&method| {
+                    baml_compiler2_hir::item_data::function_data(self.db, method).name == *member
+                })
+                .is_some_and(|method| {
+                    function_signature(self.db, method)
+                        .params
+                        .first()
+                        .is_some_and(|p| p.name.as_str() == "self")
+                }),
+            DeclRef::External(class) => extern_class_method(self.db, class.head(self.db), member)
+                .is_some_and(|method| {
+                    extern_function_row(self.db, method)
+                        .params
+                        .first()
+                        .is_some_and(|p| p.name.as_deref() == Some("self"))
+                }),
+        }
     }
 
     /// The inherent tier of [`Self::class_static_value`] for a class served
@@ -9491,7 +9542,27 @@ impl<'db> InferenceContext<'db> {
             Some(ref def) => self
                 .resolved_type_alias_info(def)
                 .filter(|info| !info.params.is_empty()),
-            None => None,
+            None => {
+                // Generic class aliases like `set` -> `baml.Set<T>` resolve
+                // unpinned so static calls (`set.new<int>()`, `set.from([...])`,
+                // `set<int>.new()`) instantiate the class's generic parameter
+                // at the call site.
+                if let [single] = prefix
+                    && let Some(alias) = baml_type::compiler_aliases::by_spelling(single.as_str())
+                    && matches!(
+                        alias.construction,
+                        baml_type::compiler_aliases::Construction::Class
+                    )
+                    && alias.arity > 0
+                    && let Some(name) = alias.definition.and_then(|d| d.decl_name(self.lang()))
+                {
+                    let probe = Ty::intern(baml_type::interned::InferTy::Class(name, [].into()));
+                    if let Some((class_ref, _)) = self.class_ref_for_ty(&probe) {
+                        return Some((class_ref, None, 0));
+                    }
+                }
+                None
+            }
         };
         if let Some(alias_info) = alias_info {
             let (_, target, consumed) = self.instantiate_qualifier_generic_alias(
@@ -9548,8 +9619,8 @@ impl<'db> InferenceContext<'db> {
             [single] => {
                 baml_type::compiler_aliases::by_spelling(single.as_str()).and_then(|alias| {
                     match alias.construction {
-                        // `image` names its class, wherever the qualifier is.
-                        baml_type::compiler_aliases::Construction::Class => {
+                        // `image` names its 0-arity class, wherever the qualifier is.
+                        baml_type::compiler_aliases::Construction::Class if alias.arity == 0 => {
                             let name = alias.definition?.decl_name(self.lang())?;
                             Some(crate::lower::class_ty(self.lang(), name, Vec::new()))
                         }
