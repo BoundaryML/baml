@@ -1981,3 +1981,49 @@ function main() -> int {
         "top-level `const set: set<int> = set.from([1, 2]); set.length()` should typecheck cleanly, got:\n{tir2}"
     );
 }
+
+#[test]
+fn captured_local_is_not_narrowed_by_typed_wildcard_match() {
+    // A local captured by a closure/task could be mutated concurrently, so
+    // `let _: int => ...` must NOT narrow `v` (it requires an explicit rebind).
+    let mut db = make_db();
+    let f = db.file(
+        "captured_wildcard_narrow.baml",
+        r#"
+function classify(v: int | string) -> string {
+    let mutate = () -> { v = 10; };
+    mutate();
+    match (v) {
+        let _: int => `int:${v + 1}`,
+        let _: string => `str:${v.length()}`,
+    }
+}
+"#,
+    );
+    let tir = render_tir(&db, f);
+    assert!(
+        tir.contains("  !! "),
+        "captured local `v` must not narrow under `let _: T` match arm, got:\n{tir}"
+    );
+
+    // Explicit rebinding on the same captured `v` is sound and compiles cleanly.
+    let mut db2 = make_db();
+    let f2 = db2.file(
+        "captured_rebind_match.baml",
+        r#"
+function classify(v: int | string) -> string {
+    let mutate = () -> { v = 10; };
+    mutate();
+    match (v) {
+        let n: int => `int:${n + 1}`,
+        let s: string => `str:${s.length()}`,
+    }
+}
+"#,
+    );
+    let tir2 = render_tir(&db2, f2);
+    assert!(
+        !tir2.contains("  !! ") && !tir2.contains("!error"),
+        "explicit rebind on captured `v` should typecheck cleanly, got:\n{tir2}"
+    );
+}
