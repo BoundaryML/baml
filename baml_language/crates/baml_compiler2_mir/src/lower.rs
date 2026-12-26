@@ -2224,10 +2224,12 @@ struct LoweringContext<'a, 'db> {
     /// the right template.
     tagged_body_param_bindings: HashMap<Name, BindingId>,
 
-    /// Stack of null-exit blocks for active `OptionalChain` scopes.
-    /// When an `OptionalFieldAccess`/`OptionalIndex`/`OptionalCall` encounters null,
-    /// it jumps to the top of this stack instead of creating its own null block.
-    chain_null_exits: Vec<BlockId>,
+    /// Stack of `(null_exit, first_branch_temp_depth)` for active
+    /// `OptionalChain` scopes. Temps pushed before the first `?.` branch
+    /// (e.g. the chain's root receiver) are initialized on both paths and stay
+    /// on `temp_keep_alives` until the enclosing statement ends; temps pushed
+    /// after the first `?.` branch are drained before joining with `bb_null`.
+    chain_null_exits: Vec<(BlockId, Option<usize>)>,
 
     /// Optimization level controlling MIR-level transforms.
     /// At `OptLevel::Two`, constant folding and advanced transforms are applied.
@@ -9082,6 +9084,12 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
+    fn active_chain_null_exit(&mut self) -> Option<BlockId> {
+        let (bb_null, first_branch_depth) = self.chain_null_exits.last_mut()?;
+        first_branch_depth.get_or_insert(self.temp_keep_alives.len());
+        Some(*bb_null)
+    }
+
     /// Lower `OptionalChain { expr }` — set up shared null exit for the entire chain.
     fn lower_optional_chain(
         &mut self,
@@ -9093,16 +9101,22 @@ impl LoweringContext<'_, '_> {
         let bb_join = self.builder.create_block();
 
         // Push shared null exit
-        let chain_temp_depth = self.temp_keep_alives.len();
-        self.chain_null_exits.push(bb_null);
+        self.chain_null_exits.push((bb_null, None));
 
         // Lower inner expression — Optional* nodes will jump to bb_null on null
         self.lower_expr(inner, dest.clone())?;
 
-        self.chain_null_exits.pop();
+        let (_, first_branch_depth) = self
+            .chain_null_exits
+            .pop()
+            .expect("optional chain null exit pushed above");
 
-        // Non-null path: drain chain-local temps before joining with null path.
-        self.pop_temp_keep_alives_to_depth(chain_temp_depth);
+        // Non-null path: drain only temps created after the first `?.` branch
+        // before joining with `bb_null`; root receiver temps evaluated before
+        // that branch remain rooted until the enclosing statement ends.
+        if let Some(depth) = first_branch_depth {
+            self.pop_temp_keep_alives_to_depth(depth);
+        }
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -9127,8 +9141,7 @@ impl LoweringContext<'_, '_> {
         let bb_join = self.builder.create_block();
 
         // Push shared null exit — Optional* nodes inside will jump here on null
-        let chain_temp_depth = self.temp_keep_alives.len();
-        self.chain_null_exits.push(bb_null);
+        self.chain_null_exits.push((bb_null, None));
 
         // Lower target as lvalue (this will trigger null checks at each ?. node)
         let place = self.lower_lvalue(inner_target)?;
@@ -9136,10 +9149,15 @@ impl LoweringContext<'_, '_> {
         // Lower value and assign.
         self.lower_expr(value, place)?;
 
-        self.chain_null_exits.pop();
+        let (_, first_branch_depth) = self
+            .chain_null_exits
+            .pop()
+            .expect("optional chain null exit pushed above");
 
-        // Non-null path: drain chain-local temps before joining with null path.
-        self.pop_temp_keep_alives_to_depth(chain_temp_depth);
+        // Non-null path: drain conditional chain temps before joining with null path.
+        if let Some(depth) = first_branch_depth {
+            self.pop_temp_keep_alives_to_depth(depth);
+        }
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -9162,15 +9180,19 @@ impl LoweringContext<'_, '_> {
         let bb_null = self.builder.create_block();
         let bb_join = self.builder.create_block();
 
-        let chain_temp_depth = self.temp_keep_alives.len();
-        self.chain_null_exits.push(bb_null);
+        self.chain_null_exits.push((bb_null, None));
 
         let place = self.lower_lvalue(inner_target)?;
         self.emit_assign_op(place, inner_target, op, value)?;
 
-        self.chain_null_exits.pop();
+        let (_, first_branch_depth) = self
+            .chain_null_exits
+            .pop()
+            .expect("optional chain null exit pushed above");
 
-        self.pop_temp_keep_alives_to_depth(chain_temp_depth);
+        if let Some(depth) = first_branch_depth {
+            self.pop_temp_keep_alives_to_depth(depth);
+        }
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -9285,9 +9307,9 @@ impl LoweringContext<'_, '_> {
         access: impl FnOnce(&mut Self, Place, Place, BlockId) -> Lowered<()>,
     ) -> Lowered<()> {
         let bb_access = self.builder.create_block();
-        let (bb_null, bb_join) = match self.chain_null_exits.last() {
+        let (bb_null, bb_join) = match self.active_chain_null_exit() {
             // The OptionalChain handler joins.
-            Some(&bb_null) => (bb_null, None),
+            Some(bb_null) => (bb_null, None),
             None => {
                 let bb_null = self.builder.create_block();
                 (bb_null, Some(self.builder.create_block()))
@@ -9576,7 +9598,7 @@ impl<'db> LoweringContext<'_, 'db> {
         let value_ty = self.expr_ty(tested)?;
         let value = self.operand_to_local(value, value_ty);
         let bb_present = self.builder.create_block();
-        let shared_exit = self.chain_null_exits.last().copied();
+        let shared_exit = self.active_chain_null_exit();
         let bb_null = shared_exit.unwrap_or_else(|| self.builder.create_block());
         self.emit_null_test(value, bb_null, bb_present);
 
@@ -14451,9 +14473,8 @@ impl LoweringContext<'_, '_> {
         let base_local = self.operand_to_local(base_op, base_ty);
         let present_ty = self.present_ty(expr_id)?;
         let bb_continue = self.builder.create_block();
-        let bb_null = *self
-            .chain_null_exits
-            .last()
+        let bb_null = self
+            .active_chain_null_exit()
             .ok_or_else(|| self.internal_error(outside_chain, expr_id))?;
         self.emit_null_test(base_local, bb_null, bb_continue);
         self.builder.set_current_block(bb_continue);

@@ -4023,20 +4023,35 @@ class _State:
         """Drops entries of tasks that are done or whose loop closed before
         their done callback ran (that callback never runs then).
 
-        Removed task objects stay strongly referenced until `self.lock` is
-        released so dropping the last reference (which can synchronously close
-        a suspended coroutine and run its `finally` block) never runs under the
+        Task status checks (`done()`, `get_loop().is_closed()`) and dropping the
+        last reference to removed tasks both happen outside `self.lock` so a
+        custom task/loop or coroutine `finally` block never runs under the
         runtime lock.
         """
+        with self.lock:
+            snapshot = [(cid, list(tasks)) for cid, tasks in self.call_tasks.items()]
+        gone_by_cid = []
+        for cid, tasks in snapshot:
+            gone_tasks = []
+            for t in tasks:
+                try:
+                    gone = t.done() or t.get_loop().is_closed()
+                except Exception:  # noqa: BLE001
+                    gone = True
+                if gone:
+                    gone_tasks.append(t)
+            if gone_tasks:
+                gone_by_cid.append((cid, gone_tasks))
+        if not gone_by_cid:
+            return
         removed = []
         with self.lock:
-            for cid, tasks in list(self.call_tasks.items()):
-                for t in list(tasks):
-                    try:
-                        gone = t.done() or t.get_loop().is_closed()
-                    except Exception:  # noqa: BLE001
-                        gone = True
-                    if gone:
+            for cid, gone_tasks in gone_by_cid:
+                tasks = self.call_tasks.get(cid)
+                if tasks is None:
+                    continue
+                for t in gone_tasks:
+                    if t in tasks:
                         tasks.discard(t)
                         removed.append(t)
                 if not tasks:

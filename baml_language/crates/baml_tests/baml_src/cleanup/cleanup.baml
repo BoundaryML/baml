@@ -419,12 +419,23 @@ function read_after_gc(log: string[]) -> string throws never {
     "ok"
 }
 
+function make_nullable_resource(log: string[]) -> Resource? throws never {
+    Resource { log }
+}
+
 test "anonymous cleanup temporary stays alive for statement then collects" {
     let log: string[] = [];
     push_after_gc(Resource { log }.log);
     baml.sys.collect_garbage();
     log.push("after");
-    assert.equal(log, ["used", "cleaned", "after"])
+    assert.equal(log, ["used", "cleaned", "after"]);
+
+    // Optional-chain root receiver stays rooted until the enclosing statement ends.
+    let opt_log: string[] = [];
+    push_after_gc(make_nullable_resource(opt_log)?.log ?? opt_log);
+    baml.sys.collect_garbage();
+    opt_log.push("after");
+    assert.equal(opt_log, ["used", "cleaned", "after"])
 }
 
 test "anonymous cleanup temporary in short-circuit branch" {
