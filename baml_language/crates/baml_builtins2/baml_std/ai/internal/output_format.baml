@@ -832,7 +832,7 @@ function _of_has_empty_value(
                         }
                         if (!seen) {
                             distinct_classes.push(frame.cls);
-                            budget += frame.type_args.length() + frame.cls.fields().length();
+                            budget += frame.type_args.length() + _of_generic_field_count(frame.cls);
                         }
                     }
                     if (frame.cls.same_declaration(cls)) {
@@ -855,7 +855,7 @@ function _of_has_empty_value(
                     }
                 }
                 if (!seen_cur) {
-                    budget += cur_args.length() + cls.fields().length();
+                    budget += cur_args.length() + _of_generic_field_count(cls);
                 }
                 if (cur_growth > budget) {
                     // Unboundedly expanding generic recursion cannot produce a
@@ -1267,28 +1267,112 @@ class _OfClassFrame {
     expanded_from: _OfExpansion?,
 }
 
-function _of_ctor_depth(ty: reflect.Type, seen_aliases: reflect.TypeAlias[]) -> int throws never {
+function _of_type_mentions_generic_class(
+    ty: reflect.Type,
+    seen: set<reflect.Type>,
+    seen_aliases: reflect.TypeAlias[],
+) -> bool throws never {
+    if (seen.has(ty)) {
+        return false;
+    }
+    let _ = seen.add(ty);
     match (ty.kind()) {
+        let cls: reflect.Class => !cls.type_args().is_empty(),
+        let _: reflect.Union => {
+            for (let m in _of_flatten_union_members(ty)) {
+                if (_of_type_mentions_generic_class(m, seen, seen_aliases)) {
+                    return true;
+                }
+            }
+            false
+        },
+        let arr: reflect.Array => {
+            _of_type_mentions_generic_class(arr.element_type(), seen, seen_aliases)
+        },
+        let m: reflect.Map => {
+            _of_type_mentions_generic_class(m.key_type(), seen, seen_aliases)
+                || _of_type_mentions_generic_class(m.value_type(), seen, seen_aliases)
+        },
+        let tup: reflect.Tuple => {
+            for (let elem in tup.element_types()) {
+                if (_of_type_mentions_generic_class(elem, seen, seen_aliases)) {
+                    return true;
+                }
+            }
+            false
+        },
+        let iface: reflect.Interface => {
+            for (let arg in iface.type_args()) {
+                if (_of_type_mentions_generic_class(arg, seen, seen_aliases)) {
+                    return true;
+                }
+            }
+            false
+        },
+        let fn_ty: reflect.Function => {
+            for (let param in fn_ty.params()) {
+                if (_of_type_mentions_generic_class(param.type, seen, seen_aliases)) {
+                    return true;
+                }
+            }
+            _of_type_mentions_generic_class(fn_ty.return_type(), seen, seen_aliases)
+                || _of_type_mentions_generic_class(fn_ty.throws_type(), seen, seen_aliases)
+        },
+        let alias: reflect.TypeAlias => {
+            if (_of_alias_list_has(seen_aliases, alias)) {
+                false
+            } else {
+                seen_aliases.push(alias);
+                let found = _of_type_mentions_generic_class(alias.target(), seen, seen_aliases);
+                let _ = seen_aliases.pop();
+                found
+            }
+        },
+        _ => false,
+    }
+}
+
+function _of_generic_field_count(cls: reflect.Class) -> int throws never {
+    let count = 0;
+    for (let f in cls.fields()) {
+        if (_of_type_mentions_generic_class(f.type, set.new(), [])) {
+            count += 1;
+        }
+    }
+    count
+}
+
+function _of_ctor_depth(
+    ty: reflect.Type,
+    seen_aliases: reflect.TypeAlias[],
+    memo: map<reflect.Type, int>,
+) -> int throws never {
+    if (seen_aliases.is_empty()) {
+        if let cached: int = memo.get(ty) {
+            return cached;
+        }
+    }
+    let result = match (ty.kind()) {
         let _: reflect.Union => {
             let best = 0;
             for (let m in _of_flatten_union_members(ty)) {
-                let d = _of_ctor_depth(m, seen_aliases);
+                let d = _of_ctor_depth(m, seen_aliases, memo);
                 if (d > best) {
                     best = d;
                 }
             }
             best
         },
-        let arr: reflect.Array => 1 + _of_ctor_depth(arr.element_type(), seen_aliases),
+        let arr: reflect.Array => 1 + _of_ctor_depth(arr.element_type(), seen_aliases, memo),
         let m: reflect.Map => {
-            let kd = _of_ctor_depth(m.key_type(), seen_aliases);
-            let vd = _of_ctor_depth(m.value_type(), seen_aliases);
+            let kd = _of_ctor_depth(m.key_type(), seen_aliases, memo);
+            let vd = _of_ctor_depth(m.value_type(), seen_aliases, memo);
             1 + (if (kd > vd) { kd } else { vd })
         },
         let tup: reflect.Tuple => {
             let best = 0;
             for (let elem in tup.element_types()) {
-                let d = _of_ctor_depth(elem, seen_aliases);
+                let d = _of_ctor_depth(elem, seen_aliases, memo);
                 if (d > best) {
                     best = d;
                 }
@@ -1302,7 +1386,7 @@ function _of_ctor_depth(ty: reflect.Type, seen_aliases: reflect.TypeAlias[]) -> 
             } else {
                 let best = 0;
                 for (let arg in args) {
-                    let d = _of_ctor_depth(arg, seen_aliases);
+                    let d = _of_ctor_depth(arg, seen_aliases, memo);
                     if (d > best) {
                         best = d;
                     }
@@ -1317,7 +1401,7 @@ function _of_ctor_depth(ty: reflect.Type, seen_aliases: reflect.TypeAlias[]) -> 
             } else {
                 let best = 0;
                 for (let arg in args) {
-                    let d = _of_ctor_depth(arg, seen_aliases);
+                    let d = _of_ctor_depth(arg, seen_aliases, memo);
                     if (d > best) {
                         best = d;
                     }
@@ -1326,13 +1410,13 @@ function _of_ctor_depth(ty: reflect.Type, seen_aliases: reflect.TypeAlias[]) -> 
             }
         },
         let fn_ty: reflect.Function => {
-            let best = _of_ctor_depth(fn_ty.return_type(), seen_aliases);
-            let td = _of_ctor_depth(fn_ty.throws_type(), seen_aliases);
+            let best = _of_ctor_depth(fn_ty.return_type(), seen_aliases, memo);
+            let td = _of_ctor_depth(fn_ty.throws_type(), seen_aliases, memo);
             if (td > best) {
                 best = td;
             }
             for (let param in fn_ty.params()) {
-                let pd = _of_ctor_depth(param.type, seen_aliases);
+                let pd = _of_ctor_depth(param.type, seen_aliases, memo);
                 if (pd > best) {
                     best = pd;
                 }
@@ -1344,19 +1428,24 @@ function _of_ctor_depth(ty: reflect.Type, seen_aliases: reflect.TypeAlias[]) -> 
                 0
             } else {
                 seen_aliases.push(alias);
-                let d = _of_ctor_depth(alias.target(), seen_aliases);
+                let d = _of_ctor_depth(alias.target(), seen_aliases, memo);
                 let _ = seen_aliases.pop();
                 d
             }
         },
         _ => 0,
+    };
+    if (seen_aliases.is_empty()) {
+        let _ = memo.set(ty, result);
     }
+    result
 }
 
 function _of_args_max_depth(args: reflect.Type[]) -> int throws never {
+    let memo: map<reflect.Type, int> = {};
     let best = 0;
     for (let arg in args) {
-        let d = _of_ctor_depth(arg, []);
+        let d = _of_ctor_depth(arg, [], memo);
         if (d > best) {
             best = d;
         }
@@ -1383,7 +1472,7 @@ function _of_args_strictly_embed_under_ctor(
 function _of_strictly_embeds_under_ctor(haystack: reflect.Type, needle: reflect.Type) -> bool
     throws never
 {
-    _of_contains_under_ctor(haystack, needle, false, [])
+    _of_contains_under_ctor(haystack, needle, false, [], set.new(), set.new())
 }
 
 function _of_contains_under_ctor(
@@ -1391,31 +1480,77 @@ function _of_contains_under_ctor(
     needle: reflect.Type,
     passed_ctor: bool,
     seen_aliases: reflect.TypeAlias[],
+    seen_top: set<reflect.Type>,
+    seen_under: set<reflect.Type>,
 ) -> bool throws never {
     if (passed_ctor && haystack == needle) {
         return true;
+    }
+    if (seen_aliases.is_empty()) {
+        if (passed_ctor) {
+            if (seen_under.has(haystack)) {
+                return false;
+            }
+            let _ = seen_under.add(haystack);
+        } else {
+            if (seen_top.has(haystack)) {
+                return false;
+            }
+            let _ = seen_top.add(haystack);
+        }
     }
     match (haystack.kind()) {
         let _: reflect.Union => {
             // Union-only wrapping closes once flattened, so it does not count
             // as constructor growth.
             for (let m in _of_flatten_union_members(haystack)) {
-                if (_of_contains_under_ctor(m, needle, passed_ctor, seen_aliases)) {
+                if (
+                    _of_contains_under_ctor(
+                        m,
+                        needle,
+                        passed_ctor,
+                        seen_aliases,
+                        seen_top,
+                        seen_under,
+                    )
+                ) {
                     return true;
                 }
             }
             false
         },
         let arr: reflect.Array => {
-            _of_contains_under_ctor(arr.element_type(), needle, true, seen_aliases)
+            _of_contains_under_ctor(
+                arr.element_type(),
+                needle,
+                true,
+                seen_aliases,
+                seen_top,
+                seen_under,
+            )
         },
         let m: reflect.Map => {
-            _of_contains_under_ctor(m.key_type(), needle, true, seen_aliases)
-                || _of_contains_under_ctor(m.value_type(), needle, true, seen_aliases)
+            _of_contains_under_ctor(
+                m.key_type(),
+                needle,
+                true,
+                seen_aliases,
+                seen_top,
+                seen_under,
+            ) || _of_contains_under_ctor(
+                m.value_type(),
+                needle,
+                true,
+                seen_aliases,
+                seen_top,
+                seen_under,
+            )
         },
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
-                if (_of_contains_under_ctor(elem, needle, true, seen_aliases)) {
+                if (
+                    _of_contains_under_ctor(elem, needle, true, seen_aliases, seen_top, seen_under)
+                ) {
                     return true;
                 }
             }
@@ -1423,7 +1558,9 @@ function _of_contains_under_ctor(
         },
         let cls: reflect.Class => {
             for (let arg in cls.type_args()) {
-                if (_of_contains_under_ctor(arg, needle, true, seen_aliases)) {
+                if (
+                    _of_contains_under_ctor(arg, needle, true, seen_aliases, seen_top, seen_under)
+                ) {
                     return true;
                 }
             }
@@ -1431,7 +1568,9 @@ function _of_contains_under_ctor(
         },
         let iface: reflect.Interface => {
             for (let arg in iface.type_args()) {
-                if (_of_contains_under_ctor(arg, needle, true, seen_aliases)) {
+                if (
+                    _of_contains_under_ctor(arg, needle, true, seen_aliases, seen_top, seen_under)
+                ) {
                     return true;
                 }
             }
@@ -1439,19 +1578,48 @@ function _of_contains_under_ctor(
         },
         let fn_ty: reflect.Function => {
             for (let param in fn_ty.params()) {
-                if (_of_contains_under_ctor(param.type, needle, true, seen_aliases)) {
+                if (
+                    _of_contains_under_ctor(
+                        param.type,
+                        needle,
+                        true,
+                        seen_aliases,
+                        seen_top,
+                        seen_under,
+                    )
+                ) {
                     return true;
                 }
             }
-            _of_contains_under_ctor(fn_ty.return_type(), needle, true, seen_aliases)
-                || _of_contains_under_ctor(fn_ty.throws_type(), needle, true, seen_aliases)
+            _of_contains_under_ctor(
+                fn_ty.return_type(),
+                needle,
+                true,
+                seen_aliases,
+                seen_top,
+                seen_under,
+            ) || _of_contains_under_ctor(
+                fn_ty.throws_type(),
+                needle,
+                true,
+                seen_aliases,
+                seen_top,
+                seen_under,
+            )
         },
         let alias: reflect.TypeAlias => {
             if (_of_alias_list_has(seen_aliases, alias)) {
                 return false;
             }
             seen_aliases.push(alias);
-            let found = _of_contains_under_ctor(alias.target(), needle, passed_ctor, seen_aliases);
+            let found = _of_contains_under_ctor(
+                alias.target(),
+                needle,
+                passed_ctor,
+                seen_aliases,
+                seen_top,
+                seen_under,
+            );
             let _ = seen_aliases.pop();
             found
         },
@@ -1571,7 +1739,8 @@ function _of_walk_ty(
                                 }
                                 if (!seen) {
                                     distinct_classes.push(anc_cls);
-                                    budget += anc.type_args.length() + anc_cls.fields().length();
+                                    budget +=
+                                        anc.type_args.length() + _of_generic_field_count(anc_cls);
                                 }
                             }
                             if (anc_cls.same_declaration(cls)) {
@@ -1608,7 +1777,7 @@ function _of_walk_ty(
                     }
                 }
                 if (!seen_cur) {
-                    budget += cur_args.length() + cls.fields().length();
+                    budget += cur_args.length() + _of_generic_field_count(cls);
                 }
                 if (cur_growth > budget) {
                     let report = if let prior: _OfExpansion = cur_expanded_from {
