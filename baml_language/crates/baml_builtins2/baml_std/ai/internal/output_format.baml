@@ -1252,8 +1252,8 @@ class _OutputFormatContent {
 }
 
 class _OfExpansion {
-    ancestor_name: string,
-    instantiation_name: string,
+    ancestor_ty: reflect.Type,
+    instantiation_ty: reflect.Type,
 }
 
 class _OfClassFrame {
@@ -1267,79 +1267,69 @@ class _OfClassFrame {
     expanded_from: _OfExpansion?,
 }
 
-function _of_type_mentions_generic_class(
+function _of_collect_generic_classes(
     ty: reflect.Type,
     seen: set<reflect.Type>,
     seen_aliases: reflect.TypeAlias[],
-) -> bool throws never {
+    found: set<reflect.Type>,
+) -> void throws never {
     if (seen.has(ty)) {
-        return false;
+        return;
     }
     let _ = seen.add(ty);
     match (ty.kind()) {
-        let cls: reflect.Class => !cls.type_args().is_empty(),
+        let cls: reflect.Class => {
+            if (!cls.type_args().is_empty()) {
+                let _ = found.add(ty);
+            }
+        },
         let _: reflect.Union => {
             for (let m in _of_flatten_union_members(ty)) {
-                if (_of_type_mentions_generic_class(m, seen, seen_aliases)) {
-                    return true;
-                }
+                _of_collect_generic_classes(m, seen, seen_aliases, found);
             }
-            false
         },
         let arr: reflect.Array => {
-            _of_type_mentions_generic_class(arr.element_type(), seen, seen_aliases)
+            _of_collect_generic_classes(arr.element_type(), seen, seen_aliases, found);
         },
         let m: reflect.Map => {
-            _of_type_mentions_generic_class(m.key_type(), seen, seen_aliases)
-                || _of_type_mentions_generic_class(m.value_type(), seen, seen_aliases)
+            _of_collect_generic_classes(m.key_type(), seen, seen_aliases, found);
+            _of_collect_generic_classes(m.value_type(), seen, seen_aliases, found);
         },
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
-                if (_of_type_mentions_generic_class(elem, seen, seen_aliases)) {
-                    return true;
-                }
+                _of_collect_generic_classes(elem, seen, seen_aliases, found);
             }
-            false
         },
         let iface: reflect.Interface => {
             for (let arg in iface.type_args()) {
-                if (_of_type_mentions_generic_class(arg, seen, seen_aliases)) {
-                    return true;
-                }
+                _of_collect_generic_classes(arg, seen, seen_aliases, found);
             }
-            false
         },
         let fn_ty: reflect.Function => {
             for (let param in fn_ty.params()) {
-                if (_of_type_mentions_generic_class(param.type, seen, seen_aliases)) {
-                    return true;
-                }
+                _of_collect_generic_classes(param.type, seen, seen_aliases, found);
             }
-            _of_type_mentions_generic_class(fn_ty.return_type(), seen, seen_aliases)
-                || _of_type_mentions_generic_class(fn_ty.throws_type(), seen, seen_aliases)
+            _of_collect_generic_classes(fn_ty.return_type(), seen, seen_aliases, found);
+            _of_collect_generic_classes(fn_ty.throws_type(), seen, seen_aliases, found);
         },
         let alias: reflect.TypeAlias => {
-            if (_of_alias_list_has(seen_aliases, alias)) {
-                false
-            } else {
+            if (!_of_alias_list_has(seen_aliases, alias)) {
                 seen_aliases.push(alias);
-                let found = _of_type_mentions_generic_class(alias.target(), seen, seen_aliases);
+                _of_collect_generic_classes(alias.target(), seen, seen_aliases, found);
                 let _ = seen_aliases.pop();
-                found
             }
         },
-        _ => false,
+        _ => {},
     }
 }
 
 function _of_generic_field_count(cls: reflect.Class) -> int throws never {
-    let count = 0;
+    let seen: set<reflect.Type> = set.new();
+    let found: set<reflect.Type> = set.new();
     for (let f in cls.fields()) {
-        if (_of_type_mentions_generic_class(f.type, set.new(), [])) {
-            count += 1;
-        }
+        _of_collect_generic_classes(f.type, seen, [], found);
     }
-    count
+    found.length()
 }
 
 function _of_ctor_depth(
@@ -1696,7 +1686,6 @@ function _of_walk_ty(
                 let _ = content.media.set(ty, kind);
                 return null;
             }
-            let output_key = _of_class_instantiation_key(ty);
             let output_name = cls.declaration_name();
 
             // Exact cycle check on ancestry stack.
@@ -1714,11 +1703,8 @@ function _of_walk_ty(
             // Detect non-regular recursive generic expansion while allowing
             // finite specialization chains (for example argument-shifting with
             // constants such as `Shift<A, B> { next: Shift<B, int[][]>? }`).
-            // A non-expanding generic system over `S` parameter slots and `F`
-            // fields along the active ancestry can increase maximum constructor
-            // depth at most `S + F` times along any simple path before reaching
-            // a fixed point or closing an exact cycle; strictly more depth-
-            // increasing constructor-embedding steps prove an expanding cycle.
+            // Checked before formatting `output_key` so rejected expanding
+            // instantiations do not materialize exponentially-sized key strings.
             let cur_args = cls.type_args();
             let cur_depth = _of_args_max_depth(cur_args);
             let cur_growth = 0;
@@ -1759,8 +1745,8 @@ function _of_walk_ty(
                                                 prior
                                             } else {
                                                 _OfExpansion {
-                                                    ancestor_name: anc.output_name,
-                                                    instantiation_name: output_key,
+                                                    ancestor_ty: anc.ty,
+                                                    instantiation_ty: ty,
                                                 }
                                             };
                                     }
@@ -1784,16 +1770,16 @@ function _of_walk_ty(
                         prior
                     } else {
                         _OfExpansion {
-                            ancestor_name: output_key,
-                            instantiation_name: output_key,
+                            ancestor_ty: ty,
+                            instantiation_ty: ty,
                         }
                     };
                     return "Non-regular recursive generic class '"
                         + output_name
                         + "' expands from '"
-                        + report.ancestor_name
+                        + _of_class_instantiation_key(report.ancestor_ty)
                         + "' to '"
-                        + report.instantiation_name
+                        + _of_class_instantiation_key(report.instantiation_ty)
                         + "'";
                 }
             }
@@ -1801,6 +1787,8 @@ function _of_walk_ty(
             if (cls.class_kind() == reflect.class.Kind.Rust) {
                 return null;
             }
+
+            let output_key = _of_class_instantiation_key(ty);
 
             let fields: _OfClassField[] = [];
             for (let f in cls.fields()) {

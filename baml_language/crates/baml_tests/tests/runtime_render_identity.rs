@@ -130,3 +130,77 @@ async fn skipped_growing_generic_and_nested_wrap_terminate() {
         bex_engine::BexExternalValue::String("true|false|true|false".into())
     );
 }
+
+#[tokio::test]
+async fn output_format_allows_finite_union_of_generic_specializations_and_rejects_fan_fast() {
+    let union_output = baml_test!(
+        r##"
+        class Z<A> {
+            value A
+            next Z<int[]> | Z<int[][]> | Z<int[][][]>?
+        }
+
+        function main() -> string {
+            ai.internal.render_output_format(Z<int>.type())
+        }
+        "##
+    );
+    let text = match union_output.result {
+        Ok(bex_engine::BexExternalValue::String(s)) => s,
+        other => panic!("expected Z<int> finite union chain to render, got {other:?}"),
+    };
+    assert!(
+        text.contains("Z"),
+        "expected Z schema in output, got:\n{text}"
+    );
+
+    let fan_output = baml_test!(
+        r##"
+        class Fan<T> {
+            a Fan<(T, T)>?
+            b Fan<(T, T)>?
+            c Fan<(T, T)>?
+            d Fan<(T, T)>?
+            e Fan<(T, T)>?
+            f Fan<(T, T)>?
+            g Fan<(T, T)>?
+            h Fan<(T, T)>?
+            i Fan<(T, T)>?
+            j Fan<(T, T)>?
+            k Fan<(T, T)>?
+            l Fan<(T, T)>?
+        }
+
+        function main() -> string {
+            let rt = Fan<int>.type();
+            let render_ctx = ai.Context {
+                client: ai.ContextClient {
+                    name: "test",
+                    provider: "openai",
+                    default_role: "user",
+                    allowed_roles: ["user"],
+                },
+                tags: {},
+                _output_format: ai.internal.build_output_format(rt),
+            };
+            render_ctx.output_format()
+        }
+        "##
+    );
+    let Err(bex_engine::EngineError::UnhandledThrow {
+        value,
+        is_panic: true,
+        ..
+    }) = fan_output.result
+    else {
+        panic!(
+            "expected Fan<int> to fail with recursive generic expansion panic, got: {:?}",
+            fan_output.result
+        );
+    };
+    let detail = format!("{value:?}");
+    assert!(
+        detail.contains("Non-regular recursive generic class 'Fan' expands from 'Fan<int>'"),
+        "expected Fan expansion diagnostic, got {detail:?}"
+    );
+}
