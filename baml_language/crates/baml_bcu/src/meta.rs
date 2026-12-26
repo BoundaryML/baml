@@ -534,6 +534,8 @@ impl<N: Head> ExportedType<N> {
 
 #[derive(Debug, Clone, Default, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExportedFieldAttrs {
+    pub alias: Option<String>,
+    pub description: Option<String>,
     pub docstring: Option<String>,
     pub json_rename: Option<String>,
     pub json_flatten: bool,

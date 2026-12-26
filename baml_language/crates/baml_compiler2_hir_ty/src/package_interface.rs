@@ -1150,6 +1150,8 @@ fn exported_field_attrs(
     docstring: Option<&str>,
 ) -> ExportedFieldAttrs {
     ExportedFieldAttrs {
+        alias: tags.alias.clone(),
+        description: tags.description.clone(),
         docstring: docstring.map(str::to_owned),
         json_rename: tags.json_rename.clone(),
         json_flatten: tags.json_flatten,
