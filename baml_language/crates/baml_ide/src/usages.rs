@@ -203,6 +203,28 @@ pub(crate) struct NameInBody {
     /// The scope the name is looked up from.
     pub(crate) scope: FileScopeId,
     pub(crate) resolution: PathResolution,
+    /// Whether the name is the whole path, with no `.member` after it.
+    pub(crate) is_whole_path: bool,
+}
+
+/// [`names_in_body`] over every body in `file`.
+pub(crate) fn names_in_file(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    name: &Name,
+) -> Vec<NameInBody> {
+    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let mut names = Vec::new();
+    for (scope, scope_id) in index.scopes.iter().zip(0u32..) {
+        if !matches!(scope.kind, ScopeKind::Function | ScopeKind::Let) {
+            continue;
+        }
+        let scope_id = FileScopeId::new(scope_id);
+        if let Some(owner) = crate::resolve::scope_body_owner(db, index, scope_id) {
+            names.extend(names_in_body(db, owner, scope_id, name));
+        }
+    }
+    names
 }
 
 /// Every [`NameInBody`] spelled `name` in `owner`'s body, nested lambdas and
@@ -346,6 +368,7 @@ impl BodyNameCollector<'_, '_> {
                             },
                             scope,
                             resolution,
+                            is_whole_path: segments.len() == 1,
                         });
                     }
                 }

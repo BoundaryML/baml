@@ -974,18 +974,10 @@ fn template_frame_param_info(
     offset: TextSize,
     name: &Name,
 ) -> Option<TypeInfo> {
-    let driver = crate::resolve::template_driver_at(db, file, offset)?;
-    let signature = baml_compiler2_hir_ty::lower::function_signature(db, driver);
-    let body_param = signature.params.first()?;
-    let baml_type::Ty::Function { params, .. } = &body_param.ty else {
-        return None;
-    };
-    let param = params
-        .iter()
-        .find(|param| param.name.as_ref() == Some(name))?;
+    let ty = crate::resolve::template_name_ty(db, file, offset, name)?;
     Some(TypeInfo::LocalVar {
         name: name.as_str().to_string(),
-        ty: render::display_ty_canonical_for_file(db, file, &param.ty),
+        ty: render::display_ty_canonical_for_file(db, file, &ty),
         is_let: false,
         note: None,
         owner: None,

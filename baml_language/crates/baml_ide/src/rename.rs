@@ -42,18 +42,19 @@ use baml_compiler2_hir::{
     item_data::{self, MethodOwner},
     loc::{ClassLoc, DeclRef, ImplLoc, InterfaceLoc},
     resolve::TypeScopeNameKind,
-    scope::{FileScopeId, ScopeKind},
-    semantic_index::{BindingId, BindingKind, PathResolution},
+    scope::FileScopeId,
+    semantic_index::{BindingId, BindingKind, FileSemanticIndex, PathResolution},
 };
 use baml_compiler2_hir_ty::extern_loc::{
     extern_class_row, extern_function_row, extern_interface_row,
 };
+use baml_syntax::token::TokenKind;
 use text_size::TextSize;
 
 use crate::{
-    resolve::{Location, SymbolTarget, scope_body_owner, symbol_at, target_definition},
+    resolve::{Location, SymbolTarget, symbol_at, target_definition, template_name_ty},
     syntax::{dotted_chain_to, find_token_at_offset},
-    usages::{names_in_body, usages_of},
+    usages::{NameInBody, names_in_body, names_in_file, usages_of},
 };
 
 /// Why a rename cannot proceed.
@@ -300,12 +301,56 @@ fn captured_by_local_rename<'db>(
             );
             let refers_to_binding = used.resolution == PathResolution::Local(binding);
             (after == Some(binding)) != refers_to_binding
+                || (refers_to_binding
+                    && template_supplies(db, index, used, new_name, Some(binding)))
         })
         .map(|used| used.location)
 }
 
-/// The first edited use of an item where `new_name` is a local or a type
-/// parameter, which would win over the item.
+/// Whether the template around `used` would supply `new_name` itself, as a
+/// prompt does `role`. A template's own names win over everything declared
+/// outside it, and lose to a local declared inside it.
+fn template_supplies(
+    db: &dyn baml_compiler2_hir::Db,
+    index: &FileSemanticIndex<'_>,
+    used: &NameInBody,
+    new_name: &Name,
+    binding: Option<BindingId>,
+) -> bool {
+    let Location { file, range } = used.location;
+    if matches!(new_name.as_str(), "role" | "cache") && is_call_in_prompt(db, used.location) {
+        return true;
+    }
+    template_name_ty(db, file, range.start(), new_name).is_some()
+        && index
+            .ancestor_scopes(used.scope)
+            .into_iter()
+            .take_while(|scope| binding.is_none_or(|binding| binding.scope != *scope))
+            .any(|scope| index.scopes[scope.index() as usize].is_template_body)
+}
+
+/// Whether `location` is the callee of a call in an LLM function's `prompt:`.
+/// Lowering replaces a `role(…)` or `cache(…)` written there by its spelling,
+/// whatever is in scope (`synthesize_llm_spec_body`).
+fn is_call_in_prompt(db: &dyn baml_compiler2_hir::Db, location: Location) -> bool {
+    let Location { file, range } = location;
+    let in_prompt = item_data::file_functions(db, file).iter().any(|func| {
+        item_data::llm_prompt_spans(db, *func)
+            .as_ref()
+            .is_some_and(|spans| spans.literal.contains_range(range))
+    });
+    in_prompt
+        && find_token_at_offset(db, file, range.start()).is_some_and(|token| {
+            let tokens = token.tree().tokens();
+            tokens
+                .next_significant(token.idx())
+                .is_some_and(|next| tokens.kind(next) == TokenKind::LParen)
+        })
+}
+
+/// The first edited use of an item where `new_name` is a local, a name the
+/// surrounding template supplies, or a type parameter, any of which would win
+/// over the item.
 fn item_use_captured_by_scope(
     db: &dyn baml_compiler2_hir::Db,
     name: &str,
@@ -321,32 +366,33 @@ fn item_use_captured_by_scope(
     }
 
     // Locals hide values only: `status: Status` may become `status: status`.
+    let mut whole_values: Vec<Location> = Vec::new();
     for file in files {
         let index = baml_compiler2_hir::file_semantic_index(db, file);
-        for (scope, owner_scope) in index.scopes.iter().zip(0u32..) {
-            if !matches!(scope.kind, ScopeKind::Function | ScopeKind::Let) {
+        for used in names_in_file(db, file, &name) {
+            if !spans.contains(&used.location) {
                 continue;
             }
-            let owner_scope = FileScopeId::new(owner_scope);
-            let Some(owner) = scope_body_owner(db, index, owner_scope) else {
-                continue;
-            };
-            for used in names_in_body(db, owner, owner_scope, &name) {
-                let start = used.location.range.start();
-                if spans.contains(&used.location)
-                    && index
-                        .visible_binding_at(used.scope, start, new_name)
-                        .is_some()
-                {
-                    return Some(used.location);
-                }
+            let start = used.location.range.start();
+            if index
+                .visible_binding_at(used.scope, start, new_name)
+                .is_some()
+                || template_supplies(db, index, &used, new_name, None)
+            {
+                return Some(used.location);
+            }
+            if used.is_whole_path {
+                whole_values.push(used.location);
             }
         }
     }
 
+    // A type parameter hides a type, and the head of `Foo.make()`, but not a
+    // function or constant used on its own.
     spans.iter().copied().find(|span| {
         let start = span.range.start();
-        is_unqualified(db, *span)
+        !whole_values.contains(span)
+            && is_unqualified(db, *span)
             && baml_compiler2_hir::resolve::type_names_in_scope_at(db, span.file, start)
                 .iter()
                 .any(|entry| {
@@ -368,32 +414,33 @@ fn package_path_captured_by_item(
     for &file in package.root.files(db) {
         if baml_compiler2_hir::file_package::file_package(db, file).namespace_path
             != package.namespace_path
+            || !file.text(db).contains(new_name.as_str())
         {
             continue;
         }
-        let text = file.text(db);
-        if !text.contains(new_name.as_str()) {
-            continue;
-        }
-        let index = baml_compiler2_hir::file_semantic_index(db, file);
+        // A local of that name already hides the package, but only in values:
+        // the `baml` of a type is never a local.
+        let locals: Vec<Location> = names_in_file(db, file, new_name)
+            .into_iter()
+            .filter(|used| matches!(used.resolution, PathResolution::Local(_)))
+            .map(|used| used.location)
+            .collect();
         let tree = baml_parser::typed_tree(db, file);
         let tokens = tree.tokens();
-        for token in tokens.iter() {
-            if tree.token_text(token) != new_name.as_str() {
+        for dot in tokens.iter() {
+            if tokens.kind(dot) != TokenKind::Dot {
                 continue;
             }
+            let Some(head) = tokens.prev_significant(dot) else {
+                continue;
+            };
             let location = Location {
                 file,
-                range: tokens.range(token),
+                range: tokens.range(head),
             };
-            let after = text[usize::from(location.range.end())..].trim_start();
-            let start = location.range.start();
-            if after.starts_with('.')
-                && !after.starts_with("..")
+            if tree.token_text(head) == new_name.as_str()
                 && is_unqualified(db, location)
-                && index
-                    .visible_binding_at(index.scope_at_offset(start, None), start, new_name)
-                    .is_none()
+                && !locals.contains(&location)
             {
                 return Some(location);
             }
@@ -1278,6 +1325,11 @@ function read(p: P, n: Named, s: Shows) -> string throws never {
         }
     }
 
+    /// An LLM function whose prompt calls a helper.
+    const PROMPT: &str = "function <[CURSOR]persona(kind: string) -> string { kind }\n\
+        function Ask(q: string) -> string {\n    client: \"openai/gpt-4o\"\n    \
+        prompt: `${persona(\"user\")} ${q}`\n}\n";
+
     /// A new name that would make some use refer to another declaration. Most
     /// of these would still compile afterwards, so nothing else reports them.
     #[test]
@@ -1341,12 +1393,35 @@ function read(p: P, n: Named, s: Shows) -> string throws never {
                 "baml",
                 2,
             ),
-            // A type parameter hides a class.
+            // The same with a comment before the dot, and in a type where a
+            // local called `baml` hides the package from values only.
+            (
+                "function <[CURSOR]one() -> int { 1 }\nfunction f() -> int { baml /* std */ .math.abs(-3) }\n",
+                "baml",
+                2,
+            ),
+            (
+                "function <[CURSOR]one() -> int { 1 }\n\
+                 function f() -> int {\n    let baml = 1;\n    let d: baml.time.Duration? = null;\n    baml\n}\n",
+                "baml",
+                4,
+            ),
+            // A type parameter hides a class, in a type or before a `.`.
             (
                 "class <[CURSOR]Foo { a: int }\nfunction f<T>(x: T, y: Foo) -> int { y.a }\n",
                 "T",
                 2,
             ),
+            (
+                "class <[CURSOR]Foo {\n    a: int\n    function make() -> int { 3 }\n}\n\
+                 function f<T>(x: T) -> int { Foo.make() }\n",
+                "T",
+                5,
+            ),
+            // A prompt has its own `role(…)`, `cache(…)` and `ctx`.
+            (PROMPT, "role", 4),
+            (PROMPT, "cache", 4),
+            (PROMPT, "ctx", 4),
         ] {
             let test = CursorTest::new(src);
             let error = rename(&test.db, test.cursor.file, test.cursor.offset, new_name)
@@ -1355,6 +1430,63 @@ function read(p: P, n: Named, s: Shows) -> string throws never {
                 matches!(&error, RenameError::NameCaptured { at, .. } if *at == format!("test.baml:{line}")),
                 "renaming to `{new_name}` gave {error:?} for\n{src}"
             );
+        }
+    }
+
+    /// A tagged template supplies names of its own (`name` here). They win
+    /// over anything declared outside the template and lose to a local
+    /// declared inside it.
+    #[test]
+    fn a_name_the_template_supplies_is_refused_for_outer_declarations() {
+        const TAG: &str = "//baml:tagged_string\n\
+            function hello(body: (name: string) -> baml.TaggedString) -> string {\n    \
+            let t = body(\"Ada\");\n    t.parts[0]\n}\n";
+        for (src, line) in [
+            (
+                "const <[CURSOR]greeting: string = \"Hi\";\n\
+                 function f() -> string { hello`<${greeting}>` }\n",
+                Some(7),
+            ),
+            (
+                "function f(<[CURSOR]greeting: string) -> string {\n    hello`<${greeting}>`\n}\n",
+                Some(7),
+            ),
+            // Inside a lambda in the template.
+            (
+                "const <[CURSOR]greeting: string = \"Hi\";\n\
+                 function f() -> string { hello`<${((x: string) -> string { greeting + x })(\"!\")}>` }\n",
+                Some(7),
+            ),
+            // Declared inside the template, used outside it, or in an
+            // untagged one.
+            (
+                "function f() -> string { hello`<${let <[CURSOR]x = \"Hi\";}${x}>` }\n",
+                None,
+            ),
+            (
+                "function f(<[CURSOR]x: string) -> string { x + hello`<${1}>` }\n",
+                None,
+            ),
+            (
+                "const <[CURSOR]x: string = \"Hi\";\nfunction f() -> string { `<${x}>` }\n",
+                None,
+            ),
+        ] {
+            let src = format!("{TAG}{src}");
+            let test = CursorTest::new(&src);
+            let result = rename(&test.db, test.cursor.file, test.cursor.offset, "name");
+            match line {
+                Some(line) => assert!(
+                    matches!(&result, Err(RenameError::NameCaptured { at, .. }) if *at == format!("test.baml:{line}")),
+                    "got {result:?} for\n{src}"
+                ),
+                None => {
+                    let edits = result.unwrap_or_else(|error| {
+                        unreachable!("this rename is safe: {error}\n{src}")
+                    });
+                    assert_compiles_after(&src.replace("<[CURSOR]", ""), &edits, "name");
+                }
+            }
         }
     }
 
@@ -1422,6 +1554,20 @@ function read(p: P, n: Named, s: Shows) -> string throws never {
                 "class P { a: int }\nfunction f(p: P) -> int {\n    let <[CURSOR]x = 1;\n    x + p.a\n}\n",
                 "a",
             ),
+            // A type parameter does not hide a function used on its own.
+            (
+                "function <[CURSOR]one() -> int { 1 }\n\
+                 function f<T>(x: T) -> int {\n    let run = one;\n    run() + one()\n}\n",
+                "T",
+            ),
+            // A prompt's `role` is only a call, so a constant can take the name,
+            // and other names are free.
+            (
+                "const <[CURSOR]tone: string = \"dry\";\n\
+                 function Ask(q: string) -> string {\n    client: \"openai/gpt-4o\"\n    prompt: `Be ${tone}. ${q}`\n}\n",
+                "role",
+            ),
+            (PROMPT, "voice"),
             // A package name no path in the namespace uses.
             ("function <[CURSOR]one() -> int { 1 }\n", "log"),
         ] {
