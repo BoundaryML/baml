@@ -21,12 +21,15 @@ pub(super) fn parse<'s>(
     let mut in_line_comment = false;
     let mut in_block_comment = false;
     let mut in_unquoted = false;
+    let mut after_ws = false;
 
     let mut chars = str.char_indices().peekable();
     while let Some((index, character)) = chars.next() {
         if in_line_comment {
             if character == '\n' {
                 in_line_comment = false;
+                in_unquoted = false;
+                after_ws = true;
             }
             continue;
         }
@@ -34,6 +37,7 @@ pub(super) fn parse<'s>(
             if character == '*' && matches!(chars.peek(), Some(&(_, '/'))) {
                 chars.next();
                 in_block_comment = false;
+                after_ws = true;
             }
             continue;
         }
@@ -49,7 +53,7 @@ pub(super) fn parse<'s>(
         }
         if !stack.is_empty() && character == '/' {
             match chars.peek() {
-                Some(&(_, '/')) if !in_unquoted => {
+                Some(&(_, '/')) if !in_unquoted || after_ws => {
                     chars.next();
                     in_line_comment = true;
                     continue;
@@ -58,6 +62,7 @@ pub(super) fn parse<'s>(
                     chars.next();
                     in_block_comment = true;
                     in_unquoted = false;
+                    after_ws = false;
                     continue;
                 }
                 _ => {}
@@ -66,6 +71,7 @@ pub(super) fn parse<'s>(
         if !stack.is_empty() && matches!(character, '"' | '\'' | '`') {
             quote = Some(character);
             in_unquoted = false;
+            after_ws = false;
             continue;
         }
         if character == '('
@@ -79,6 +85,7 @@ pub(super) fn parse<'s>(
             if !stack.is_empty() {
                 in_unquoted = true;
             }
+            after_ws = false;
             continue;
         }
         match character {
@@ -100,6 +107,7 @@ pub(super) fn parse<'s>(
                     _ => unreachable!(),
                 });
                 in_unquoted = false;
+                after_ws = false;
             }
             '}' | ']' | ')' if !stack.is_empty() => {
                 if let Some(last) = stack.last() {
@@ -109,11 +117,15 @@ pub(super) fn parse<'s>(
                     );
                     if matches_open {
                         stack.pop();
+                    } else if in_unquoted {
+                        after_ws = false;
+                        continue;
                     } else {
                         return Err(JsonishError::MismatchedBrackets);
                     }
                 }
                 in_unquoted = false;
+                after_ws = false;
 
                 if stack.is_empty() {
                     let end_index = index + 1;
@@ -144,20 +156,30 @@ pub(super) fn parse<'s>(
                         in_unquoted = false;
                     }
                 }
+                after_ws = false;
             }
             ',' => {
                 if let Some(Frame::Object { in_value }) = stack.last_mut() {
                     *in_value = false;
                 }
                 in_unquoted = false;
+                after_ws = false;
+            }
+            '\n' => {
+                if let Some(Frame::Object { in_value }) = stack.last_mut() {
+                    *in_value = false;
+                }
+                in_unquoted = false;
+                after_ws = true;
             }
             c if c.is_whitespace() => {
-                in_unquoted = false;
+                after_ws = true;
             }
             _ => {
                 if !stack.is_empty() {
                     in_unquoted = true;
                 }
+                after_ws = false;
             }
         }
     }
