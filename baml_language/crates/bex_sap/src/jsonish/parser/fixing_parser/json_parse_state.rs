@@ -616,6 +616,10 @@ impl<'s> JsonParseState<'s> {
                                     self.consume_decoded('"')?;
                                     Ok(1)
                                 }
+                                Some((_, '/')) => {
+                                    self.consume_decoded('/')?;
+                                    Ok(1)
+                                }
                                 Some((_, 'u')) => {
                                     // `next.peek()` is 'u'. Consume 'u' and up to 4 hex digits.
                                     next.next();
@@ -809,8 +813,21 @@ impl<'s> JsonParseState<'s> {
     }
 
     fn push_collection(&mut self, collection: JsonCollection<'s>) -> Result<(), JsonishError> {
-        if self.collection_stack.len() >= super::MAX_COLLECTION_DEPTH {
-            return Err(JsonishError::DepthLimitReached);
+        let is_container = matches!(
+            collection,
+            JsonCollection::Object(..) | JsonCollection::Array(..)
+        );
+        if is_container {
+            let open_containers = self
+                .collection_stack
+                .iter()
+                .filter(|(c, _)| {
+                    matches!(c, JsonCollection::Object(..) | JsonCollection::Array(..))
+                })
+                .count();
+            if open_containers >= super::MAX_COLLECTION_DEPTH {
+                return Err(JsonishError::DepthLimitReached);
+            }
         }
         self.collection_stack.push((collection, Vec::default()));
         Ok(())

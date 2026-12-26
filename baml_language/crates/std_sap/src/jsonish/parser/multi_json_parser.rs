@@ -11,8 +11,24 @@ pub(super) fn parse<'s>(
     let mut json_objects = Vec::new();
     let mut quote = None;
     let mut escaped = false;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
 
-    for (index, character) in str.char_indices() {
+    let mut chars = str.char_indices().peekable();
+    while let Some((index, character)) = chars.next() {
+        if in_line_comment {
+            if character == '\n' {
+                in_line_comment = false;
+            }
+            continue;
+        }
+        if in_block_comment {
+            if character == '*' && matches!(chars.peek(), Some(&(_, '/'))) {
+                chars.next();
+                in_block_comment = false;
+            }
+            continue;
+        }
         if let Some(delimiter) = quote {
             if escaped {
                 escaped = false;
@@ -22,6 +38,21 @@ pub(super) fn parse<'s>(
                 quote = None;
             }
             continue;
+        }
+        if !stack.is_empty() && character == '/' {
+            match chars.peek() {
+                Some(&(_, '/')) => {
+                    chars.next();
+                    in_line_comment = true;
+                    continue;
+                }
+                Some(&(_, '*')) => {
+                    chars.next();
+                    in_block_comment = true;
+                    continue;
+                }
+                _ => {}
+            }
         }
         if !stack.is_empty() && matches!(character, '"' | '\'' | '`') {
             quote = Some(character);
@@ -39,14 +70,18 @@ pub(super) fn parse<'s>(
         match character {
             '{' | '[' | '(' => {
                 if stack.len() >= super::fixing_parser::MAX_COLLECTION_DEPTH {
-                    return Err(JsonishError::DepthLimitReached);
+                    return if json_objects.is_empty() {
+                        Err(JsonishError::DepthLimitReached)
+                    } else {
+                        Ok(json_objects)
+                    };
                 }
                 if stack.is_empty() {
                     json_str_start = Some(index);
                 }
                 stack.push(character);
             }
-            '}' | ']' | ')' if character != ')' || !stack.is_empty() => {
+            '}' | ']' | ')' if !stack.is_empty() => {
                 if let Some(last) = stack.last() {
                     let expected_open = match character {
                         '}' => '{',

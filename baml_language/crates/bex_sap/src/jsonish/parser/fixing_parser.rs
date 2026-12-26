@@ -135,7 +135,7 @@ pub(super) fn parse<'s>(
             .map(|(_name, value, fixes)| Ok(vec![(value, fixes)]))
             .unwrap_or_else(|| unreachable!("We just checked the length")),
         _ => {
-            if state.completed_values.iter().all(|f| f.0 == "string") {
+            if state.completed_values.iter().all(|f| f.0 == "String") {
                 // If all the values are strings, return them as an array of strings
                 Ok(vec![(
                     Value::Array(
