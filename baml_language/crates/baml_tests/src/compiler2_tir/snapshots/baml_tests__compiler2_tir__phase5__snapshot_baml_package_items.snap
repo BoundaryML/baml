@@ -237,14 +237,46 @@ namespace baml.json:
   class PathError { methods: [] }
   class Rename { methods: [] }
   class SerializationError { methods: [] }
+  class _AliasIndexEntry { methods: [] }
+  class _AliasKeyEntry { methods: [] }
+  class _SchemaAnalysis { methods: [new, _find_alias_index, _insert_def, discover, solve, _enum_leaf_status, inhabited, status, _finite, _body_inhabited, _body_status, _body_finite, witness_reason, _witness_walk, _witness_def] }
+  class _SchemaBuilder { methods: [new, _allocate_key, _class_def_key, _alias_entry, emit, shaped, union_schema, reference_class, reference_alias, class_object] }
+  class _SchemaDef { methods: [] }
+  enum _SchemaDefKind
+  class _SchemaFieldInfo { methods: [] }
+  enum _SchemaStatus
   type json
+  function _accepts_null
+  function _accepts_null_within
+  function _alias_stack_contains
   function _aliased
+  function _bigint_pattern
+  function _build_schema
   function _decode<T>
+  function _describe_json
+  function _documentation
+  function _enum_documentation
+  function _flatten_union
   function _from
+  function _has_empty_value
+  function _has_empty_value_within
+  function _is_null_type
+  function _is_runtime_owned_class
+  function _join_docs
+  function _json_pointer_escape
+  function _llm_shape
+  function _llm_shape_hint
+  function _map_keys
+  function _media_kind
+  function _media_schema
+  function _naming_key
+  function _naming_shows
   function _path
-  function _schema
+  function _shallow_copy_json_map
   function _stringify
   function _to<T>
+  function _variant_documentation
+  function _with_null
   function decode<T>
   function field
   function from

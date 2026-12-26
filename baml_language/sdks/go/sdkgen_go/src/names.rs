@@ -791,6 +791,14 @@ impl GoNames {
             .expect("typed union name was not registered during allocation")
     }
 
+    pub(crate) fn try_union(
+        &self,
+        package: &baml_base::Name,
+        key: &GoUnionKey,
+    ) -> Option<&GoUnionNames> {
+        self.unions.get(&(package.clone(), key.clone()))
+    }
+
     pub(crate) fn tuple(&self, package: &baml_base::Name, key: &GoTupleKey) -> &GoName {
         self.tuples
             .get(&(package.clone(), key.clone()))
