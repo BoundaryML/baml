@@ -1956,6 +1956,25 @@ function main() -> int {
         ast2.diagnostics,
         idx2.diagnostics()
     );
+    let mut checked_lets = 0usize;
+    for &scope_id in &idx2.scope_ids {
+        let Some(owner @ baml_compiler2_hir::body::BodyOwnerId::Let(_)) =
+            baml_compiler2_hir_ty::ide::owner_for_scope(&db2, scope_id)
+        else {
+            continue;
+        };
+        checked_lets += 1;
+        let let_inf = baml_compiler2_hir_ty::infer::infer_body(&db2, owner);
+        assert!(
+            let_inf.diagnostics.is_empty(),
+            "global `const set: set<int> = set.from([1, 2])` initializer should typecheck with zero diagnostics, got: {:?}",
+            let_inf.diagnostics
+        );
+    }
+    assert!(
+        checked_lets >= 1,
+        "expected at least one top-level `const set` binding scope"
+    );
     let tir2 = render_tir(&db2, f2);
     assert!(
         !tir2.contains("  !! ") && !tir2.contains("!error"),
