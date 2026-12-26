@@ -32,12 +32,15 @@ pub(super) fn parse<'s>(
                 .chars()
                 .next_back()
                 .is_some_and(|c| c.is_alphanumeric() || c == '_')
-                || !super::fixing_parser::is_tuple_start(str[index + 1..].chars()))
+                || !super::fixing_parser::is_tuple_start(str[index + 1..].chars())?)
         {
             continue;
         }
         match character {
             '{' | '[' | '(' => {
+                if stack.len() >= super::fixing_parser::MAX_COLLECTION_DEPTH {
+                    return Err(JsonishError::DepthLimitReached);
+                }
                 if stack.is_empty() {
                     json_str_start = Some(index);
                 }

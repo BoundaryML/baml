@@ -168,6 +168,39 @@ impl<'s> JsonParseState<'s> {
         Ok(0)
     }
 
+    /// Appends a decoded character (e.g. from `\"` or `\uXXXX`) to the current
+    /// string-like collection without counting it as a raw source quote delimiter.
+    fn consume_decoded(&mut self, token: char) -> Result<usize, JsonishError> {
+        let is_quoted_string = matches!(
+            self.collection_stack.last(),
+            Some((JsonCollection::QuotedString(..), _))
+        );
+        if is_quoted_string {
+            self.string_quote_tracking.trailing_backslashes = 0;
+        }
+        let Some((last, _)) = self.collection_stack.last_mut() else {
+            return Err(JsonishError::NoCollectionForToken(token));
+        };
+        match last {
+            JsonCollection::QuotedString(s, _)
+            | JsonCollection::TripleQuotedString(s, _)
+            | JsonCollection::BlockComment(s, _)
+            | JsonCollection::SingleQuotedString(s, _)
+            | JsonCollection::BacktickString(s, _)
+            | JsonCollection::TripleBacktickString {
+                content: (s, _), ..
+            }
+            | JsonCollection::UnquotedString(s, _)
+            | JsonCollection::TrailingComment(s, _) => {
+                s.to_mut().push(token);
+            }
+            JsonCollection::Object(_, _, _) | JsonCollection::Array(_, _, _) => {
+                panic!("Unexpected token: {token:?} in: {last:?}");
+            }
+        }
+        Ok(0)
+    }
+
     /// Determines whether the current unquoted string should be closed based on
     /// upcoming characters. Consumes characters from `next` looking for a
     /// structural delimiter appropriate to the string's context (`:` for object
@@ -580,24 +613,82 @@ impl<'s> JsonParseState<'s> {
                                     Ok(1)
                                 }
                                 Some((_, '"')) => {
-                                    self.consume('"')?;
+                                    self.consume_decoded('"')?;
                                     Ok(1)
                                 }
                                 Some((_, 'u')) => {
-                                    // We'll consume the 'u' and the next 4 characters
-                                    let mut buffer = String::new();
-                                    buffer.push(token);
+                                    // `next.peek()` is 'u'. Consume 'u' and up to 4 hex digits.
+                                    next.next();
+                                    let mut hex = String::with_capacity(4);
+                                    let mut consumed = 1;
                                     for _ in 0..4 {
-                                        if let Some((_, c)) = next.next() {
-                                            buffer.push(c);
+                                        if let Some(&(_, c)) = next.peek() {
+                                            if c.is_ascii_hexdigit() {
+                                                next.next();
+                                                hex.push(c);
+                                                consumed += 1;
+                                            } else {
+                                                break;
+                                            }
                                         } else {
                                             break;
                                         }
                                     }
-                                    for c in buffer.chars() {
-                                        let _ = self.consume(c);
+                                    if hex.len() == 4 {
+                                        if let Ok(code) = u16::from_str_radix(&hex, 16) {
+                                            if (0xD800..=0xDBFF).contains(&code) {
+                                                // High surrogate: look ahead for a `\uXXXX` low surrogate.
+                                                #[allow(clippy::unused_peekable)]
+                                                let mut look = next.clone();
+                                                if matches!(look.next(), Some((_, '\\')))
+                                                    && matches!(look.next(), Some((_, 'u')))
+                                                {
+                                                    let mut low_hex = String::with_capacity(4);
+                                                    for _ in 0..4 {
+                                                        if let Some((_, c)) = look.next() {
+                                                            if c.is_ascii_hexdigit() {
+                                                                low_hex.push(c);
+                                                            } else {
+                                                                break;
+                                                            }
+                                                        } else {
+                                                            break;
+                                                        }
+                                                    }
+                                                    if low_hex.len() == 4 {
+                                                        if let Ok(low) =
+                                                            u16::from_str_radix(&low_hex, 16)
+                                                        {
+                                                            if (0xDC00..=0xDFFF).contains(&low) {
+                                                                let combined = 0x10000
+                                                                    + ((u32::from(code) - 0xD800)
+                                                                        << 10)
+                                                                    + (u32::from(low) - 0xDC00);
+                                                                if let Some(ch) =
+                                                                    char::from_u32(combined)
+                                                                {
+                                                                    self.consume_decoded(ch)?;
+                                                                    return Ok(consumed + 6);
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } else if let Some(ch) = char::from_u32(u32::from(code))
+                                            {
+                                                self.consume_decoded(ch)?;
+                                                return Ok(consumed);
+                                            }
+                                        }
                                     }
-                                    Ok(5)
+                                    // Incomplete or invalid `\u...` escape: preserve literally and
+                                    // advance only by the characters actually consumed.
+                                    self.consume(token)?;
+                                    self.consume('u')?;
+                                    for c in hex.chars() {
+                                        self.consume(c)?;
+                                    }
+                                    Ok(consumed)
                                 }
                                 _ => self.consume(token),
                             }
@@ -717,10 +808,8 @@ impl<'s> JsonParseState<'s> {
         }
     }
 
-    const MAX_COLLECTION_DEPTH: usize = 128;
-
     fn push_collection(&mut self, collection: JsonCollection<'s>) -> Result<(), JsonishError> {
-        if self.collection_stack.len() >= Self::MAX_COLLECTION_DEPTH {
+        if self.collection_stack.len() >= super::MAX_COLLECTION_DEPTH {
             return Err(JsonishError::DepthLimitReached);
         }
         self.collection_stack.push((collection, Vec::default()));
@@ -743,12 +832,32 @@ impl<'s> JsonParseState<'s> {
                     CompletionState::Incomplete,
                 ))?;
             }
-            '[' | '(' if token == '[' || super::is_tuple_start(next.clone().map(|(_, c)| c)) => {
+            '[' => {
                 self.push_collection(JsonCollection::Array(
                     vec![],
                     CompletionState::Incomplete,
-                    if token == '(' { ')' } else { ']' },
+                    ']',
                 ))?;
+            }
+            '(' => {
+                if super::is_tuple_start(next.clone().map(|(_, c)| c))? {
+                    self.push_collection(JsonCollection::Array(
+                        vec![],
+                        CompletionState::Incomplete,
+                        ')',
+                    ))?;
+                } else {
+                    self.push_collection(JsonCollection::UnquotedString(
+                        '('.to_string().into(),
+                        CompletionState::Incomplete,
+                    ))?;
+                    if let CloseStringResult::Close(count, completion) =
+                        self.should_close_unescaped_string(next)
+                    {
+                        self.complete_collection(completion);
+                        return Ok(count);
+                    }
+                }
             }
             '"' => {
                 // Peek if next 2 characters are also quotes
