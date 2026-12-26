@@ -866,5 +866,27 @@ i"#;
             has_object_field_string(&res, "url", &expected_url),
             "expected streaming unquoted URL brackets not to trip depth limit, got {res:#?}"
         );
+
+        let balanced_url_brackets = r#"{url:http://x/[a]} "result: {"n":1}"#;
+        let res = parse(balanced_url_brackets, ParseOptions::default(), true).unwrap();
+        assert!(
+            has_object_field_number(&res, "n", "1"),
+            "expected balanced brackets inside unquoted URL not to abort candidate scan, got {res:#?}"
+        );
+
+        let spaced_brackets = format!("{{note: see {}}}", "[".repeat(128));
+        let expected_note = format!("see {}", "[".repeat(128));
+        let res = parse(&spaced_brackets, ParseOptions::default(), true).unwrap();
+        assert!(
+            has_object_field_string(&res, "note", &expected_note),
+            "expected brackets after space in unquoted value not to trip depth limit, got {res:#?}"
+        );
+
+        let spaced_mismatched = r#"{note: see [a or (b, n: 1} {"m": 2}"#;
+        let res = parse(spaced_mismatched, ParseOptions::default(), true).unwrap();
+        assert!(
+            has_object_field_number(&res, "m", "2"),
+            "expected brackets/parens in unquoted value not to hide later object, got {res:#?}"
+        );
     }
 }
