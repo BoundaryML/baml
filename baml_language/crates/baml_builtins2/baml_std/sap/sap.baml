@@ -233,7 +233,11 @@ function _json_to_jsonish_rec(
                 } else {
                     e.message
                 };
-                let loc = if (e.path.is_empty()) { "" } else { `, at \`${e.path}\`` };
+                let loc = if (e.path.is_empty()) {
+                    ""
+                } else {
+                    `, at \`${e.path}\``
+                };
                 throw baml.errors.ParseError {
                     message: `schema-aligned parsing cannot read this value: ${msg}${loc}`,
                 };
@@ -293,7 +297,11 @@ function _json_to_jsonish_rec(
                 } else {
                     "-inf"
                 };
-                let loc = if (path.is_empty()) { "" } else { `, at \`${path}\`` };
+                let loc = if (path.is_empty()) {
+                    ""
+                } else {
+                    `, at \`${path}\``
+                };
                 throw baml.errors.ParseError {
                     message: `schema-aligned parsing cannot read this value: ${label} has no JSON form: a JSON number is finite${loc}`,
                 };
@@ -329,7 +337,9 @@ function _json_to_jsonish_rec(
             let items: _JsonishValue[] = [];
             let i = 0;
             while (i < arr.length()) {
-                items.push(_json_to_jsonish_rec(root_val, arr[i], `${path}[${i}]`, depth + 1, gen));
+                items.push(
+                    _json_to_jsonish_rec(root_val, arr[i], `${path}[${i}]`, depth + 1, gen),
+                );
                 i += 1;
             }
             _JsonishValue {
