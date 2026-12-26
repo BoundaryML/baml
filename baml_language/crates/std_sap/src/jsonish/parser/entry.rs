@@ -19,7 +19,23 @@ pub(super) fn parse_func(
         return Err(JsonishError::DepthLimitReached);
     }
 
-    if let Ok(mut v) = serde_json::from_str(str) {
+    // Skip `serde_json::from_str` when the input literally contains
+    // `serde_json`'s `arbitrary_precision` sentinel key, so real JSON objects
+    // like `{"$serde_json::private::Number":"42"}` parse directly via
+    // `fixing_parser` and remain `Value::Object` with zero fix flags rather
+    // than being misread as `Value::Number`.
+    if str.contains("$serde_json::private::Number") {
+        if let Ok(mut items) = fixing_parser::parse(str, &options)
+            && items.len() == 1
+        {
+            let (v, fixes) = items
+                .pop()
+                .unwrap_or_else(|| unreachable!("checked len == 1"));
+            if fixes.is_empty() && !matches!(&v, Value::String(s, _) if s.as_ref() == str) {
+                return Ok(Value::AnyOf(vec![v], str.to_string().into()));
+            }
+        }
+    } else if let Ok(mut v) = serde_json::from_str(str) {
         match &mut v {
             Value::String(_, completion_state) => {
                 // The string must have been contained in quotes in order
@@ -380,6 +396,32 @@ i"#;
                 .iter()
                 .any(|v| matches!(v, Value::AnyOf(_, original) if original == input)),
             "Unexpected re-parse of the full input in markdown string candidates: {choices:#?}"
+        );
+    }
+
+    #[test]
+    fn preserves_literal_serde_json_private_number_object() {
+        let input = r#"{"$serde_json::private::Number":"42"}"#;
+        let res = parse_func(input, ParseOptions::default(), true).unwrap();
+        let Value::AnyOf(choices, _) = res else {
+            panic!("Expected AnyOf, got {res:#?}");
+        };
+        let has_object = choices.iter().any(|v| {
+            let inner = match v {
+                Value::FixedJson(inner, _) => inner.as_ref(),
+                other => other,
+            };
+            matches!(
+                inner,
+                Value::Object(entries, _)
+                    if entries.len() == 1
+                        && entries[0].0.as_ref() == "$serde_json::private::Number"
+                        && matches!(&entries[0].1, Value::String(s, _) if s.as_ref() == "42")
+            )
+        });
+        assert!(
+            has_object,
+            "expected literal object to be preserved as Value::Object, got {choices:#?}"
         );
     }
 }
