@@ -214,6 +214,33 @@ async fn output_format_allows_finite_union_of_generic_specializations_and_reject
 
 #[tokio::test]
 async fn output_format_and_reaches_media_bound_expanding_llm_shapes() {
+    let build_only = baml_test!(
+        r##"
+        class GrowShape<T> {
+            raw string
+
+            implements sap.FromLlmOutput {
+                type Shape = GrowShape<T[]>
+
+                function from_llm_output(shape: GrowShape<T[]>) -> GrowShape<T> throws baml.json.DecodeError {
+                    GrowShape<T> { raw: shape.raw }
+                }
+            }
+        }
+
+        function main() -> string {
+            let _ = ai.internal.build_output_format(GrowShape<int>.type());
+            "built"
+        }
+        "##
+    );
+    assert_eq!(
+        build_only
+            .result
+            .expect("build_output_format should succeed without panicking"),
+        bex_engine::BexExternalValue::String("built".into())
+    );
+
     let output = baml_test!(
         r##"
         class GrowShape<T> {
