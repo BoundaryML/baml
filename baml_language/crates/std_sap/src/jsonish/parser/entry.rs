@@ -850,5 +850,21 @@ i"#;
             has_object_field_number(&res, "n", "1"),
             "expected unquoted URL `//` not to swallow later object candidate, got {res:#?}"
         );
+
+        let url_brackets = format!("{{url:http://x/{}}}", "[".repeat(128));
+        let expected_url = format!("http://x/{}", "[".repeat(128));
+        for is_done in [true, false] {
+            let res = parse(&url_brackets, ParseOptions::default(), is_done).unwrap();
+            assert!(
+                has_object_field_string(&res, "url", &expected_url),
+                "expected unquoted URL brackets not to trip depth limit (is_done={is_done}), got {res:#?}"
+            );
+        }
+        let streaming_url_brackets = format!("{{url:http://x/{}", "[".repeat(128));
+        let res = parse(&streaming_url_brackets, ParseOptions::default(), false).unwrap();
+        assert!(
+            has_object_field_string(&res, "url", &expected_url),
+            "expected streaming unquoted URL brackets not to trip depth limit, got {res:#?}"
+        );
     }
 }
