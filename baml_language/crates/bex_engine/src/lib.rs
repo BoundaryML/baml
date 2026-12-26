@@ -2800,16 +2800,8 @@ impl BexEngine {
     /// to a sys-op. Type arguments are lowered as ordinary `Object::Type`
     /// arguments, so this is the last synchronous chokepoint before the permit
     /// is released for async work.
-    fn runtime_type_overlay(&self, vm: &BexVm, op: SysOp, args: &[Value]) -> RuntimeTypeOverlay {
+    fn runtime_type_overlay(&self, vm: &BexVm, _op: SysOp, args: &[Value]) -> RuntimeTypeOverlay {
         let mut overlay = RuntimeTypeOverlay::default();
-        // The ops that describe a model's answer describe a type that
-        // implements `sap.FromLlmOutput` by its shape.
-        let describes_answer = matches!(
-            op,
-            SysOp::AiInternalBuildOutputFormat
-                | SysOp::AiInternalRenderOutputFormat
-                | SysOp::AiInternalReachesMedia
-        );
         for value in args {
             let Some(type_ptr) = value.as_object_ptr() else {
                 continue;
@@ -2817,23 +2809,7 @@ impl BexEngine {
             let Object::Type(type_value) = vm.get_object(type_ptr) else {
                 continue;
             };
-            let mut reached = vec![type_value.ty.clone()];
-            if describes_answer {
-                for (ty, shape) in bex_vm::llm_shape::llm_shapes(vm, &type_value.ty) {
-                    let (Ok(ty), Ok(lane_shape)) = (
-                        ty.try_map_heads(&mut bex_vm_types::TypeHead::to_tagged_name),
-                        shape.try_map_heads(&mut bex_vm_types::TypeHead::to_tagged_name),
-                    ) else {
-                        continue;
-                    };
-                    overlay.llm_shapes.insert(ty.into(), lane_shape.into());
-                    // A shape can name declarations the type itself does not.
-                    reached.push(shape);
-                }
-            }
-            for ty in reached {
-                self.add_runtime_nominals(vm, &ty, &mut overlay);
-            }
+            self.add_runtime_nominals(vm, &type_value.ty, &mut overlay);
         }
         overlay
     }

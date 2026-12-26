@@ -958,7 +958,8 @@ impl BamlClassClass for PackageReflectImpl {
 
     fn class_kind(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
         let (class, _) = reflected_class(vm, *r#type)?;
-        let is_rust = matches!(class.body, bex_vm_types::types::ClassBody::RustType(_));
+        let is_rust = matches!(class.body, bex_vm_types::types::ClassBody::RustType(_))
+            || class.declared_crossing.runtime_owned();
         let variant_name = if is_rust { "Rust" } else { "Baml" };
         let enm = vm.lang_object(crate::lang_items::REFLECT_CLASS_KIND);
         let Object::Enum(def) = vm.get_object(enm) else {

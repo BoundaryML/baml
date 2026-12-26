@@ -221,18 +221,52 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@render_prompt(topic: string) -> 
     let _0: ai.Prompt // _0 // return
     let _1: string // topic // param
     let _2: ai.FunctionSpec<string>
-    let _3: reflect.Type
+    let _3: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
+    let _4: ai.OutputFormat
+    let _5: reflect.Type
+    let _6: reflect.Type // output_type
+    let _7: null
+    let _8: reflect.Type
+    let _9: ai.internal._OutputFormatContent
 
     bb0: {
         _2 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb1];
     }
 
-    bb1: {
-        _3 = load_type(string);
-        _0 = call const fn ai.FunctionSpec.prompt<copy _3>(copy _2) -> [bb2];
+    bb1 [inlined ai.FunctionSpec.prompt]: {
+        _3 = copy _2.3;
+        goto -> bb2;
     }
 
-    bb2: {
+    bb2 [inlined ai.FunctionSpec.prompt > ai.FunctionSpec.output_type > reflect.Type.of]: {
+        _6 = load_type(string);
+        goto -> bb3;
+    }
+
+    bb3 [inlined ai.FunctionSpec.prompt > ai.FunctionSpec.output_type]: {
+        _8 = copy _6;
+        _7 = call const fn ai.internal.validate_output_type(copy _8) -> [bb4];
+    }
+
+    bb4 [inlined ai.FunctionSpec.prompt > ai.FunctionSpec.output_type]: {
+        _5 = copy _6;
+        goto -> bb5;
+    }
+
+    bb5 [inlined ai.FunctionSpec.prompt > ai.internal.build_output_format]: {
+        _9 = call const fn ai.internal._build_output_format_content(copy _5) -> [bb6];
+    }
+
+    bb6 [inlined ai.FunctionSpec.prompt > ai.internal.build_output_format]: {
+        _4 = ai.OutputFormat { copy _9 };
+        goto -> bb7;
+    }
+
+    bb7 [inlined ai.FunctionSpec.prompt]: {
+        _0 = call_value copy _3(copy _4) -> [bb8];
+    }
+
+    bb8: {
         return;
     }
 }
@@ -878,18 +912,52 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@render_prompt(topic: string) -
     let _0: ai.Prompt // _0 // return
     let _1: string // topic // param
     let _2: ai.FunctionSpec<string>
-    let _3: reflect.Type
+    let _3: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
+    let _4: ai.OutputFormat
+    let _5: reflect.Type
+    let _6: reflect.Type // output_type
+    let _7: null
+    let _8: reflect.Type
+    let _9: ai.internal._OutputFormatContent
 
     bb0: {
         _2 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb1];
     }
 
-    bb1: {
-        _3 = load_type(string);
-        _0 = call const fn ai.FunctionSpec.prompt<copy _3>(copy _2) -> [bb2];
+    bb1 [inlined ai.FunctionSpec.prompt]: {
+        _3 = copy _2.3;
+        goto -> bb2;
     }
 
-    bb2: {
+    bb2 [inlined ai.FunctionSpec.prompt > ai.FunctionSpec.output_type > reflect.Type.of]: {
+        _6 = load_type(string);
+        goto -> bb3;
+    }
+
+    bb3 [inlined ai.FunctionSpec.prompt > ai.FunctionSpec.output_type]: {
+        _8 = copy _6;
+        _7 = call const fn ai.internal.validate_output_type(copy _8) -> [bb4];
+    }
+
+    bb4 [inlined ai.FunctionSpec.prompt > ai.FunctionSpec.output_type]: {
+        _5 = copy _6;
+        goto -> bb5;
+    }
+
+    bb5 [inlined ai.FunctionSpec.prompt > ai.internal.build_output_format]: {
+        _9 = call const fn ai.internal._build_output_format_content(copy _5) -> [bb6];
+    }
+
+    bb6 [inlined ai.FunctionSpec.prompt > ai.internal.build_output_format]: {
+        _4 = ai.OutputFormat { copy _9 };
+        goto -> bb7;
+    }
+
+    bb7 [inlined ai.FunctionSpec.prompt]: {
+        _0 = call_value copy _3(copy _4) -> [bb8];
+    }
+
+    bb8: {
         return;
     }
 }
