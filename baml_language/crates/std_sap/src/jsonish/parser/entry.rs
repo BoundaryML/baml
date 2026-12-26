@@ -709,5 +709,85 @@ i"#;
             matches!(err, JsonishError::DepthLimitReached),
             "expected DepthLimitReached, got {err:?}"
         );
+
+        let deeply_nested_parens = "(".repeat(512);
+        let err = parse(&deeply_nested_parens, ParseOptions::default(), true)
+            .expect_err("deeply nested parens must hit depth limit without quadratic scan");
+        assert!(
+            matches!(err, JsonishError::DepthLimitReached),
+            "expected DepthLimitReached for parens, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn repair_parser_handles_escaped_quotes_and_unicode_escapes() {
+        fn has_string_array(v: &Value<'_>, expected: &[&str]) -> bool {
+            match v {
+                Value::Array(items, _)
+                    if items.len() == expected.len()
+                        && items.iter().zip(expected).all(
+                            |(item, exp)| matches!(item, Value::String(s, _) if s.as_ref() == *exp),
+                        ) =>
+                {
+                    true
+                }
+                Value::Markdown(_, inner, _) | Value::FixedJson(inner, _) => {
+                    has_string_array(inner, expected)
+                }
+                Value::AnyOf(choices, _) => choices.iter().any(|c| has_string_array(c, expected)),
+                _ => false,
+            }
+        }
+
+        fn has_object_field_string(v: &Value<'_>, key: &str, expected: &str) -> bool {
+            match v {
+                Value::Object(entries, _) => entries.iter().any(|(k, val)| {
+                    k.as_ref() == key
+                        && matches!(val, Value::String(s, _) if s.as_ref() == expected)
+                }),
+                Value::Markdown(_, inner, _) | Value::FixedJson(inner, _) => {
+                    has_object_field_string(inner, key, expected)
+                }
+                Value::AnyOf(choices, _) => choices
+                    .iter()
+                    .any(|c| has_object_field_string(c, key, expected)),
+                _ => false,
+            }
+        }
+
+        let trailing_comma_escaped = r#"["a\"b","c",]"#;
+        let res = parse(trailing_comma_escaped, ParseOptions::default(), true).unwrap();
+        assert!(
+            has_string_array(&res, &[r#"a"b"#, "c"]),
+            "expected escaped quote not to swallow second array element, got {res:#?}"
+        );
+
+        let unclosed_unicode = r#"{"name":"\u0041""#;
+        let res = parse(unclosed_unicode, ParseOptions::default(), true).unwrap();
+        assert!(
+            has_object_field_string(&res, "name", "A"),
+            "expected unclosed object unicode escape to decode to 'A', got {res:#?}"
+        );
+
+        let unclosed_surrogate = r#"{"emoji":"\uD83D\uDE00""#;
+        let res = parse(unclosed_surrogate, ParseOptions::default(), true).unwrap();
+        assert!(
+            has_object_field_string(&res, "emoji", "😀"),
+            "expected unclosed object surrogate pair to decode to emoji, got {res:#?}"
+        );
+
+        let truncated_escape = r#"{"cut":"\u00"#;
+        let res = parse(truncated_escape, ParseOptions::default(), true).unwrap();
+        assert!(
+            has_object_field_string(&res, "cut", r"\u00"),
+            "expected truncated escape to be preserved literally, got {res:#?}"
+        );
+
+        let bad_escape = r#"{"bad":"\u00ZZ""#;
+        let res = parse(bad_escape, ParseOptions::default(), true).unwrap();
+        assert!(
+            has_object_field_string(&res, "bad", r"\u00ZZ"),
+            "expected invalid escape to preserve trailing chars, got {res:#?}"
+        );
     }
 }
