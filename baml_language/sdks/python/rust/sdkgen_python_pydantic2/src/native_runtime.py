@@ -2682,9 +2682,13 @@ class _State:
         # Host values (`baml.host.Value`): token -> [Python object, number of
         # times sent and not yet dropped by the library].
         self.host_values = {}
-        # call id -> set of asyncio tasks running its host calls, cancelled
-        # with it (and kept alive until they end).
+        # call id -> dict[id(task), task] of asyncio tasks running its host
+        # calls, cancelled with it (and kept alive until they end). Keyed by
+        # built-in identity so custom task `__hash__`/`__eq__` never runs under
+        # `self.lock`.
         self.call_tasks = {}
+        self._prune_scheduled = False
+        self._prune_dirty = False
         self.host_lock = threading.RLock()
         self.pump_thread = None
         # call id -> (event loop, context) of each async call in flight: a
@@ -3563,7 +3567,7 @@ class _State:
 
     def _cancel_tasks(self, cid):
         with self.lock:
-            tasks = list(self.call_tasks.get(cid) or ())
+            tasks = list((self.call_tasks.get(cid) or {}).values())
         closed = False
         for t in tasks:
             self._cancelled_tasks.add(t)
@@ -3997,9 +4001,10 @@ class _State:
         except BaseException as e:  # noqa: BLE001 - a task factory that fails ends the call with it
             self._send_reply(reply, *self._answer(h, cid, exc=e))
             return
+        task_key = id(task)
         with self.lock:
-            tasks = self.call_tasks.setdefault(cid, set())
-            tasks.add(task)
+            tasks = self.call_tasks.setdefault(cid, {})
+            tasks[task_key] = task
             self.call_task_adds += 1
             prune = self.call_task_adds % 256 == 0
         if prune:
@@ -4010,10 +4015,11 @@ class _State:
                 # Cancelled before it ran (a task factory can do that): no
                 # reply will come, so the call ends cancelled.
                 self._cancel(cid)
+            key = id(t)
             with self.lock:
                 s = self.call_tasks.get(cid)
-                if s is not None:
-                    s.discard(t)
+                if s is not None and s.get(key) is t:
+                    del s[key]
                     if not s:
                         self.call_tasks.pop(cid, None)
 
@@ -4029,17 +4035,17 @@ class _State:
         runtime lock.
         """
         with self.lock:
-            snapshot = [(cid, list(tasks)) for cid, tasks in self.call_tasks.items()]
+            snapshot = [(cid, list(tasks.items())) for cid, tasks in self.call_tasks.items()]
         gone_by_cid = []
         for cid, tasks in snapshot:
             gone_tasks = []
-            for t in tasks:
+            for key, t in tasks:
                 try:
                     gone = t.done() or t.get_loop().is_closed()
                 except Exception:  # noqa: BLE001
                     gone = True
                 if gone:
-                    gone_tasks.append(t)
+                    gone_tasks.append((key, t))
             if gone_tasks:
                 gone_by_cid.append((cid, gone_tasks))
         if not gone_by_cid:
@@ -4050,13 +4056,48 @@ class _State:
                 tasks = self.call_tasks.get(cid)
                 if tasks is None:
                     continue
-                for t in gone_tasks:
-                    if t in tasks:
-                        tasks.discard(t)
+                for key, t in gone_tasks:
+                    if tasks.get(key) is t:
+                        del tasks[key]
                         removed.append(t)
                 if not tasks:
                     self.call_tasks.pop(cid, None)
         removed.clear()
+
+    def _schedule_prune_call_tasks(self):
+        """Queues a coalesced off-pump prune pass so custom task/loop status
+        checks never run on the event-delivery path."""
+        with self.lock:
+            if not self.call_tasks:
+                return
+            if self._prune_scheduled:
+                self._prune_dirty = True
+                return
+            self._prune_scheduled = True
+            self._prune_dirty = False
+        try:
+            self._submit(self._run_scheduled_prune)
+        except BaseException:
+            with self.lock:
+                self._prune_scheduled = False
+                self._prune_dirty = False
+            raise
+
+    def _run_scheduled_prune(self):
+        try:
+            while True:
+                self._prune_call_tasks()
+                with self.lock:
+                    if self._prune_dirty and self.call_tasks:
+                        self._prune_dirty = False
+                        continue
+                    self._prune_scheduled = False
+                    return
+        except BaseException:
+            with self.lock:
+                self._prune_scheduled = False
+                self._prune_dirty = False
+            raise
 
     def _ensure_pump_thread(self):
         if self.pump_thread is None:
@@ -4392,7 +4433,10 @@ class _State:
         finally:
             self.drain_lock.release()
         if drained and self.call_tasks:
-            self._prune_call_tasks()
+            try:
+                self._schedule_prune_call_tasks()
+            except RuntimeError:
+                pass
 
     def _drain(self, loop):
         ev, pev = self.ev, self.pev

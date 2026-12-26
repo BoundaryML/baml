@@ -14,10 +14,12 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt(topic: string, client: null | ai
     let _7: bool
     let _8: ai.RunResult<string>
     let _9: ai.Agent
-    let _10: reflect.Type
-    let _11: ai.FunctionSpec<string>
-    let _12: trace.Options | trace.ReservedSpan
-    let _13: reflect.Type
+    let _10: null | ai.Client
+    let _11: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _12: reflect.Type
+    let _13: ai.FunctionSpec<string>
+    let _14: trace.Options | trace.ReservedSpan
+    let _15: reflect.Type
 
     bb0: {
         _5 = is_omitted(_2);
@@ -50,25 +52,38 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt(topic: string, client: null | ai
     }
 
     bb6: {
-        _10 = load_type(unknown);
-        _9 = call const fn ai.Agent.new<copy _10>(max_steps: <omitted>, schema_attempts: <omitted>, client: copy _4, tool_errors: <omitted>, on_event: copy _6) -> [bb7];
+        _10 = copy _4;
+        _11 = copy _6;
+        _12 = load_type(unknown);
+        _9 = call const fn ai.Agent.new<copy _12>(max_steps: <omitted>, schema_attempts: <omitted>, client: copy _4, tool_errors: <omitted>, on_event: copy _6) -> [bb7];
     }
 
     bb7: {
-        _11 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb8];
+        _13 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb8];
     }
 
     bb8: {
-        _12 = call const fn trace._passthrough() -> [bb9];
+        _14 = call const fn trace._passthrough() -> [bb9];
     }
 
     bb9: {
-        _13 = load_type(string);
-        _8 = call const fn ai.<(ai.Agent as ai.Runner)>.run<copy _13>(copy _9, copy _11, copy _12) -> [bb10];
+        _15 = load_type(string);
+        _8 = call const fn ai.<(ai.Agent as ai.Runner)>.run<copy _15>(copy _9, copy _13, copy _14) -> [bb10];
     }
 
     bb10: {
         _0 = copy _8.0;
+        goto -> bb11;
+    }
+
+    bb11: {
+        intrinsic keep_alive(copy _8);
+        intrinsic keep_alive(copy _13);
+        intrinsic keep_alive(copy _9);
+        intrinsic keep_alive(copy _11);
+        intrinsic keep_alive(copy _10);
+        intrinsic keep_alive(copy _6);
+        intrinsic keep_alive(copy _4);
         return;
     }
 }
@@ -82,24 +97,25 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@build_request(topic: string, cli
     let _4: bool
     let _5: ai.FunctionSpec<string>
     let _6: null | ai.Client
-    let _7: null | ai.Client // client
-    let _8: ai.Client // selected
-    let _9: ai.Client
-    let _10: null | ai.Client
-    let _11: bool
-    let _12: ai.Client
-    let _13: ai.ModelTurnInput
-    let _14: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
-    let _15: ai.Journal
-    let _16: ai.tools.Toolbox
-    let _17: reflect.Type
-    let _18: (ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage)[]
-    let _19: ai.events.RunStarted
-    let _20: string
-    let _21: map<string, unknown>
-    let _22: reflect.Type // output_type
-    let _23: null
-    let _24: reflect.Type
+    let _7: null | ai.Client
+    let _8: null | ai.Client // client
+    let _9: ai.Client // selected
+    let _10: ai.Client
+    let _11: null | ai.Client
+    let _12: bool
+    let _13: ai.Client
+    let _14: ai.ModelTurnInput
+    let _15: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
+    let _16: ai.Journal
+    let _17: ai.tools.Toolbox
+    let _18: reflect.Type
+    let _19: (ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage)[]
+    let _20: ai.events.RunStarted
+    let _21: string
+    let _22: map<string, unknown>
+    let _23: reflect.Type // output_type
+    let _24: null
+    let _25: reflect.Type
 
     bb0: {
         _4 = is_omitted(_2);
@@ -122,80 +138,129 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@build_request(topic: string, cli
 
     bb4: {
         _6 = copy _3;
+        _7 = copy _3;
         goto -> bb5;
     }
 
     bb5 [inlined ai.FunctionSpec.build_request]: {
-        _7 = copy _6;
+        _8 = copy _7;
         goto -> bb6;
     }
 
     bb6 [inlined ai.FunctionSpec.build_request]: {
-        _10 = copy _7;
-        _11 = is_type(copy _7, null);
-        branch copy _11 -> [bb8, bb7];
+        _11 = copy _8;
+        _12 = is_type(copy _8, null);
+        branch copy _12 -> [bb8, bb7];
     }
 
     bb7 [inlined ai.FunctionSpec.build_request]: {
-        _12 = narrow copy _10; // null | ai.Client -> ai.Client
-        _9 = copy _12;
+        _13 = narrow copy _11; // null | ai.Client -> ai.Client
+        _10 = copy _13;
         goto -> bb9;
     }
 
     bb8 [inlined ai.FunctionSpec.build_request]: {
-        _9 = copy _5.5;
+        _10 = copy _5.5;
         goto -> bb9;
     }
 
     bb9 [inlined ai.FunctionSpec.build_request]: {
-        _8 = copy _9;
-        _14 = copy _5.3;
+        _9 = copy _10;
+        intrinsic keep_alive(copy _7);
+        _15 = copy _5.3;
         goto -> bb10;
     }
 
     bb10 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.name]: {
-        _20 = copy _5.0;
+        _21 = copy _5.0;
         goto -> bb11;
     }
 
-    bb11 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
-        _21 = copy _5.2;
+    bb11 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.name]: {
+        intrinsic keep_alive(copy _5);
         goto -> bb12;
     }
 
-    bb12 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
-        _19 = ai.events.RunStarted { copy _20, copy _21 };
-        _18 = [copy _19]: ai.events.RunStarted | ai.events.UserMessage | ai.events.AssistantMessage | ai.events.ToolRequested | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ModelCall | ai.events.FinalProduced[];
-        _15 = ai.Journal { copy _18 };
+    bb12 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
+        _22 = copy _5.2;
         goto -> bb13;
     }
 
-    bb13 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
-        _16 = copy _5.4;
+    bb13 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
+        intrinsic keep_alive(copy _5);
         goto -> bb14;
     }
 
-    bb14 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type > reflect.Type.of]: {
-        _22 = load_type(string);
+    bb14 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
+        _20 = ai.events.RunStarted { copy _21, copy _22 };
+        _19 = [copy _20]: ai.events.RunStarted | ai.events.UserMessage | ai.events.AssistantMessage | ai.events.ToolRequested | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ModelCall | ai.events.FinalProduced[];
+        _16 = ai.Journal { copy _19 };
+        intrinsic keep_alive(copy _19);
+        intrinsic keep_alive(copy _20);
+        intrinsic keep_alive(copy _22);
         goto -> bb15;
     }
 
-    bb15 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _24 = copy _22;
-        _23 = call const fn ai.internal.validate_output_type(copy _24) -> [bb16];
+    bb15 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
+        intrinsic keep_alive(copy _5);
+        goto -> bb16;
     }
 
-    bb16 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _17 = copy _22;
+    bb16 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
+        _17 = copy _5.4;
         goto -> bb17;
     }
 
-    bb17 [inlined ai.FunctionSpec.build_request]: {
-        _13 = ai.ModelTurnInput { copy _14, copy _15, copy _16, copy _17 };
-        _0 = virtual_call render as ai.Client(copy _8, copy _13) -> [bb18];
+    bb17 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
+        intrinsic keep_alive(copy _5);
+        goto -> bb18;
     }
 
-    bb18: {
+    bb18 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type > reflect.Type.of]: {
+        _23 = load_type(string);
+        goto -> bb19;
+    }
+
+    bb19 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+        _25 = copy _23;
+        _24 = call const fn ai.internal.validate_output_type(copy _25) -> [bb20];
+    }
+
+    bb20 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+        _18 = copy _23;
+        goto -> bb21;
+    }
+
+    bb21 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+        intrinsic keep_alive(copy _5);
+        goto -> bb22;
+    }
+
+    bb22 [inlined ai.FunctionSpec.build_request]: {
+        _14 = ai.ModelTurnInput { copy _15, copy _16, copy _17, copy _18 };
+        _0 = virtual_call render as ai.Client(copy _9, copy _14) -> [bb23];
+    }
+
+    bb23 [inlined ai.FunctionSpec.build_request]: {
+        intrinsic keep_alive(copy _14);
+        intrinsic keep_alive(copy _17);
+        intrinsic keep_alive(copy _16);
+        intrinsic keep_alive(copy _5);
+        intrinsic keep_alive(copy _15);
+        intrinsic keep_alive(copy _9);
+        goto -> bb24;
+    }
+
+    bb24 [inlined ai.FunctionSpec.build_request]: {
+        intrinsic keep_alive(copy _7);
+        intrinsic keep_alive(copy _5);
+        goto -> bb25;
+    }
+
+    bb25: {
+        intrinsic keep_alive(copy _6);
+        intrinsic keep_alive(copy _5);
+        intrinsic keep_alive(copy _3);
         return;
     }
 }
@@ -233,6 +298,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@render_prompt(topic: string) -> 
     }
 
     bb2: {
+        intrinsic keep_alive(copy _2);
         return;
     }
 }
@@ -277,6 +343,14 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(topic: string) -> ai.Functi
 
     bb3: {
         _0 = ai.FunctionSpec<string> { const "QuotedPrompt", const fn user.fixtures.llm_quoted_prompt.QuotedPrompt, copy _2, copy _7, copy _8, copy _10 };
+        goto -> bb4;
+    }
+
+    bb4: {
+        intrinsic keep_alive(copy _10);
+        intrinsic keep_alive(copy _8);
+        intrinsic keep_alive(copy _9);
+        intrinsic keep_alive(copy _3);
         return;
     }
 }
@@ -306,7 +380,7 @@ fn .<lambda(QuotedPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> ai
     let _19: string[]
     let _20: unknown[]
 
-    bb0 [unwind bb3]: {
+    bb0 [unwind bb4]: {
         _4 = []: string[];
         _5 = []: unknown[];
         _6 = const "";
@@ -315,35 +389,43 @@ fn .<lambda(QuotedPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> ai
         _9 = copy _4;
         _10 = copy _6;
         _11 = load_type(string);
-        _8 = call const fn baml.Array.push<copy _11>(copy _9, copy _10) -> [bb1, unwind: bb3];
+        _8 = call const fn baml.Array.push<copy _11>(copy _9, copy _10) -> [bb1, unwind: bb4];
     }
 
-    bb1 [unwind bb3]: {
+    bb1 [unwind bb4]: {
         _12 = copy _4;
         _13 = copy _5;
         _19 = copy _12;
         _20 = copy _13;
+        intrinsic keep_alive(copy _5);
         _14 = copy _19;
         _15 = copy _20;
-        _0 = call const fn ai.internal.assemble_llm_prompt(copy _14, copy _15) -> [bb2, unwind: bb3];
+        _0 = call const fn ai.internal.assemble_llm_prompt(copy _14, copy _15) -> [bb2, unwind: bb4];
     }
 
-    bb2: {
+    bb2 [unwind bb4]: {
+        intrinsic keep_alive(copy _5);
+        goto -> bb3;
+    }
+
+    bb3: {
         return;
     }
 
-    bb3 [landing _2, _3] [handling bb3]: {
+    bb4 [landing _2, _3] [handling bb4]: {
         _16 = is_type_tag(copy _2, PANIC);
-        branch copy _16 -> [bb5, bb4];
+        branch copy _16 -> [bb6, bb5];
     }
 
-    bb4 [handling bb3]: {
+    bb5 [handling bb4]: {
         _18 = copy _2;
         _17 = ai.errors.PromptRenderError { const "prompt template rendering threw", copy _18 };
+        intrinsic keep_alive(copy _17);
+        intrinsic keep_alive(copy _2);
         throw copy _17;
     }
 
-    bb5 [handling bb3]: {
+    bb6 [handling bb4]: {
         rethrow copy _2 with copy _3;
     }
 }
@@ -655,6 +737,11 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@stream(topic: string, client: nu
     }
 
     bb9: {
+        intrinsic keep_alive(copy _10);
+        intrinsic keep_alive(copy _9);
+        intrinsic keep_alive(copy _8);
+        intrinsic keep_alive(copy _6);
+        intrinsic keep_alive(copy _4);
         return;
     }
 }
@@ -671,10 +758,12 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt(topic: string, client: null | 
     let _7: bool
     let _8: ai.RunResult<string>
     let _9: ai.Agent
-    let _10: reflect.Type
-    let _11: ai.FunctionSpec<string>
-    let _12: trace.Options | trace.ReservedSpan
-    let _13: reflect.Type
+    let _10: null | ai.Client
+    let _11: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _12: reflect.Type
+    let _13: ai.FunctionSpec<string>
+    let _14: trace.Options | trace.ReservedSpan
+    let _15: reflect.Type
 
     bb0: {
         _5 = is_omitted(_2);
@@ -707,25 +796,38 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt(topic: string, client: null | 
     }
 
     bb6: {
-        _10 = load_type(unknown);
-        _9 = call const fn ai.Agent.new<copy _10>(max_steps: <omitted>, schema_attempts: <omitted>, client: copy _4, tool_errors: <omitted>, on_event: copy _6) -> [bb7];
+        _10 = copy _4;
+        _11 = copy _6;
+        _12 = load_type(unknown);
+        _9 = call const fn ai.Agent.new<copy _12>(max_steps: <omitted>, schema_attempts: <omitted>, client: copy _4, tool_errors: <omitted>, on_event: copy _6) -> [bb7];
     }
 
     bb7: {
-        _11 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb8];
+        _13 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb8];
     }
 
     bb8: {
-        _12 = call const fn trace._passthrough() -> [bb9];
+        _14 = call const fn trace._passthrough() -> [bb9];
     }
 
     bb9: {
-        _13 = load_type(string);
-        _8 = call const fn ai.<(ai.Agent as ai.Runner)>.run<copy _13>(copy _9, copy _11, copy _12) -> [bb10];
+        _15 = load_type(string);
+        _8 = call const fn ai.<(ai.Agent as ai.Runner)>.run<copy _15>(copy _9, copy _13, copy _14) -> [bb10];
     }
 
     bb10: {
         _0 = copy _8.0;
+        goto -> bb11;
+    }
+
+    bb11: {
+        intrinsic keep_alive(copy _8);
+        intrinsic keep_alive(copy _13);
+        intrinsic keep_alive(copy _9);
+        intrinsic keep_alive(copy _11);
+        intrinsic keep_alive(copy _10);
+        intrinsic keep_alive(copy _6);
+        intrinsic keep_alive(copy _4);
         return;
     }
 }
@@ -739,24 +841,25 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@build_request(topic: string, c
     let _4: bool
     let _5: ai.FunctionSpec<string>
     let _6: null | ai.Client
-    let _7: null | ai.Client // client
-    let _8: ai.Client // selected
-    let _9: ai.Client
-    let _10: null | ai.Client
-    let _11: bool
-    let _12: ai.Client
-    let _13: ai.ModelTurnInput
-    let _14: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
-    let _15: ai.Journal
-    let _16: ai.tools.Toolbox
-    let _17: reflect.Type
-    let _18: (ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage)[]
-    let _19: ai.events.RunStarted
-    let _20: string
-    let _21: map<string, unknown>
-    let _22: reflect.Type // output_type
-    let _23: null
-    let _24: reflect.Type
+    let _7: null | ai.Client
+    let _8: null | ai.Client // client
+    let _9: ai.Client // selected
+    let _10: ai.Client
+    let _11: null | ai.Client
+    let _12: bool
+    let _13: ai.Client
+    let _14: ai.ModelTurnInput
+    let _15: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
+    let _16: ai.Journal
+    let _17: ai.tools.Toolbox
+    let _18: reflect.Type
+    let _19: (ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage)[]
+    let _20: ai.events.RunStarted
+    let _21: string
+    let _22: map<string, unknown>
+    let _23: reflect.Type // output_type
+    let _24: null
+    let _25: reflect.Type
 
     bb0: {
         _4 = is_omitted(_2);
@@ -779,80 +882,129 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@build_request(topic: string, c
 
     bb4: {
         _6 = copy _3;
+        _7 = copy _3;
         goto -> bb5;
     }
 
     bb5 [inlined ai.FunctionSpec.build_request]: {
-        _7 = copy _6;
+        _8 = copy _7;
         goto -> bb6;
     }
 
     bb6 [inlined ai.FunctionSpec.build_request]: {
-        _10 = copy _7;
-        _11 = is_type(copy _7, null);
-        branch copy _11 -> [bb8, bb7];
+        _11 = copy _8;
+        _12 = is_type(copy _8, null);
+        branch copy _12 -> [bb8, bb7];
     }
 
     bb7 [inlined ai.FunctionSpec.build_request]: {
-        _12 = narrow copy _10; // null | ai.Client -> ai.Client
-        _9 = copy _12;
+        _13 = narrow copy _11; // null | ai.Client -> ai.Client
+        _10 = copy _13;
         goto -> bb9;
     }
 
     bb8 [inlined ai.FunctionSpec.build_request]: {
-        _9 = copy _5.5;
+        _10 = copy _5.5;
         goto -> bb9;
     }
 
     bb9 [inlined ai.FunctionSpec.build_request]: {
-        _8 = copy _9;
-        _14 = copy _5.3;
+        _9 = copy _10;
+        intrinsic keep_alive(copy _7);
+        _15 = copy _5.3;
         goto -> bb10;
     }
 
     bb10 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.name]: {
-        _20 = copy _5.0;
+        _21 = copy _5.0;
         goto -> bb11;
     }
 
-    bb11 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
-        _21 = copy _5.2;
+    bb11 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.name]: {
+        intrinsic keep_alive(copy _5);
         goto -> bb12;
     }
 
-    bb12 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
-        _19 = ai.events.RunStarted { copy _20, copy _21 };
-        _18 = [copy _19]: ai.events.RunStarted | ai.events.UserMessage | ai.events.AssistantMessage | ai.events.ToolRequested | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ModelCall | ai.events.FinalProduced[];
-        _15 = ai.Journal { copy _18 };
+    bb12 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
+        _22 = copy _5.2;
         goto -> bb13;
     }
 
-    bb13 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
-        _16 = copy _5.4;
+    bb13 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
+        intrinsic keep_alive(copy _5);
         goto -> bb14;
     }
 
-    bb14 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type > reflect.Type.of]: {
-        _22 = load_type(string);
+    bb14 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
+        _20 = ai.events.RunStarted { copy _21, copy _22 };
+        _19 = [copy _20]: ai.events.RunStarted | ai.events.UserMessage | ai.events.AssistantMessage | ai.events.ToolRequested | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ModelCall | ai.events.FinalProduced[];
+        _16 = ai.Journal { copy _19 };
+        intrinsic keep_alive(copy _19);
+        intrinsic keep_alive(copy _20);
+        intrinsic keep_alive(copy _22);
         goto -> bb15;
     }
 
-    bb15 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _24 = copy _22;
-        _23 = call const fn ai.internal.validate_output_type(copy _24) -> [bb16];
+    bb15 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
+        intrinsic keep_alive(copy _5);
+        goto -> bb16;
     }
 
-    bb16 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _17 = copy _22;
+    bb16 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
+        _17 = copy _5.4;
         goto -> bb17;
     }
 
-    bb17 [inlined ai.FunctionSpec.build_request]: {
-        _13 = ai.ModelTurnInput { copy _14, copy _15, copy _16, copy _17 };
-        _0 = virtual_call render as ai.Client(copy _8, copy _13) -> [bb18];
+    bb17 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
+        intrinsic keep_alive(copy _5);
+        goto -> bb18;
     }
 
-    bb18: {
+    bb18 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type > reflect.Type.of]: {
+        _23 = load_type(string);
+        goto -> bb19;
+    }
+
+    bb19 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+        _25 = copy _23;
+        _24 = call const fn ai.internal.validate_output_type(copy _25) -> [bb20];
+    }
+
+    bb20 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+        _18 = copy _23;
+        goto -> bb21;
+    }
+
+    bb21 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+        intrinsic keep_alive(copy _5);
+        goto -> bb22;
+    }
+
+    bb22 [inlined ai.FunctionSpec.build_request]: {
+        _14 = ai.ModelTurnInput { copy _15, copy _16, copy _17, copy _18 };
+        _0 = virtual_call render as ai.Client(copy _9, copy _14) -> [bb23];
+    }
+
+    bb23 [inlined ai.FunctionSpec.build_request]: {
+        intrinsic keep_alive(copy _14);
+        intrinsic keep_alive(copy _17);
+        intrinsic keep_alive(copy _16);
+        intrinsic keep_alive(copy _5);
+        intrinsic keep_alive(copy _15);
+        intrinsic keep_alive(copy _9);
+        goto -> bb24;
+    }
+
+    bb24 [inlined ai.FunctionSpec.build_request]: {
+        intrinsic keep_alive(copy _7);
+        intrinsic keep_alive(copy _5);
+        goto -> bb25;
+    }
+
+    bb25: {
+        intrinsic keep_alive(copy _6);
+        intrinsic keep_alive(copy _5);
+        intrinsic keep_alive(copy _3);
         return;
     }
 }
@@ -890,6 +1042,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@render_prompt(topic: string) -
     }
 
     bb2: {
+        intrinsic keep_alive(copy _2);
         return;
     }
 }
@@ -936,6 +1089,14 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(topic: string) -> ai.Func
 
     bb3: {
         _0 = ai.FunctionSpec<string> { const "BacktickPrompt", const fn user.fixtures.llm_quoted_prompt.BacktickPrompt, copy _2, copy _8, copy _9, copy _11 };
+        goto -> bb4;
+    }
+
+    bb4: {
+        intrinsic keep_alive(copy _11);
+        intrinsic keep_alive(copy _9);
+        intrinsic keep_alive(copy _10);
+        intrinsic keep_alive(copy _3);
         return;
     }
 }
@@ -987,7 +1148,7 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     let _41: string[]
     let _42: unknown[]
 
-    bb0 [unwind bb8]: {
+    bb0 [unwind bb9]: {
         _4 = ai.internal.SpecCtx { copy _1 };
         _5 = []: string[];
         _6 = []: unknown[];
@@ -997,18 +1158,19 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
         _10 = copy _5;
         _11 = copy _7;
         _12 = load_type(string);
-        _9 = call const fn baml.Array.push<copy _12>(copy _10, copy _11) -> [bb1, unwind: bb8];
+        _9 = call const fn baml.Array.push<copy _12>(copy _10, copy _11) -> [bb1, unwind: bb9];
     }
 
-    bb1 [unwind bb8]: {
+    bb1 [unwind bb9]: {
         _7 = const "";
         _14 = copy _6;
         _15 = copy *capture[0];
         _16 = load_type(unknown);
-        _13 = call const fn baml.Array.push<copy _16>(copy _14, copy _15) -> [bb2, unwind: bb8];
+        _13 = call const fn baml.Array.push<copy _16>(copy _14, copy _15) -> [bb2, unwind: bb9];
     }
 
-    bb2 [unwind bb8]: {
+    bb2 [unwind bb9]: {
+        intrinsic keep_alive(copy _6);
         _19 = narrow copy _7; // string -> ""
         _18 = copy _19;
         _17 = string_concat copy _18, const ".\nAn escaped marker stays literal and does not warn: ${topic}\n\n";
@@ -1018,54 +1180,63 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
         _23 = narrow copy _7; // string -> ".\nAn escaped marker stays literal and does not warn: ${topic}\n\n"
         _22 = copy _23;
         _24 = load_type(string);
-        _20 = call const fn baml.Array.push<copy _24>(copy _21, copy _22) -> [bb3, unwind: bb8];
+        _20 = call const fn baml.Array.push<copy _24>(copy _21, copy _22) -> [bb3, unwind: bb9];
     }
 
-    bb3 [unwind bb8]: {
+    bb3 [unwind bb9]: {
         _7 = const "";
         _26 = copy _6;
-        _27 = call const fn ai.internal.SpecCtx.output_format(copy _4, prefix: <omitted>, or_splitter: <omitted>, enum_value_prefix: <omitted>, hoisted_class_prefix: <omitted>, always_hoist_enums: <omitted>, quote_class_fields: <omitted>, hoist_classes: <omitted>, map_style: <omitted>, render_null_as: <omitted>) -> [bb4, unwind: bb8];
+        _27 = call const fn ai.internal.SpecCtx.output_format(copy _4, prefix: <omitted>, or_splitter: <omitted>, enum_value_prefix: <omitted>, hoisted_class_prefix: <omitted>, always_hoist_enums: <omitted>, quote_class_fields: <omitted>, hoist_classes: <omitted>, map_style: <omitted>, render_null_as: <omitted>) -> [bb4, unwind: bb9];
     }
 
-    bb4 [unwind bb8]: {
+    bb4 [unwind bb9]: {
         _28 = load_type(unknown);
-        _25 = call const fn baml.Array.push<copy _28>(copy _26, copy _27) -> [bb5, unwind: bb8];
+        _25 = call const fn baml.Array.push<copy _28>(copy _26, copy _27) -> [bb5, unwind: bb9];
     }
 
-    bb5 [unwind bb8]: {
+    bb5 [unwind bb9]: {
+        intrinsic keep_alive(copy _6);
         _30 = copy _5;
         _32 = narrow copy _7; // string -> ""
         _31 = copy _32;
         _33 = load_type(string);
-        _29 = call const fn baml.Array.push<copy _33>(copy _30, copy _31) -> [bb6, unwind: bb8];
+        _29 = call const fn baml.Array.push<copy _33>(copy _30, copy _31) -> [bb6, unwind: bb9];
     }
 
-    bb6 [unwind bb8]: {
+    bb6 [unwind bb9]: {
         _34 = copy _5;
         _35 = copy _6;
         _41 = copy _34;
         _42 = copy _35;
+        intrinsic keep_alive(copy _6);
         _36 = copy _41;
         _37 = copy _42;
-        _0 = call const fn ai.internal.assemble_llm_prompt(copy _36, copy _37) -> [bb7, unwind: bb8];
+        _0 = call const fn ai.internal.assemble_llm_prompt(copy _36, copy _37) -> [bb7, unwind: bb9];
     }
 
-    bb7: {
+    bb7 [unwind bb9]: {
+        intrinsic keep_alive(copy _6);
+        goto -> bb8;
+    }
+
+    bb8: {
         return;
     }
 
-    bb8 [landing _2, _3] [handling bb8]: {
+    bb9 [landing _2, _3] [handling bb9]: {
         _38 = is_type_tag(copy _2, PANIC);
-        branch copy _38 -> [bb10, bb9];
+        branch copy _38 -> [bb11, bb10];
     }
 
-    bb9 [handling bb8]: {
+    bb10 [handling bb9]: {
         _40 = copy _2;
         _39 = ai.errors.PromptRenderError { const "prompt template rendering threw", copy _40 };
+        intrinsic keep_alive(copy _39);
+        intrinsic keep_alive(copy _2);
         throw copy _39;
     }
 
-    bb10 [handling bb8]: {
+    bb11 [handling bb9]: {
         rethrow copy _2 with copy _3;
     }
 }
@@ -1377,6 +1548,11 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@stream(topic: string, client: 
     }
 
     bb9: {
+        intrinsic keep_alive(copy _10);
+        intrinsic keep_alive(copy _9);
+        intrinsic keep_alive(copy _8);
+        intrinsic keep_alive(copy _6);
+        intrinsic keep_alive(copy _4);
         return;
     }
 }

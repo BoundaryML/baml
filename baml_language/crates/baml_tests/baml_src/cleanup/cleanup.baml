@@ -438,16 +438,20 @@ test "anonymous cleanup temporary stays alive for statement then collects" {
     assert.equal(opt_log, ["used", "cleaned", "after"])
 }
 
+function short_circuit_with_temp(cond: bool, log: string[]) -> bool throws never {
+    cond && check_after_gc(Resource { log }.log)
+}
+
 test "anonymous cleanup temporary in short-circuit branch" {
     let true_log: string[] = [];
-    let ok_true = true && check_after_gc(Resource { log: true_log }.log);
+    let ok_true = short_circuit_with_temp(true, true_log);
     assert.equal(ok_true, true);
     baml.sys.collect_garbage();
     true_log.push("after");
     assert.equal(true_log, ["checked", "cleaned", "after"]);
 
     let false_log: string[] = [];
-    let ok_false = false && check_after_gc(Resource { log: false_log }.log);
+    let ok_false = short_circuit_with_temp(false, false_log);
     assert.equal(ok_false, false);
     baml.sys.collect_garbage();
     assert.equal(false_log, [])

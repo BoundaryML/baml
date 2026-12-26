@@ -390,6 +390,7 @@ fn optimize_body(o2: Option<&O2Env<'_>>, body: &mut MirFunctionBody, arity: usiz
         effects::remove_trivial_drops(body);
         values::eliminate_dead_stores(body, arity, opt);
         cleanup::propagate_copies(body, arity);
+        cleanup::simplify_keep_alives(body, arity);
         if let Some(o2) = o2 {
             changed |= scalar_replace::settle_type_changes(&o2.types, body);
         }

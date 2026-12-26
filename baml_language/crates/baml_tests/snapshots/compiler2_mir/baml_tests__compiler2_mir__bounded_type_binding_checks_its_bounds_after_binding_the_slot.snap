@@ -49,13 +49,11 @@ fn user.checked(t: reflect.Type) -> bool {
         _8 = copy _5;
         _7 = is_type(copy _8, null);
         _6 = copy _7;
-        intrinsic keep_alive(copy _8);
         goto -> bb5;
     }
 
     bb5: {
         _0 = copy _6;
-        intrinsic keep_alive(copy _5);
         return;
     }
 }
