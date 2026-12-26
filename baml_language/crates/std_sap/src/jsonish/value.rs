@@ -396,7 +396,7 @@ impl<'de> serde::de::Visitor<'de> for ValueVisitor {
             if key.as_ref() == "$serde_json::private::Number" {
                 if let Value::String(s, _) = value {
                     // Matches `baml_type::MAX_BIGINT_DECIMAL_DIGITS` (MAX_BIGINT_BITS = 1 << 28).
-                    const MAX_BIGINT_DECIMAL_DIGITS: usize = ((1u64 << 28) / 3 + 2) as usize;
+                    const MAX_BIGINT_DECIMAL_DIGITS: usize = (1usize << 28) / 3 + 2;
                     if s.len() <= MAX_BIGINT_DECIMAL_DIGITS {
                         if let Ok(num) = s.parse::<serde_json::Number>() {
                             return Ok(Value::Number(num, CompletionState::Complete));

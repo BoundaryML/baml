@@ -220,7 +220,11 @@ class _ParsingContext {
     function is_visiting(self, ty: reflect.Type, node_id: int, is_coerce: bool) -> bool
         throws never
     {
-        let list = if (is_coerce) { self.visited_coerce } else { self.visited_try_cast };
+        let list = if (is_coerce) {
+            self.visited_coerce
+        } else {
+            self.visited_try_cast
+        };
         for (let entry in list) {
             if (entry.node_id == node_id && entry.ty == ty) {
                 return true;
@@ -234,7 +238,10 @@ class _ParsingContext {
     {
         if (is_coerce) {
             let next = self.visited_coerce.slice(0, self.visited_coerce.length());
-            next.push(_VisitEntry { ty: ty, node_id: node_id });
+            next.push(_VisitEntry {
+                ty: ty,
+                node_id: node_id,
+            });
             _ParsingContext {
                 model: self.model,
                 scope: self.scope,
@@ -244,7 +251,10 @@ class _ParsingContext {
             }
         } else {
             let next = self.visited_try_cast.slice(0, self.visited_try_cast.length());
-            next.push(_VisitEntry { ty: ty, node_id: node_id });
+            next.push(_VisitEntry {
+                ty: ty,
+                node_id: node_id,
+            });
             _ParsingContext {
                 model: self.model,
                 scope: self.scope,
@@ -283,16 +293,16 @@ class _ParsingContext {
         self.error(`Expected ${target_name}, got ${got}.`)
     }
 
-    function error_unexpected_empty_array(self, target_name: string) -> _ParsingError
-        throws never
-    {
+    function error_unexpected_empty_array(self, target_name: string) -> _ParsingError throws never {
         self.error(`Expected ${target_name}, got empty array`)
     }
 
     function error_too_many_matches(self, target_name: string, options: string[]) -> _ParsingError
         throws never
     {
-        self.error(`Too many matches for ${target_name}. Got: ${options.join(", ")}`)
+        self.error(
+            `Too many matches for ${target_name}. Got: ${options.join(", ")}`,
+        )
     }
 
     function error_uninhabited(self) -> _ParsingError throws never {
@@ -308,7 +318,9 @@ class _ParsingContext {
     function error_circular_reference(self, cls_name: string, val: _JsonishValue) -> _ParsingError
         throws never
     {
-        self.error(`Circular reference detected for class-value pair ${cls_name} <-> ${_jsonish_display(val)}`)
+        self.error(
+            `Circular reference detected for class-value pair ${cls_name} <-> ${_jsonish_display(val)}`,
+        )
     }
 
     function error_rejected_shape(self, type_name: string, message: string) -> _ParsingError
@@ -320,7 +332,9 @@ class _ParsingContext {
     function error_map_must_have_supported_key(self, key_name: string) -> _ParsingError
         throws never
     {
-        self.error(`Maps may only have strings, enums or literal strings for keys, but got ${key_name}`)
+        self.error(
+            `Maps may only have strings, enums or literal strings for keys, but got ${key_name}`,
+        )
     }
 }
 
@@ -349,7 +363,9 @@ function _parse_text_with_model(model: _ParseModel, text: string, is_done: bool)
     let res = _coerce_ty(ctx, model.target, tree) catch (e) {
         _ParsingError => {
             if (is_done) {
-                throw baml.errors.LlmClient { message: e.format_error() };
+                throw baml.errors.LlmClient {
+                    message: e.format_error(),
+                };
             }
             return _NoYield {};
         },
@@ -372,7 +388,9 @@ function _coerce_with_model(model: _ParseModel, tree: _JsonishValue) -> unknown
     };
     let res = _coerce_ty(ctx, model.target, tree) catch (e) {
         _ParsingError => {
-            throw baml.errors.ParseError { message: e.located_message() };
+            throw baml.errors.ParseError {
+                message: e.located_message(),
+            };
         },
     };
     match (res) {
@@ -391,7 +409,11 @@ function _jsonish_is_complete(val: _JsonishValue) -> bool throws never {
     match (val.kind) {
         _JsonishKind.Bool | _JsonishKind.Null | _JsonishKind.Error => true,
         _JsonishKind.FixedJson => {
-            if (val.items.is_empty()) { true } else { _jsonish_is_complete(val.items[0]) }
+            if (val.items.is_empty()) {
+                true
+            } else {
+                _jsonish_is_complete(val.items[0])
+            }
         },
         _JsonishKind.AnyOf => {
             for (let item in val.items) {
@@ -435,7 +457,11 @@ function _jsonish_display(val: _JsonishValue) -> string throws never {
             }
         },
         _JsonishKind.FixedJson => {
-            if (val.items.is_empty()) { "" } else { _jsonish_display(val.items[0]) }
+            if (val.items.is_empty()) {
+                ""
+            } else {
+                _jsonish_display(val.items[0])
+            }
         },
         _JsonishKind.AnyOf => {
             let parts: string[] = [val.text];
@@ -457,13 +483,21 @@ function _jsonish_debug(val: _JsonishValue) -> string throws never {
             `String(${q})`
         },
         _JsonishKind.Number => `Number(${val.text})`,
-        _JsonishKind.Bool => if (val.bool_val) { "Boolean(true)" } else { "Boolean(false)" },
+        _JsonishKind.Bool => if (val.bool_val) {
+            "Boolean(true)"
+        } else {
+            "Boolean(false)"
+        },
         _JsonishKind.Null => "Null",
         _JsonishKind.Object => _jsonish_display(val),
         _JsonishKind.Array => _jsonish_display(val),
         _JsonishKind.Markdown => `Markdown(${val.text})`,
         _JsonishKind.FixedJson => {
-            if (val.items.is_empty()) { "FixedJson" } else { _jsonish_debug(val.items[0]) }
+            if (val.items.is_empty()) {
+                "FixedJson"
+            } else {
+                _jsonish_debug(val.items[0])
+            }
         },
         _JsonishKind.AnyOf => _jsonish_display(val),
         _JsonishKind.Error => val.text,
@@ -495,9 +529,11 @@ function _unwrap_alias(ty: reflect.Type) -> reflect.Type throws never {
 }
 
 /// (internal) Flattens nested unions and aliases into a list of member types.
-function _flatten_union_members(ty: reflect.Type, out: reflect.Type[], seen_aliases: reflect.TypeAlias[]) -> void
-    throws never
-{
+function _flatten_union_members(
+    ty: reflect.Type,
+    out: reflect.Type[],
+    seen_aliases: reflect.TypeAlias[],
+) -> void throws never {
     match (ty.kind()) {
         let u: reflect.Union => {
             for (let mem in u.member_types()) {
@@ -672,7 +708,10 @@ function _coerce_ty(ctx: _ParsingContext, ty: reflect.Type, value: _JsonishValue
 
     // Post-check: reject top-level InferedObject(String) coercion.
     if (ctx.scope.is_empty() && result.inferred_object_from_string) {
-        throw ctx.error_unexpected_type(_target_display_name(resolved), "\"string (inferred object)\"");
+        throw ctx.error_unexpected_type(
+            _target_display_name(resolved),
+            "\"string (inferred object)\"",
+        );
     }
 
     result
@@ -690,9 +729,11 @@ function _is_string_type(ty: reflect.Type) -> bool throws never {
     }
 }
 
-function _coerce_anyof(ctx: _ParsingContext, resolved: reflect.Type, value: _JsonishValue) -> _Coerced?
-    throws _ParsingError
-{
+function _coerce_anyof(
+    ctx: _ParsingContext,
+    resolved: reflect.Type,
+    value: _JsonishValue,
+) -> _Coerced? throws _ParsingError {
     match (resolved.kind()) {
         let p: reflect.Primitive => {
             match (p.kind()) {
@@ -734,7 +775,12 @@ function _coerce_anyof(ctx: _ParsingContext, resolved: reflect.Type, value: _Jso
         let lit: reflect.Literal => {
             match (lit.value()) {
                 let s: string => {
-                    let cand = [_StringCandidate { name: s, values: [s] }];
+                    let cand = [
+                        _StringCandidate {
+                            name: s,
+                            values: [s],
+                        },
+                    ];
                     let m = _match_string(ctx, `"${s}"`, value, cand, true);
                     let c = _coerced_plain(m.matched, _ValKind.String, false);
                     c.score = m.score;
@@ -749,9 +795,7 @@ function _coerce_anyof(ctx: _ParsingContext, resolved: reflect.Type, value: _Jso
         ctx,
         resolved,
         value.items,
-        (item: _JsonishValue) -> _Coerced? throws _ParsingError {
-            _coerce_ty(ctx, resolved, item)
-        },
+        (item: _JsonishValue) -> _Coerced? throws _ParsingError { _coerce_ty(ctx, resolved, item) },
     )
 }
 
@@ -775,7 +819,9 @@ function _try_decode_json_string(raw: string) -> string? throws never {
 
 function _invoke_from_llm_output(ty: reflect.Type, shape_val: unknown) -> unknown throws never {
     let type S extends FromLlmOutput = ty else {
-        baml.sys.panic(`internal SAP error: ${ty.to_string()} does not implement sap.FromLlmOutput`);
+        baml.sys.panic(
+            `internal SAP error: ${ty.to_string()} does not implement sap.FromLlmOutput`,
+        );
     };
     match (shape_val) {
         let shape: S.Shape => {
@@ -836,7 +882,11 @@ function _coerce_shaped(
                             match (cand_built) {
                                 let _: _Rejected => {},
                                 _ => {
-                                    let out = _coerced_plain(cand_built, _ValKind.Primitive, cr.is_composite);
+                                    let out = _coerced_plain(
+                                        cand_built,
+                                        _ValKind.Primitive,
+                                        cr.is_composite,
+                                    );
                                     out.score = cr.score;
                                     return out;
                                 },
@@ -930,57 +980,46 @@ function _bigint_from_finite_f64(f: float) -> bigint? throws never {
         };
         return 0n + i;
     }
-    // Format large floats in decimal by stripping exponent/fraction manually.
-    let text = rounded.to_string();
-    let e_idx = text.index_of("e") ?? text.index_of("E");
-    match (e_idx) {
-        null => {
-            let dot = text.index_of(".");
-            let int_part = if let d: int = dot { text.slice(0, d) } else { text };
-            bigint.parse(int_part) catch (_) {
-                baml.errors.ParseError => null,
-            }
+    // Every finite IEEE-754 f64 with |rounded| >= 2^53 is already an exact
+    // binary integer `mantissa * 2^shift` with 2^52 <= mantissa < 2^53.
+    // Dividing by exact powers of two decrements only the binary exponent with
+    // zero rounding, preserving the exact IEEE-754 integer value (for example,
+    // `1e23` yields `99999999999999991611392n`).
+    let neg = rounded < 0.0;
+    let abs_f = if (neg) { 0.0 - rounded } else { rounded };
+    let pow2_50 = 1125899906842624.0;
+    let pow2_53 = 9007199254740992.0;
+    let chunk_threshold = pow2_53 * pow2_50;
+    let shift = 0;
+    while (abs_f >= chunk_threshold) {
+        abs_f = abs_f / pow2_50;
+        shift += 50;
+    }
+    while (abs_f >= pow2_53) {
+        abs_f = abs_f / 2.0;
+        shift += 1;
+    }
+    let mantissa = abs_f.itrunc() catch (_) {
+        baml.errors.InvalidArgument => {
+            return null;
         },
-        let idx: int => {
-            let mantissa = text.slice(0, idx);
-            let exp_str = text.slice(idx + 1, text.length());
-            let exp = int.parse(exp_str) catch (_) {
-                baml.errors.ParseError => {
-                    return null;
-                },
-            };
-            let neg = mantissa.starts_with("-");
-            let unsigned = if (neg) {
-                mantissa.slice(1, mantissa.length())
-            } else {
-                mantissa
-            };
-            let dot = unsigned.index_of(".");
-            let digits = if let d: int = dot {
-                unsigned.slice(0, d) + unsigned.slice(d + 1, unsigned.length())
-            } else {
-                unsigned
-            };
-            let frac_len = if let d: int = dot {
-                unsigned.length() - d - 1
-            } else {
-                0
-            };
-            let shift = exp - frac_len;
-            if (shift < 0) {
-                let keep = digits.length() + shift;
-                if (keep <= 0) {
-                    return 0n;
-                }
-                digits = digits.slice(0, keep);
-            } else if (shift > 0) {
-                digits = digits + "0".repeat(shift);
-            }
-            let signed = if (neg) { "-" + digits } else { digits };
-            bigint.parse(signed) catch (_) {
-                baml.errors.ParseError => null,
-            }
-        },
+    };
+    let result = 0n + mantissa;
+    let base = 2n;
+    let rem = shift;
+    while (rem > 0) {
+        if (rem % 2 == 1) {
+            result = result * base;
+        }
+        rem = rem / 2;
+        if (rem > 0) {
+            base = base * base;
+        }
+    }
+    if (neg) {
+        0n - result
+    } else {
+        result
     }
 }
 
@@ -1083,9 +1122,7 @@ function _coerce_primitive(
     }
 }
 
-function _coerce_int(ctx: _ParsingContext, value: _JsonishValue) -> _Coerced?
-    throws _ParsingError
-{
+function _coerce_int(ctx: _ParsingContext, value: _JsonishValue) -> _Coerced? throws _ParsingError {
     match (value.kind) {
         _JsonishKind.Number => {
             if (!value.complete) {
@@ -1167,9 +1204,7 @@ function _coerce_int(ctx: _ParsingContext, value: _JsonishValue) -> _Coerced?
                 ctx,
                 int.type(),
                 value.items,
-                (item: _JsonishValue) -> _Coerced? throws _ParsingError {
-                    _coerce_int(ctx, item)
-                },
+                (item: _JsonishValue) -> _Coerced? throws _ParsingError { _coerce_int(ctx, item) },
             );
             if let c: _Coerced = singular {
                 if (!value.complete) {
@@ -1345,8 +1380,14 @@ function _coerce_bool(ctx: _ParsingContext, value: _JsonishValue) -> _Coerced?
                 return c;
             }
             let cands = [
-                _StringCandidate { name: "true", values: ["true", "True", "TRUE"] },
-                _StringCandidate { name: "false", values: ["false", "False", "FALSE"] },
+                _StringCandidate {
+                    name: "true",
+                    values: ["true", "True", "TRUE"],
+                },
+                _StringCandidate {
+                    name: "false",
+                    values: ["false", "False", "FALSE"],
+                },
             ];
             let m = _match_string(ctx, "bool", value, cands, true) catch (_) {
                 _ParsingError => {
@@ -1363,9 +1404,7 @@ function _coerce_bool(ctx: _ParsingContext, value: _JsonishValue) -> _Coerced?
                 ctx,
                 bool.type(),
                 value.items,
-                (item: _JsonishValue) -> _Coerced? throws _ParsingError {
-                    _coerce_bool(ctx, item)
-                },
+                (item: _JsonishValue) -> _Coerced? throws _ParsingError { _coerce_bool(ctx, item) },
             );
             if let c: _Coerced = singular {
                 if (!value.complete) {
@@ -1450,25 +1489,41 @@ function _try_cast_literal(lit: reflect.Literal, value: _JsonishValue) -> _Coerc
             let c: _Coerced = _try_cast_primitive(reflect.primitive.Kind.Int, value) else {
                 return null;
             };
-            if (c.value == target) { c } else { null }
+            if (c.value == target) {
+                c
+            } else {
+                null
+            }
         },
         let target: bigint => {
             let c: _Coerced = _try_cast_primitive(reflect.primitive.Kind.Bigint, value) else {
                 return null;
             };
-            if (c.value == target) { c } else { null }
+            if (c.value == target) {
+                c
+            } else {
+                null
+            }
         },
         let target: float => {
             let c: _Coerced = _try_cast_primitive(reflect.primitive.Kind.Float, value) else {
                 return null;
             };
-            if (c.value == target) { c } else { null }
+            if (c.value == target) {
+                c
+            } else {
+                null
+            }
         },
         let target: bool => {
             let c: _Coerced = _try_cast_primitive(reflect.primitive.Kind.Bool, value) else {
                 return null;
             };
-            if (c.value == target) { c } else { null }
+            if (c.value == target) {
+                c
+            } else {
+                null
+            }
         },
         let target: string => {
             match (value.kind) {
@@ -1573,7 +1628,12 @@ function _coerce_literal(
             if (!_jsonish_is_complete(value)) {
                 return null;
             }
-            let cands = [_StringCandidate { name: target, values: [target] }];
+            let cands = [
+                _StringCandidate {
+                    name: target,
+                    values: [target],
+                },
+            ];
             let m = _match_string(ctx, name, value, cands, true);
             let c = _coerced_plain(m.matched, _ValKind.String, false);
             c.score = m.score;
@@ -1645,11 +1705,9 @@ function _try_cast_array(
     c
 }
 
-function _coerce_array(
-    ctx: _ParsingContext,
-    arr: reflect.Array,
-    value: _JsonishValue,
-) -> _Coerced? throws never {
+function _coerce_array(ctx: _ParsingContext, arr: reflect.Array, value: _JsonishValue) -> _Coerced?
+    throws never
+{
     let elem_ty = arr.element_type();
     let items: unknown[] = [];
     let score = 0;
@@ -1696,15 +1754,13 @@ function _coerce_array(
             }
             is_single = true;
             score += 1; // SingleToArray
-            let child_ctx = ctx
-                .visit(arr_ty, value.id, true)
-                .enter_scope(_ScopeStep {
-                    kind: _ScopeKind.Implied,
-                    name: "",
-                    key: "",
-                    index: 0,
-                    has_field: false,
-                });
+            let child_ctx = ctx.visit(arr_ty, value.id, true).enter_scope(_ScopeStep {
+                kind: _ScopeKind.Implied,
+                name: "",
+                key: "",
+                index: 0,
+                has_field: false,
+            });
             let parsed = _coerce_ty(child_ctx, elem_ty, value) catch (_) {
                 _ParsingError => {
                     item_errors += 1;
@@ -1746,7 +1802,9 @@ function _build_typed_tuple(tup_ty: reflect.Type, items: unknown[]) -> unknown t
     let type T = tup_ty;
     reflect.Tuple.instantiate<T>(items) catch (e) {
         reflect.errors.InvalidArgument => {
-            baml.sys.panic(`internal SAP error: tuple instantiation failed: ${e.message}`)
+            baml.sys.panic(
+                `internal SAP error: tuple instantiation failed: ${e.message}`,
+            )
         },
     }
 }
@@ -1791,11 +1849,9 @@ function _try_cast_tuple(
     c
 }
 
-function _coerce_tuple(
-    ctx: _ParsingContext,
-    tup: reflect.Tuple,
-    value: _JsonishValue,
-) -> _Coerced? throws _ParsingError {
+function _coerce_tuple(ctx: _ParsingContext, tup: reflect.Tuple, value: _JsonishValue) -> _Coerced?
+    throws _ParsingError
+{
     let elem_types = tup.element_types();
     match (value.kind) {
         _JsonishKind.Array => {
@@ -1827,14 +1883,20 @@ function _coerce_tuple(
                             items.push(c.value);
                         },
                         null => {
-                            let def: _DefaultBox = _partial_default(ctx.model, elem_ty, set.new(), []) else {
+                            let def: _DefaultBox = _partial_default(
+                                ctx.model,
+                                elem_ty,
+                                set.new(),
+                                [],
+                            ) else {
                                 return null;
                             };
                             items.push(def.value);
                         },
                     }
                 } else if (is_incomplete) {
-                    let def: _DefaultBox = _partial_default(ctx.model, elem_ty, set.new(), []) else {
+                    let def: _DefaultBox = _partial_default(ctx.model, elem_ty, set.new(), [])
+                    else {
                         return null;
                     };
                     items.push(def.value);
@@ -1874,15 +1936,13 @@ function _coerce_tuple(
                 if (ctx.is_visiting(tup_ty, value.id, true)) {
                     return null;
                 }
-                let child_ctx = ctx
-                    .visit(tup_ty, value.id, true)
-                    .enter_scope(_ScopeStep {
-                        kind: _ScopeKind.Implied,
-                        name: "",
-                        key: "",
-                        index: 0,
-                        has_field: false,
-                    });
+                let child_ctx = ctx.visit(tup_ty, value.id, true).enter_scope(_ScopeStep {
+                    kind: _ScopeKind.Implied,
+                    name: "",
+                    key: "",
+                    index: 0,
+                    has_field: false,
+                });
                 let item: _Coerced = _coerce_ty(child_ctx, elem_types[0], value) else {
                     return null;
                 };
@@ -1983,11 +2043,9 @@ function _build_typed_map(
     out
 }
 
-function _try_cast_map(
-    ctx: _ParsingContext,
-    m: reflect.Map,
-    value: _JsonishValue,
-) -> _Coerced? throws never {
+function _try_cast_map(ctx: _ParsingContext, m: reflect.Map, value: _JsonishValue) -> _Coerced?
+    throws never
+{
     match (value.kind) {
         _JsonishKind.Object => {},
         _ => {
@@ -2029,11 +2087,9 @@ function _try_cast_map(
     c
 }
 
-function _coerce_map(
-    ctx: _ParsingContext,
-    m: reflect.Map,
-    value: _JsonishValue,
-) -> _Coerced? throws _ParsingError {
+function _coerce_map(ctx: _ParsingContext, m: reflect.Map, value: _JsonishValue) -> _Coerced?
+    throws _ParsingError
+{
     match (value.kind) {
         _JsonishKind.Null => {
             throw ctx.error_unexpected_null(m.as_type().to_string());
@@ -2134,11 +2190,9 @@ function _variant_candidates(v: _VariantInfo) -> string[] throws never {
     out
 }
 
-function _try_cast_enum(
-    ctx: _ParsingContext,
-    en: reflect.Enum,
-    value: _JsonishValue,
-) -> _Coerced? throws never {
+function _try_cast_enum(ctx: _ParsingContext, en: reflect.Enum, value: _JsonishValue) -> _Coerced?
+    throws never
+{
     match (value.kind) {
         _JsonishKind.String => {
             if (!value.complete) {
@@ -2172,11 +2226,9 @@ function _try_cast_enum(
     null
 }
 
-function _coerce_enum(
-    ctx: _ParsingContext,
-    en: reflect.Enum,
-    value: _JsonishValue,
-) -> _Coerced? throws _ParsingError {
+function _coerce_enum(ctx: _ParsingContext, en: reflect.Enum, value: _JsonishValue) -> _Coerced?
+    throws _ParsingError
+{
     let info: _EnumInfo = ctx.model.enums.get(en.as_type()) else {
         throw ctx.error(`Failed to resolve type ${en.name()}`);
     };
@@ -2200,7 +2252,9 @@ function _coerce_enum(
     let type E = info.ty;
     let built: unknown = reflect.Enum.value_of<E>(m.matched) catch (e) {
         reflect.errors.InvalidArgument => {
-            baml.sys.panic(`internal SAP error: enum variant lookup failed: ${e.message}`)
+            baml.sys.panic(
+                `internal SAP error: enum variant lookup failed: ${e.message}`,
+            )
         },
     };
     let c = _coerced_plain(built, _ValKind.Enum, false);
@@ -2269,7 +2323,12 @@ function _coerce_enum_variant(
         return null;
     }
     let info = _enum_variant_info(ev);
-    let cands = [_StringCandidate { name: info.name, values: _variant_candidates(info) }];
+    let cands = [
+        _StringCandidate {
+            name: info.name,
+            values: _variant_candidates(info),
+        },
+    ];
     let m = _match_string(ctx, target_name, value, cands, true);
     let c = _coerced_plain(ev.variant_value(), _ValKind.Enum, false);
     c.score = m.score;
@@ -2316,7 +2375,9 @@ function _instantiate_class_with_skipped(
     let type C = info.ty;
     reflect.Class.instantiate<C>(field_values) catch (e) {
         reflect.errors.InvalidArgument => {
-            baml.sys.panic(`internal SAP error: class instantiation failed for ${info.name}: ${e.message}`)
+            baml.sys.panic(
+                `internal SAP error: class instantiation failed for ${info.name}: ${e.message}`,
+            )
         },
     }
 }
@@ -2411,11 +2472,9 @@ class _FieldHeld {}
 
 type _FieldEntry = _FieldParsed | _FieldFailed | _FieldHeld;
 
-function _coerce_class(
-    ctx: _ParsingContext,
-    cls: reflect.Class,
-    value: _JsonishValue,
-) -> _Coerced? throws _ParsingError {
+function _coerce_class(ctx: _ParsingContext, cls: reflect.Class, value: _JsonishValue) -> _Coerced?
+    throws _ParsingError
+{
     let ty = cls.as_type();
     let info: _ClassInfo = ctx.model.classes.get(ty) else {
         throw ctx.error(`Failed to resolve type ${cls.name()}`);
@@ -2678,7 +2737,9 @@ function _class_from_entries(
         while (j < err_unparsed_names.length()) {
             let k = err_unparsed_names[j];
             let e = err_unparsed_errs[j];
-            causes.push(ctx.error_with_causes(`Failed to parse field ${k}: ${e.format_error()}`, [e]));
+            causes.push(
+                ctx.error_with_causes(`Failed to parse field ${k}: ${e.format_error()}`, [e]),
+            );
             j += 1;
         }
         throw ctx.error_with_causes(
@@ -2724,11 +2785,9 @@ function _member_order(hint: int?, indices: int[]) -> int[] throws never {
     indices
 }
 
-function _is_strictly_more_specific(
-    model: _ParseModel,
-    a: reflect.Type,
-    b: reflect.Type,
-) -> bool throws never {
+function _is_strictly_more_specific(model: _ParseModel, a: reflect.Type, b: reflect.Type) -> bool
+    throws never
+{
     let assumed_a: reflect.Type[] = [];
     let assumed_b: reflect.Type[] = [];
     let a_le_b = _at_least_as_specific(model, a, b, assumed_a, assumed_b);
@@ -2761,7 +2820,15 @@ function _at_least_as_specific(
     for (let x in a_members) {
         let found = false;
         for (let y in b_members) {
-            if (_member_at_least_as_specific(model, _unwrap_alias(x), _unwrap_alias(y), assumed_a, assumed_b)) {
+            if (
+                _member_at_least_as_specific(
+                    model,
+                    _unwrap_alias(x),
+                    _unwrap_alias(y),
+                    assumed_a,
+                    assumed_b,
+                )
+            ) {
                 found = true;
                 break;
             }
@@ -2773,7 +2840,15 @@ function _at_least_as_specific(
     for (let y in b_members) {
         let found = false;
         for (let x in a_members) {
-            if (_member_at_least_as_specific(model, _unwrap_alias(x), _unwrap_alias(y), assumed_a, assumed_b)) {
+            if (
+                _member_at_least_as_specific(
+                    model,
+                    _unwrap_alias(x),
+                    _unwrap_alias(y),
+                    assumed_a,
+                    assumed_b,
+                )
+            ) {
                 found = true;
                 break;
             }
@@ -2930,7 +3005,9 @@ function _member_spec_body(
                     let ib: _ClassInfo = model.classes.get(b) else {
                         return false;
                     };
-                    if (ia.media != null || ib.media != null || ia.runtime_owned || ib.runtime_owned) {
+                    if (
+                        ia.media != null || ib.media != null || ia.runtime_owned || ib.runtime_owned
+                    ) {
                         return false;
                     }
                     if (ia.fields.length() != ib.fields.length()) {
@@ -2940,7 +3017,9 @@ function _member_spec_body(
                         let matched = false;
                         for (let yf in ib.fields) {
                             if (yf.name == xf.name) {
-                                if (_at_least_as_specific(model, xf.ty, yf.ty, assumed_a, assumed_b)) {
+                                if (
+                                    _at_least_as_specific(model, xf.ty, yf.ty, assumed_a, assumed_b)
+                                ) {
                                     matched = true;
                                 }
                                 break;
@@ -2994,7 +3073,10 @@ function _select_member(
             }
             i += 1;
         }
-        return _SelectOutcome { winner: null, tried: tried };
+        return _SelectOutcome {
+            winner: null,
+            tried: tried,
+        };
     };
 
     let first_val: _Coerced? = match (results[first]) {
@@ -3099,11 +3181,9 @@ function _union_parsable_members(model: _ParseModel, u: reflect.Union) -> reflec
     out
 }
 
-function _try_cast_union(
-    ctx: _ParsingContext,
-    u: reflect.Union,
-    value: _JsonishValue,
-) -> _Coerced? throws never {
+function _try_cast_union(ctx: _ParsingContext, u: reflect.Union, value: _JsonishValue) -> _Coerced?
+    throws never
+{
     let members = _union_parsable_members(ctx.model, u);
     if (members.is_empty()) {
         return null;
@@ -3192,11 +3272,9 @@ function _try_cast_union(
     null
 }
 
-function _coerce_union(
-    ctx: _ParsingContext,
-    u: reflect.Union,
-    value: _JsonishValue,
-) -> _Coerced? throws _ParsingError {
+function _coerce_union(ctx: _ParsingContext, u: reflect.Union, value: _JsonishValue) -> _Coerced?
+    throws _ParsingError
+{
     let members = _union_parsable_members(ctx.model, u);
     if (members.is_empty()) {
         throw ctx.error_uninhabited();

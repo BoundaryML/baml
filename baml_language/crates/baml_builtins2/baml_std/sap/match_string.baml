@@ -69,20 +69,14 @@ function _match_indices(haystack: string, needle: string) -> int[] throws never 
         }
         return out;
     }
+    let parts = haystack.split(needle);
     let pos = 0;
-    let hlen = haystack.length();
-    while (pos + nlen <= hlen) {
-        let rest = haystack.slice(pos, hlen);
-        match (rest.index_of(needle)) {
-            null => {
-                break;
-            },
-            let rel: int => {
-                let abs = pos + rel;
-                out.push(abs);
-                pos = abs + nlen;
-            },
-        }
+    let i = 0;
+    while (i + 1 < parts.length()) {
+        pos += parts[i].length();
+        out.push(pos);
+        pos += nlen;
+        i += 1;
     }
     out
 }
@@ -198,21 +192,23 @@ function _string_match_strategy(
     }
 
     // Sort by start ascending, then end descending (longer match first).
-    all_matches.sort_by((a: _SubMatch, b: _SubMatch) -> baml.ops.Ordering throws never {
-        if (a.start < b.start) {
-            return baml.ops.Ordering.Less;
-        }
-        if (a.start > b.start) {
-            return baml.ops.Ordering.Greater;
-        }
-        if (a.end > b.end) {
-            return baml.ops.Ordering.Less;
-        }
-        if (a.end < b.end) {
-            return baml.ops.Ordering.Greater;
-        }
-        baml.ops.Ordering.Equal
-    });
+    all_matches.sort_by(
+        (a: _SubMatch, b: _SubMatch) -> baml.ops.Ordering throws never {
+            if (a.start < b.start) {
+                return baml.ops.Ordering.Less;
+            }
+            if (a.start > b.start) {
+                return baml.ops.Ordering.Greater;
+            }
+            if (a.end > b.end) {
+                return baml.ops.Ordering.Less;
+            }
+            if (a.end < b.end) {
+                return baml.ops.Ordering.Greater;
+            }
+            baml.ops.Ordering.Equal
+        },
+    );
 
     // Greedy non-overlapping filter.
     let variant_counts: map<string, int> = {};
@@ -244,7 +240,11 @@ function _string_match_strategy(
         }
     }
     let amb: string[]? = if (ties.length() > 1) { ties } else { null };
-    let score = 2 + if (ties.length() > 1) { ties.length() * max_count } else { 0 };
+    let score = 2 + if (ties.length() > 1) {
+        ties.length() * max_count
+    } else {
+        0
+    };
     _StrategyMatch {
         matched: best_variant,
         extra_score: score,

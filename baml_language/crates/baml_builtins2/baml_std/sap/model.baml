@@ -283,7 +283,11 @@ class _ModelBuilder {
         match (ty.kind()) {
             let gc: reflect.GenericClass => {
                 let expected = gc.type_param_count();
-                let arg_word = if (expected == 1) { "argument" } else { "arguments" };
+                let arg_word = if (expected == 1) {
+                    "argument"
+                } else {
+                    "arguments"
+                };
                 throw baml.errors.ParseError {
                     message: `schema-aligned parsing cannot model this type: class \`${gc.declaration_name()}\` takes ${expected} type ${arg_word}, but is given 0`,
                 };
@@ -372,15 +376,12 @@ class _ModelBuilder {
                 description: desc,
             });
         }
-        let _ = self.enums.set(
-            ty,
-            _EnumInfo {
-                ty: ty,
-                name: en.name(),
-                variants: variants,
-                declared_count: declared.length(),
-            },
-        );
+        let _ = self.enums.set(ty, _EnumInfo {
+            ty: ty,
+            name: en.name(),
+            variants: variants,
+            declared_count: declared.length(),
+        });
     }
 
     function visit_class(self, cls: reflect.Class) -> void throws baml.errors.ParseError {
@@ -409,19 +410,16 @@ class _ModelBuilder {
         let builtin_media = _builtin_media_kind(ty);
         if (builtin_media != null) {
             let _ = self.seen_classes.add(ty);
-            let _ = self.classes.set(
-                ty,
-                _ClassInfo {
-                    ty: ty,
-                    name: cls.name(),
-                    fields: [],
-                    skipped_fields: [],
-                    stream_done: false,
-                    runtime_owned: false,
-                    media: builtin_media,
-                    unfillable_field: null,
-                },
-            );
+            let _ = self.classes.set(ty, _ClassInfo {
+                ty: ty,
+                name: cls.name(),
+                fields: [],
+                skipped_fields: [],
+                stream_done: false,
+                runtime_owned: false,
+                media: builtin_media,
+                unfillable_field: null,
+            });
             return;
         }
         if (ty.implements(reflect.Type.of<baml.media.Media>())) {
@@ -432,19 +430,16 @@ class _ModelBuilder {
 
         if (_is_runtime_owned_class(cls)) {
             let _ = self.seen_classes.add(ty);
-            let _ = self.classes.set(
-                ty,
-                _ClassInfo {
-                    ty: ty,
-                    name: cls.name(),
-                    fields: [],
-                    skipped_fields: [],
-                    stream_done: false,
-                    runtime_owned: true,
-                    media: null,
-                    unfillable_field: null,
-                },
-            );
+            let _ = self.classes.set(ty, _ClassInfo {
+                ty: ty,
+                name: cls.name(),
+                fields: [],
+                skipped_fields: [],
+                stream_done: false,
+                runtime_owned: true,
+                media: null,
+                unfillable_field: null,
+            });
             self.def_order.push(ty);
             return;
         }
@@ -541,7 +536,13 @@ function _shape_reaches(
             }
             if let inner_shape: reflect.Type = shapes.get(ty) {
                 if (seen_shaped.add(ty)) {
-                    return _shape_reaches(shapes, inner_shape, target_shaped, seen_shaped, seen_aliases);
+                    return _shape_reaches(
+                        shapes,
+                        inner_shape,
+                        target_shaped,
+                        seen_shaped,
+                        seen_aliases,
+                    );
                 }
             }
             false
@@ -552,7 +553,13 @@ function _shape_reaches(
             }
             if let inner_shape: reflect.Type = shapes.get(ty) {
                 if (seen_shaped.add(ty)) {
-                    return _shape_reaches(shapes, inner_shape, target_shaped, seen_shaped, seen_aliases);
+                    return _shape_reaches(
+                        shapes,
+                        inner_shape,
+                        target_shaped,
+                        seen_shaped,
+                        seen_aliases,
+                    );
                 }
             }
             false
@@ -564,14 +571,37 @@ function _shape_reaches(
                 }
             }
             seen_aliases.push(ta);
-            let res = _shape_reaches(shapes, ta.target(), target_shaped, seen_shaped, seen_aliases);
+            let res = _shape_reaches(
+                shapes,
+                ta.target(),
+                target_shaped,
+                seen_shaped,
+                seen_aliases,
+            );
             let _ = seen_aliases.pop();
             res
         },
-        let a: reflect.Array => _shape_reaches(shapes, a.element_type(), target_shaped, seen_shaped, seen_aliases),
+        let a: reflect.Array => _shape_reaches(
+            shapes,
+            a.element_type(),
+            target_shaped,
+            seen_shaped,
+            seen_aliases,
+        ),
         let m: reflect.Map => {
-            _shape_reaches(shapes, m.key_type(), target_shaped, seen_shaped, seen_aliases)
-                || _shape_reaches(shapes, m.value_type(), target_shaped, seen_shaped, seen_aliases)
+            _shape_reaches(
+                shapes,
+                m.key_type(),
+                target_shaped,
+                seen_shaped,
+                seen_aliases,
+            ) || _shape_reaches(
+                shapes,
+                m.value_type(),
+                target_shaped,
+                seen_shaped,
+                seen_aliases,
+            )
         },
         let u: reflect.Union => {
             for (let mem in u.member_types()) {
@@ -666,7 +696,14 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
         let j = 0;
         while (j < alias_count) {
             if (alias_inhabited[j]) {
-                if (!_ty_inhabited(builder.alias_targets[j], builder, def_inhabited, alias_inhabited)) {
+                if (
+                    !_ty_inhabited(
+                        builder.alias_targets[j],
+                        builder,
+                        def_inhabited,
+                        alias_inhabited,
+                    )
+                ) {
                     alias_inhabited[j] = false;
                     changed = true;
                 }
@@ -688,7 +725,11 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
     let alias_status: _JsonStatus[] = [];
     let j = 0;
     while (j < alias_count) {
-        alias_status.push(if (alias_inhabited[j]) { _JsonStatus.Json } else { _JsonStatus.Empty });
+        alias_status.push(if (alias_inhabited[j]) {
+            _JsonStatus.Json
+        } else {
+            _JsonStatus.Empty
+        });
         j += 1;
     }
 
@@ -715,7 +756,8 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
             let k = 0;
             while (k < alias_count) {
                 if (_status_is_json(alias_status[k])) {
-                    let body_st = _ty_status(builder.alias_targets[k], builder, def_status, alias_status);
+                    let body_st =
+                        _ty_status(builder.alias_targets[k], builder, def_status, alias_status);
                     if (_status_is_no_json(body_st)) {
                         alias_status[k] = _JsonStatus.NoJson;
                         inner_changed = true;
@@ -738,7 +780,16 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
             while (i < def_count) {
                 let d = builder.def_order[i];
                 if (_status_is_json(def_status.get(d)) && def_finite.get(d) != true) {
-                    if (_def_body_finite(d, builder, def_status, alias_status, def_finite, alias_finite)) {
+                    if (
+                        _def_body_finite(
+                            d,
+                            builder,
+                            def_status,
+                            alias_status,
+                            def_finite,
+                            alias_finite,
+                        )
+                    ) {
                         let _ = def_finite.set(d, true);
                         fin_changed = true;
                     }
@@ -962,7 +1013,11 @@ function _ty_status(
                     _JsonStatus.Json => {},
                 }
             }
-            if (has_no_json) { _JsonStatus.NoJson } else { _JsonStatus.Json }
+            if (has_no_json) {
+                _JsonStatus.NoJson
+            } else {
+                _JsonStatus.Json
+            }
         },
         let u: reflect.Union => {
             let all_empty = true;
@@ -977,7 +1032,11 @@ function _ty_status(
                     _JsonStatus.Empty => {},
                 }
             }
-            if (all_empty) { _JsonStatus.Empty } else { _JsonStatus.NoJson }
+            if (all_empty) {
+                _JsonStatus.Empty
+            } else {
+                _JsonStatus.NoJson
+            }
         },
         let en: reflect.Enum => {
             if (builder.shapes.has(ty)) {
@@ -1049,7 +1108,16 @@ function _ty_finite(
         let _: reflect.Map => true,
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
-                if (!_ty_finite(elem, builder, def_status, alias_status, def_finite, alias_finite)) {
+                if (
+                    !_ty_finite(
+                        elem,
+                        builder,
+                        def_status,
+                        alias_status,
+                        def_finite,
+                        alias_finite,
+                    )
+                ) {
                     return false;
                 }
             }
@@ -1059,7 +1127,14 @@ function _ty_finite(
             for (let mem in u.member_types()) {
                 if (
                     _status_is_json(_ty_status(mem, builder, def_status, alias_status))
-                        && _ty_finite(mem, builder, def_status, alias_status, def_finite, alias_finite)
+                        && _ty_finite(
+                            mem,
+                            builder,
+                            def_status,
+                            alias_status,
+                            def_finite,
+                            alias_finite,
+                        )
                 ) {
                     return true;
                 }
@@ -1098,14 +1173,30 @@ function _def_body_finite(
     alias_finite: bool[],
 ) -> bool throws never {
     if let shape: reflect.Type = builder.shapes.get(d) {
-        return _ty_finite(shape, builder, def_status, alias_status, def_finite, alias_finite);
+        return _ty_finite(
+            shape,
+            builder,
+            def_status,
+            alias_status,
+            def_finite,
+            alias_finite,
+        );
     }
     if let info: _ClassInfo = builder.classes.get(d) {
         if (info.runtime_owned || info.unfillable_field != null) {
             return false;
         }
         for (let f in info.fields) {
-            if (!_ty_finite(f.ty, builder, def_status, alias_status, def_finite, alias_finite)) {
+            if (
+                !_ty_finite(
+                    f.ty,
+                    builder,
+                    def_status,
+                    alias_status,
+                    def_finite,
+                    alias_finite,
+                )
+            ) {
                 return false;
             }
         }
@@ -1159,7 +1250,11 @@ function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus thro
                     _JsonStatus.Json => {},
                 }
             }
-            if (has_no_json) { _JsonStatus.NoJson } else { _JsonStatus.Json }
+            if (has_no_json) {
+                _JsonStatus.NoJson
+            } else {
+                _JsonStatus.Json
+            }
         },
         let u: reflect.Union => {
             let all_empty = true;
@@ -1174,7 +1269,11 @@ function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus thro
                     _JsonStatus.Empty => {},
                 }
             }
-            if (all_empty) { _JsonStatus.Empty } else { _JsonStatus.NoJson }
+            if (all_empty) {
+                _JsonStatus.Empty
+            } else {
+                _JsonStatus.NoJson
+            }
         },
         let en: reflect.Enum => {
             if (model.shapes.has(ty)) {
@@ -1323,9 +1422,8 @@ function _empty_value(
     match (ty.kind()) {
         let p: reflect.Primitive => {
             match (p.kind()) {
-                reflect.primitive.Kind.Null | reflect.primitive.Kind.Unknown => _DefaultBox {
-                    value: null,
-                },
+                reflect.primitive.Kind.Null | reflect.primitive.Kind.Unknown =>
+                    _DefaultBox { value: null },
                 reflect.primitive.Kind.Int => _DefaultBox { value: 0 },
                 reflect.primitive.Kind.Bigint => _DefaultBox { value: 0n },
                 reflect.primitive.Kind.Float => _DefaultBox { value: 0.0 },
@@ -1336,7 +1434,9 @@ function _empty_value(
             }
         },
         let lit: reflect.Literal => _DefaultBox { value: lit.value() },
-        let a: reflect.Array => _DefaultBox { value: _make_empty_array(a.element_type()) },
+        let a: reflect.Array => _DefaultBox {
+            value: _make_empty_array(a.element_type()),
+        },
         let m: reflect.Map => _DefaultBox {
             value: _make_empty_map(m.key_type(), m.value_type()),
         },
@@ -1374,7 +1474,9 @@ function _empty_value(
             }
             null
         },
-        let ev: reflect.EnumVariant => _DefaultBox { value: ev.variant_value() },
+        let ev: reflect.EnumVariant => _DefaultBox {
+            value: ev.variant_value(),
+        },
         let u: reflect.Union => {
             let members = u.member_types();
             for (let mem in members) {
@@ -1507,7 +1609,9 @@ function _partial_default(
             }
         },
         let lit: reflect.Literal => _DefaultBox { value: lit.value() },
-        let a: reflect.Array => _DefaultBox { value: _make_empty_array(a.element_type()) },
+        let a: reflect.Array => _DefaultBox {
+            value: _make_empty_array(a.element_type()),
+        },
         let m: reflect.Map => _DefaultBox {
             value: _make_empty_map(m.key_type(), m.value_type()),
         },
@@ -1525,7 +1629,9 @@ function _partial_default(
             }
             null
         },
-        let ev: reflect.EnumVariant => _DefaultBox { value: ev.variant_value() },
+        let ev: reflect.EnumVariant => _DefaultBox {
+            value: ev.variant_value(),
+        },
         let u: reflect.Union => {
             for (let mem in u.member_types()) {
                 if (_is_optional_type(mem, [])) {
@@ -1636,7 +1742,9 @@ function _missing_default(
                 _ => null,
             }
         },
-        let a: reflect.Array => _DefaultBox { value: _make_empty_array(a.element_type()) },
+        let a: reflect.Array => _DefaultBox {
+            value: _make_empty_array(a.element_type()),
+        },
         let m: reflect.Map => _DefaultBox {
             value: _make_empty_map(m.key_type(), m.value_type()),
         },
