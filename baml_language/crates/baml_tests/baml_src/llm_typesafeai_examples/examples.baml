@@ -14,42 +14,42 @@
 // ─── shared fixtures ─────────────────────────────────────────────────────────
 
 enum Team {
-    Billing @sap.Description("Payments, charges, refunds, or invoices"),
-    Technical @sap.Description("Bugs, outages, or integrations"),
-    Account @sap.Description("Login, identity, or account access"),
+    Billing @sap.Description(text = "Payments, charges, refunds, or invoices"),
+    Technical @sap.Description(text = "Bugs, outages, or integrations"),
+    Account @sap.Description(text = "Login, identity, or account access"),
 
-    @@sap.Description("Which team should handle this ticket?")
+    @@sap.Description(text = "Which team should handle this ticket?")
 }
 
 enum Priority {
-    P0 @sap.Alias("critical") @sap.Description("Production is down or data is at risk"),
-    P1 @sap.Alias("high"),
-    P2 @sap.Alias("normal") @sap.Description("Everything else"),
+    P0 @sap.Alias(name = "critical") @sap.Description(text = "Production is down or data is at risk"),
+    P1 @sap.Alias(name = "high"),
+    P2 @sap.Alias(name = "normal") @sap.Description(text = "Everything else"),
 
-    @@sap.Description("How should this ticket be prioritized?")
+    @@sap.Description(text = "How should this ticket be prioritized?")
 }
 
 type Mood = "calm" | "concerned" | "angry";
 
 class TicketAssessment {
-    urgent: bool @sap.Description("Does this ticket require immediate attention?"),
+    urgent: bool @sap.Description(text = "Does this ticket require immediate attention?"),
     route: Team,
-    reply_within_hour: float @sap.Description("How likely is it that the customer expects a reply within the hour?"),
-    mood: Mood @sap.Description("What is the customer's emotional state?"),
+    reply_within_hour: float @sap.Description(text = "How likely is it that the customer expects a reply within the hour?"),
+    mood: Mood @sap.Description(text = "What is the customer's emotional state?"),
 }
 
 class Escalation {
-    owner: Team @sap.Description("Which team should own the escalation, not the first response?"),
+    owner: Team @sap.Description(text = "Which team should own the escalation, not the first response?"),
 }
 
 class Routed {
-    route: Team @sap.Alias("department"),
-    urgent: bool @sap.Description("Does this ticket require immediate attention?"),
+    route: Team @sap.Alias(name = "department"),
+    urgent: bool @sap.Description(text = "Does this ticket require immediate attention?"),
 }
 
 class Sentiment {
-    angry: bool @sap.Description("Is the customer angry?"),
-    churn_risk: float @sap.Description("How likely is the customer to cancel?"),
+    angry: bool @sap.Description(text = "Is the customer angry?"),
+    churn_risk: float @sap.Description(text = "How likely is the customer to cancel?"),
 }
 
 class TicketReport {
@@ -67,21 +67,21 @@ class Thread {
 }
 
 class ThreadAliased {
-    customer: Sentiment @sap.Alias("the customer"),
-    agent: Sentiment @sap.Alias("the support agent"),
+    customer: Sentiment @sap.Alias(name = "the customer"),
+    agent: Sentiment @sap.Alias(name = "the support agent"),
 }
 
 class Judged<T> {
     value: T,
-    confident: bool @sap.Description("Is the judgment about this ticket clear-cut?"),
+    confident: bool @sap.Description(text = "Is the judgment about this ticket clear-cut?"),
 }
 
 class AssessmentWithConfidence {
-    urgent: bool @sap.Description("Does this ticket require immediate attention?"),
+    urgent: bool @sap.Description(text = "Does this ticket require immediate attention?"),
     route: Team,
-    reply_within_hour: float @sap.Description("How likely is it that the customer expects a reply within the hour?"),
-    mood: Mood @sap.Description("What is the customer's emotional state?"),
-    route_confidence: float @sap.Description("How confident are you in the route?"),
+    reply_within_hour: float @sap.Description(text = "How likely is it that the customer expects a reply within the hour?"),
+    mood: Mood @sap.Description(text = "What is the customer's emotional state?"),
+    route_confidence: float @sap.Description(text = "How confident are you in the route?"),
 }
 
 class WithNotes {
@@ -108,11 +108,11 @@ class Empty {
 }
 
 enum Partial {
-    Visible @sap.Description("Shown"),
+    Visible @sap.Description(text = "Shown"),
     Also,
     Hidden @sap.Skip,
 
-    @@sap.Description("Pick one")
+    @@sap.Description(text = "Pick one")
 }
 
 // ─── shared input ────────────────────────────────────────────────────────────

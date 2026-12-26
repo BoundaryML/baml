@@ -8,7 +8,7 @@
 // ─── each naming keeps its own answers ───────────────────────────────────────
 
 class JdcPoint {
-    x: int @sap.Alias("ex"),
+    x: int @sap.Alias(name = "ex"),
     y: int,
 }
 

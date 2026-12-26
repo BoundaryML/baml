@@ -50,7 +50,7 @@ interface View<T> requires Parent {
 }
 
 class Box<T extends View<int>> {
-    value T @sap.Description("payload")
+    value T @sap.Description(text = "payload") @sap.Alias(name = "val")
 
     function get_value(self) -> T throws never {
         self.value
@@ -938,7 +938,10 @@ fn enriched_interface_is_symbolic_loc_free_and_borsh_stable() {
     else {
         panic!("Box must export as a class");
     };
+    assert_eq!(box_fields.len(), 1);
+    assert_eq!(box_fields[0].0.as_str(), "value");
     assert_eq!(box_fields[0].2.description.as_deref(), Some("payload"));
+    assert_eq!(box_fields[0].2.alias.as_deref(), Some("val"));
 
     let choose = interface
         .rows
@@ -2264,7 +2267,7 @@ fn bmeta_carries_sdk_codegen_metadata() {
 /// A documented record.
 class Record {
     /// Primary identifier.
-    id: string @baml.json.Rename("recordId"),
+    id: string @baml.json.Rename(key = "recordId"),
     extra: map<string, json> @baml.json.Flatten,
     note: string?,
     @@baml.json.OmitNulls
@@ -2273,7 +2276,7 @@ class Record {
 /// An explicit status.
 enum Status {
     /// Currently running.
-    Active @baml.json.Rename("active"),
+    Active @baml.json.Rename(key = "active"),
     Done,
 }
 

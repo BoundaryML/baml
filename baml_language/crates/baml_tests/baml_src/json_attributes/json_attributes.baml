@@ -6,10 +6,10 @@ class UseDefault {
 }
 
 class ByoVpc {
-    privateSubnets: string[] @baml.json.Rename("private_subnet_ids"),
-    securityGroups: string[]? @baml.json.Rename("security_group_ids"),
+    privateSubnets: string[] @baml.json.Rename(key = "private_subnet_ids"),
+    securityGroups: string[]? @baml.json.Rename(key = "security_group_ids"),
     type: "byo-vpc-aws",
-    vpcId: string @baml.json.Rename("vpc_id"),
+    vpcId: string @baml.json.Rename(key = "vpc_id"),
 
     @@baml.json.OmitNulls
 }
@@ -39,7 +39,7 @@ class Plain {
 }
 
 enum Mode {
-    Fast @baml.json.Rename("fast-mode")
+    Fast @baml.json.Rename(key = "fast-mode")
     Slow
 }
 
@@ -48,7 +48,7 @@ class WithMode {
 }
 
 class Both {
-    value: string @sap.Alias("shown") @baml.json.Rename("wire"),
+    value: string @sap.Alias(name = "shown") @baml.json.Rename(key = "wire"),
 }
 
 class NumberTag {
@@ -77,11 +77,11 @@ class Plain2 {
 
 class FlattenFirst {
     extra: map<string, json> @baml.json.Flatten,
-    id: string @baml.json.Rename("extra"),
+    id: string @baml.json.Rename(key = "extra"),
 }
 
 class FlattenLast {
-    id: string @baml.json.Rename("extra"),
+    id: string @baml.json.Rename(key = "extra"),
     extra: map<string, json> @baml.json.Flatten,
 }
 

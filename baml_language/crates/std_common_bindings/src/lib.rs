@@ -3492,20 +3492,6 @@ impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::reflect::U
         Self::Error(err)
     }
 }
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::reflect::WithMeta::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::reflect::WithMeta::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::reflect::WithMeta::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::reflect::WithMeta::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::reflect::WithMeta::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::reflect::WithMeta::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
 impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::reflect::class::Builder::Instance>>
     for GcThrow<'s, ::baml_native_rt::Root<'s, crate::reflect::class::Builder::Instance>>
 {
@@ -21859,39 +21845,6 @@ pub mod reflect {
             unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
         }
     }
-    pub mod WithMeta {
-        pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_7_reflect_0_8_WithMeta: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_8_WithMeta)
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_7_reflect_0_8_WithMeta: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_7_reflect_0_8_WithMeta,
-                )
-            }
-        }
-    }
     pub mod class {
         pub mod Builder {
             pub struct Instance;
@@ -22454,12 +22407,6 @@ pub mod reflect {
                 name: crate::__rt::Root<'s, crate::__rt::Str>,
                 _owner_ty: ::core::option::Option<crate::__rt::Type<'s>>,
                 _index: i64,
-                _alias: ::core::option::Option<crate::__rt::Root<'s, crate::__rt::Str>>,
-                _description: ::core::option::Option<crate::__rt::Root<'s, crate::__rt::Str>>,
-                _docstring: ::core::option::Option<crate::__rt::Root<'s, crate::__rt::Str>>,
-                _other: ::core::option::Option<
-                    crate::__rt::Root<'s, crate::__rt::Map<crate::__rt::Str, crate::__rt::Str>>,
-                >,
             ) -> ::baml_native_rt::Root<'s, Instance> {
                 unsafe extern "C" {
                     static __baml_class_7_reflect_1_4_enum_5_Value: *const u8;
@@ -22477,27 +22424,10 @@ pub mod reflect {
                     let __v =
                         unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_index, __ctx) };
                     let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                    let __v =
-                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_alias, __ctx) };
-                    let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                    let __v = unsafe {
-                        ::baml_native_rt::__glue::__ToRawVal::to_raw(_description, __ctx)
-                    };
-                    let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                    let __v =
-                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_docstring, __ctx) };
-                    let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                    let __v =
-                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_other, __ctx) };
-                    let __s6 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
                     let __fields = [
                         unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
                         unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
                         unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                        unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                        unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
-                        unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s5) },
-                        unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s6) },
                     ];
                     unsafe {
                         ::baml_native_rt::__glue::alloc_instance_by_class(

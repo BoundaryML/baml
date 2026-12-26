@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use baml_base::Name;
 use baml_compiler2_ast::ast;
 use text_size::TextRange;
@@ -15,16 +17,16 @@ pub struct EnumTags {
 }
 
 /// Raw `@` / `@@` tags and argument expressions for one enum.
-#[salsa::tracked(returns(ref))]
-pub fn enum_tags<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> EnumTags {
+#[salsa::tracked(returns(clone))]
+pub fn enum_tags<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> Arc<EnumTags> {
     let file = item.file(db);
     let item_tree = crate::file_item_tree(db, file);
     let data = &item_tree[item.id(db)];
-    EnumTags {
+    Arc::new(EnumTags {
         enum_tags: data.tags.clone(),
         variant_tags: data.variants.iter().map(|v| v.tags.clone()).collect(),
         exprs: data.tag_exprs.clone(),
-    }
+    })
 }
 
 /// Span-free semantic data for an `enum` declaration.

@@ -26,7 +26,7 @@ function main() -> bool {
     let runtime_t = reflect.Class.new(
         "VetrecLike",
         {
-            "first": optional_string.meta(description = "first field"),
+            "first": optional_string,
             "second": optional_string,
             "third": optional_string,
             "fourth": optional_string,

@@ -339,14 +339,10 @@ fn mint_class(
                 continue;
             }
         };
-        let serialized_key = row.alias.as_deref().unwrap_or(&field_name);
-        if !seen_serialized_keys.insert(serialized_key.to_string()) {
+        if !seen_serialized_keys.insert(field_name.clone()) {
             diagnostics.push(
-                runtime_type::duplicate_serialized_key(
-                    serialized_key,
-                    SerializedKeyContainer::Class,
-                )
-                .with_phase(DiagnosticPhase::Hir),
+                runtime_type::duplicate_serialized_key(&field_name, SerializedKeyContainer::Class)
+                    .with_phase(DiagnosticPhase::Hir),
             );
         }
         witness_fields.push(WitnessField {
@@ -357,10 +353,10 @@ fn mint_class(
             name: field_name,
             field_type: row.type_value.ty.clone().into(),
             field_template: bex_vm_types::TyTemplate::from(row.type_value.ty.clone()),
-            description: row.description,
-            alias: row.alias,
+            description: None,
+            alias: None,
             docstring: row.docstring,
-            other: row.other,
+            other: IndexMap::new(),
             skip: false,
             stream_done: false,
             must_exist: false,
@@ -380,17 +376,6 @@ fn mint_class(
             vm,
             &diagnostics,
         )));
-    }
-
-    for field in &mut class_fields {
-        if field.tags.is_empty() {
-            field.tags = synthesize_sap_metadata_tags(
-                vm,
-                field.alias.as_deref(),
-                field.description.as_deref(),
-                field.skip,
-            );
-        }
     }
 
     let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
@@ -605,10 +590,7 @@ fn interface_closure_members(
                         field.name.to_string(),
                         Ok(ReflectedTypeRow {
                             type_value: TypeValue::new(ty.clone()),
-                            alias: None,
-                            description: None,
                             docstring: field.docstring.clone(),
-                            other: IndexMap::new(),
                         }),
                     ));
                     taken.insert(field.name.clone(), (ty, interface_name.clone()));
@@ -1098,17 +1080,6 @@ impl BamlClassEnum for PackageReflectImpl {
             )));
         }
 
-        for variant in &mut variants {
-            if variant.tags.is_empty() {
-                variant.tags = synthesize_sap_metadata_tags(
-                    vm,
-                    variant.alias.as_deref(),
-                    variant.description.as_deref(),
-                    variant.skip,
-                );
-            }
-        }
-
         let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
         let enum_ptr = vm.tlab.alloc(Object::Enum(Box::new(Enum {
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new(enum_name)),
@@ -1211,10 +1182,6 @@ impl BamlClassEnum for PackageReflectImpl {
                     name,
                     _owner_ty: owner_ty,
                     _index: i64::try_from(idx).unwrap_or(0),
-                    _alias: Value::NULL,
-                    _description: Value::NULL,
-                    _docstring: Value::NULL,
-                    _other: Value::NULL,
                 }
                 .to_value(vm)
             })
@@ -1326,65 +1293,6 @@ fn all_tag_builders(tags: &[bex_vm_types::TagEntry]) -> Vec<Value> {
     tags.iter()
         .map(|entry| Value::object(entry.builder.function_ptr))
         .collect()
-}
-
-/// Bridge runtime-constructed `alias` / `description` / `skip` metadata
-/// (`reflect.Class.new`, `reflect.Class.builder`, `reflect.Enum.new`,
-/// `reflect.Enum.value`) into typed `sap.Alias`, `sap.Description`, and
-/// `sap.Skip` tag entries so tag-based consumers (`openai.internal.decisions`,
-/// `typesafeai.internal`, etc.) read runtime-minted declarations identically to
-/// compiled ones.
-pub(super) fn synthesize_sap_metadata_tags(
-    vm: &mut BexVm,
-    alias: Option<&str>,
-    description: Option<&str>,
-    skip: bool,
-) -> Vec<bex_vm_types::TagEntry> {
-    let mut tags = Vec::new();
-    let mut push_str_tag = |item: baml_base::LangItem, value: &str| {
-        let Some(head) = vm.lang_head(item) else {
-            return;
-        };
-        let build_fn = match vm.get_object(head.ptr()) {
-            Object::Class(c) => c.methods.get("_build").map(|m| m.function_ptr),
-            _ => None,
-        };
-        let Some(function) = build_fn else {
-            return;
-        };
-        let str_ptr = vm.alloc_string(value);
-        let bound = vm
-            .tlab
-            .alloc(Object::BoundMethod(bex_vm_types::BoundMethod {
-                function,
-                receiver: Value::object(str_ptr),
-                type_args: Box::default(),
-            }));
-        tags.push(bex_vm_types::TagEntry {
-            tag_class: head,
-            builder: bex_vm_types::ClassMethodDef {
-                function: bex_vm_types::ObjectIndex::from_raw(0),
-                function_ptr: bound,
-            },
-        });
-    };
-    if let Some(a) = alias {
-        push_str_tag(crate::lang_items::SAP_ALIAS, a);
-    }
-    if let Some(d) = description {
-        push_str_tag(crate::lang_items::SAP_DESCRIPTION, d);
-    }
-    if skip
-        && let Some(head) = vm.lang_head(crate::lang_items::SAP_SKIP)
-        && let Object::Class(c) = vm.get_object(head.ptr())
-        && let Some(method) = c.methods.get("_build").cloned()
-    {
-        tags.push(bex_vm_types::TagEntry {
-            tag_class: head,
-            builder: method,
-        });
-    }
-    tags
 }
 
 #[allow(clippy::used_underscore_items)]
@@ -1867,93 +1775,20 @@ fn alloc_runtime_composite(
 
 pub(super) struct ReflectedTypeRow {
     pub(super) type_value: TypeValue,
-    pub(super) alias: Option<String>,
-    pub(super) description: Option<String>,
     pub(super) docstring: Option<String>,
-    pub(super) other: IndexMap<String, String>,
-}
-
-/// A `reflect.WithMeta<T>` row read without interpreting its payload.
-///
-/// `T` is `type` for an ordinary field and `reflect.class.PendingType` for a
-/// recursive one, so the payload stays a raw `Value` and each caller decides
-/// what it accepts.
-pub(super) struct WithMetaRow {
-    pub(super) payload: Value,
-    pub(super) alias: Option<String>,
-    pub(super) description: Option<String>,
-    pub(super) docstring: Option<String>,
-    pub(super) other: IndexMap<String, String>,
-}
-
-/// Read `value` as a `reflect.WithMeta` wrapper. `None` when it is not one.
-pub(super) fn with_meta_row(vm: &BexVm, value: Value) -> Option<Result<WithMetaRow, String>> {
-    let instance = vm.get_instance(value.as_object_ptr()?)?;
-    let class = instance.class_object();
-    if !vm
-        .stdlib_heads()
-        .is_class(StdlibClass::WithMeta, class.type_tag)
-    {
-        return None;
-    }
-    let optional_string = |index| {
-        let value = instance.load_value(index);
-        if value.is_null() {
-            Ok(None)
-        } else {
-            vm.as_string(&value)
-                .map(|value| Some(value.to_string()))
-                .map_err(|_| "reflect.WithMeta string field has an invalid value".to_string())
-        }
-    };
-    let read = || {
-        let other = vm
-            .as_string_map(&instance.load_value(4))
-            .map_err(|_| "reflect.WithMeta.other must be map<string, string>".to_string())?
-            .iter()
-            .map(|(key, value)| {
-                vm.as_string(value)
-                    .map(|value| (key.to_string(), value.to_string()))
-                    .map_err(|_| "reflect.WithMeta.other must be map<string, string>".to_string())
-            })
-            .collect::<Result<IndexMap<_, _>, _>>()?;
-        Ok(WithMetaRow {
-            payload: instance.load_value(0),
-            alias: optional_string(1)?,
-            description: optional_string(2)?,
-            docstring: optional_string(3)?,
-            other,
-        })
-    };
-    Some(read())
 }
 
 pub(super) fn reflected_type_row(vm: &BexVm, value: Value) -> Result<ReflectedTypeRow, String> {
-    const EXPECTED: &str =
-        "class fields must be type values or reflect.WithMeta<reflect.Type> rows";
+    const EXPECTED: &str = "class fields must be type values";
     let Some(ptr) = value.as_object_ptr() else {
         return Err(EXPECTED.into());
     };
-    if let Object::Type(type_value) = vm.get_object(ptr) {
-        return Ok(ReflectedTypeRow {
-            type_value: (**type_value).clone(),
-            alias: None,
-            description: None,
-            docstring: None,
-            other: IndexMap::new(),
-        });
-    }
-    let row = with_meta_row(vm, value).ok_or_else(|| EXPECTED.to_string())??;
-    let Some(Object::Type(type_value)) = row.payload.as_object_ptr().map(|ptr| vm.get_object(ptr))
-    else {
+    let Object::Type(type_value) = vm.get_object(ptr) else {
         return Err(EXPECTED.into());
     };
     Ok(ReflectedTypeRow {
         type_value: (**type_value).clone(),
-        alias: row.alias,
-        description: row.description,
-        docstring: row.docstring,
-        other: row.other,
+        docstring: None,
     })
 }
 
@@ -2102,55 +1937,6 @@ fn reflected_enum(vm: &BexVm, view: Value) -> Result<bex_vm_types::Enum, VmRustF
 
 fn opt_string(vm: &mut BexVm, value: Option<&str>) -> Value {
     value.map_or(Value::NULL, |s| Value::object(vm.alloc_string(s)))
-}
-
-/// Pair `payload` with schema metadata as a `reflect.WithMeta` row. `payload`
-/// is a `type` value for `reflect.Type.meta` and a pending reference for
-/// `reflect.class.PendingType.meta`.
-///
-/// `WithMeta<T>` is generic, so the row carries its type argument like any
-/// other generic instance: `reflect.Type` or `reflect.class.PendingType`.
-/// The generated `copy::WithMeta::to_value` allocates without type
-/// arguments, and BAML code that tests a row's type (a `match` over
-/// `TypeView | WithMeta<Type>`) reads them.
-pub(super) fn alloc_with_meta(
-    vm: &mut BexVm,
-    payload: Value,
-    alias: Option<&str>,
-    description: Option<&str>,
-    docstring: Option<&str>,
-    other: &IndexMap<String, String>,
-) -> Value {
-    let mut entries = IndexMap::with_capacity(other.len());
-    for (key, value) in other {
-        entries.insert(
-            bex_str::BexStr::from(key.as_str()),
-            Value::object(vm.alloc_string(value.as_str())),
-        );
-    }
-    let other = Value::object(vm.alloc_map(
-        baml_type::RealizedTy::string(),
-        baml_type::RealizedTy::string(),
-        entries,
-    ));
-    let alias = opt_string(vm, alias);
-    let description = opt_string(vm, description);
-    let docstring = opt_string(vm, docstring);
-    let type_arg = match payload.as_object_ptr().map(|ptr| vm.get_object(ptr)) {
-        Some(Object::Type(_)) => bex_vm_types::RealizedTy::Type,
-        _ => {
-            let pending = vm
-                .lang_head(crate::lang_items::REFLECT_CLASS_PENDING_TYPE)
-                .unwrap_or_else(|| unreachable!("the stdlib declares reflect.class.PendingType"));
-            bex_vm_types::RealizedTy::Class(pending, Box::new([]))
-        }
-    };
-    let class = vm.lang_object(crate::lang_items::REFLECT_WITH_META);
-    Value::object(vm.tlab.alloc_instance_with_type_args(
-        class,
-        Box::new([type_arg]),
-        vec![payload, alias, description, docstring, other],
-    ))
 }
 
 pub(super) fn is_baml_identifier(value: &str) -> bool {
@@ -2313,43 +2099,12 @@ fn enum_row(vm: &BexVm, value: Value) -> Result<EnumVariant, String> {
                     tags: source.tags.clone(),
                 });
             }
-            let optional_string = |slot| {
-                let v = instance.load_value(slot);
-                if v.is_null() {
-                    Ok(None)
-                } else {
-                    vm.as_string(&v).map(|s| Some(s.to_string())).map_err(|_| {
-                        "reflect.enum.Value metadata field must be a string".to_string()
-                    })
-                }
-            };
-            let alias = optional_string(3)?;
-            let description = optional_string(4)?;
-            let docstring = optional_string(5)?;
-            let other_val = instance.load_value(6);
-            let other = if other_val.is_null() {
-                IndexMap::new()
-            } else {
-                vm.as_string_map(&other_val)
-                    .map_err(|_| {
-                        "reflect.enum.Value._other must be map<string, string>".to_string()
-                    })?
-                    .iter()
-                    .map(|(k, v)| {
-                        vm.as_string(v)
-                            .map(|s| (k.to_string(), s.to_string()))
-                            .map_err(|_| {
-                                "reflect.enum.Value._other must be map<string, string>".to_string()
-                            })
-                    })
-                    .collect::<Result<IndexMap<_, _>, _>>()?
-            };
             Ok(EnumVariant {
                 name,
-                alias,
-                description,
-                docstring,
-                other,
+                alias: None,
+                description: None,
+                docstring: None,
+                other: IndexMap::new(),
                 skip: false,
                 json_rename: None,
                 tags: Vec::new(),

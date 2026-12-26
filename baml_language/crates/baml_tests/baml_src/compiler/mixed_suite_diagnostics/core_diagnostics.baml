@@ -151,43 +151,6 @@ test "computed generic argument diagnostic names let type" {
     )
 }
 
-test "runtime duplicate serialized key matches the static diagnostic" {
-    let diagnostics = root.compiler.CompileDiagnostics(
-        {
-            "main.baml": `
-                class Collision {
-                    wire string
-                    internal int @sap.Alias("wire")
-                }
-            `,
-        },
-    );
-    let static_matches = diagnostics.filter((diagnostic) -> bool {
-        diagnostic.code == "E0149"
-    });
-    assert.equal(static_matches.length(), 1);
-    let expected = static_matches[0];
-
-    let result = reflect.Class.new(
-        "Collision",
-        {
-            "wire": string.type(),
-            "internal": int.type().meta(alias = "wire"),
-        },
-    ) catch (error) {
-        reflect.errors.CompilationError => {
-            error.diagnostics[0].code + "|" + error.diagnostics[0].message
-        },
-    };
-    let actual: string = result else {
-        throw "runtime duplicate serialized key did not throw"
-    };
-    // The Rust oracle compared the compiler's unflattened headline with the
-    // runtime-generated message. The legacy reflected `message` also appends
-    // the primary label, so use the newly exposed headline here.
-    assert.equal(actual, expected.code + "|" + expected.headline)
-}
-
 test "top-level runtime type binding is rejected" {
     root.compiler.AssertHasMessage(
         {

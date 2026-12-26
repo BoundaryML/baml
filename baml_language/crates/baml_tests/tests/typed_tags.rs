@@ -79,8 +79,8 @@ fn valid_tags_all_four_positions_check_clean() {
         r#"
 {PRELUDE}
 class User {{
-    id: int @MyFieldTag(1, flag = true),
-    @@MyClassTag("users")
+    id: int @MyFieldTag(num = 1, flag = true),
+    @@MyClassTag(label = "users")
 }}
 enum Role {{
     Admin @MyVariantTag(code = 1),
@@ -97,7 +97,7 @@ fn wrong_position_class_tag_on_field_rejected() {
             r#"
 {PRELUDE}
 class User {{
-    id: int @MyClassTag("nope"),
+    id: int @MyClassTag(label = "nope"),
 }}
 "#
         ),
@@ -113,7 +113,7 @@ fn wrong_position_field_tag_on_class_rejected() {
 {PRELUDE}
 class User {{
     id: int,
-    @@MyFieldTag(1)
+    @@MyFieldTag(num = 1)
 }}
 "#
         ),
@@ -144,7 +144,7 @@ fn wrong_position_variant_tag_on_enum_rejected() {
 {PRELUDE}
 enum Role {{
     Admin,
-    @@MyVariantTag(1)
+    @@MyVariantTag(code = 1)
 }}
 "#
         ),
@@ -207,7 +207,7 @@ fn duplicate_tag_class_rejected() {
             r#"
 {PRELUDE}
 class User {{
-    id: int @MyFieldTag(1) @MyFieldTag(2),
+    id: int @MyFieldTag(num = 1) @MyFieldTag(num = 2),
 }}
 "#
         ),
@@ -256,7 +256,7 @@ class User {{
 }}
 "#
         ),
-        "expected",
+        "mismatched types",
     );
 }
 
@@ -444,7 +444,7 @@ class IterTag {
 }
 class Sample {
     x: int,
-    @@IterTag({ "a": [1, 2], "b": [3] })
+    @@IterTag(buckets = { "a": [1, 2], "b": [3] })
 }
 "#,
     );
@@ -513,16 +513,16 @@ class CachedTag {
 const SHARED_TAG = CachedTag { label: "orig" };
 
 class User {
-    id: int @ColTag("user_id"),
-    secret: string @baml.json.Rename("secret_key") @trace.Redact,
-    @@TableTag("users")
+    id: int @ColTag(alias = "user_id"),
+    secret: string @baml.json.Rename(key = "secret_key") @trace.Redact,
+    @@TableTag(name = "users")
     @@CachedTag
 }
 
 enum Status {
-    Active @VarTag(1),
+    Active @VarTag(code = 1),
     Inactive,
-    @@EnumTag("ST_")
+    @@EnumTag(prefix = "ST_")
 }
 
 function check_vm_tags() -> string {
@@ -593,8 +593,8 @@ function check_vm_tags() -> string {
         {
             "dyn.baml": `
 class DynRow {
-    k: string @host.ColTag("dyn_k"),
-    @@host.TableTag("dyn_tbl")
+    k: string @host.ColTag(alias = "dyn_k"),
+    @@host.TableTag(name = "dyn_tbl")
 }
 `,
         },
@@ -607,46 +607,7 @@ class DynRow {
     let dcol = dcls.fields()[0].tag<ColTag>();
     if (dcol == null || dcol.alias != "dyn_k") { return "bad-dcol"; }
 
-    // Also verify runtime-constructed Class.new / Enum.new metadata bridges into sap.* tags.
-    let dyn_enum = reflect.Enum.new(
-        "DynColor",
-        [reflect.Enum.value("RED", alias = "k7", description = "warm")],
-    );
-    let dv = dyn_enum.values()[0];
-    let dv_alias = dv.tag<sap.Alias>();
-    if (dv_alias == null || dv_alias.name != "k7") { return "bad-dyn-enum-alias"; }
-    let dv_desc = dv.tag<sap.Description>();
-    if (dv_desc == null || dv_desc.text != "warm") { return "bad-dyn-enum-desc"; }
-
-    let dyn_cls = reflect.Class.new(
-        "DynCheck",
-        {
-            "ok": reflect.Type.of<bool>().meta(alias = "is_ok", description = "Passes?"),
-        },
-    );
-    let df = dyn_cls.fields()[0];
-    let df_alias = df.tag<sap.Alias>();
-    if (df_alias == null || df_alias.name != "is_ok") { return "bad-dyn-cls-alias"; }
-    let df_desc = df.tag<sap.Description>();
-    if (df_desc == null || df_desc.text != "Passes?") { return "bad-dyn-cls-desc"; }
-
-    // Also verify reflect.Class.builder (both direct Type.meta and fields_from copies).
-    let b = reflect.Class.builder("DynBuilt")
-        .fields_from(dyn_cls)
-        .field("note", reflect.Type.of<string>().meta(alias = "memo", description = "Extra note"));
-    let built_cls = b.build();
-    let bf0 = built_cls.fields()[0];
-    let bf0_alias = bf0.tag<sap.Alias>();
-    if (bf0_alias == null || bf0_alias.name != "is_ok") { return "bad-built-copied-alias"; }
-    let bf0_desc = bf0.tag<sap.Description>();
-    if (bf0_desc == null || bf0_desc.text != "Passes?") { return "bad-built-copied-desc"; }
-    let bf1 = built_cls.fields()[1];
-    let bf1_alias = bf1.tag<sap.Alias>();
-    if (bf1_alias == null || bf1_alias.name != "memo") { return "bad-built-field-alias"; }
-    let bf1_desc = bf1.tag<sap.Description>();
-    if (bf1_desc == null || bf1_desc.text != "Extra note") { return "bad-built-field-desc"; }
-
-    // Copying fields from a source class preserves non-SAP tags too (json.Rename, trace.Redact, custom).
+    // Copying fields from a source class preserves all tags (custom, json.Rename, trace.Redact).
     let copied_src = reflect.Class.builder("DynCopiedSrc").fields_from(cls).build();
     let cf0 = copied_src.fields()[0];
     let cf0_col = cf0.tag<ColTag>();
@@ -709,9 +670,9 @@ class MapOrBool {
 }
 
 class Row {
-    a: string @ListOrBool(["x", "y"]) @MapOrBool({ "a": 1 }),
-    b: string @ListOrBool([]) @MapOrBool({}),
-    c: string @ListOrBool(false) @MapOrBool(true),
+    a: string @ListOrBool(items = ["x", "y"]) @MapOrBool(meta = { "a": 1 }),
+    b: string @ListOrBool(items = []) @MapOrBool(meta = {}),
+    c: string @ListOrBool(items = false) @MapOrBool(meta = true),
 }
 "#,
     );
@@ -783,8 +744,8 @@ class AliasedMapTag {
 }
 
 class Row {
-    a: string @AliasedListTag(["x"], ["y"]) @AliasedMapTag({ "k": 1 }, { "m": 2 }),
-    b: string @AliasedListTag([], []) @AliasedMapTag({}, {}),
+    a: string @AliasedListTag(labels = ["x"], maybe = ["y"]) @AliasedMapTag(meta = { "k": 1 }, maybe = { "m": 2 }),
+    b: string @AliasedListTag(labels = [], maybe = []) @AliasedMapTag(meta = {}, maybe = {}),
 }
 "#,
     );
@@ -841,7 +802,7 @@ class PureOpTag {
 }
 
 class Row {
-    x: string @PureOpTag(3, 4),
+    x: string @PureOpTag(a = 3, b = 4),
 }
 "#,
     );
@@ -1601,9 +1562,257 @@ class BadUnionRhsTag {
 }
 
 class Row {
-    x: string @BadUnionRhsTag(1),
+    x: string @BadUnionRhsTag(rhs = 1),
 }
 "#,
         "must be pure",
     );
+}
+
+#[test]
+fn positional_defaulted_tag_arg_rejected_like_regular_calls() {
+    assert_error_contains(
+        &format!(
+            r#"
+{PRELUDE}
+class User {{
+    id: int @MyFieldTag(1),
+}}
+"#
+        ),
+        "by name",
+    );
+    assert_error_contains(
+        r#"
+class User {
+    id: int @sap.Alias("user_id"),
+}
+"#,
+        "by name",
+    );
+    assert_error_contains(
+        r#"
+class User {
+    id: int @baml.json.Rename("user_id"),
+}
+"#,
+        "by name",
+    );
+}
+
+#[test]
+fn duplicate_sap_alias_or_json_rename_has_no_special_compiler_error() {
+    assert_clean(
+        r#"
+class Foo {
+    a: string @sap.Alias(name = "shared"),
+    b: string @sap.Alias(name = "shared"),
+    c: string @baml.json.Rename(key = "wire"),
+    d: string @baml.json.Rename(key = "wire"),
+}
+enum Bar {
+    A @sap.Alias(name = "same"),
+    B @sap.Alias(name = "same"),
+    C @baml.json.Rename(key = "wire"),
+    D @baml.json.Rename(key = "wire"),
+}
+"#,
+    );
+}
+
+#[tokio::test]
+async fn const_bindings_and_compound_const_exprs_work_as_tag_args() {
+    use std::sync::Arc;
+
+    use baml_db::OptLevel;
+    use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder};
+    use sys_native::SysOpsExt;
+
+    let program = baml_tests::engine::compile_source_with_opt(
+        r#"
+const WIRE_KEY = "wire_user_name";
+const EXTRA_KEY = "extra";
+const LIMIT = 42;
+const ENABLED = true;
+
+class Meta {
+    label: string,
+    count: int,
+}
+
+const CFG = Meta { label: "cfg_wire", count: 7 };
+const CFG_BASE = Meta { label: "spread_wire", count: 9 };
+const CFG_SPREAD_WINS = Meta { label: "old_wire", ...CFG_BASE };
+const CFG_FIELD_WINS = Meta { ...CFG_BASE, label: "explicit_wire" };
+
+class RichTag {
+    keys: string[],
+    scores: map<string, int>,
+    pair: (string, bool),
+    meta: Meta,
+    implements reflect.Tag {}
+    implements reflect.FieldTag {
+        function build_tag(
+            keys: string[] = [],
+            scores: map<string, int> = {},
+            pair: (string, bool) = ("", false),
+            meta: Meta = Meta { label: "", count: 0 },
+        ) -> Self throws never {
+            RichTag { keys: keys, scores: scores, pair: pair, meta: meta }
+        }
+    }
+}
+
+class User {
+    name: string
+        @baml.json.Rename(key = WIRE_KEY)
+        @RichTag(
+            keys = [WIRE_KEY, EXTRA_KEY],
+            scores = { WIRE_KEY: -LIMIT },
+            pair = (WIRE_KEY, !ENABLED),
+            meta = Meta { label: EXTRA_KEY, count: LIMIT },
+        ),
+    cfg_field: string
+        @baml.json.Rename(key = CFG.label),
+    spread_field: string
+        @baml.json.Rename(key = CFG_SPREAD_WINS.label),
+    explicit_field: string
+        @baml.json.Rename(key = CFG_FIELD_WINS.label),
+}
+
+function check_const_tags() -> string {
+    let u = User { name: "alice", cfg_field: "v", spread_field: "s", explicit_field: "e" };
+    let encoded = baml.json.stringify(u);
+    if (encoded != "{\"wire_user_name\":\"alice\",\"cfg_wire\":\"v\",\"spread_wire\":\"s\",\"explicit_wire\":\"e\"}") {
+        return `bad-json:${encoded}`;
+    }
+
+    let cls = reflect.Type.of<User>().as_class();
+    if (cls == null) { return "no-cls"; }
+    let f = cls.fields()[0];
+    let ren = f.tag<baml.json.Rename>();
+    if (ren == null || ren.key != "wire_user_name") { return "bad-rename-tag"; }
+
+    let cfg_ren = cls.fields()[1].tag<baml.json.Rename>();
+    if (cfg_ren == null || cfg_ren.key != "cfg_wire") { return "bad-cfg-rename-tag"; }
+
+    let rich = f.tag<RichTag>();
+    if (rich == null) { return "no-rich"; }
+    if (rich.keys.length() != 2 || rich.keys[0] != "wire_user_name" || rich.keys[1] != "extra") {
+        return "bad-keys";
+    }
+    if (rich.scores["wire_user_name"] != -42) { return "bad-scores"; }
+    if (rich.pair.0 != "wire_user_name" || rich.pair.1 != false) { return "bad-pair"; }
+    if (rich.meta.label != "extra" || rich.meta.count != 42) { return "bad-meta"; }
+
+    "ok"
+}
+"#,
+        OptLevel::Zero,
+    );
+    let engine = Arc::new(
+        BexEngine::new(program, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("BexEngine starts"),
+    );
+    let result = engine
+        .call_function(
+            "user.check_const_tags",
+            Vec::new(),
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await
+        .expect("check_const_tags executes on VM");
+    assert_eq!(result, BexExternalValue::String("ok".into()));
+}
+
+#[test]
+fn method_syntax_error_does_not_suppress_field_tag_type_error() {
+    let errors = error_diagnostics_for(
+        r#"
+class Broken {
+    id: int @sap.Alias(name = 123),
+    function bad(self) -> int {
+        let f = (x: => ;
+        1
+    }
+}
+"#,
+    );
+    assert!(
+        errors.iter().any(|d| d.code() == "E0001"),
+        "expected tag type mismatch (E0001) despite unrelated method syntax error, got: {errors:#?}"
+    );
+}
+
+#[test]
+fn non_const_global_initializers_rejected_in_tags() {
+    // Direct call-initialized const
+    assert_error_contains(
+        r#"
+function make_key() -> string { "wire" }
+const K = make_key();
+class U {
+    a: string @baml.json.Rename(key = K),
+}
+"#,
+        "compile-time constant",
+    );
+
+    // Field projection on a call-initialized const object
+    assert_error_contains(
+        r#"
+class Config { label: string }
+function make_cfg() -> Config { Config { label: "wire" } }
+const CFG = make_cfg();
+class U {
+    a: string @baml.json.Rename(key = CFG.label),
+}
+"#,
+        "compile-time constant",
+    );
+
+    // Spread of a call-initialized const object
+    assert_error_contains(
+        r#"
+class Config { label: string }
+function make_cfg() -> Config { Config { label: "wire" } }
+const BASE = make_cfg();
+const CFG = Config { ...BASE };
+class U {
+    a: string @baml.json.Rename(key = CFG.label),
+}
+"#,
+        "compile-time constant",
+    );
+
+    // Non-constant binary expression inside a const object initializer
+    assert_error_contains(
+        r#"
+class Config { label: string }
+const CFG = Config { label: "wire_" + "key" };
+class U {
+    a: string @baml.json.Rename(key = CFG.label),
+}
+"#,
+        "compile-time constant",
+    );
+}
+
+#[test]
+fn deep_diamond_const_chain_validates_without_exponential_blowup() {
+    use std::fmt::Write;
+
+    let mut src = String::from(
+        "class Config { a: string, b: string }\nconst C0: Config = Config { a: \"wire\", b: \"other\" };\n",
+    );
+    for i in 1..=30 {
+        let prev = i - 1;
+        let _ = writeln!(
+            src,
+            "const C{i}: Config = Config {{ a: C{prev}.a, b: C{prev}.b }};"
+        );
+    }
+    src.push_str("class U {\n    x: string @baml.json.Rename(key = C30.a),\n}\n");
+    assert_clean(&src);
 }

@@ -257,9 +257,9 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0015
 
   × unknown tag `stream.not_null`
-    ╭─[class_decls.baml:33:87]
- 33 │     summary string? @sap.Description("A summary") @sap.Alias("sum") @sap.stream.Done @stream.not_null
-    ·                                                                                       ───────────────
+    ╭─[class_decls.baml:33:101]
+ 33 │     summary string? @sap.Description(text = "A summary") @sap.Alias(name = "sum") @sap.stream.Done @stream.not_null
+    ·                                                                                                     ───────────────
     ╰────
 
   [type] E0015
@@ -495,25 +495,25 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0016
 
   × `sap.stream.Done` implements `reflect.ClassTag`, `reflect.FieldTag`, not `reflect.VariantTag`
-    ╭─[enum_decls.baml:49:111]
- 49 │     ConfiguredVariant @sap.Description("A configured variant with many attributes") @sap.Alias("configured") @sap.stream.Done @stream.not_null @stream.with_state
-    ·                                                                                                               ───────────────
+    ╭─[enum_decls.baml:49:125]
+ 49 │     ConfiguredVariant @sap.Description(text = "A configured variant with many attributes") @sap.Alias(name = "configured") @sap.stream.Done @stream.not_null @stream.with_state
+    ·                                                                                                                             ───────────────
     ╰────
 
   [type] E0015
 
   × unknown tag `stream.not_null`
-    ╭─[enum_decls.baml:49:128]
- 49 │     ConfiguredVariant @sap.Description("A configured variant with many attributes") @sap.Alias("configured") @sap.stream.Done @stream.not_null @stream.with_state
-    ·                                                                                                                                ───────────────
+    ╭─[enum_decls.baml:49:142]
+ 49 │     ConfiguredVariant @sap.Description(text = "A configured variant with many attributes") @sap.Alias(name = "configured") @sap.stream.Done @stream.not_null @stream.with_state
+    ·                                                                                                                                              ───────────────
     ╰────
 
   [type] E0015
 
   × unknown tag `stream.with_state`
-    ╭─[enum_decls.baml:49:145]
- 49 │     ConfiguredVariant @sap.Description("A configured variant with many attributes") @sap.Alias("configured") @sap.stream.Done @stream.not_null @stream.with_state
-    ·                                                                                                                                                 ─────────────────
+    ╭─[enum_decls.baml:49:159]
+ 49 │     ConfiguredVariant @sap.Description(text = "A configured variant with many attributes") @sap.Alias(name = "configured") @sap.stream.Done @stream.not_null @stream.with_state
+    ·                                                                                                                                                               ─────────────────
     ╰────
 
   [type] E0015

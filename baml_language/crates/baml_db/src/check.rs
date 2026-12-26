@@ -183,6 +183,16 @@ pub fn prime_inference_parallel(db: &ProjectDatabase) {
                             baml_compiler2_hir::item_data::file_lets(&db, file)
                                 .iter()
                                 .map(|&binding| BodyOwnerId::Let(binding)),
+                        )
+                        .chain(
+                            baml_compiler2_hir::item_data::file_classes(&db, file)
+                                .iter()
+                                .map(|&class| BodyOwnerId::ClassTags(class)),
+                        )
+                        .chain(
+                            baml_compiler2_hir::item_data::file_enums(&db, file)
+                                .iter()
+                                .map(|&enm| BodyOwnerId::EnumTags(enm)),
                         );
                     for owner in owners {
                         if baml_compiler2_hir::body::body(&db, owner)
@@ -555,18 +565,30 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 owners.push(BodyOwnerId::ParameterDefaults(function));
             }
         }
+        for &class in baml_compiler2_hir::item_data::file_classes(db, file) {
+            owners.push(BodyOwnerId::ClassTags(class));
+        }
+        for &enm in baml_compiler2_hir::item_data::file_enums(db, file) {
+            owners.push(BodyOwnerId::EnumTags(enm));
+        }
         for owner in owners {
             // A scopeless owner (a builtin declaration's parameter
             // defaults) has no parse-taint surface; it still infers.
             let owner_tainted = match baml_compiler2_hir::body::body_scope(db, owner) {
                 Some(scope) => {
                     let idx = scope.file_scope_id(db).index() as usize;
-                    idx < index.scopes.len() && {
-                        let descendants = &index.scopes[idx].descendants;
-                        tainted.contains(&idx)
-                            || (descendants.start.index()..descendants.end.index())
-                                .any(|i| tainted.contains(&(i as usize)))
-                    }
+                    idx < index.scopes.len()
+                        && if matches!(owner, BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_))
+                        {
+                            // Class/enum tags live on the declaration header/fields,
+                            // not inside descendant method bodies.
+                            tainted.contains(&idx)
+                        } else {
+                            let descendants = &index.scopes[idx].descendants;
+                            tainted.contains(&idx)
+                                || (descendants.start.index()..descendants.end.index())
+                                    .any(|i| tainted.contains(&(i as usize)))
+                        }
                 }
                 None if matches!(owner, BodyOwnerId::ParameterDefaults(_)) => false,
                 None => continue,
@@ -2434,15 +2456,9 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::TagGenericClassNotAllowed { .. }
         | TirTypeError::TagWrongPosition { .. } => DiagnosticId::InvalidAttributeContext,
         TirTypeError::DuplicateTag { .. } => DiagnosticId::DuplicateAttribute,
-        TirTypeError::TagBuildNotPure { .. }
-        | TirTypeError::TagArgNotConstant
-        | TirTypeError::TagUnknownKeywordArg { .. }
-        | TirTypeError::TagDuplicateKeywordArg { .. }
-        | TirTypeError::TagPositionalAfterNamed { .. }
-        | TirTypeError::TagTooManyArgs { .. }
-        | TirTypeError::TagMissingRequiredArg { .. }
-        | TirTypeError::TagArgTypeMismatch { .. } => DiagnosticId::InvalidAttributeArg,
-        TirTypeError::DuplicateSerializedKey { .. } => DiagnosticId::DuplicateFieldAlias,
+        TirTypeError::TagBuildNotPure { .. } | TirTypeError::TagArgNotConstant => {
+            DiagnosticId::InvalidAttributeArg
+        }
         // Global variables.
         TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
         TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,

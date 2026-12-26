@@ -2447,7 +2447,7 @@ mod tests {
 
         let argument = CursorTest::new(
             r#"class Example {
-  value string @sap.Description("Displayed <[CURSOR]value")
+  value string @sap.Description(text = "Displayed <[CURSOR]value")
 }"#,
         );
         let block = info_at(&argument).to_describe_block();

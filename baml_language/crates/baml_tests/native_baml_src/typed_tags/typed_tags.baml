@@ -1,6 +1,6 @@
 // End-to-end runtime tests for BEP-typed-tags across Cranelift and Wasm:
 // - Custom ClassTag / FieldTag / EnumTag / VariantTag classes (single & multi-position)
-// - Positional args, named kwargs, defaulted kwargs, zero-arg bare `@Flag` and `@Flag()`
+// - Named kwargs, defaulted kwargs, zero-arg bare `@Flag` and `@Flag()`
 // - Constant arg expressions: null, bool, int, negative int, float, negative float,
 //   string, interpolation-free backtick string, Enum.Variant, array, map
 // - `docstring()` on Class, class.Field, Enum, enum.Value
@@ -118,7 +118,7 @@ class UnusedFieldTag {
 /// A tagged user record.
 class TaggedUser {
     /// Primary key.
-    id: int @ProtoField(1) @Marker,
+    id: int @ProtoField(number = 1) @Marker,
     /// Full name.
     name: string @Marker() @ProtoField(
         wire = WireKind.LengthDelimited,
@@ -131,7 +131,7 @@ class TaggedUser {
     ),
     plain: string,
 
-    @@TableTag("users", schema = "core")
+    @@TableTag(name = "users", schema = "core")
     @@Marker
 }
 
@@ -142,7 +142,7 @@ class PlainRecord {
 /// Traffic light state.
 enum Light {
     /// Stop now.
-    Red @VariantCode(-1, label = "stop") @Marker,
+    Red @VariantCode(code = -1, label = "stop") @Marker,
     /// Proceed.
     Green @Marker @VariantCode(code = 2),
     Yellow,
@@ -360,9 +360,9 @@ test "scion reflect.Package.compile preserves typed tags" {
 /// Dynamically compiled tagged model.
 class DynRow {
     /// Dynamic key.
-    k: string @host.typed_tags.ProtoField(7, packed = true),
+    k: string @host.typed_tags.ProtoField(number = 7, packed = true),
 
-    @@host.typed_tags.TableTag("dyn_rows")
+    @@host.typed_tags.TableTag(name = "dyn_rows")
 }
 `,
         },
@@ -575,7 +575,7 @@ class ComputedTag {
 /// A self-referential tag class that tags itself and its own field.
 class SelfTag {
     /// Self-tagged label.
-    label: string @SelfTag("self_field"),
+    label: string @SelfTag(label = "self_field"),
 
     implements reflect.Tag {}
     implements reflect.ClassTag {
@@ -589,22 +589,22 @@ class SelfTag {
         }
     }
 
-    @@SelfTag("self_root")
+    @@SelfTag(label = "self_root")
 }
 
 /// A generic container carrying class and field tags.
 class TaggedBox<T> {
     /// Generic payload.
-    value: T @ProtoField(10, wire = WireKind.LengthDelimited) @Marker,
+    value: T @ProtoField(number = 10, wire = WireKind.LengthDelimited) @Marker,
     /// Computed field metadata.
     note: string @ComputedTag(
-        "box_note",
+        prefix = "box_note",
         kinds = [WireKind.Varint, WireKind.LengthDelimited],
         matrix = [[1, 2], [3, 4]],
         buckets = { "a": [10, 20], "b": [-5] },
     ),
 
-    @@TableTag("boxes", schema = "generics")
+    @@TableTag(name = "boxes", schema = "generics")
     @@ComputedTag(
         prefix = "box_cls",
         kinds = [WireKind.LengthDelimited],
@@ -757,28 +757,28 @@ test "self-tagged class works without cycles" {
 // ============================================================================
 
 enum DecisionTeam {
-    Billing @sap.Description("Payments and refunds"),
-    Technical @sap.Alias("tech") @sap.Description("Bugs and outages"),
+    Billing @sap.Description(text = "Payments and refunds"),
+    Technical @sap.Alias(name = "tech") @sap.Description(text = "Bugs and outages"),
     Account,
     Hidden @sap.Skip,
 
-    @@sap.Description("Which team should handle this ticket?")
+    @@sap.Description(text = "Which team should handle this ticket?")
 }
 
 class DecisionSentiment {
-    angry: bool @sap.Description("Is the customer angry?"),
-    churn: float @sap.Description("How likely is cancellation?"),
+    angry: bool @sap.Description(text = "Is the customer angry?"),
+    churn: float @sap.Description(text = "How likely is cancellation?"),
 }
 
 class DecisionReport {
-    route: DecisionTeam @sap.Alias("department"),
-    customer: DecisionSentiment @sap.Alias("the customer"),
+    route: DecisionTeam @sap.Alias(name = "department"),
+    customer: DecisionSentiment @sap.Alias(name = "the customer"),
     notes: string? @sap.Skip,
 }
 
 class DecisionJudged<T> {
     value: T,
-    confident: bool @sap.Description("Is the judgment clear?"),
+    confident: bool @sap.Description(text = "Is the judgment clear?"),
 }
 
 class DecisionBadSkip {

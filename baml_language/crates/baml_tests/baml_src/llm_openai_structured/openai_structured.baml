@@ -14,7 +14,7 @@
 // ─── fixtures ────────────────────────────────────────────────────────────────
 
 enum StructuredMood {
-    Happy @sap.Alias("happy")
+    Happy @sap.Alias(name = "happy")
     Sad
 }
 
@@ -23,7 +23,7 @@ class StructuredPlace {
 }
 
 class StructuredAnswer {
-    title: string @sap.Alias("headline"),
+    title: string @sap.Alias(name = "headline"),
     mood: StructuredMood,
     note: string?,
     /// Where it happened.
@@ -386,7 +386,7 @@ test "a string the type refuses is a parse failure with the refusal" {
 // ─── a value that does not fit ───────────────────────────────────────────────
 
 class StructuredAgenda {
-    title: string @sap.Alias("headline"),
+    title: string @sap.Alias(name = "headline"),
     meeting: StructuredMeeting,
 }
 

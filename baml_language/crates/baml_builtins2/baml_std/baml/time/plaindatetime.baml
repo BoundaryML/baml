@@ -417,7 +417,7 @@ class PlainDateTime {
     }
 
     @@sap.Description(
-        "An ISO 8601 date and time with no timezone, for example 1979-05-27T07:32:00",
+        text = "An ISO 8601 date and time with no timezone, for example 1979-05-27T07:32:00",
     )
 }
 

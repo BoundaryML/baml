@@ -41,7 +41,7 @@ type SameTag = SameTagA | SameTagB | SameTagFallback
 
 // `@alias` renames the tag only under aliased names, so in JSON the member has
 // no field that matches the fallback's tag key.
-class AliasedTag { type: "a" @sap.Alias("kind") }
+class AliasedTag { type: "a" @sap.Alias(name = "kind") }
 class AliasedTagFallback { type: "UNKNOWN", raw: map<string, json> @baml.json.Fallback }
 type AliasedTagUnion = AliasedTag | AliasedTagFallback
 

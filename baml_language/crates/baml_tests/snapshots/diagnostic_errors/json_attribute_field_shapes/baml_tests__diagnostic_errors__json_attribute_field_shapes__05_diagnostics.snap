@@ -62,7 +62,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `x` holds keys of the object through `@baml.json.Flatten`, so it has no key for `@baml.json.Rename` to set
     ╭─[json_attribute_field_shapes.baml:21:24]
- 21 │ class RenamedFlatten { x: map<string, json> @baml.json.Flatten @baml.json.Rename("y") }
+ 21 │ class RenamedFlatten { x: map<string, json> @baml.json.Flatten @baml.json.Rename(key = "y") }
     ·                        ─
     ╰────
 

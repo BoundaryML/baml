@@ -18,7 +18,7 @@ class Envelope {
 // fields.
 interface Shaped {
   label: string @sap.stream.Done
-  weight: int @sap.Alias("w")
+  weight: int @sap.Alias(name = "w")
   hidden: bool @sap.Skip
 }
 

@@ -678,6 +678,7 @@ package reflect
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	baml_go "github.com/boundaryml/baml-go"
 	"__SDK_IMPORT__/internal/bootstrap"
@@ -725,22 +726,8 @@ func NewEnumValue(name string, options ...MetadataOption) EnumValue {
 // TypeOf converts a supported Go token to its BAML type.
 func TypeOf[T any]() Type { return baml_go.TypeOf[T]() }
 
-func withMetadataInput(metadata Metadata) baml_go.Input {
-	return baml_go.ClassWithTypeArgs(
-		"reflect.WithMeta",
-		[]baml_go.BAMLType{baml_go.MetaTypeBAMLType()},
-		map[string]baml_go.Input{
-			"ty": baml_go.Type(metadata.Type),
-			"alias": baml_go.OptionalEncoder(baml_go.String)(metadata.Alias),
-			"description": baml_go.OptionalEncoder(baml_go.String)(metadata.Description),
-			"docstring": baml_go.OptionalEncoder(baml_go.String)(metadata.Docstring),
-			"other": baml_go.MapEncoderWithType(baml_go.PrimitiveBAMLType(baml_go.StringType), baml_go.String)(metadata.Other),
-		},
-	)
-}
-
-func hasMetadata(metadata Metadata) bool {
-	return metadata.Alias != nil || metadata.Description != nil || metadata.Docstring != nil || len(metadata.Other) != 0
+func hasUnsupportedMetadata(m Metadata) bool {
+	return m.Alias != nil || m.Description != nil || m.Docstring != nil || len(m.Other) > 0
 }
 
 // Class validates and constructs a closed runtime class. Slice order is BAML
@@ -749,13 +736,14 @@ func Class(ctx context.Context, name string, fields []Field) (Type, error) {
 	if err := bootstrap.Ensure(); err != nil { return Type{}, err }
 	rows := make([]baml_go.NamedInput, len(fields))
 	for index, field := range fields {
-		value := baml_go.Type(field.Metadata.Type)
-		if hasMetadata(field.Metadata) { value = withMetadataInput(field.Metadata) }
-		rows[index] = baml_go.NamedInput{Name: field.Name, Value: value}
+		if hasUnsupportedMetadata(field.Metadata) {
+			return Type{}, fmt.Errorf("reflect.Class: field %q metadata options are not supported; attach typed tags on BAML declarations instead", field.Name)
+		}
+		rows[index] = baml_go.NamedInput{Name: field.Name, Value: baml_go.Type(field.Metadata.Type)}
 	}
 	result, err := baml_go.Call(ctx, "reflect.Class.new", map[string]baml_go.Input{
 		"name": baml_go.String(name),
-		"fields": baml_go.OrderedMap(baml_go.UnionBAMLType(baml_go.InterfaceBAMLType("reflect.TypeView"), baml_go.ClassBAMLType("reflect.WithMeta", baml_go.MetaTypeBAMLType())), rows),
+		"fields": baml_go.OrderedMap(baml_go.InterfaceBAMLType("reflect.TypeView"), rows),
 	})
 	if err != nil { return Type{}, err }
 	return viewType(result, "reflect.Class")
@@ -776,19 +764,10 @@ func Enum(ctx context.Context, name string, values []EnumValue) (Type, error) {
 	if err := bootstrap.Ensure(); err != nil { return Type{}, err }
 	rows := make([]baml_go.Input, len(values))
 	for index, value := range values {
-		if hasMetadata(value.Metadata) {
-			rows[index] = baml_go.Class("reflect.enum.Value", map[string]baml_go.Input{
-				"name": baml_go.String(value.Name),
-				"_owner_ty": baml_go.Null(),
-				"_index": baml_go.Int(-1),
-				"_alias": baml_go.OptionalEncoder(baml_go.String)(value.Metadata.Alias),
-				"_description": baml_go.OptionalEncoder(baml_go.String)(value.Metadata.Description),
-				"_docstring": baml_go.OptionalEncoder(baml_go.String)(value.Metadata.Docstring),
-				"_other": baml_go.MapEncoderWithType(baml_go.PrimitiveBAMLType(baml_go.StringType), baml_go.String)(value.Metadata.Other),
-			})
-		} else {
-			rows[index] = baml_go.String(value.Name)
+		if hasUnsupportedMetadata(value.Metadata) {
+			return Type{}, fmt.Errorf("reflect.Enum: value %q metadata options are not supported; attach typed tags on BAML declarations instead", value.Name)
 		}
+		rows[index] = baml_go.String(value.Name)
 	}
 	result, err := baml_go.Call(ctx, "reflect.Enum.new", map[string]baml_go.Input{
 		"name": baml_go.String(name),

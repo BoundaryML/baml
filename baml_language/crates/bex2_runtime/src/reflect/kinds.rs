@@ -834,10 +834,6 @@ pub unsafe extern "C" fn reflect_enum_values(
                 w.get_root(r_name),
                 w.get_root(r_owner_ty),
                 Value::int(i64::try_from(idx).unwrap_or(i64::MAX)),
-                Value::NULL,
-                Value::NULL,
-                Value::NULL,
-                Value::NULL,
             ],
         );
         let r_row = w.push_root(row);

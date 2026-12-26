@@ -29,30 +29,30 @@ enum WithCommas {
 
 // ===== Variant with attribute =====
 enum WithAttr {
-    Active @sap.Description("Currently active")
-    Inactive @sap.Description("Not active")
+    Active @sap.Description(text = "Currently active")
+    Inactive @sap.Description(text = "Not active")
 }
 
 // ===== Variant with multiple attributes =====
 enum MultiAttr {
-    Success @sap.Description("Operation succeeded") @sap.Alias("ok")
-    Failure @sap.Description("Operation failed") @sap.Alias("err")
+    Success @sap.Description(text = "Operation succeeded") @sap.Alias(name = "ok")
+    Failure @sap.Description(text = "Operation failed") @sap.Alias(name = "err")
 }
 
 // ===== Variant with long attribute exceeding limit =====
 enum LongAttr {
-    VeryImportantStatus @sap.Description("This is an extremely detailed description of the variant that pushes the line well past the default formatter line width of one hundred columns")
+    VeryImportantStatus @sap.Description(text = "This is an extremely detailed description of the variant that pushes the line well past the default formatter line width of one hundred columns")
 }
 
 // ===== Variant with many attributes exceeding limit =====
 enum ManyAttrsExceedingLimit {
-    ConfiguredVariant @sap.Description("A configured variant with many attributes") @sap.Alias("configured") @sap.stream.Done @stream.not_null @stream.with_state
+    ConfiguredVariant @sap.Description(text = "A configured variant with many attributes") @sap.Alias(name = "configured") @sap.stream.Done @stream.not_null @stream.with_state
 }
 
 // ===== Long variant name + attributes exceeding limit =====
 enum LongVariantPlusAttrs {
-    ThisIsAnExtremelyLongVariantNameByItself @sap.Description("and it also has a description") @sap.Alias("long_variant")
-    AnotherVeryLongVariantNameThatNeedsWrapping @sap.Description("another long one") @sap.Alias("another")
+    ThisIsAnExtremelyLongVariantNameByItself @sap.Description(text = "and it also has a description") @sap.Alias(name = "long_variant")
+    AnotherVeryLongVariantNameThatNeedsWrapping @sap.Description(text = "another long one") @sap.Alias(name = "another")
 }
 
 // ===== Block attribute on enum =====
@@ -210,7 +210,7 @@ enum ManyVariants {
 // ===== Extraneous whitespace =====
 enum    ExtraWhitespace    {
     A
-    B     @sap.Description(  "b"  )     @sap.Alias(  "bee"  )
+    B     @sap.Description(  text = "b"  )     @sap.Alias(  name = "bee"  )
 }
 
 // ===== Variant with dotted attribute =====

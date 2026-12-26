@@ -93,15 +93,9 @@ class Builder {
     _resolved: root.Type?,
 
     /// Append one field in definition order.
-    ///
-    /// A recursive field carries metadata the same way a resolved one does:
-    /// `PendingType.meta(...)` produces the `WithMeta<PendingType>` row, and the
-    /// metadata survives the atomic group build.
-    function field(
-        self,
-        name: string,
-        ty: root.TypeView | root.WithMeta<root.Type> | PendingType | root.WithMeta<PendingType>,
-    ) -> Builder throws root.errors.CompilationError {
+    function field(self, name: string, ty: root.TypeView | PendingType) -> Builder
+        throws root.errors.CompilationError
+    {
         let row = match (ty) {
             let view: root.TypeView => view.as_type(),
             let other => other,
@@ -112,11 +106,8 @@ class Builder {
     /// (internal) Internal native backing `field`; a field type that is not
     /// pending is a `type` value.
     //rust:allow_object_writes
-    rust function _field(
-        self,
-        name: string,
-        ty: root.Type | root.WithMeta<root.Type> | PendingType | root.WithMeta<PendingType>,
-    ) -> Builder throws root.errors.CompilationError
+    rust function _field(self, name: string, ty: root.Type | PendingType) -> Builder
+        throws root.errors.CompilationError
 
     /// Append every field of `some_class`, in declaration order, with all of
     /// its metadata: alias, description, docstring, other and skip.
@@ -180,23 +171,4 @@ class PendingType {
     /// Return the frozen type, or null while any referenced builder is pending.
     //rust:allow_object_writes
     rust function resolved(self) -> root.Type? throws never
-
-    /// Pair this pending reference with schema metadata, mirroring `reflect.Type.meta`.
-    /// Only `Builder.field` accepts the result.
-    function meta(
-        self,
-        alias: string? = null,
-        description: string? = null,
-        docstring: string? = null,
-        other: map<string, string>? = null,
-    ) -> root.WithMeta<PendingType> throws never {
-        let wrapped: root.WithMeta<PendingType> = root.WithMeta {
-            ty: self,
-            alias: alias,
-            description: description,
-            docstring: docstring,
-            other: root._copy_string_map(other),
-        };
-        wrapped
-    }
 }

@@ -8,14 +8,14 @@ class Class {
     /// Construct a closed runtime class. Map iteration order is definition order.
     function new(
         name: string,
-        fields: map<string, root.TypeView | root.WithMeta<root.Type>>,
+        fields: map<string, root.TypeView>,
         implementations: root.interface.Implementation[] = [],
     ) -> root.Class throws root.errors.CompilationError {
         // Native functions receive the omitted-argument sentinel instead of
         // evaluating BAML default expressions. Keep the public API as the BEP
         // specifies and resolve the default in this BAML wrapper before crossing
         // the native boundary.
-        Class._new(name, root._as_field_rows(fields), implementations)
+        Class._new(name, root._as_type_map(fields), implementations)
     }
 
     /// (internal) Internal native backing `new`; all arguments have been
@@ -23,7 +23,7 @@ class Class {
     //rust:allow_object_writes
     rust function _new(
         name: string,
-        fields: map<string, root.Type | root.WithMeta<root.Type>>,
+        fields: map<string, root.Type>,
         implementations: root.interface.Implementation[],
     ) -> root.Class throws root.errors.CompilationError
 
@@ -48,20 +48,17 @@ class Class {
     ///   interface in the closure has a method without a default body, if
     ///   `fields` names a field an interface already declares, or if two
     ///   interfaces declare the same field with different types.
-    function extends<I>(
-        name: string,
-        fields: map<string, root.TypeView | root.WithMeta<root.Type>>,
-    ) -> root.Class throws root.errors.CompilationError {
-        Class._extends<I>(name, root._as_field_rows(fields))
+    function extends<I>(name: string, fields: map<string, root.TypeView>) -> root.Class
+        throws root.errors.CompilationError
+    {
+        Class._extends<I>(name, root._as_type_map(fields))
     }
 
     /// (internal) Internal native backing `extends`; every field type is a
     /// `type` value.
     //rust:allow_object_writes
-    rust function _extends<I>(
-        name: string,
-        fields: map<string, root.Type | root.WithMeta<root.Type>>,
-    ) -> root.Class throws root.errors.CompilationError
+    rust function _extends<I>(name: string, fields: map<string, root.Type>) -> root.Class
+        throws root.errors.CompilationError
 
     /// Start an incrementally-defined runtime class. Builders are required when
     /// one or more fields recursively refer to the class being defined.
@@ -196,21 +193,11 @@ class Enum {
     _ty: root.Type,
 
     /// Construct one enum row for `reflect.Enum.new`.
-    function value(
-        name: string,
-        alias: string? = null,
-        description: string? = null,
-        docstring: string? = null,
-        other: map<string, string>? = null,
-    ) -> root.enum.Value throws never {
+    function value(name: string) -> root.enum.Value throws never {
         root.enum.Value {
             name: name,
             _owner_ty: null,
             _index: -1,
-            _alias: alias,
-            _description: description,
-            _docstring: docstring,
-            _other: root._copy_string_map(other),
         }
     }
 

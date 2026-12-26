@@ -5,23 +5,23 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0014
 
   × duplicate tag `sap.Alias` on `a`
-    ╭─[duplicate_attribute.baml:12:32]
- 12 │   a string @sap.Alias("first") @sap.Alias("second")
-    ·                                ────────────────────
+    ╭─[duplicate_attribute.baml:12:39]
+ 12 │   a string @sap.Alias(name = "first") @sap.Alias(name = "second")
+    ·                                       ───────────────────────────
     ╰────
 
   [type] E0014
 
   × duplicate tag `sap.Description` on `a`
-    ╭─[duplicate_attribute.baml:17:38]
- 17 │   a string @sap.Description("first") @sap.Description("second")
-    ·                                      ──────────────────────────
+    ╭─[duplicate_attribute.baml:17:45]
+ 17 │   a string @sap.Description(text = "first") @sap.Description(text = "second")
+    ·                                             ─────────────────────────────────
     ╰────
 
   [type] E0014
 
   × duplicate tag `sap.Alias` on `ACTIVE`
-    ╭─[duplicate_attribute.baml:22:27]
- 22 │   ACTIVE @sap.Alias("on") @sap.Alias("enabled")
-    ·                           ─────────────────────
+    ╭─[duplicate_attribute.baml:22:34]
+ 22 │   ACTIVE @sap.Alias(name = "on") @sap.Alias(name = "enabled")
+    ·                                  ────────────────────────────
     ╰────

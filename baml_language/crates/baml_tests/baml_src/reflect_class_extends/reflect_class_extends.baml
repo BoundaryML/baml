@@ -125,11 +125,11 @@ test "extends_takes_kind_views_as_field_types" {
 test "extends_keeps_interface_field_docs" {
     let foo_bar_t = reflect.Class.extends<ExtFooBar>(
         "FooBar",
-        { "d": int.type().meta(description = "The d field.") },
+        { "d": int.type() },
     );
     let source = foo_bar_t.to_baml();
     assert.contains(source, "  /// The a field.\n  a int\n");
-    assert.contains(source, `  d int @sap.Description("The d field.")`)
+    assert.contains(source, "  d int")
 }
 
 test "extends_realizes_generic_requirements" {

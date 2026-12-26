@@ -21,7 +21,7 @@ class UnknownFieldKind {
 }
 
 function NoteType(saved: SavedField[]) -> reflect.Class {
-    let fields: map<string, reflect.TypeView | reflect.WithMeta<reflect.Type>> = {};
+    let fields: map<string, reflect.TypeView> = {};
     for (let field in saved) {
         let ty = match (field.kind) {
             "dropdown" => {
@@ -36,12 +36,7 @@ function NoteType(saved: SavedField[]) -> reflect.Class {
             "text" => string.type(),
             _ => throw UnknownFieldKind { kind: field.kind },
         };
-        let description = if (field.kind == "bulleted_list") {
-            "use short phrases; " + field.description
-        } else {
-            field.description
-        };
-        fields.set(field.name, ty.meta(description = description))
+        fields.set(field.name, ty)
     }
     reflect.Class.new("VisitNote", fields)
 }

@@ -10,28 +10,28 @@ from baml_sdk import HostParse_sync, HostTypeEqual_sync, HostTypeName_sync, Stat
 
 
 # SDK_PARITY_LINT(skip): BEP-066 host reflection is currently exposed only by Python, TypeScript, and Go
-def test_runtime_enum_definition_decodes_alias():
-    red = reflect.Enum.value_sync("RED", alias="k7", description="warm")
+def test_runtime_enum_definition_decodes_variant():
+    red = reflect.Enum.value_sync("RED")
     category = reflect.Enum.new_sync("Category", [red, "BLUE"])
 
     assert isinstance(category, BamlType)
-    assert HostParse_sync('"k7"', _types={"T": category}) == "RED"
+    assert HostParse_sync('"RED"', _types={"T": category}) == "RED"
 
 
 # SDK_PARITY_LINT(skip): BEP-066 host reflection is currently exposed only by Python, TypeScript, and Go
-def test_runtime_class_definition_preserves_nested_metadata():
-    category = reflect.Enum.new_sync("Category", [reflect.Enum.value_sync("RED", alias="k7")])
+def test_runtime_class_definition_decodes_nested_types():
+    category = reflect.Enum.new_sync("Category", [reflect.Enum.value_sync("RED")])
     record = reflect.Class.new_sync(
         "RuntimeRecord",
         {
-            "label": reflect.Type.of(str).meta(alias="display_label"),
+            "label": reflect.Type.of(str),
             "category": category,
             "scores": reflect.Type.of(int).array(),
         },
     )
 
     parsed = HostParse_sync(
-        '{"display_label":"ok","category":"k7","scores":[1,2]}',
+        '{"label":"ok","category":"RED","scores":[1,2]}',
         _types={"T": record},
     )
     assert parsed == {"label": "ok", "category": "RED", "scores": [1, 2]}

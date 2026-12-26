@@ -14,33 +14,31 @@ import (
 	baml_go "github.com/boundaryml/baml-go"
 )
 
-func Test_runtime_enum_definition_decodes_alias(t *testing.T) {
+func Test_runtime_enum_definition_decodes_variant(t *testing.T) {
 	ctx := context.Background()
 	category, err := bamlreflect.Enum(ctx, "Category", []bamlreflect.EnumValue{
-		bamlreflect.NewEnumValue("RED", bamlreflect.WithAlias("k7"), bamlreflect.WithDescription("warm")),
+		bamlreflect.NewEnumValue("RED"),
 		bamlreflect.NewEnumValue("BLUE"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The alias parses; the value is an instance of a run-time declaration,
-	// so it crosses as the engine's own reference.
-	got, err := baml_sdk.HostParse[any](ctx, `"k7"`, baml_go.WithTypeArg("T", category))
+	got, err := baml_sdk.HostParse[any](ctx, `"RED"`, baml_go.WithTypeArg("T", category))
 	if _, ok := got.(baml_go.OpaqueHandle); err != nil || !ok {
 		t.Fatalf("runtime enum parse = %#v, %v; want an OpaqueHandle", got, err)
 	}
 }
 
-func Test_runtime_class_definition_preserves_nested_metadata(t *testing.T) {
+func Test_runtime_class_definition_decodes_nested_types(t *testing.T) {
 	ctx := context.Background()
 	category, err := bamlreflect.Enum(ctx, "Category", []bamlreflect.EnumValue{
-		bamlreflect.NewEnumValue("RED", bamlreflect.WithAlias("k7")),
+		bamlreflect.NewEnumValue("RED"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	record, err := bamlreflect.Class(ctx, "RuntimeRecord", []bamlreflect.Field{
-		bamlreflect.NewField("label", bamlreflect.TypeOf[string](), bamlreflect.WithAlias("display_label")),
+		bamlreflect.NewField("label", bamlreflect.TypeOf[string]()),
 		bamlreflect.NewField("category", category),
 		bamlreflect.NewField("scores", bamlreflect.TypeOf[int64]().Array()),
 	})
@@ -49,7 +47,7 @@ func Test_runtime_class_definition_preserves_nested_metadata(t *testing.T) {
 	}
 	got, err := baml_sdk.HostParse[any](
 		ctx,
-		`{"display_label":"ok","category":"k7","scores":[1,2]}`,
+		`{"label":"ok","category":"RED","scores":[1,2]}`,
 		baml_go.WithTypeArg("T", record),
 	)
 	if _, ok := got.(baml_go.OpaqueHandle); err != nil || !ok {

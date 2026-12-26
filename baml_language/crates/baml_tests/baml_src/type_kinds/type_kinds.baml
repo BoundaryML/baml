@@ -22,20 +22,20 @@ interface Marker {
 /// Person docs
 class Person {
     /// Name docs
-    name: string @sap.Alias("full_name") @sap.Description("Name description"),
+    name: string @sap.Alias(name = "full_name") @sap.Description(text = "Name description"),
 
-    @@sap.Alias("PersonAlias")
-    @@sap.Description("Person description")
+    @@sap.Alias(name = "PersonAlias")
+    @@sap.Description(text = "Person description")
 }
 
 /// Color docs
 enum Color {
     /// Red docs
-    Red @sap.Alias("rouge") @sap.Description("Red description"),
+    Red @sap.Alias(name = "rouge") @sap.Description(text = "Red description"),
     Blue,
 
-    @@sap.Alias("ColorAlias")
-    @@sap.Description("Color description")
+    @@sap.Alias(name = "ColorAlias")
+    @@sap.Description(text = "Color description")
 }
 
 type Callback = (x: int, label: string) -> bool throws string;

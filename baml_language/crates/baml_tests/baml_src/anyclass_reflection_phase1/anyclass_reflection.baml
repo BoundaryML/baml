@@ -94,8 +94,8 @@ test "reflected_membership_and_static_field_handles_agree_with_narrowing" {
         `
             /// Point docs
             class Point {
-                x int @sap.Description("x coordinate")
-                @@sap.Alias("point")
+                x int @sap.Description(text = "x coordinate")
+                @@sap.Alias(name = "point")
             }
 
             function main() -> bool {

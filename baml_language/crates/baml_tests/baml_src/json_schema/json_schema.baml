@@ -199,13 +199,13 @@ test "two classes with one name get distinct definitions" {
 // ─── Naming ───────────────────────────────────────────────────────────────────
 
 enum SchemaTone {
-    Calm @sap.Alias("calm")
+    Calm @sap.Alias(name = "calm")
     Loud
     Hidden @sap.Skip
 }
 
 class SchemaNamed {
-    title: string @sap.Alias("headline"),
+    title: string @sap.Alias(name = "headline"),
     tone: SchemaTone,
     note: string @sap.Skip,
     extra: string? @sap.Skip,

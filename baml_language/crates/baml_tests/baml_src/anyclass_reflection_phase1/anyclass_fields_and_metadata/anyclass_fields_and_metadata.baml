@@ -7,21 +7,21 @@
 /// Point docs
 class Point {
     /// X coord
-    x: int @sap.Alias("x_coord") @sap.Description("horizontal"),
+    x: int @sap.Alias(name = "x_coord") @sap.Description(text = "horizontal"),
     y: string?,
 
-    @@sap.Alias("point_alias")
-    @@sap.Description("2D point")
+    @@sap.Alias(name = "point_alias")
+    @@sap.Description(text = "2D point")
 }
 
 /// Color docs
 enum Color {
     /// Red doc
-    Red @sap.Alias("r") @sap.Description("crimson"),
+    Red @sap.Alias(name = "r") @sap.Description(text = "crimson"),
     Blue,
 
-    @@sap.Alias("color_alias")
-    @@sap.Description("palette")
+    @@sap.Alias(name = "color_alias")
+    @@sap.Description(text = "palette")
 }
 
 class Box<T> {

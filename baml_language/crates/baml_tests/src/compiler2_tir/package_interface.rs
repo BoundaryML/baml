@@ -51,7 +51,7 @@ interface Swapped<A, B> requires Pair<B, A> {
 }
 
 class Card {
-    title string @sap.Alias("t") @sap.Description("card title")
+    title string @sap.Alias(name = "t") @sap.Description(text = "card title")
 
     implements Anchor {
         function id(self) -> string throws never {
@@ -367,8 +367,7 @@ fn class_export_carries_attrs_bounds_and_interface_targets() {
     };
     let (field_name, _, attrs) = &body.fields()[0];
     assert_eq!(field_name.as_str(), "title");
-    assert_eq!(attrs.alias.as_deref(), Some("t"));
-    assert_eq!(attrs.description.as_deref(), Some("card title"));
+    assert_eq!(attrs.docstring, None);
 
     let id = method(methods, "id");
     let target = id

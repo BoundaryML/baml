@@ -62,8 +62,8 @@ interface Measured requires Named {
 }
 
 class Widget {
-    name string @sap.Description("public label")
-    value int @sap.Alias("score")
+    name string @sap.Description(text = "public label")
+    value int @sap.Alias(name = "score")
 
     implements Named {}
 

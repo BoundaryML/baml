@@ -1,7 +1,7 @@
 /// Static class docs
 class StaticDoc {
     /// Static field docs
-    value: string @sap.Description("Static field description"),
+    value: string @sap.Description(text = "Static field description"),
 }
 
 enum StaticState {
@@ -18,10 +18,7 @@ function main() -> string {
     let minted = reflect.Class.new(
         "Minted",
         {
-            "value": string.type().meta(
-                description = "Minted field description",
-                docstring = "Minted field docs",
-            ),
+            "value": string.type(),
         },
         implementations = [anchor],
     );
@@ -54,10 +51,8 @@ test "docstrings_render_for_static_minted_and_mounted_types" {
     assert.is_true(static_description < static_docstring);
     assert.contains(parts[2], "/// Static class docs");
     assert.contains(parts[3], "READY: Static enum value docs");
-    assert.contains(parts[4], "  /// Minted field docs\n  value string");
-    let minted_description = parts[5].index_of("/// Minted field description") ?? throw "missing minted description";
-    let minted_docstring = parts[5].index_of("/// Minted field docs") ?? throw "missing minted docstring";
-    assert.is_true(minted_description < minted_docstring);
-    assert.contains(parts[6], "/// Minted field docs");
-    assert.contains(parts[7], "/// Minted field docs")
+    assert.contains(parts[4], "  value string");
+    assert.contains(parts[5], "value: string");
+    assert.contains(parts[6], "  value string");
+    assert.contains(parts[7], "value: string")
 }

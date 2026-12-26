@@ -207,9 +207,9 @@ async fn collect_tests_user_exact_file_full_lifecycle() {
         const GPT4o = openai.ResponsesClient.new(model = "gpt-4o");
 
         class Sentiment {
-            feeling string @sap.Description("The detected sentiment")
-            confidence float @sap.Description("Confidence score between 0 and 1")
-            reasoning string @sap.Description("Brief explanation")
+            feeling string @sap.Description(text = "The detected sentiment")
+            confidence float @sap.Description(text = "Confidence score between 0 and 1")
+            reasoning string @sap.Description(text = "Brief explanation")
         }
 
         function ClassifySentiment(text: string) -> Sentiment {

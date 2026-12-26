@@ -218,6 +218,8 @@ pub enum ReturnContext {
     GlobalInitializer { name: Name },
     /// A parameter default, evaluated when the argument is omitted.
     ParameterDefault,
+    /// A tag argument expression.
+    TagArgument,
     /// A tagged template's interpolation, which runs when the template is
     /// rendered.
     TemplateInterpolation,
@@ -1580,44 +1582,6 @@ pub enum TirTypeError {
     },
     /// Tag argument expression is not a compile-time constant.
     TagArgNotConstant,
-    /// Unknown keyword argument on `build_tag`.
-    TagUnknownKeywordArg {
-        tag: DeclName,
-        arg: Name,
-    },
-    /// Duplicate keyword argument on `build_tag`.
-    TagDuplicateKeywordArg {
-        tag: DeclName,
-        arg: Name,
-    },
-    /// Positional argument written after a keyword argument in a tag call.
-    TagPositionalAfterNamed {
-        tag: DeclName,
-    },
-    /// Too many positional arguments in a tag call.
-    TagTooManyArgs {
-        tag: DeclName,
-        expected: usize,
-        got: usize,
-    },
-    /// Missing required argument in a tag call.
-    TagMissingRequiredArg {
-        tag: DeclName,
-        param: Name,
-    },
-    /// Tag argument type does not match `build_tag`'s parameter type.
-    TagArgTypeMismatch {
-        tag: DeclName,
-        param: Name,
-        expected: Ty,
-        found: Ty,
-    },
-    /// Two distinct members of a class or enum serialize to the same key via
-    /// `@sap.Alias` / `@baml.json.Rename`.
-    DuplicateSerializedKey {
-        key: String,
-        is_enum: bool,
-    },
     /// `@json.flatten` or `@json.fallback` on a field that is not
     /// `map<string, json>`.
     JsonRestFieldType {
@@ -3442,59 +3406,6 @@ impl TirTypeError {
                 TirTypeError::TagArgNotConstant => {
                     write!(f, "tag arguments must be compile-time constants")
                 }
-                TirTypeError::TagUnknownKeywordArg { tag, arg } => {
-                    write!(
-                        f,
-                        "unknown keyword argument `{arg}` on `{}.build_tag`",
-                        tag.spell(vp)
-                    )
-                }
-                TirTypeError::TagDuplicateKeywordArg { tag, arg } => {
-                    write!(
-                        f,
-                        "duplicate keyword argument `{arg}` on `{}.build_tag`",
-                        tag.spell(vp)
-                    )
-                }
-                TirTypeError::TagPositionalAfterNamed { tag } => {
-                    write!(
-                        f,
-                        "positional argument cannot follow keyword argument on `{}.build_tag`",
-                        tag.spell(vp)
-                    )
-                }
-                TirTypeError::TagTooManyArgs { tag, expected, got } => {
-                    write!(
-                        f,
-                        "`{}.build_tag` expects at most {expected} arguments, got {got}",
-                        tag.spell(vp)
-                    )
-                }
-                TirTypeError::TagMissingRequiredArg { tag, param } => {
-                    write!(
-                        f,
-                        "missing required argument `{param}` on `{}.build_tag`",
-                        tag.spell(vp)
-                    )
-                }
-                TirTypeError::TagArgTypeMismatch {
-                    tag,
-                    param,
-                    expected,
-                    found,
-                } => {
-                    write!(
-                        f,
-                        "type mismatch for `{param}` on `{}.build_tag`: expected `{}`, got `{}`",
-                        tag.spell(vp),
-                        expected.spell(vp),
-                        found.spell(vp)
-                    )
-                }
-                TirTypeError::DuplicateSerializedKey { key, is_enum } => {
-                    let container = if *is_enum { "enum" } else { "class" };
-                    write!(f, "duplicate serialized key `{key}` in {container}")
-                }
                 TirTypeError::JsonAttributeSkipped { field } => write!(
                     f,
                     "`@sap.Skip` leaves `{field}` out of JSON, which its `@baml.json` role needs"
@@ -3570,6 +3481,11 @@ impl TirTypeError {
                         "`return` is not allowed in a parameter default — a default is an \
                          expression evaluated when the argument is omitted, not part of the \
                          function body; its value is its last expression"
+                    ),
+                    ReturnContext::TagArgument => write!(
+                        f,
+                        "`return` is not allowed in a tag argument — tag arguments must be \
+                         compile-time constant expressions"
                     ),
                     ReturnContext::TemplateInterpolation => write!(
                         f,

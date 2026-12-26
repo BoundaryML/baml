@@ -14,14 +14,14 @@ import (
 func Test_reflect_facade_builds_runtime_declarations_and_decodes_their_instances(t *testing.T) {
 	ctx := context.Background()
 	category, err := bamlreflect.Enum(ctx, "Category", []bamlreflect.EnumValue{
-		bamlreflect.NewEnumValue("RED", bamlreflect.WithAlias("k7")),
+		bamlreflect.NewEnumValue("RED"),
 		bamlreflect.NewEnumValue("BLUE"),
 	})
 	if err != nil {
 		t.Fatalf("runtime enum: %v", err)
 	}
 	record, err := bamlreflect.Class(ctx, "RuntimeRecord", []bamlreflect.Field{
-		bamlreflect.NewField("label", bamlreflect.TypeOf[string](), bamlreflect.WithAlias("display_label")),
+		bamlreflect.NewField("label", bamlreflect.TypeOf[string]()),
 		bamlreflect.NewField("category", category),
 	})
 	if err != nil {

@@ -1,30 +1,30 @@
 enum Team {
-    Billing @sap.Description("Payments and refunds"),
-    Technical @sap.Alias("tech") @sap.Description("Bugs and outages"),
+    Billing @sap.Description(text = "Payments and refunds"),
+    Technical @sap.Alias(name = "tech") @sap.Description(text = "Bugs and outages"),
     Account,
     Hidden @sap.Skip,
-    @@sap.Description("Which team should handle this ticket?")
+    @@sap.Description(text = "Which team should handle this ticket?")
 }
 
 class Sentiment {
-    angry: bool @sap.Description("Is the customer angry?"),
-    churn: float @sap.Description("How likely is cancellation?"),
+    angry: bool @sap.Description(text = "Is the customer angry?"),
+    churn: float @sap.Description(text = "How likely is cancellation?"),
 }
 
 class Report {
-    route: Team @sap.Alias("department"),
-    customer: Sentiment @sap.Alias("the customer"),
-    agent: Sentiment @sap.Alias("the agent"),
-    mood: "calm" | "angry" @sap.Description("What is the mood?"),
+    route: Team @sap.Alias(name = "department"),
+    customer: Sentiment @sap.Alias(name = "the customer"),
+    agent: Sentiment @sap.Alias(name = "the agent"),
+    mood: "calm" | "angry" @sap.Description(text = "What is the mood?"),
 }
 
 class Judged<T> {
     value: T,
-    confident: bool @sap.Description("Is the judgment clear?"),
+    confident: bool @sap.Description(text = "Is the judgment clear?"),
 }
 
 class Override {
-    route: Team @sap.Description("Who owns the escalation?"),
+    route: Team @sap.Description(text = "Who owns the escalation?"),
 }
 
 class Node {
@@ -414,7 +414,7 @@ class ExactChoice {
     // The enum's wire key is "tech"; the literal's is "Technical".
     // JSON serializes both values as "Technical", so assembling the class
     // through JSON would lose which one was chosen.
-    route: Team | "Technical" @sap.Description("Choose a team or the literal label"),
+    route: Team | "Technical" @sap.Description(text = "Choose a team or the literal label"),
 }
 
 function ExactChoiceResult(message: string) -> ExactChoice {
