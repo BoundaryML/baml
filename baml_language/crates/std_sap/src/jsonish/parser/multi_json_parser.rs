@@ -69,10 +69,11 @@ pub(super) fn parse<'s>(
             continue;
         }
         if character == '('
-            && (str[..index]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            && (in_unquoted
+                || str[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
                 || !super::fixing_parser::is_tuple_start(str[index + 1..].chars())?)
         {
             if !stack.is_empty() {
@@ -81,7 +82,7 @@ pub(super) fn parse<'s>(
             continue;
         }
         match character {
-            '{' | '[' | '(' => {
+            '{' | '[' | '(' if !in_unquoted => {
                 if stack.len() >= super::fixing_parser::MAX_COLLECTION_DEPTH {
                     return if json_objects.is_empty() {
                         Err(JsonishError::DepthLimitReached)
