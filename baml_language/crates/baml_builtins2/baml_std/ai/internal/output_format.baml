@@ -61,10 +61,16 @@ function _of_llm_shape(ty: reflect.Type) -> reflect.Type? throws never {
             if (_of_media_kind(ty) != null) {
                 return null;
             }
-            ty.associated_type(reflect.Type.of<sap.FromLlmOutput<Shape = unknown>>(), "Shape")
+            ty.associated_type(
+                reflect.Type.of<sap.FromLlmOutput<Shape = unknown>>(),
+                "Shape",
+            )
         },
         let _: reflect.Enum => {
-            ty.associated_type(reflect.Type.of<sap.FromLlmOutput<Shape = unknown>>(), "Shape")
+            ty.associated_type(
+                reflect.Type.of<sap.FromLlmOutput<Shape = unknown>>(),
+                "Shape",
+            )
         },
         _ => null,
     }
@@ -411,7 +417,8 @@ class _JsonInhabitance {
                 }
             },
             let _: reflect.Function => _JsonNodeNoJson {},
-            let _: reflect.Interface | let _: reflect.GenericInterface | let _: reflect.GenericClass => {
+            let _: reflect.Interface
+                | let _: reflect.GenericInterface | let _: reflect.GenericClass => {
                 match (self.opaque.get(ty)) {
                     _JsonStatus.NoJson => _JsonNodeNoJson {},
                     _JsonStatus.Empty => _JsonNodeNever {},
@@ -616,7 +623,7 @@ class _JsonInhabitance {
                 for (let at = 0; at < count; at += 1) {
                     if (
                         self.status_table[at] == _JsonStatus.Json
-                        && self._body_status(at) == _JsonStatus.NoJson
+                            && self._body_status(at) == _JsonStatus.NoJson
                     ) {
                         self.status_table[at] = _JsonStatus.NoJson;
                         changed = true;
@@ -633,8 +640,8 @@ class _JsonInhabitance {
                 for (let at = 0; at < count; at += 1) {
                     if (
                         self.status_table[at] == _JsonStatus.Json
-                        && !finite_table[at]
-                        && self._body_finite(at, finite_table)
+                            && !finite_table[at]
+                            && self._body_finite(at, finite_table)
                     ) {
                         finite_table[at] = true;
                         changed = true;
@@ -746,10 +753,18 @@ function _of_opaque_status_for_reader(ty: reflect.Type, reader: _JsonReader) -> 
     }
 }
 
+class _OfEmptyClassFrame {
+    ty: reflect.Type,
+    cls: reflect.Class,
+    type_args: reflect.Type[],
+    max_arg_depth: int,
+    growth_steps: int,
+}
+
 function _of_has_empty_value(
     ty: reflect.Type,
     reader: _JsonReader,
-    within_classes: reflect.Type[],
+    within_classes: _OfEmptyClassFrame[],
     within_aliases: reflect.TypeAlias[],
 ) -> bool throws never {
     match (ty.kind()) {
@@ -792,13 +807,69 @@ function _of_has_empty_value(
             if (_of_is_media_for_reader(ty, reader)) {
                 return false;
             }
-            if (within_classes.includes(ty)) {
-                return false;
+            for (let frame in within_classes) {
+                if (frame.ty == ty) {
+                    return false;
+                }
             }
             if (cls.class_kind() == reflect.class.Kind.Rust) {
                 return false;
             }
-            within_classes.push(ty);
+            let cur_args = cls.type_args();
+            let cur_depth = _of_args_max_depth(cur_args);
+            let cur_growth = 0;
+            if (!cur_args.is_empty()) {
+                let distinct_classes: reflect.Class[] = [];
+                let budget = 0;
+                for (let frame in within_classes) {
+                    if (!frame.type_args.is_empty()) {
+                        let seen = false;
+                        for (let existing in distinct_classes) {
+                            if (existing.same_declaration(frame.cls)) {
+                                seen = true;
+                                break;
+                            }
+                        }
+                        if (!seen) {
+                            distinct_classes.push(frame.cls);
+                            budget += frame.type_args.length() + frame.cls.fields().length();
+                        }
+                    }
+                    if (frame.cls.same_declaration(cls)) {
+                        if (
+                            cur_depth > frame.max_arg_depth
+                                && _of_args_strictly_embed_under_ctor(cur_args, frame.type_args)
+                        ) {
+                            let step = frame.growth_steps + 1;
+                            if (step > cur_growth) {
+                                cur_growth = step;
+                            }
+                        }
+                    }
+                }
+                let seen_cur = false;
+                for (let existing in distinct_classes) {
+                    if (existing.same_declaration(cls)) {
+                        seen_cur = true;
+                        break;
+                    }
+                }
+                if (!seen_cur) {
+                    budget += cur_args.length() + cls.fields().length();
+                }
+                if (cur_growth > budget) {
+                    // Unboundedly expanding generic recursion cannot produce a
+                    // finite empty value.
+                    return false;
+                }
+            }
+            within_classes.push(_OfEmptyClassFrame {
+                ty: ty,
+                cls: cls,
+                type_args: cur_args,
+                max_arg_depth: cur_depth,
+                growth_steps: cur_growth,
+            });
             let all = true;
             for (let f in cls.fields()) {
                 if (!_of_has_empty_value(f.type, reader, within_classes, within_aliases)) {
@@ -841,12 +912,13 @@ function _of_json_discover(analysis: _JsonInhabitance, ty: reflect.Type) -> void
                 let _ = analysis.opaque.set(ty, st);
             }
         },
-        let _: reflect.Interface | let _: reflect.GenericInterface | let _: reflect.GenericClass => {
-            if (!analysis.opaque.has(ty)) {
-                let st = _of_opaque_status_for_reader(ty, analysis.reader);
-                let _ = analysis.opaque.set(ty, st);
-            }
-        },
+        let _: reflect.Interface | let _: reflect.GenericInterface | let _: reflect.GenericClass =>
+            {
+                if (!analysis.opaque.has(ty)) {
+                    let st = _of_opaque_status_for_reader(ty, analysis.reader);
+                    let _ = analysis.opaque.set(ty, st);
+                }
+            },
         let enm: reflect.Enum => {
             if (analysis.enum_index.has(ty) || analysis.variants.has(ty)) {
                 return;
@@ -1035,13 +1107,7 @@ function _reaches_media_walk(
         let _: reflect.Union => {
             for (let member in _of_flatten_union_members(ty)) {
                 if (
-                    _reaches_media_walk(
-                        member,
-                        analysis,
-                        seen_classes,
-                        seen_shaped,
-                        seen_aliases,
-                    )
+                    _reaches_media_walk(member, analysis, seen_classes, seen_shaped, seen_aliases)
                 ) {
                     return true;
                 }
@@ -1068,15 +1134,7 @@ function _reaches_media_walk(
         },
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
-                if (
-                    _reaches_media_walk(
-                        elem,
-                        analysis,
-                        seen_classes,
-                        seen_shaped,
-                        seen_aliases,
-                    )
-                ) {
+                if (_reaches_media_walk(elem, analysis, seen_classes, seen_shaped, seen_aliases)) {
                     return true;
                 }
             }
@@ -1204,7 +1262,122 @@ class _OfClassFrame {
     type_args: reflect.Type[],
     output_name: string,
     shaped: bool,
+    max_arg_depth: int,
+    growth_steps: int,
     expanded_from: _OfExpansion?,
+}
+
+function _of_ctor_depth(ty: reflect.Type, seen_aliases: reflect.TypeAlias[]) -> int throws never {
+    match (ty.kind()) {
+        let _: reflect.Union => {
+            let best = 0;
+            for (let m in _of_flatten_union_members(ty)) {
+                let d = _of_ctor_depth(m, seen_aliases);
+                if (d > best) {
+                    best = d;
+                }
+            }
+            best
+        },
+        let arr: reflect.Array => 1 + _of_ctor_depth(arr.element_type(), seen_aliases),
+        let m: reflect.Map => {
+            let kd = _of_ctor_depth(m.key_type(), seen_aliases);
+            let vd = _of_ctor_depth(m.value_type(), seen_aliases);
+            1 + (if (kd > vd) { kd } else { vd })
+        },
+        let tup: reflect.Tuple => {
+            let best = 0;
+            for (let elem in tup.element_types()) {
+                let d = _of_ctor_depth(elem, seen_aliases);
+                if (d > best) {
+                    best = d;
+                }
+            }
+            1 + best
+        },
+        let cls: reflect.Class => {
+            let args = cls.type_args();
+            if (args.is_empty()) {
+                0
+            } else {
+                let best = 0;
+                for (let arg in args) {
+                    let d = _of_ctor_depth(arg, seen_aliases);
+                    if (d > best) {
+                        best = d;
+                    }
+                }
+                1 + best
+            }
+        },
+        let iface: reflect.Interface => {
+            let args = iface.type_args();
+            if (args.is_empty()) {
+                0
+            } else {
+                let best = 0;
+                for (let arg in args) {
+                    let d = _of_ctor_depth(arg, seen_aliases);
+                    if (d > best) {
+                        best = d;
+                    }
+                }
+                1 + best
+            }
+        },
+        let fn_ty: reflect.Function => {
+            let best = _of_ctor_depth(fn_ty.return_type(), seen_aliases);
+            let td = _of_ctor_depth(fn_ty.throws_type(), seen_aliases);
+            if (td > best) {
+                best = td;
+            }
+            for (let param in fn_ty.params()) {
+                let pd = _of_ctor_depth(param.type, seen_aliases);
+                if (pd > best) {
+                    best = pd;
+                }
+            }
+            1 + best
+        },
+        let alias: reflect.TypeAlias => {
+            if (_of_alias_list_has(seen_aliases, alias)) {
+                0
+            } else {
+                seen_aliases.push(alias);
+                let d = _of_ctor_depth(alias.target(), seen_aliases);
+                let _ = seen_aliases.pop();
+                d
+            }
+        },
+        _ => 0,
+    }
+}
+
+function _of_args_max_depth(args: reflect.Type[]) -> int throws never {
+    let best = 0;
+    for (let arg in args) {
+        let d = _of_ctor_depth(arg, []);
+        if (d > best) {
+            best = d;
+        }
+    }
+    best
+}
+
+function _of_args_strictly_embed_under_ctor(
+    cur_args: reflect.Type[],
+    anc_args: reflect.Type[],
+) -> bool throws never {
+    let arg_count = cur_args.length();
+    if (anc_args.length() != arg_count) {
+        return false;
+    }
+    for (let i = 0; i < arg_count; i += 1) {
+        if (_of_strictly_embeds_under_ctor(cur_args[i], anc_args[i])) {
+            return true;
+        }
+    }
+    false
 }
 
 function _of_strictly_embeds_under_ctor(haystack: reflect.Type, needle: reflect.Type) -> bool
@@ -1313,19 +1486,18 @@ function _of_walk_shaped(
                 + "' itself";
         }
     }
-    let _ = content.shapes.set(
-        ty,
-        _OfShaped {
-            shape: shape,
-            hint: _of_llm_shape_hint(ty),
-        },
-    );
+    let _ = content.shapes.set(ty, _OfShaped {
+        shape: shape,
+        hint: _of_llm_shape_hint(ty),
+    });
     ancestry.push(_OfClassFrame {
         ty: ty,
         cls: null,
         type_args: [],
         output_name: ty.to_string(),
         shaped: true,
+        max_arg_depth: 0,
+        growth_steps: 0,
         expanded_from: null,
     });
     let err = _of_walk_ty(shape, content, visited_enums, visited_aliases, ancestry);
@@ -1343,7 +1515,14 @@ function _of_walk_ty(
     match (ty.kind()) {
         let cls: reflect.Class => {
             if let shape: reflect.Type = _of_llm_shape(ty) {
-                return _of_walk_shaped(ty, shape, content, visited_enums, visited_aliases, ancestry);
+                return _of_walk_shaped(
+                    ty,
+                    shape,
+                    content,
+                    visited_enums,
+                    visited_aliases,
+                    ancestry,
+                );
             }
             if let kind: _MediaKind = _of_media_kind(ty) {
                 let _ = content.media.set(ty, kind);
@@ -1364,52 +1543,89 @@ function _of_walk_ty(
                 }
             }
 
-            // Detect non-regular recursive generic expansion: if a generic
-            // class's type arguments strictly embed an ancestor's arguments
-            // under a non-union constructor across two consecutive steps, the
-            // instantiations grow without bound.
+            // Detect non-regular recursive generic expansion while allowing
+            // finite specialization chains (for example argument-shifting with
+            // constants such as `Shift<A, B> { next: Shift<B, int[][]>? }`).
+            // A non-expanding generic system over `S` parameter slots and `F`
+            // fields along the active ancestry can increase maximum constructor
+            // depth at most `S + F` times along any simple path before reaching
+            // a fixed point or closing an exact cycle; strictly more depth-
+            // increasing constructor-embedding steps prove an expanding cycle.
             let cur_args = cls.type_args();
+            let cur_depth = _of_args_max_depth(cur_args);
+            let cur_growth = 0;
             let cur_expanded_from: _OfExpansion? = null;
             if (!cur_args.is_empty()) {
+                let distinct_classes: reflect.Class[] = [];
+                let budget = 0;
                 for (let anc in ancestry) {
                     if (!anc.shaped) {
                         if let anc_cls: reflect.Class = anc.cls {
-                            if (anc_cls.same_declaration(cls)) {
-                                let grows = false;
-                                let arg_count = cur_args.length();
-                                if (anc.type_args.length() == arg_count) {
-                                    for (let i = 0; i < arg_count; i += 1) {
-                                        if (
-                                            _of_strictly_embeds_under_ctor(
-                                                cur_args[i],
-                                                anc.type_args[i],
-                                            )
-                                        ) {
-                                            grows = true;
-                                            break;
-                                        }
+                            if (!anc.type_args.is_empty()) {
+                                let seen = false;
+                                for (let existing in distinct_classes) {
+                                    if (existing.same_declaration(anc_cls)) {
+                                        seen = true;
+                                        break;
                                     }
                                 }
-                                if (grows) {
-                                    if let prior: _OfExpansion = anc.expanded_from {
-                                        return "Non-regular recursive generic class '"
-                                            + output_name
-                                            + "' expands from '"
-                                            + prior.ancestor_name
-                                            + "' to '"
-                                            + prior.instantiation_name
-                                            + "'";
-                                    }
-                                    if (cur_expanded_from == null) {
-                                        cur_expanded_from = _OfExpansion {
-                                            ancestor_name: anc.output_name,
-                                            instantiation_name: output_key,
-                                        };
+                                if (!seen) {
+                                    distinct_classes.push(anc_cls);
+                                    budget += anc.type_args.length() + anc_cls.fields().length();
+                                }
+                            }
+                            if (anc_cls.same_declaration(cls)) {
+                                if (
+                                    cur_depth > anc.max_arg_depth
+                                        && _of_args_strictly_embed_under_ctor(
+                                            cur_args,
+                                            anc.type_args,
+                                        )
+                                ) {
+                                    let step = anc.growth_steps + 1;
+                                    if (step > cur_growth) {
+                                        cur_growth = step;
+                                        cur_expanded_from =
+                                            if let prior: _OfExpansion = anc.expanded_from {
+                                                prior
+                                            } else {
+                                                _OfExpansion {
+                                                    ancestor_name: anc.output_name,
+                                                    instantiation_name: output_key,
+                                                }
+                                            };
                                     }
                                 }
                             }
                         }
                     }
+                }
+                let seen_cur = false;
+                for (let existing in distinct_classes) {
+                    if (existing.same_declaration(cls)) {
+                        seen_cur = true;
+                        break;
+                    }
+                }
+                if (!seen_cur) {
+                    budget += cur_args.length() + cls.fields().length();
+                }
+                if (cur_growth > budget) {
+                    let report = if let prior: _OfExpansion = cur_expanded_from {
+                        prior
+                    } else {
+                        _OfExpansion {
+                            ancestor_name: output_key,
+                            instantiation_name: output_key,
+                        }
+                    };
+                    return "Non-regular recursive generic class '"
+                        + output_name
+                        + "' expands from '"
+                        + report.ancestor_name
+                        + "' to '"
+                        + report.instantiation_name
+                        + "'";
                 }
             }
 
@@ -1430,16 +1646,13 @@ function _of_walk_ty(
                 }
             }
 
-            let _ = content.classes.set(
-                output_key,
-                _OfClass {
-                    name: output_name,
-                    alias: _of_class_alias(cls),
-                    description: _of_class_description(cls),
-                    docstring: cls.docstring(),
-                    fields: fields,
-                },
-            );
+            let _ = content.classes.set(output_key, _OfClass {
+                name: output_name,
+                alias: _of_class_alias(cls),
+                description: _of_class_description(cls),
+                docstring: cls.docstring(),
+                fields: fields,
+            });
 
             ancestry.push(_OfClassFrame {
                 ty: ty,
@@ -1447,6 +1660,8 @@ function _of_walk_ty(
                 type_args: cur_args,
                 output_name: output_key,
                 shaped: false,
+                max_arg_depth: cur_depth,
+                growth_steps: cur_growth,
                 expanded_from: cur_expanded_from,
             });
             for (let field in fields) {
@@ -1466,7 +1681,14 @@ function _of_walk_ty(
         },
         let enm: reflect.Enum => {
             if let shape: reflect.Type = _of_llm_shape(ty) {
-                return _of_walk_shaped(ty, shape, content, visited_enums, visited_aliases, ancestry);
+                return _of_walk_shaped(
+                    ty,
+                    shape,
+                    content,
+                    visited_enums,
+                    visited_aliases,
+                    ancestry,
+                );
             }
             if (!visited_enums.add(ty)) {
                 let display = enm.name();
@@ -1497,16 +1719,13 @@ function _of_walk_ty(
             if (!content.enums.has(output_name)) {
                 content.enum_reference_order.push(output_name);
             }
-            let _ = content.enums.set(
-                output_name,
-                _OfEnum {
-                    name: output_name,
-                    alias: _of_enum_alias(enm),
-                    description: _of_enum_description(enm),
-                    docstring: enm.docstring(),
-                    values: values,
-                },
-            );
+            let _ = content.enums.set(output_name, _OfEnum {
+                name: output_name,
+                alias: _of_enum_alias(enm),
+                description: _of_enum_description(enm),
+                docstring: enm.docstring(),
+                values: values,
+            });
             null
         },
         let alias: reflect.TypeAlias => {
@@ -1538,7 +1757,13 @@ function _of_walk_ty(
             _of_walk_ty(target_ty, content, visited_enums, visited_aliases, ancestry)
         },
         let arr: reflect.Array => {
-            _of_walk_ty(arr.element_type(), content, visited_enums, visited_aliases, ancestry)
+            _of_walk_ty(
+                arr.element_type(),
+                content,
+                visited_enums,
+                visited_aliases,
+                ancestry,
+            )
         },
         let tup: reflect.Tuple => {
             for (let item in tup.element_types()) {
@@ -1564,7 +1789,13 @@ function _of_walk_ty(
             ) {
                 return err;
             }
-            _of_walk_ty(m.value_type(), content, visited_enums, visited_aliases, ancestry)
+            _of_walk_ty(
+                m.value_type(),
+                content,
+                visited_enums,
+                visited_aliases,
+                ancestry,
+            )
         },
         let _: reflect.Union => {
             for (let member in _of_flatten_union_members(ty)) {
@@ -1681,15 +1912,39 @@ class _OfRenderOptions {
 
 function _of_default_render_options() -> _OfRenderOptions throws never {
     _OfRenderOptions {
-        prefix: _OfStringSetting { kind: _OfSettingKind.Auto, value: "" },
-        or_splitter: _OfStringSetting { kind: _OfSettingKind.Auto, value: "" },
-        enum_value_prefix: _OfStringSetting { kind: _OfSettingKind.Auto, value: "" },
-        hoisted_class_prefix: _OfStringSetting { kind: _OfSettingKind.Auto, value: "" },
-        hoist_classes: _OfHoistClasses { kind: _OfHoistClassesKind.Auto, subset: [] },
-        always_hoist_enums: _OfBoolSetting { kind: _OfSettingKind.Auto, value: false },
+        prefix: _OfStringSetting {
+            kind: _OfSettingKind.Auto,
+            value: "",
+        },
+        or_splitter: _OfStringSetting {
+            kind: _OfSettingKind.Auto,
+            value: "",
+        },
+        enum_value_prefix: _OfStringSetting {
+            kind: _OfSettingKind.Auto,
+            value: "",
+        },
+        hoisted_class_prefix: _OfStringSetting {
+            kind: _OfSettingKind.Auto,
+            value: "",
+        },
+        hoist_classes: _OfHoistClasses {
+            kind: _OfHoistClassesKind.Auto,
+            subset: [],
+        },
+        always_hoist_enums: _OfBoolSetting {
+            kind: _OfSettingKind.Auto,
+            value: false,
+        },
         map_style: _OfMapStyle.ObjectLiteral,
-        quote_class_fields: _OfBoolSetting { kind: _OfSettingKind.Auto, value: false },
-        render_null_as: _OfStringSetting { kind: _OfSettingKind.Auto, value: "" },
+        quote_class_fields: _OfBoolSetting {
+            kind: _OfSettingKind.Auto,
+            value: false,
+        },
+        render_null_as: _OfStringSetting {
+            kind: _OfSettingKind.Auto,
+            value: "",
+        },
     }
 }
 
@@ -1714,7 +1969,9 @@ type _RenderTy = _RtLeaf | _RtArray | _RtMap | _RtUnion;
 
 function _of_to_render_ty(ty: reflect.Type) -> _RenderTy throws never {
     match (ty.kind()) {
-        let arr: reflect.Array => _RtArray { inner: _of_to_render_ty(arr.element_type()) },
+        let arr: reflect.Array => _RtArray {
+            inner: _of_to_render_ty(arr.element_type()),
+        },
         let m: reflect.Map => _RtMap {
             key: m.key_type(),
             value: _of_to_render_ty(m.value_type()),
@@ -1790,7 +2047,9 @@ function _of_rt_answerable(content: _OutputFormatContent, rt: _RenderTy) -> _Ren
                 _RtUnion { members: kept }
             }
         },
-        let arr: _RtArray => _RtArray { inner: _of_rt_answerable(content, arr.inner) },
+        let arr: _RtArray => _RtArray {
+            inner: _of_rt_answerable(content, arr.inner),
+        },
         let m: _RtMap => _RtMap {
             key: m.key,
             value: _of_rt_answerable(content, m.value),
@@ -1814,7 +2073,9 @@ function _of_rt_shown(content: _OutputFormatContent, rt: _RenderTy) -> _RenderTy
             }
             _RtUnion { members: out }
         },
-        let arr: _RtArray => _RtArray { inner: _of_rt_shown(content, arr.inner) },
+        let arr: _RtArray => _RtArray {
+            inner: _of_rt_shown(content, arr.inner),
+        },
         let m: _RtMap => _RtMap {
             key: m.key,
             value: _of_rt_shown(content, m.value),
@@ -2208,7 +2469,7 @@ function _of_get_prefix(
         _OfSettingKind.Auto => {
             let type_word = if (
                 options.hoisted_class_prefix.kind == _OfSettingKind.Always
-                && !options.hoisted_class_prefix.value.is_empty()
+                    && !options.hoisted_class_prefix.value.is_empty()
             ) {
                 options.hoisted_class_prefix.value
             } else {
@@ -2235,11 +2496,17 @@ class _OfRenderResult {
 }
 
 function _of_ok(text: string?) -> _OfRenderResult throws never {
-    _OfRenderResult { text: text, error: null }
+    _OfRenderResult {
+        text: text,
+        error: null,
+    }
 }
 
 function _of_err(message: string) -> _OfRenderResult throws never {
-    _OfRenderResult { text: null, error: message }
+    _OfRenderResult {
+        text: null,
+        error: message,
+    }
 }
 
 function _of_render_enum(enm: _OfEnum, options: _OfRenderOptions) -> string throws never {
@@ -2310,7 +2577,12 @@ function _of_render_class_hoisted(
 
         let hints: string[] = [];
         let seen_hints: set<reflect.Type> = set.new();
-        _of_rt_collect_hints(content, _of_to_render_ty(field.field_type), hints, seen_hints);
+        _of_rt_collect_hints(
+            content,
+            _of_to_render_ty(field.field_type),
+            hints,
+            seen_hints,
+        );
 
         let doc_entries: string[] = [];
         let field_docs: string?[] = [field.description, field.docstring];
@@ -2464,13 +2736,8 @@ function _of_render_type_hoisted(
             if let err: string = key_res.error {
                 return _of_err(err);
             }
-            let val_res = _of_render_type_hoisted(
-                content,
-                m.value,
-                options,
-                hoisted_classes,
-                hoisted_enums,
-            );
+            let val_res =
+                _of_render_type_hoisted(content, m.value, options, hoisted_classes, hoisted_enums);
             if let err: string = val_res.error {
                 return _of_err(err);
             }
@@ -2503,13 +2770,8 @@ function _of_render_type_hoisted(
             }
             let rendered: string[] = [];
             for (let v in ordered) {
-                let res = _of_render_type_hoisted(
-                    content,
-                    v,
-                    options,
-                    hoisted_classes,
-                    hoisted_enums,
-                );
+                let res =
+                    _of_render_type_hoisted(content, v, options, hoisted_classes, hoisted_enums);
                 if let err: string = res.error {
                     return _of_err(err);
                 }
@@ -2539,7 +2801,9 @@ function _of_render_type_hoisted(
                 reflect.primitive.Kind.PromptAst => {
                     _of_err("Type 'ai.Prompt' is not supported in outputs")
                 },
-                _ => _of_err("Type '" + leaf.ty.to_string() + "' is not supported in outputs"),
+                _ => _of_err(
+                    "Type '" + leaf.ty.to_string() + "' is not supported in outputs",
+                ),
             },
             let tup: reflect.Tuple => {
                 let rendered: string[] = [];
@@ -2639,14 +2903,17 @@ function _of_render_type_hoisted(
             },
             let lit: reflect.Literal => _of_ok(_of_render_literal(lit)),
             let alias: reflect.TypeAlias => _of_ok(alias.name()),
-            _ => _of_err("Type '" + leaf.ty.to_string() + "' is not supported in outputs"),
+            _ => _of_err(
+                "Type '" + leaf.ty.to_string() + "' is not supported in outputs",
+            ),
         },
     }
 }
 
-function _of_render_impl(content: _OutputFormatContent, options: _OfRenderOptions) -> _OfRenderResult
-    throws never
-{
+function _of_render_impl(
+    content: _OutputFormatContent,
+    options: _OfRenderOptions,
+) -> _OfRenderResult throws never {
     if let err: string = content.build_error {
         return _of_err(err);
     }
@@ -2765,7 +3032,7 @@ function _of_render_impl(content: _OutputFormatContent, options: _OfRenderOption
     let class_defs: string[] = [];
     let hoisted_prefix = if (
         options.hoisted_class_prefix.kind == _OfSettingKind.Always
-        && !options.hoisted_class_prefix.value.is_empty()
+            && !options.hoisted_class_prefix.value.is_empty()
     ) {
         options.hoisted_class_prefix.value + " "
     } else {
@@ -2865,21 +3132,9 @@ function _of_render_impl(content: _OutputFormatContent, options: _OfRenderOption
                 }
             },
             let alias: reflect.TypeAlias => _of_ok(alias.name()),
-            _ => _of_render_type_hoisted(
-                content,
-                target,
-                options,
-                hoisted_classes,
-                hoisted_enums,
-            ),
+            _ => _of_render_type_hoisted(content, target, options, hoisted_classes, hoisted_enums),
         },
-        _ => _of_render_type_hoisted(
-            content,
-            target,
-            options,
-            hoisted_classes,
-            hoisted_enums,
-        ),
+        _ => _of_render_type_hoisted(content, target, options, hoisted_classes, hoisted_enums),
     };
     if let err: string = message_res.error {
         return _of_err(err);
@@ -2954,30 +3209,69 @@ function _render_output_format_handle(
 ) -> string throws never {
     let options = _OfRenderOptions {
         prefix: match (prefix) {
-            let s: string => _OfStringSetting { kind: _OfSettingKind.Always, value: s },
-            null => _OfStringSetting { kind: _OfSettingKind.Never, value: "" },
-            OutputFormatDefault.Auto => _OfStringSetting { kind: _OfSettingKind.Auto, value: "" },
+            let s: string => _OfStringSetting {
+                kind: _OfSettingKind.Always,
+                value: s,
+            },
+            null => _OfStringSetting {
+                kind: _OfSettingKind.Never,
+                value: "",
+            },
+            OutputFormatDefault.Auto => _OfStringSetting {
+                kind: _OfSettingKind.Auto,
+                value: "",
+            },
         },
         or_splitter: match (or_splitter) {
-            let s: string => _OfStringSetting { kind: _OfSettingKind.Always, value: s },
-            OutputFormatDefault.Auto => _OfStringSetting { kind: _OfSettingKind.Auto, value: "" },
+            let s: string => _OfStringSetting {
+                kind: _OfSettingKind.Always,
+                value: s,
+            },
+            OutputFormatDefault.Auto => _OfStringSetting {
+                kind: _OfSettingKind.Auto,
+                value: "",
+            },
         },
         enum_value_prefix: match (enum_value_prefix) {
-            let s: string => _OfStringSetting { kind: _OfSettingKind.Always, value: s },
-            null => _OfStringSetting { kind: _OfSettingKind.Never, value: "" },
-            OutputFormatDefault.Auto => _OfStringSetting { kind: _OfSettingKind.Auto, value: "" },
+            let s: string => _OfStringSetting {
+                kind: _OfSettingKind.Always,
+                value: s,
+            },
+            null => _OfStringSetting {
+                kind: _OfSettingKind.Never,
+                value: "",
+            },
+            OutputFormatDefault.Auto => _OfStringSetting {
+                kind: _OfSettingKind.Auto,
+                value: "",
+            },
         },
         hoisted_class_prefix: match (hoisted_class_prefix) {
-            let s: string => _OfStringSetting { kind: _OfSettingKind.Always, value: s },
-            null => _OfStringSetting { kind: _OfSettingKind.Never, value: "" },
-            OutputFormatDefault.Auto => _OfStringSetting { kind: _OfSettingKind.Auto, value: "" },
+            let s: string => _OfStringSetting {
+                kind: _OfSettingKind.Always,
+                value: s,
+            },
+            null => _OfStringSetting {
+                kind: _OfSettingKind.Never,
+                value: "",
+            },
+            OutputFormatDefault.Auto => _OfStringSetting {
+                kind: _OfSettingKind.Auto,
+                value: "",
+            },
         },
         hoist_classes: match (hoist_classes) {
             let b: bool => {
                 if (b) {
-                    _OfHoistClasses { kind: _OfHoistClassesKind.All, subset: [] }
+                    _OfHoistClasses {
+                        kind: _OfHoistClassesKind.All,
+                        subset: [],
+                    }
                 } else {
-                    _OfHoistClasses { kind: _OfHoistClassesKind.Auto, subset: [] }
+                    _OfHoistClasses {
+                        kind: _OfHoistClassesKind.Auto,
+                        subset: [],
+                    }
                 }
             },
             "auto" | OutputFormatDefault.Auto => _OfHoistClasses {
@@ -2990,20 +3284,35 @@ function _render_output_format_handle(
             },
         },
         always_hoist_enums: match (always_hoist_enums) {
-            let b: bool => _OfBoolSetting { kind: _OfSettingKind.Always, value: b },
-            OutputFormatDefault.Auto => _OfBoolSetting { kind: _OfSettingKind.Auto, value: false },
+            let b: bool => _OfBoolSetting {
+                kind: _OfSettingKind.Always,
+                value: b,
+            },
+            OutputFormatDefault.Auto => _OfBoolSetting {
+                kind: _OfSettingKind.Auto,
+                value: false,
+            },
         },
         map_style: match (map_style) {
             "angle" => _OfMapStyle.TypeParameters,
             "object" | OutputFormatDefault.Auto => _OfMapStyle.ObjectLiteral,
         },
         quote_class_fields: match (quote_class_fields) {
-            let b: bool => _OfBoolSetting { kind: _OfSettingKind.Always, value: b },
-            OutputFormatDefault.Auto => _OfBoolSetting { kind: _OfSettingKind.Auto, value: false },
+            let b: bool => _OfBoolSetting {
+                kind: _OfSettingKind.Always,
+                value: b,
+            },
+            OutputFormatDefault.Auto => _OfBoolSetting {
+                kind: _OfSettingKind.Auto,
+                value: false,
+            },
         },
         // `null` renders as the default spelling: there is no "never".
         render_null_as: match (render_null_as) {
-            let s: string => _OfStringSetting { kind: _OfSettingKind.Always, value: s },
+            let s: string => _OfStringSetting {
+                kind: _OfSettingKind.Always,
+                value: s,
+            },
             null | OutputFormatDefault.Auto => _OfStringSetting {
                 kind: _OfSettingKind.Auto,
                 value: "",
