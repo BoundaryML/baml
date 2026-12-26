@@ -246,213 +246,6 @@ pub fn parse(str: &str, options: ParseOptions, is_done: bool) -> Result<Value<'_
     Ok(res)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::jsonish::{CompletionState, Value};
-
-    fn to_any_of<'s>(inner: Value<'s>, s: &str) -> Value<'s> {
-        Value::AnyOf(vec![inner], s.to_string().into())
-    }
-
-    fn to_fixed<'s>(inner: Value<'s>, fixes: &[Fixes]) -> Value<'s> {
-        Value::FixedJson(Box::new(inner), fixes.to_vec())
-    }
-
-    #[test]
-    fn test_partial_int() {
-        let res = parse_func("1", ParseOptions::default(), false).unwrap();
-        assert_eq!(
-            res,
-            to_any_of(Value::Number(1.into(), CompletionState::Incomplete), "1")
-        );
-    }
-
-    #[test]
-    fn test_complete_list() {
-        let res = parse_func("[1]", ParseOptions::default(), false).unwrap();
-        assert_eq!(
-            res,
-            to_any_of(
-                Value::Array(
-                    vec![Value::Number(1.into(), CompletionState::Complete)],
-                    CompletionState::Complete
-                ),
-                "[1]"
-            )
-        );
-    }
-
-    #[test]
-    fn test_incomplete_list() {
-        let res = parse_func("[1, 2", ParseOptions::default(), false).unwrap();
-        assert_eq!(
-            res,
-            to_any_of(
-                to_fixed(
-                    to_any_of(
-                        to_fixed(
-                            Value::Array(
-                                vec![
-                                    Value::Number(1.into(), CompletionState::Complete),
-                                    Value::Number(2.into(), CompletionState::Incomplete),
-                                ],
-                                CompletionState::Incomplete
-                            ),
-                            &[]
-                        ),
-                        "[1, 2"
-                    ),
-                    &[Fixes::GreppedForJSON]
-                ),
-                "[1, 2"
-            )
-        );
-    }
-
-    #[test]
-    fn test_incomplete_nested_list() {
-        let res = parse_func("[1, 2, [3", ParseOptions::default(), false).unwrap();
-        assert_eq!(
-            res,
-            to_any_of(
-                to_fixed(
-                    to_any_of(
-                        to_fixed(
-                            Value::Array(
-                                vec![
-                                    Value::Number(1.into(), CompletionState::Complete),
-                                    Value::Number(2.into(), CompletionState::Complete),
-                                    Value::Array(
-                                        vec![Value::Number(3.into(), CompletionState::Incomplete),],
-                                        CompletionState::Incomplete
-                                    )
-                                ],
-                                CompletionState::Incomplete
-                            ),
-                            &[]
-                        ),
-                        "[1, 2, [3"
-                    ),
-                    &[Fixes::GreppedForJSON]
-                ),
-                "[1, 2, [3"
-            )
-        );
-    }
-
-    #[test]
-    fn test_markdown_multi_item_does_not_reparse_entire_input_as_string() {
-        // When markdown parsing yields multiple items (e.g., multiple code blocks plus trailing text),
-        // we should only parse the trailing text in JsonMarkdownString mode, not the full original input.
-        //
-        // Re-parsing the full input can create nested AnyOf structures that later leak via Display
-        // (e.g. strings like `AnyOf[{,AnyOf[{,{},],]]i`).
-        fn contains_trimmed_string(value: &Value, needle: &str) -> bool {
-            match value {
-                Value::String(s, _) => s.trim() == needle,
-                Value::Object(kvs, _) => {
-                    kvs.iter().any(|(_, v)| contains_trimmed_string(v, needle))
-                }
-                Value::Array(items, _) => items.iter().any(|v| contains_trimmed_string(v, needle)),
-                Value::Markdown(_, v, _) => contains_trimmed_string(v, needle),
-                Value::FixedJson(v, _) => contains_trimmed_string(v, needle),
-                Value::AnyOf(choices, original) => {
-                    original.trim() == needle
-                        || choices.iter().any(|v| contains_trimmed_string(v, needle))
-                }
-                Value::Number(_, _) | Value::Boolean(_) | Value::Null => false,
-            }
-        }
-
-        let input = r#"```json
-{"a": 1}
-```
-
-```json
-{"b": 2}
-```
-
-i"#;
-
-        let res = parse_func(input, ParseOptions::default(), false).unwrap();
-        let Value::AnyOf(choices, _) = res else {
-            panic!("Expected AnyOf, got {res:#?}");
-        };
-
-        let contains_trailing_i = choices.iter().any(|v| contains_trimmed_string(v, "i"));
-        assert!(
-            contains_trailing_i,
-            "Expected trailing markdown string candidate, got {choices:#?}"
-        );
-
-        assert!(
-            !choices
-                .iter()
-                .any(|v| matches!(v, Value::AnyOf(_, original) if original == input)),
-            "Unexpected re-parse of the full input in markdown string candidates: {choices:#?}"
-        );
-    }
-
-    #[test]
-    fn preserves_literal_serde_json_private_number_object() {
-        let input = r#"{"$serde_json::private::Number":"42"}"#;
-        let res = parse_func(input, ParseOptions::default(), true).unwrap();
-        let Value::AnyOf(choices, _) = res else {
-            panic!("Expected AnyOf, got {res:#?}");
-        };
-        let has_object = choices.iter().any(|v| {
-            matches!(
-                v,
-                Value::Object(entries, _)
-                    if entries.len() == 1
-                        && entries[0].0.as_ref() == "$serde_json::private::Number"
-                        && matches!(&entries[0].1, Value::String(s, _) if s.as_ref() == "42")
-            )
-        });
-        assert!(
-            has_object,
-            "expected literal object to be preserved as Value::Object, got {choices:#?}"
-        );
-
-        let precision_input = r#"{"note":"$serde_json::private::Number","n":18446744073709551617}"#;
-        let res = parse_func(precision_input, ParseOptions::default(), true).unwrap();
-        let Value::AnyOf(choices, _) = res else {
-            panic!("Expected AnyOf, got {res:#?}");
-        };
-        let has_exact_bigint = choices.iter().any(|v| {
-            matches!(
-                v,
-                Value::Object(entries, _)
-                    if entries.len() == 2
-                        && matches!(&entries[1].1, Value::Number(n, _) if n.to_string() == "18446744073709551617")
-            )
-        });
-        assert!(
-            has_exact_bigint,
-            "expected arbitrary-precision integer to survive sentinel path, got {choices:#?}"
-        );
-
-        let unicode_input = r#"["$serde_json::private::Number","\u0041"]"#;
-        let res = parse_func(unicode_input, ParseOptions::default(), true).unwrap();
-        let Value::AnyOf(choices, _) = res else {
-            panic!("Expected AnyOf, got {res:#?}");
-        };
-        let has_decoded_unicode = choices.iter().any(|v| {
-            matches!(
-                v,
-                Value::Array(items, _)
-                    if items.len() == 2
-                        && matches!(&items[1], Value::String(s, _) if s.as_ref() == "A")
-            )
-        });
-        assert!(
-            has_decoded_unicode,
-            "expected Unicode escape to decode cleanly on sentinel path, got {choices:#?}"
-        );
-    }
-}
-
 /// Strict RFC-8259 JSON parser used only when the input contains
 /// `serde_json`'s internal `$serde_json::private::Number` sentinel string.
 /// Delegates string decoding to `serde_json::from_str::<String>` and number
@@ -659,5 +452,212 @@ fn parse_strict_json(input: &str) -> Option<Value<'static>> {
         Some(value)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jsonish::{CompletionState, Value};
+
+    fn to_any_of<'s>(inner: Value<'s>, s: &str) -> Value<'s> {
+        Value::AnyOf(vec![inner], s.to_string().into())
+    }
+
+    fn to_fixed<'s>(inner: Value<'s>, fixes: &[Fixes]) -> Value<'s> {
+        Value::FixedJson(Box::new(inner), fixes.to_vec())
+    }
+
+    #[test]
+    fn test_partial_int() {
+        let res = parse_func("1", ParseOptions::default(), false).unwrap();
+        assert_eq!(
+            res,
+            to_any_of(Value::Number(1.into(), CompletionState::Incomplete), "1")
+        );
+    }
+
+    #[test]
+    fn test_complete_list() {
+        let res = parse_func("[1]", ParseOptions::default(), false).unwrap();
+        assert_eq!(
+            res,
+            to_any_of(
+                Value::Array(
+                    vec![Value::Number(1.into(), CompletionState::Complete)],
+                    CompletionState::Complete
+                ),
+                "[1]"
+            )
+        );
+    }
+
+    #[test]
+    fn test_incomplete_list() {
+        let res = parse_func("[1, 2", ParseOptions::default(), false).unwrap();
+        assert_eq!(
+            res,
+            to_any_of(
+                to_fixed(
+                    to_any_of(
+                        to_fixed(
+                            Value::Array(
+                                vec![
+                                    Value::Number(1.into(), CompletionState::Complete),
+                                    Value::Number(2.into(), CompletionState::Incomplete),
+                                ],
+                                CompletionState::Incomplete
+                            ),
+                            &[]
+                        ),
+                        "[1, 2"
+                    ),
+                    &[Fixes::GreppedForJSON]
+                ),
+                "[1, 2"
+            )
+        );
+    }
+
+    #[test]
+    fn test_incomplete_nested_list() {
+        let res = parse_func("[1, 2, [3", ParseOptions::default(), false).unwrap();
+        assert_eq!(
+            res,
+            to_any_of(
+                to_fixed(
+                    to_any_of(
+                        to_fixed(
+                            Value::Array(
+                                vec![
+                                    Value::Number(1.into(), CompletionState::Complete),
+                                    Value::Number(2.into(), CompletionState::Complete),
+                                    Value::Array(
+                                        vec![Value::Number(3.into(), CompletionState::Incomplete),],
+                                        CompletionState::Incomplete
+                                    )
+                                ],
+                                CompletionState::Incomplete
+                            ),
+                            &[]
+                        ),
+                        "[1, 2, [3"
+                    ),
+                    &[Fixes::GreppedForJSON]
+                ),
+                "[1, 2, [3"
+            )
+        );
+    }
+
+    #[test]
+    fn test_markdown_multi_item_does_not_reparse_entire_input_as_string() {
+        // When markdown parsing yields multiple items (e.g., multiple code blocks plus trailing text),
+        // we should only parse the trailing text in JsonMarkdownString mode, not the full original input.
+        //
+        // Re-parsing the full input can create nested AnyOf structures that later leak via Display
+        // (e.g. strings like `AnyOf[{,AnyOf[{,{},],]]i`).
+        fn contains_trimmed_string(value: &Value, needle: &str) -> bool {
+            match value {
+                Value::String(s, _) => s.trim() == needle,
+                Value::Object(kvs, _) => {
+                    kvs.iter().any(|(_, v)| contains_trimmed_string(v, needle))
+                }
+                Value::Array(items, _) => items.iter().any(|v| contains_trimmed_string(v, needle)),
+                Value::Markdown(_, v, _) => contains_trimmed_string(v, needle),
+                Value::FixedJson(v, _) => contains_trimmed_string(v, needle),
+                Value::AnyOf(choices, original) => {
+                    original.trim() == needle
+                        || choices.iter().any(|v| contains_trimmed_string(v, needle))
+                }
+                Value::Number(_, _) | Value::Boolean(_) | Value::Null => false,
+            }
+        }
+
+        let input = r#"```json
+{"a": 1}
+```
+
+```json
+{"b": 2}
+```
+
+i"#;
+
+        let res = parse_func(input, ParseOptions::default(), false).unwrap();
+        let Value::AnyOf(choices, _) = res else {
+            panic!("Expected AnyOf, got {res:#?}");
+        };
+
+        let contains_trailing_i = choices.iter().any(|v| contains_trimmed_string(v, "i"));
+        assert!(
+            contains_trailing_i,
+            "Expected trailing markdown string candidate, got {choices:#?}"
+        );
+
+        assert!(
+            !choices
+                .iter()
+                .any(|v| matches!(v, Value::AnyOf(_, original) if original == input)),
+            "Unexpected re-parse of the full input in markdown string candidates: {choices:#?}"
+        );
+    }
+
+    #[test]
+    fn preserves_literal_serde_json_private_number_object() {
+        let input = r#"{"$serde_json::private::Number":"42"}"#;
+        let res = parse_func(input, ParseOptions::default(), true).unwrap();
+        let Value::AnyOf(choices, _) = res else {
+            panic!("Expected AnyOf, got {res:#?}");
+        };
+        let has_object = choices.iter().any(|v| {
+            matches!(
+                v,
+                Value::Object(entries, _)
+                    if entries.len() == 1
+                        && entries[0].0.as_ref() == "$serde_json::private::Number"
+                        && matches!(&entries[0].1, Value::String(s, _) if s.as_ref() == "42")
+            )
+        });
+        assert!(
+            has_object,
+            "expected literal object to be preserved as Value::Object, got {choices:#?}"
+        );
+
+        let precision_input = r#"{"note":"$serde_json::private::Number","n":18446744073709551617}"#;
+        let res = parse_func(precision_input, ParseOptions::default(), true).unwrap();
+        let Value::AnyOf(choices, _) = res else {
+            panic!("Expected AnyOf, got {res:#?}");
+        };
+        let has_exact_bigint = choices.iter().any(|v| {
+            matches!(
+                v,
+                Value::Object(entries, _)
+                    if entries.len() == 2
+                        && matches!(&entries[1].1, Value::Number(n, _) if n.to_string() == "18446744073709551617")
+            )
+        });
+        assert!(
+            has_exact_bigint,
+            "expected arbitrary-precision integer to survive sentinel path, got {choices:#?}"
+        );
+
+        let unicode_input = r#"["$serde_json::private::Number","\u0041"]"#;
+        let res = parse_func(unicode_input, ParseOptions::default(), true).unwrap();
+        let Value::AnyOf(choices, _) = res else {
+            panic!("Expected AnyOf, got {res:#?}");
+        };
+        let has_decoded_unicode = choices.iter().any(|v| {
+            matches!(
+                v,
+                Value::Array(items, _)
+                    if items.len() == 2
+                        && matches!(&items[1], Value::String(s, _) if s.as_ref() == "A")
+            )
+        });
+        assert!(
+            has_decoded_unicode,
+            "expected Unicode escape to decode cleanly on sentinel path, got {choices:#?}"
+        );
     }
 }
