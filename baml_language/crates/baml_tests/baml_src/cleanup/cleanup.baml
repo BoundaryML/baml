@@ -320,6 +320,7 @@ test "cleanup local in loop iterations and break continue" {
 function replace_after_gc(old_log: string[], new_log: string[]) -> Resource throws never {
     baml.sys.collect_garbage();
     old_log.push("used");
+    assert.equal(old_log, ["used"]);
     Resource { log: new_log }
 }
 
@@ -329,7 +330,6 @@ test "reassignment keeps old cleanup alive across RHS evaluation" {
     {
         let resource = Resource { log: old_log };
         resource = replace_after_gc(resource.log, new_log);
-        assert.equal(old_log, ["used"]);
         baml.sys.collect_garbage();
         assert.equal(old_log, ["used", "cleaned"]);
         push_after_gc(resource.log);
@@ -517,23 +517,17 @@ test "scenario 3a: closure capturing cleanup stays alive until block exit" {
 }
 
 // Scenario 3B: Future<Resource> stays alive until block exit even without awaiting after GC.
+function await_and_discard(fut: baml.future.Future<Resource, never>) -> void throws never {
+    let _ = await fut;
+}
+
 test "scenario 3b: future holding cleanup stays alive until block exit" {
     let log: string[] = [];
     {
-        let ch: baml.sync.Channel<int> = baml.sync.Channel.unbounded();
-        let _fut = spawn {
-            let r = Resource { log };
-            ch.send(1);
-            r
-        };
-        let _ = ch.recv();
-        // Let the spawned task finish returning `r` into `_fut`.
-        let i = 0;
-        while (i < 4) {
-            let y = spawn { i };
-            await y;
-            i += 1;
-        }
+        let _fut = spawn { Resource { log } };
+        // Join the spawned task and discard the returned reference so `_fut` is
+        // the sole root holding the completed `Resource`.
+        await_and_discard(_fut);
         push_after_gc(log);
         assert.equal(log, ["used"]);
     }

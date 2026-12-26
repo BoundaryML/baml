@@ -230,22 +230,18 @@ fn linked_ty_may_contain_cleanup(
             if !visited.insert(id.as_usize()) {
                 return false;
             }
-            let result = (|| {
-                let Some((_, td)) = type_defs.get(id.as_usize()) else {
-                    return true;
-                };
-                let LocalTypeDecl::Class(cls) = &td.decl else {
-                    return true;
-                };
-                if cls.cleanup.is_some() {
-                    return true;
-                }
-                cls.fields
-                    .iter()
-                    .any(|f| linked_ty_may_contain_cleanup(type_defs, &f.ty, visited))
-            })();
-            visited.remove(&id.as_usize());
-            result
+            let Some((_, td)) = type_defs.get(id.as_usize()) else {
+                return true;
+            };
+            let LocalTypeDecl::Class(cls) = &td.decl else {
+                return true;
+            };
+            if cls.cleanup.is_some() {
+                return true;
+            }
+            cls.fields
+                .iter()
+                .any(|f| linked_ty_may_contain_cleanup(type_defs, &f.ty, visited))
         }
         RuntimeTy::List(elem) => linked_ty_may_contain_cleanup(type_defs, elem, visited),
         RuntimeTy::Map { key, value } => {
