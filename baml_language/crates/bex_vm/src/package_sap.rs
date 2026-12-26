@@ -40,7 +40,8 @@ use crate::{
     clippy::elidable_lifetime_names,
     clippy::get_first,
     clippy::needless_lifetimes,
-    clippy::redundant_closure_call
+    clippy::redundant_closure_call,
+    clippy::struct_excessive_bools
 )]
 mod generated {
     use super::*;
