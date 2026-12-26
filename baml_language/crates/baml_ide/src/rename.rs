@@ -24,6 +24,12 @@
 //! rename is destructive enough that refusing the whole edit beats writing
 //! one wrong byte.
 //!
+//! The new name is checked too. BAML allows shadowing, so a new name that
+//! already means something where the edit lands can leave a program that
+//! compiles and does something else. `check_new_name` refuses those renames
+//! for locals and items. It does not look at members, whose names are found
+//! through a receiver's type.
+//!
 //! The claim under all of it — that an accepted rename leaves a program
 //! that still compiles — is tested by EXECUTION: the tests apply the edits
 //! and run the checker over the result, so a group missing a coupled
@@ -32,18 +38,23 @@
 
 use baml_base::{Name, SourceFile};
 use baml_compiler2_hir::{
+    contributions::Definition,
     item_data::{self, MethodOwner},
     loc::{ClassLoc, DeclRef, ImplLoc, InterfaceLoc},
+    resolve::TypeScopeNameKind,
+    scope::FileScopeId,
+    semantic_index::{BindingId, BindingKind, FileSemanticIndex, PathResolution},
 };
 use baml_compiler2_hir_ty::extern_loc::{
     extern_class_row, extern_function_row, extern_interface_row,
 };
+use baml_syntax::token::TokenKind;
 use text_size::TextSize;
 
 use crate::{
-    resolve::{Location, SymbolTarget, symbol_at, target_definition},
-    syntax::find_token_at_offset,
-    usages::usages_of,
+    resolve::{Location, SymbolTarget, symbol_at, target_definition, template_name_ty},
+    syntax::{dotted_chain_to, find_token_at_offset},
+    usages::{NameInBody, names_in_body, names_in_file, usages_of},
 };
 
 /// Why a rename cannot proceed.
@@ -73,6 +84,19 @@ pub enum RenameError {
     },
     /// The replacement is not one complete BAML identifier.
     InvalidName { name: String },
+    /// The new name is already declared where the renamed declaration lives,
+    /// and the two cannot share it.
+    NameTaken { name: String },
+    /// The new name already means something else at a place the rename would
+    /// affect, so a use would silently switch from one declaration to the
+    /// other.
+    NameCaptured {
+        /// The name being replaced.
+        name: String,
+        new_name: String,
+        /// The first affected use, as `file:line`.
+        at: String,
+    },
     /// A span the search returned does not spell the name being replaced.
     /// Refusing is the only safe answer: the alternative is an edit that
     /// corrupts unrelated source.
@@ -103,6 +127,15 @@ impl std::fmt::Display for RenameError {
             Self::InvalidName { name } => {
                 write!(f, "`{name}` is not a valid BAML identifier")
             }
+            Self::NameTaken { name } => write!(
+                f,
+                "`{name}` is already declared in the same scope; choose another name"
+            ),
+            Self::NameCaptured { name, new_name, at } => write!(
+                f,
+                "`{new_name}` already means something else at {at}; renaming `{name}` \
+                 to it would change what the code there refers to"
+            ),
             Self::SpanMismatch => f.write_str(
                 "internal error: the reference search returned a span that does \
                  not spell the name being renamed; no edit was made",
@@ -117,7 +150,8 @@ impl std::fmt::Display for RenameError {
 /// highlight what is about to change and to pre-fill the input, and treats
 /// an error as "F2 does nothing here". Every check [`rename`] makes about
 /// the SYMBOL happens here too, so a rename never fails after the reader
-/// has typed a new name — only the name itself can still be rejected.
+/// has typed a new name — only the name itself can still be rejected, as
+/// invalid or as already in use.
 pub fn prepare_rename(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -148,7 +182,7 @@ pub fn rename(
     // what makes the set complete, and the dedup is what keeps a span two
     // members both report from being edited twice.
     let mut spans: Vec<Location> = target.declarations;
-    for symbol in target.symbols {
+    for &symbol in &target.symbols {
         for reference in usages_of(db, file, symbol) {
             if !spans.contains(&reference) {
                 spans.push(reference);
@@ -164,7 +198,269 @@ pub fn rename(
     {
         return Err(RenameError::SpanMismatch);
     }
+    if target.name != new_name {
+        for &symbol in &target.symbols {
+            check_new_name(db, symbol, &target.name, &Name::new(new_name), &spans)?;
+        }
+    }
     Ok(spans)
+}
+
+// ── the new name ─────────────────────────────────────────────────────────────
+
+/// Refuse `new_name` when it is already declared beside `target`, or when
+/// taking it would make any use refer to a different declaration.
+///
+/// `spans` is the finished edit. Members are not checked.
+fn check_new_name<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    target: SymbolTarget<'db>,
+    name: &str,
+    new_name: &Name,
+    spans: &[Location],
+) -> Result<(), RenameError> {
+    let captured = match target {
+        SymbolTarget::Local {
+            owner,
+            owner_scope,
+            binding,
+        } => {
+            if is_duplicate_parameter(db, owner.file(db), binding, new_name) {
+                return Err(RenameError::NameTaken {
+                    name: new_name.to_string(),
+                });
+            }
+            captured_by_local_rename(db, owner, owner_scope, binding, name, new_name)
+        }
+        SymbolTarget::Item(DeclRef::Source(def)) => {
+            let package = baml_compiler2_hir::file_package::file_package(db, def.file(db));
+            if baml_compiler2_hir::namespace::namespace_declares(
+                db,
+                package.root,
+                &package.namespace_path,
+                new_name,
+            ) {
+                return Err(RenameError::NameTaken {
+                    name: new_name.to_string(),
+                });
+            }
+            item_use_captured_by_scope(db, name, new_name, spans)
+                .or_else(|| package_path_captured_by_item(db, def, new_name))
+        }
+        _ => None,
+    };
+    match captured {
+        Some(at) => Err(RenameError::NameCaptured {
+            name: name.to_string(),
+            new_name: new_name.to_string(),
+            at: file_and_line(db, at),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Whether `binding` is a parameter with a sibling already called `new_name`.
+/// Every other local may shadow, so only its uses matter.
+fn is_duplicate_parameter(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    binding: BindingId,
+    new_name: &Name,
+) -> bool {
+    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    matches!(binding.kind, BindingKind::Parameter(_))
+        && index.scope_bindings[binding.scope.index() as usize]
+            .params
+            .iter()
+            .any(|(param, _)| param == new_name)
+}
+
+/// The first use that renaming the local `binding` would redirect.
+///
+/// Both directions matter: a use of `binding` can land on a nearer
+/// `new_name`, and an existing use of `new_name` can land on `binding`.
+fn captured_by_local_rename<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: baml_compiler2_hir::body::BodyOwnerId<'db>,
+    owner_scope: FileScopeId,
+    binding: BindingId,
+    name: &str,
+    new_name: &Name,
+) -> Option<Location> {
+    let index = baml_compiler2_hir::file_semantic_index(db, owner.file(db));
+    let mut uses = names_in_body(db, owner, owner_scope, &Name::new(name));
+    uses.retain(|used| used.resolution == PathResolution::Local(binding));
+    uses.extend(names_in_body(db, owner, owner_scope, new_name));
+    uses.into_iter()
+        .find(|used| {
+            let after = index.visible_binding_after_rename(
+                used.scope,
+                used.location.range.start(),
+                new_name,
+                binding,
+            );
+            let refers_to_binding = used.resolution == PathResolution::Local(binding);
+            (after == Some(binding)) != refers_to_binding
+                || (refers_to_binding
+                    && template_supplies(db, index, used, new_name, Some(binding)))
+        })
+        .map(|used| used.location)
+}
+
+/// Whether the template around `used` would supply `new_name` itself, as a
+/// prompt does `role`. A template's own names win over everything declared
+/// outside it, and lose to a local declared inside it.
+fn template_supplies(
+    db: &dyn baml_compiler2_hir::Db,
+    index: &FileSemanticIndex<'_>,
+    used: &NameInBody,
+    new_name: &Name,
+    binding: Option<BindingId>,
+) -> bool {
+    let Location { file, range } = used.location;
+    if matches!(new_name.as_str(), "role" | "cache") && is_call_in_prompt(db, used.location) {
+        return true;
+    }
+    template_name_ty(db, file, range.start(), new_name).is_some()
+        && index
+            .ancestor_scopes(used.scope)
+            .into_iter()
+            .take_while(|scope| binding.is_none_or(|binding| binding.scope != *scope))
+            .any(|scope| index.scopes[scope.index() as usize].is_template_body)
+}
+
+/// Whether `location` is the callee of a call in an LLM function's `prompt:`.
+/// Lowering replaces a `role(…)` or `cache(…)` written there by its spelling,
+/// whatever is in scope (`synthesize_llm_spec_body`).
+fn is_call_in_prompt(db: &dyn baml_compiler2_hir::Db, location: Location) -> bool {
+    let Location { file, range } = location;
+    let in_prompt = item_data::file_functions(db, file).iter().any(|func| {
+        item_data::llm_prompt_spans(db, *func)
+            .as_ref()
+            .is_some_and(|spans| spans.literal.contains_range(range))
+    });
+    in_prompt
+        && find_token_at_offset(db, file, range.start()).is_some_and(|token| {
+            let tokens = token.tree().tokens();
+            tokens
+                .next_significant(token.idx())
+                .is_some_and(|next| tokens.kind(next) == TokenKind::LParen)
+        })
+}
+
+/// The first edited use of an item where `new_name` is a local, a name the
+/// surrounding template supplies, or a type parameter, any of which would win
+/// over the item.
+fn item_use_captured_by_scope(
+    db: &dyn baml_compiler2_hir::Db,
+    name: &str,
+    new_name: &Name,
+    spans: &[Location],
+) -> Option<Location> {
+    let name = Name::new(name);
+    let mut files: Vec<SourceFile> = Vec::new();
+    for span in spans {
+        if !files.contains(&span.file) {
+            files.push(span.file);
+        }
+    }
+
+    // Locals hide values only: `status: Status` may become `status: status`.
+    let mut whole_values: Vec<Location> = Vec::new();
+    for file in files {
+        let index = baml_compiler2_hir::file_semantic_index(db, file);
+        for used in names_in_file(db, file, &name) {
+            if !spans.contains(&used.location) {
+                continue;
+            }
+            let start = used.location.range.start();
+            if index
+                .visible_binding_at(used.scope, start, new_name)
+                .is_some()
+                || template_supplies(db, index, &used, new_name, None)
+            {
+                return Some(used.location);
+            }
+            if used.is_whole_path {
+                whole_values.push(used.location);
+            }
+        }
+    }
+
+    // A type parameter hides a type, and the head of `Foo.make()`, but not a
+    // function or constant used on its own.
+    spans.iter().copied().find(|span| {
+        let start = span.range.start();
+        !whole_values.contains(span)
+            && is_unqualified(db, *span)
+            && baml_compiler2_hir::resolve::type_names_in_scope_at(db, span.file, start)
+                .iter()
+                .any(|entry| {
+                    entry.name == *new_name && matches!(entry.kind, TypeScopeNameKind::GenericParam)
+                })
+    })
+}
+
+/// The first `new_name.…` path that names a package today and would name
+/// `def` instead: an item hides a package of the same name throughout its
+/// own namespace.
+fn package_path_captured_by_item(
+    db: &dyn baml_compiler2_hir::Db,
+    def: Definition<'_>,
+    new_name: &Name,
+) -> Option<Location> {
+    let package = baml_compiler2_hir::file_package::file_package(db, def.file(db));
+    baml_compiler2_hir::package::path_package(db, package.root, new_name)?;
+    for &file in package.root.files(db) {
+        if baml_compiler2_hir::file_package::file_package(db, file).namespace_path
+            != package.namespace_path
+            || !file.text(db).contains(new_name.as_str())
+        {
+            continue;
+        }
+        // A local of that name already hides the package, but only in values:
+        // the `baml` of a type is never a local.
+        let locals: Vec<Location> = names_in_file(db, file, new_name)
+            .into_iter()
+            .filter(|used| matches!(used.resolution, PathResolution::Local(_)))
+            .map(|used| used.location)
+            .collect();
+        let tree = baml_parser::typed_tree(db, file);
+        let tokens = tree.tokens();
+        for dot in tokens.iter() {
+            if tokens.kind(dot) != TokenKind::Dot {
+                continue;
+            }
+            let Some(head) = tokens.prev_significant(dot) else {
+                continue;
+            };
+            let location = Location {
+                file,
+                range: tokens.range(head),
+            };
+            if tree.token_text(head) == new_name.as_str()
+                && is_unqualified(db, location)
+                && !locals.contains(&location)
+            {
+                return Some(location);
+            }
+        }
+    }
+    None
+}
+
+/// Whether the name at `span` stands alone or starts a path, rather than
+/// following a `.`.
+fn is_unqualified(db: &dyn baml_compiler2_hir::Db, span: Location) -> bool {
+    find_token_at_offset(db, span.file, span.range.start())
+        .is_some_and(|token| token.is_ident() && dotted_chain_to(&token).len() == 1)
+}
+
+/// `location` as a reader would look it up: `main.baml:3`.
+fn file_and_line(db: &dyn baml_compiler2_hir::Db, location: Location) -> String {
+    let start = usize::from(location.range.start());
+    let line = location.file.text(db)[..start].matches('\n').count() + 1;
+    format!("{}:{line}", location.file.path(db).file_name())
 }
 
 /// What a renameable position resolved to.
@@ -606,7 +902,10 @@ fn span_text<'db>(db: &'db dyn baml_compiler2_hir::Db, span: &Location) -> Optio
 #[cfg(test)]
 mod tests {
     use super::{RenameError, prepare_rename, rename};
-    use crate::test_support::{CursorTest, TestDbExt};
+    use crate::{
+        resolve::Location,
+        test_support::{CursorTest, TestDbExt},
+    };
 
     /// Every kind of symbol, spelled every way the grammar allows, so the
     /// rename set can be compared against the source rather than assumed.
@@ -1020,31 +1319,292 @@ function read(p: P, n: Named, s: Shows) -> string throws never {
             let test = CursorTest::new(&format!("{}<[CURSOR]{}", &SRC[..at], &SRC[at..]));
 
             let new_name = format!("{old}_renamed");
-            let mut edits = rename(&test.db, test.cursor.file, test.cursor.offset, &new_name)
+            let edits = rename(&test.db, test.cursor.file, test.cursor.offset, &new_name)
                 .unwrap_or_else(|error| unreachable!("`{old}` at {marker:?} renames: {error}"));
-            // Apply back to front so earlier offsets stay valid.
-            edits.sort_by_key(|span| std::cmp::Reverse(span.range.start()));
-            let mut edited = SRC.to_string();
-            for span in &edits {
-                edited.replace_range(std::ops::Range::<usize>::from(span.range), &new_name);
-            }
+            assert_compiles_after(SRC, &edits, &new_name);
+        }
+    }
 
-            let mut db = baml_db::ProjectDatabase::default();
-            let root = std::path::Path::new("/rename-check");
-            db.workspace(root);
-            db.file(root.join("test.baml"), &edited);
-            let errors: Vec<String> = baml_db::testing::check_user_files(&db)
-                .iter()
-                .filter(|diagnostic| {
-                    diagnostic.severity == baml_db::baml_compiler_diagnostics::Severity::Error
-                })
-                .map(|diagnostic| format!("{:?}: {}", diagnostic.id, diagnostic.message))
-                .collect();
+    /// An LLM function whose prompt calls a helper.
+    const PROMPT: &str = "function <[CURSOR]persona(kind: string) -> string { kind }\n\
+        function Ask(q: string) -> string {\n    client: \"openai/gpt-4o\"\n    \
+        prompt: `${persona(\"user\")} ${q}`\n}\n";
+
+    /// A new name that would make some use refer to another declaration. Most
+    /// of these would still compile afterwards, so nothing else reports them.
+    #[test]
+    fn a_new_name_that_would_redirect_a_use_is_refused() {
+        for (src, new_name, line) in [
+            // A constant becomes hidden by a parameter where it is read, in a
+            // body and in a parameter default.
+            (
+                "const <[CURSOR]LIMIT: int = 100;\n\
+                 function f(max: int, n: int) -> int {\n    if (n > LIMIT) { max } else { n }\n}\n",
+                "max",
+                3,
+            ),
+            (
+                "const <[CURSOR]K: int = 7;\nfunction f(a: int, b: int = K) -> int { a + b }\n",
+                "a",
+                2,
+            ),
+            // A local takes over uses of a parameter, a later local takes over
+            // uses of an earlier one, and the reverse.
+            (
+                "function f(a: int) -> int {\n    let <[CURSOR]b = a + 1;\n    a * 10 + b\n}\n",
+                "a",
+                3,
+            ),
+            (
+                "function f() -> int {\n    let <[CURSOR]a = 1;\n    let b = 2;\n    a * 10 + b\n}\n",
+                "b",
+                4,
+            ),
+            // Across a lambda and a match arm.
+            (
+                "function f(<[CURSOR]x: int) -> int {\n    let g = (y: int) -> int { x * 10 + y };\n    g(2)\n}\n",
+                "y",
+                2,
+            ),
+            (
+                "function f(x: int, y: int | string) -> int {\n    match (y) {\n        let <[CURSOR]k: int => x + k,\n        _ => 0\n    }\n}\n",
+                "x",
+                3,
+            ),
+            // A local hides an item, or a package, the body uses.
+            (
+                "const K: int = 7;\nfunction f() -> int {\n    let <[CURSOR]x = 1;\n    x * 10 + K\n}\n",
+                "K",
+                4,
+            ),
+            (
+                "function f() -> int {\n    let <[CURSOR]x = 1;\n    x + baml.math.abs(-3)\n}\n",
+                "baml",
+                3,
+            ),
+            // An item hides a package its namespace uses, in a value or a type.
+            (
+                "function <[CURSOR]one() -> int { 1 }\nfunction f() -> int { baml.math.abs(-3) }\n",
+                "baml",
+                2,
+            ),
+            (
+                "function <[CURSOR]one() -> int { 1 }\nfunction f(d: baml.time.Duration) -> int { 1 }\n",
+                "baml",
+                2,
+            ),
+            // The same with a comment before the dot, and in a type where a
+            // local called `baml` hides the package from values only.
+            (
+                "function <[CURSOR]one() -> int { 1 }\nfunction f() -> int { baml /* std */ .math.abs(-3) }\n",
+                "baml",
+                2,
+            ),
+            (
+                "function <[CURSOR]one() -> int { 1 }\n\
+                 function f() -> int {\n    let baml = 1;\n    let d: baml.time.Duration? = null;\n    baml\n}\n",
+                "baml",
+                4,
+            ),
+            // A type parameter hides a class, in a type or before a `.`.
+            (
+                "class <[CURSOR]Foo { a: int }\nfunction f<T>(x: T, y: Foo) -> int { y.a }\n",
+                "T",
+                2,
+            ),
+            (
+                "class <[CURSOR]Foo {\n    a: int\n    function make() -> int { 3 }\n}\n\
+                 function f<T>(x: T) -> int { Foo.make() }\n",
+                "T",
+                5,
+            ),
+            // A prompt has its own `role(…)`, `cache(…)` and `ctx`.
+            (PROMPT, "role", 4),
+            (PROMPT, "cache", 4),
+            (PROMPT, "ctx", 4),
+        ] {
+            let test = CursorTest::new(src);
+            let error = rename(&test.db, test.cursor.file, test.cursor.offset, new_name)
+                .expect_err("the new name is already in use");
             assert!(
-                errors.is_empty(),
-                "renaming `{old}` to `{new_name}` broke the program: {errors:?}\n{edited}"
+                matches!(&error, RenameError::NameCaptured { at, .. } if *at == format!("test.baml:{line}")),
+                "renaming to `{new_name}` gave {error:?} for\n{src}"
             );
         }
+    }
+
+    /// A tagged template supplies names of its own (`name` here). They win
+    /// over anything declared outside the template and lose to a local
+    /// declared inside it.
+    #[test]
+    fn a_name_the_template_supplies_is_refused_for_outer_declarations() {
+        const TAG: &str = "//baml:tagged_string\n\
+            function hello(body: (name: string) -> baml.TaggedString) -> string {\n    \
+            let t = body(\"Ada\");\n    t.parts[0]\n}\n";
+        for (src, line) in [
+            (
+                "const <[CURSOR]greeting: string = \"Hi\";\n\
+                 function f() -> string { hello`<${greeting}>` }\n",
+                Some(7),
+            ),
+            (
+                "function f(<[CURSOR]greeting: string) -> string {\n    hello`<${greeting}>`\n}\n",
+                Some(7),
+            ),
+            // Inside a lambda in the template.
+            (
+                "const <[CURSOR]greeting: string = \"Hi\";\n\
+                 function f() -> string { hello`<${((x: string) -> string { greeting + x })(\"!\")}>` }\n",
+                Some(7),
+            ),
+            // Declared inside the template, used outside it, or in an
+            // untagged one.
+            (
+                "function f() -> string { hello`<${let <[CURSOR]x = \"Hi\";}${x}>` }\n",
+                None,
+            ),
+            (
+                "function f(<[CURSOR]x: string) -> string { x + hello`<${1}>` }\n",
+                None,
+            ),
+            (
+                "const <[CURSOR]x: string = \"Hi\";\nfunction f() -> string { `<${x}>` }\n",
+                None,
+            ),
+        ] {
+            let src = format!("{TAG}{src}");
+            let test = CursorTest::new(&src);
+            let result = rename(&test.db, test.cursor.file, test.cursor.offset, "name");
+            match line {
+                Some(line) => assert!(
+                    matches!(&result, Err(RenameError::NameCaptured { at, .. }) if *at == format!("test.baml:{line}")),
+                    "got {result:?} for\n{src}"
+                ),
+                None => {
+                    let edits = result.unwrap_or_else(|error| {
+                        unreachable!("this rename is safe: {error}\n{src}")
+                    });
+                    assert_compiles_after(&src.replace("<[CURSOR]", ""), &edits, "name");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_name_declared_in_the_same_scope_is_refused() {
+        for (src, new_name) in [
+            (
+                "function <[CURSOR]one() -> int { 1 }\nfunction two() -> int { 2 }\n",
+                "two",
+            ),
+            // Types and values share one set of names.
+            (
+                "class <[CURSOR]Foo { a: int }\nfunction two() -> int { 2 }\n",
+                "two",
+            ),
+            // Neither parameter is used, so no use would be redirected.
+            ("function f(a: int, <[CURSOR]b: int) -> int { 1 }\n", "a"),
+        ] {
+            let test = CursorTest::new(src);
+            assert_eq!(
+                rename(&test.db, test.cursor.file, test.cursor.offset, new_name),
+                Err(RenameError::NameTaken {
+                    name: new_name.to_string()
+                }),
+                "for\n{src}"
+            );
+        }
+    }
+
+    /// The new name exists somewhere, but no use changes meaning.
+    #[test]
+    fn a_new_name_in_use_elsewhere_is_allowed() {
+        for (src, new_name) in [
+            // Its own current name.
+            ("function f(<[CURSOR]x: int) -> int { x }\n", "x"),
+            // Another function's parameter, and an item this body never uses.
+            (
+                "function f(<[CURSOR]x: int) -> int { x }\nfunction g(n: int) -> int { n }\n",
+                "n",
+            ),
+            (
+                "function g() -> int { 7 }\nfunction f() -> int {\n    let <[CURSOR]x = 1;\n    x\n}\n",
+                "g",
+            ),
+            // A sibling block's local.
+            (
+                "function f(c: bool) -> int {\n    if (c) { let <[CURSOR]a = 1; a } else { let b = 2; b }\n}\n",
+                "b",
+            ),
+            // Shadowing a parameter that is not used again.
+            (
+                "function f(a: int) -> int {\n    let <[CURSOR]b = a + 1;\n    b\n}\n",
+                "a",
+            ),
+            // A local never hides a type, a qualified path, or a member.
+            (
+                "class <[CURSOR]Status { a: int }\nfunction f(status: Status) -> int { status.a }\n",
+                "status",
+            ),
+            (
+                "const <[CURSOR]LIMIT: int = 100;\nfunction f(max: int) -> int { max + root.LIMIT }\n",
+                "max",
+            ),
+            (
+                "class P { a: int }\nfunction f(p: P) -> int {\n    let <[CURSOR]x = 1;\n    x + p.a\n}\n",
+                "a",
+            ),
+            // A type parameter does not hide a function used on its own.
+            (
+                "function <[CURSOR]one() -> int { 1 }\n\
+                 function f<T>(x: T) -> int {\n    let run = one;\n    run() + one()\n}\n",
+                "T",
+            ),
+            // A prompt's `role` is only a call, so a constant can take the name,
+            // and other names are free.
+            (
+                "const <[CURSOR]tone: string = \"dry\";\n\
+                 function Ask(q: string) -> string {\n    client: \"openai/gpt-4o\"\n    prompt: `Be ${tone}. ${q}`\n}\n",
+                "role",
+            ),
+            (PROMPT, "voice"),
+            // A package name no path in the namespace uses.
+            ("function <[CURSOR]one() -> int { 1 }\n", "log"),
+        ] {
+            let test = CursorTest::new(src);
+            let edits = rename(&test.db, test.cursor.file, test.cursor.offset, new_name)
+                .unwrap_or_else(|error| {
+                    unreachable!("renaming to `{new_name}` is safe: {error}\n{src}")
+                });
+            assert_compiles_after(&src.replace("<[CURSOR]", ""), &edits, new_name);
+        }
+    }
+
+    /// Apply `edits` to `src` and require the result to compile.
+    fn assert_compiles_after(src: &str, edits: &[Location], new_name: &str) {
+        let mut edits = edits.to_vec();
+        // Apply back to front so earlier offsets stay valid.
+        edits.sort_by_key(|span| std::cmp::Reverse(span.range.start()));
+        let mut edited = src.to_string();
+        for span in &edits {
+            edited.replace_range(std::ops::Range::<usize>::from(span.range), new_name);
+        }
+
+        let mut db = baml_db::ProjectDatabase::default();
+        let root = std::path::Path::new("/rename-check");
+        db.workspace(root);
+        db.file(root.join("test.baml"), &edited);
+        let errors: Vec<String> = baml_db::testing::check_user_files(&db)
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.severity == baml_db::baml_compiler_diagnostics::Severity::Error
+            })
+            .map(|diagnostic| format!("{:?}: {}", diagnostic.id, diagnostic.message))
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "renaming to `{new_name}` broke the program: {errors:?}\n{edited}"
+        );
     }
 
     /// A workspace `implements` block can fill a STDLIB interface's slot,

@@ -1266,6 +1266,25 @@ pub(crate) fn template_driver_at(
     None
 }
 
+/// The type of `name` when the template around `offset` supplies it: a
+/// parameter of its driver's `body` callback, like `role` in a prompt.
+pub(crate) fn template_name_ty(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    offset: TextSize,
+    name: &Name,
+) -> Option<baml_type::Ty> {
+    let driver = template_driver_at(db, file, offset)?;
+    let signature = baml_compiler2_hir_ty::lower::function_signature(db, driver);
+    let baml_type::Ty::Function { params, .. } = &signature.params.first()?.ty else {
+        return None;
+    };
+    params
+        .iter()
+        .find(|param| param.name.as_ref() == Some(name))
+        .map(|param| param.ty.clone())
+}
+
 /// The spec-lowered llm-prompt arm of [`template_position_at`]: an llm
 /// function's `prompt:` never becomes a template expression (the backtick
 /// flattens straight into the `@spec` companion, whose spans alias the
