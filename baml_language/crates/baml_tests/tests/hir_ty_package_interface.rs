@@ -2263,7 +2263,7 @@ fn bmeta_carries_sdk_codegen_metadata() {
 /// A documented record.
 class Record {
     /// Primary identifier.
-    id: string @baml.json.Rename("recordId"),
+    id: string @baml.json.Rename(key = "recordId"),
     extra: map<string, json> @baml.json.Flatten,
     note: string?,
     @@baml.json.OmitNulls
@@ -2272,7 +2272,7 @@ class Record {
 /// An explicit status.
 enum Status {
     /// Currently running.
-    Active @baml.json.Rename("active"),
+    Active @baml.json.Rename(key = "active"),
     Done,
 }
 
