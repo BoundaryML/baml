@@ -59,14 +59,15 @@ pub(super) fn parse<'s>(
             }
             continue;
         }
-        if let Some(delimiter) = quote {
+        if let Some((delimiter, ends_object_value)) = quote {
             if escaped {
                 escaped = false;
             } else if character == '\\' {
                 escaped = true;
             } else if character == delimiter {
                 quote = None;
-                if let Some(Frame::Object(state)) = stack.last_mut()
+                if ends_object_value
+                    && let Some(Frame::Object(state)) = stack.last_mut()
                     && *state == ObjState::InValue
                 {
                     *state = ObjState::Key;
@@ -92,8 +93,9 @@ pub(super) fn parse<'s>(
             }
         }
         if !stack.is_empty() && matches!(character, '"' | '\'' | '`') {
+            let starts_value = matches!(stack.last(), Some(Frame::Object(ObjState::ExpectValue)));
             mark_value_started(&mut stack);
-            quote = Some(character);
+            quote = Some((character, starts_value));
             in_unquoted = false;
             after_ws = false;
             continue;
@@ -357,6 +359,11 @@ print("Hello, world!")
             panic!("Expected AnyOf, got {:#?}", res[0]);
         };
         assert_eq!(raw, quoted_input);
+
+        let brackets = "[".repeat(128);
+        let embedded_quotes = format!("{{note: say \"hello\" world:{brackets}}}");
+        let res = parse(&embedded_quotes, &ParseOptions::default())?;
+        assert_eq!(res.len(), 1);
         Ok(())
     }
 }
