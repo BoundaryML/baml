@@ -149,10 +149,17 @@ async fn output_format_allows_finite_union_of_generic_specializations_and_reject
         Ok(bex_engine::BexExternalValue::String(s)) => s,
         other => panic!("expected Z<int> finite union chain to render, got {other:?}"),
     };
-    assert!(
-        text.contains("Z"),
-        "expected Z schema in output, got:\n{text}"
-    );
+    for expected in [
+        "Z<int[]> {",
+        "Z<int[][]> {",
+        "Z<int[][][]> {",
+        "Z<int[]> or Z<int[][]> or Z<int[][][]> or null",
+    ] {
+        assert!(
+            text.contains(expected),
+            "expected {expected:?} in rendered Z schema, got:\n{text}"
+        );
+    }
 
     let fan_output = baml_test!(
         r##"
