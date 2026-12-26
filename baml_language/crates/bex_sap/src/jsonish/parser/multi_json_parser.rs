@@ -6,11 +6,24 @@ pub(super) fn parse<'s>(
     options: &ParseOptions,
 ) -> Result<Vec<Value<'s>>, JsonishError> {
     #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ObjState {
+        Key,
+        ExpectValue,
+        InValue,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq)]
     enum Frame {
-        Object { in_value: bool },
+        Object(ObjState),
         Array,
         Paren,
     }
+    let mark_value_started = |stack: &mut [Frame]| {
+        if let Some(Frame::Object(state)) = stack.last_mut()
+            && *state == ObjState::ExpectValue
+        {
+            *state = ObjState::InValue;
+        }
+    };
 
     // Find all balanced JSON objects but w/o any fixes.
     let mut stack: Vec<Frame> = Vec::new();
@@ -28,6 +41,11 @@ pub(super) fn parse<'s>(
         if in_line_comment {
             if character == '\n' {
                 in_line_comment = false;
+                if let Some(Frame::Object(state)) = stack.last_mut()
+                    && *state == ObjState::InValue
+                {
+                    *state = ObjState::Key;
+                }
                 in_unquoted = false;
                 after_ws = true;
             }
@@ -69,6 +87,7 @@ pub(super) fn parse<'s>(
             }
         }
         if !stack.is_empty() && matches!(character, '"' | '\'' | '`') {
+            mark_value_started(&mut stack);
             quote = Some(character);
             in_unquoted = false;
             after_ws = false;
@@ -83,6 +102,7 @@ pub(super) fn parse<'s>(
                 || !super::fixing_parser::is_tuple_start(str[index + 1..].chars())?)
         {
             if !stack.is_empty() {
+                mark_value_started(&mut stack);
                 in_unquoted = true;
             }
             after_ws = false;
@@ -99,9 +119,11 @@ pub(super) fn parse<'s>(
                 }
                 if stack.is_empty() {
                     json_str_start = Some(index);
+                } else {
+                    mark_value_started(&mut stack);
                 }
                 stack.push(match character {
-                    '{' => Frame::Object { in_value: false },
+                    '{' => Frame::Object(ObjState::Key),
                     '[' => Frame::Array,
                     '(' => Frame::Paren,
                     _ => unreachable!(),
@@ -150,24 +172,26 @@ pub(super) fn parse<'s>(
                 }
             }
             ':' => {
-                if let Some(Frame::Object { in_value }) = stack.last_mut() {
-                    if !*in_value {
-                        *in_value = true;
-                        in_unquoted = false;
-                    }
+                if let Some(Frame::Object(state)) = stack.last_mut()
+                    && *state == ObjState::Key
+                {
+                    *state = ObjState::ExpectValue;
+                    in_unquoted = false;
                 }
                 after_ws = false;
             }
             ',' => {
-                if let Some(Frame::Object { in_value }) = stack.last_mut() {
-                    *in_value = false;
+                if let Some(Frame::Object(state)) = stack.last_mut() {
+                    *state = ObjState::Key;
                 }
                 in_unquoted = false;
                 after_ws = false;
             }
             '\n' => {
-                if let Some(Frame::Object { in_value }) = stack.last_mut() {
-                    *in_value = false;
+                if let Some(Frame::Object(state)) = stack.last_mut()
+                    && *state == ObjState::InValue
+                {
+                    *state = ObjState::Key;
                 }
                 in_unquoted = false;
                 after_ws = true;
@@ -177,6 +201,7 @@ pub(super) fn parse<'s>(
             }
             _ => {
                 if !stack.is_empty() {
+                    mark_value_started(&mut stack);
                     in_unquoted = true;
                 }
                 after_ws = false;
@@ -280,6 +305,15 @@ print("Hello, world!")
             )));
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_pending_object_value_preserved_across_newline() -> Result<(), JsonishError> {
+        let brackets = "[".repeat(128);
+        let input = format!("{{note:\nsee:{brackets}}}");
+        let res = parse(&input, &ParseOptions::default())?;
+        assert_eq!(res.len(), 1);
         Ok(())
     }
 }
