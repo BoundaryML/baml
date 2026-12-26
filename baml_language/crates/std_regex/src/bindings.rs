@@ -39,7 +39,7 @@ pub mod csv {
     };
 }
 pub mod errors {
-    pub use ::std_common_bindings::errors::{InvalidArgument, Io, LlmClient, ParseError, Timeout};
+    pub use ::std_common_bindings::errors::{InvalidArgument, Io, ParseError, Timeout};
 }
 pub mod fs {
     pub use ::std_common_bindings::fs::{
@@ -168,7 +168,7 @@ pub mod regex {
     }
 }
 pub mod sap {
-    pub use ::std_common_bindings::sap::{_NoYield, _ParseCache};
+    pub use ::std_common_bindings::sap::{_JsonishKind, _JsonishValue};
 }
 pub mod sys {
     pub use ::std_common_bindings::sys::{

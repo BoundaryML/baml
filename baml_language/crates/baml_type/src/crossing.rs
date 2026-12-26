@@ -144,16 +144,19 @@ pub enum BoundaryClass {
     Prompt,
     /// `ai.OutputFormat`.
     OutputFormat,
+    /// `sap._ParseCache`.
+    SapParseCache,
 }
 
 impl BoundaryClass {
     /// Every class with a rule of its own.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Stream,
         Self::FunctionSpec,
         Self::Package,
         Self::Prompt,
         Self::OutputFormat,
+        Self::SapParseCache,
     ];
 
     /// The class, by identity.
@@ -164,6 +167,7 @@ impl BoundaryClass {
             Self::Package => lang_item!(Reflect: Package),
             Self::Prompt => lang_item!(Ai: Prompt),
             Self::OutputFormat => lang_item!(Ai: OutputFormat),
+            Self::SapParseCache => lang_item!(Sap: _ParseCache),
         }
     }
 
@@ -175,6 +179,7 @@ impl BoundaryClass {
             Self::Package => ClassCrossing::Opaque,
             Self::Prompt => ClassCrossing::Prompt,
             Self::OutputFormat => ClassCrossing::Opaque,
+            Self::SapParseCache => ClassCrossing::Opaque,
         }
     }
 }

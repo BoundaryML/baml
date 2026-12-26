@@ -1184,17 +1184,22 @@ mod tests {
         assert_eq!(http_fetch.throws, throws(&["Io", "Timeout"]));
     }
 
-    /// Schema-aligned parsing does no IO, so its entry points are VM natives.
+    /// Schema-aligned parsing does no IO, so its 2 Rust helpers are sync VM natives.
     #[test]
     fn test_sap_parse_is_a_vm_builtin() {
         let (vm_builtins, io_builtins, _class_defs) = extract_native_builtins_for("sap").unwrap();
 
         assert!(io_builtins.is_empty());
-        let sap_final = vm_builtins
+        let jsonish_parse = vm_builtins
             .iter()
-            .find(|b| b.path == "sap._ParseCache._parse_final")
+            .find(|b| b.path == "sap._jsonish_parse")
             .unwrap();
-        assert_eq!(sap_final.throws, throws(&["LlmClient"]));
+        assert!(jsonish_parse.throws.is_empty());
+        let remove_accents = vm_builtins
+            .iter()
+            .find(|b| b.path == "sap._remove_accents")
+            .unwrap();
+        assert!(remove_accents.throws.is_empty());
     }
 
     /// Keys and glue names derive from the path by `.`/`$` → `_` +
