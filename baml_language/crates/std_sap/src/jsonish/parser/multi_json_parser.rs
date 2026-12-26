@@ -5,14 +5,22 @@ pub(super) fn parse<'s>(
     str: &'s str,
     options: &ParseOptions,
 ) -> Result<Vec<Value<'s>>, JsonishError> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Frame {
+        Object { in_value: bool },
+        Array,
+        Paren,
+    }
+
     // Find all balanced JSON objects but w/o any fixes.
-    let mut stack = Vec::new();
+    let mut stack: Vec<Frame> = Vec::new();
     let mut json_str_start = None;
     let mut json_objects = Vec::new();
     let mut quote = None;
     let mut escaped = false;
     let mut in_line_comment = false;
     let mut in_block_comment = false;
+    let mut in_unquoted = false;
 
     let mut chars = str.char_indices().peekable();
     while let Some((index, character)) = chars.next() {
@@ -41,7 +49,7 @@ pub(super) fn parse<'s>(
         }
         if !stack.is_empty() && character == '/' {
             match chars.peek() {
-                Some(&(_, '/')) => {
+                Some(&(_, '/')) if !in_unquoted => {
                     chars.next();
                     in_line_comment = true;
                     continue;
@@ -49,6 +57,7 @@ pub(super) fn parse<'s>(
                 Some(&(_, '*')) => {
                     chars.next();
                     in_block_comment = true;
+                    in_unquoted = false;
                     continue;
                 }
                 _ => {}
@@ -56,6 +65,7 @@ pub(super) fn parse<'s>(
         }
         if !stack.is_empty() && matches!(character, '"' | '\'' | '`') {
             quote = Some(character);
+            in_unquoted = false;
             continue;
         }
         if character == '('
@@ -65,6 +75,9 @@ pub(super) fn parse<'s>(
                 .is_some_and(|c| c.is_alphanumeric() || c == '_')
                 || !super::fixing_parser::is_tuple_start(str[index + 1..].chars())?)
         {
+            if !stack.is_empty() {
+                in_unquoted = true;
+            }
             continue;
         }
         match character {
@@ -79,22 +92,27 @@ pub(super) fn parse<'s>(
                 if stack.is_empty() {
                     json_str_start = Some(index);
                 }
-                stack.push(character);
+                stack.push(match character {
+                    '{' => Frame::Object { in_value: false },
+                    '[' => Frame::Array,
+                    '(' => Frame::Paren,
+                    _ => unreachable!(),
+                });
+                in_unquoted = false;
             }
             '}' | ']' | ')' if !stack.is_empty() => {
                 if let Some(last) = stack.last() {
-                    let expected_open = match character {
-                        '}' => '{',
-                        ']' => '[',
-                        ')' => '(',
-                        _ => unreachable!(),
-                    };
-                    if *last == expected_open {
+                    let matches_open = matches!(
+                        (character, last),
+                        ('}', Frame::Object { .. }) | (']', Frame::Array) | (')', Frame::Paren)
+                    );
+                    if matches_open {
                         stack.pop();
                     } else {
                         return Err(JsonishError::MismatchedBrackets);
                     }
                 }
+                in_unquoted = false;
 
                 if stack.is_empty() {
                     let end_index = index + 1;
@@ -118,7 +136,28 @@ pub(super) fn parse<'s>(
                     }
                 }
             }
-            _ => {}
+            ':' => {
+                if let Some(Frame::Object { in_value }) = stack.last_mut() {
+                    if !*in_value {
+                        *in_value = true;
+                        in_unquoted = false;
+                    }
+                }
+            }
+            ',' => {
+                if let Some(Frame::Object { in_value }) = stack.last_mut() {
+                    *in_value = false;
+                }
+                in_unquoted = false;
+            }
+            c if c.is_whitespace() => {
+                in_unquoted = false;
+            }
+            _ => {
+                if !stack.is_empty() {
+                    in_unquoted = true;
+                }
+            }
         }
     }
 

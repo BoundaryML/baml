@@ -762,6 +762,25 @@ i"#;
             }
         }
 
+        fn has_object_field_number(v: &Value<'_>, key: &str, expected: &str) -> bool {
+            match v {
+                Value::Object(entries, _) => entries.iter().any(|(k, val)| {
+                    k.as_ref() == key
+                        && matches!(val, Value::Number(n, _) if n.to_string() == expected)
+                }),
+                Value::Array(items, _) => items
+                    .iter()
+                    .any(|item| has_object_field_number(item, key, expected)),
+                Value::Markdown(_, inner, _) | Value::FixedJson(inner, _) => {
+                    has_object_field_number(inner, key, expected)
+                }
+                Value::AnyOf(choices, _) => choices
+                    .iter()
+                    .any(|c| has_object_field_number(c, key, expected)),
+                _ => false,
+            }
+        }
+
         let trailing_comma_escaped = r#"["a\"b","c",]"#;
         let res = parse(trailing_comma_escaped, ParseOptions::default(), true).unwrap();
         assert!(
@@ -823,6 +842,13 @@ i"#;
         assert!(
             has_string_array(&res, &["a", "b"]),
             "expected adjacent quoted strings to infer string array, got {res:#?}"
+        );
+
+        let url_then_object = r#"{url:http://x} "result: {"n":1}"#;
+        let res = parse(url_then_object, ParseOptions::default(), true).unwrap();
+        assert!(
+            has_object_field_number(&res, "n", "1"),
+            "expected unquoted URL `//` not to swallow later object candidate, got {res:#?}"
         );
     }
 }
