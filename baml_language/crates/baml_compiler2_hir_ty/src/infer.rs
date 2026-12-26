@@ -9046,6 +9046,9 @@ impl<'db> InferenceContext<'db> {
             [single] if baml_type::compiler_aliases::by_spelling(single.as_str()).is_some()
         ) && self.lower.resolve_type(head, prefix).is_none()
             && self.lower.resolve_value(head, prefix).is_some();
+        if static_only && self.class_method_takes_self(class, member) {
+            return None;
+        }
         let inherent = match class {
             DeclRef::Source(class) => self.source_class_static_value(
                 class,
@@ -9054,7 +9057,6 @@ impl<'db> InferenceContext<'db> {
                 own,
                 anchor,
                 record_at,
-                static_only,
             ),
             DeclRef::External(class) => self.extern_class_static_value(
                 class,
@@ -9063,7 +9065,6 @@ impl<'db> InferenceContext<'db> {
                 own,
                 anchor,
                 record_at,
-                static_only,
             ),
         };
         if inherent.is_some() {
@@ -9078,6 +9079,32 @@ impl<'db> InferenceContext<'db> {
         self.class_impl_static_value(class, pinned, member, own, anchor, record_at)
     }
 
+    /// Whether inherent method `member` on `class` takes a `self` receiver.
+    fn class_method_takes_self(&self, class: ClassRef<'db>, member: &baml_type::Name) -> bool {
+        match class {
+            DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(self.db, class)
+                .methods
+                .iter()
+                .copied()
+                .find(|&method| {
+                    baml_compiler2_hir::item_data::function_data(self.db, method).name == *member
+                })
+                .is_some_and(|method| {
+                    function_signature(self.db, method)
+                        .params
+                        .first()
+                        .is_some_and(|p| p.name.as_str() == "self")
+                }),
+            DeclRef::External(class) => extern_class_method(self.db, class.head(self.db), member)
+                .is_some_and(|method| {
+                    extern_function_row(self.db, method)
+                        .params
+                        .first()
+                        .is_some_and(|p| p.name.as_deref() == Some("self"))
+                }),
+        }
+    }
+
     /// The inherent tier of [`Self::class_static_value`] for a class served
     /// from its package's interface: the method's exported row.
     fn extern_class_static_value(
@@ -9088,19 +9115,10 @@ impl<'db> InferenceContext<'db> {
         own: OwnArgs,
         anchor: ExprId,
         record_at: Option<ExprId>,
-        static_only: bool,
     ) -> Option<Ty> {
         let method = extern_class_method(self.db, class.head(self.db), member)?;
         let callable = DeclRef::External(method);
         let row = extern_function_row(self.db, method);
-        if static_only
-            && row
-                .params
-                .first()
-                .is_some_and(|p| p.name.as_deref() == Some("self"))
-        {
-            return None;
-        }
         let frame = callable_generic_frame(self.db, callable).params;
         let position = if self.is_reflect_package_function_lookup(callable) {
             crate::lower::TypePosition::ExtractionContract
@@ -9335,7 +9353,6 @@ impl<'db> InferenceContext<'db> {
         own: OwnArgs,
         anchor: ExprId,
         record_at: Option<ExprId>,
-        static_only: bool,
     ) -> Option<Ty> {
         let method = baml_compiler2_hir::item_data::class_data(self.db, class)
             .methods
@@ -9345,14 +9362,6 @@ impl<'db> InferenceContext<'db> {
                 baml_compiler2_hir::item_data::function_data(self.db, method).name == *member
             })?;
         let signature = function_signature(self.db, method);
-        if static_only
-            && signature
-                .params
-                .first()
-                .is_some_and(|p| p.name.as_str() == "self")
-        {
-            return None;
-        }
         let frame = crate::lower::class_generic_frame(self.db, class);
         let position = if self.is_reflect_package_function_lookup(DeclRef::Source(method)) {
             crate::lower::TypePosition::ExtractionContract
