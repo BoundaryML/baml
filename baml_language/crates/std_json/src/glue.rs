@@ -32,23 +32,3 @@ pub extern "C" fn __baml_rust_F_4_baml_1_4_json_5_parse(
         });
     }
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_F_4_baml_1_4_json_8__uschema(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-) -> *mut ::core::ffi::c_void {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_async_start(ctx, || {
-            __glue::spawn_gc_async(ctx, |cx| {
-                let val_0 = __glue::root_type_async(&cx, __glue::arg(argv, 0usize));
-                let val_1 = __glue::take_owned(ctx, __glue::arg(argv, 1usize));
-                async move {
-                    let mut cx = cx;
-                    <crate::Natives as crate::bindings::json::Rust>::_schema(&mut cx, val_0, val_1)
-                        .await
-                }
-            })
-        })
-    }
-}

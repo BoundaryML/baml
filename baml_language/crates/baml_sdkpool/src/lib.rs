@@ -87,6 +87,12 @@ pub fn pool_from_bmeta(packages: &[PoolPackage<'_>], root: usize) -> Result<Symb
     for index in 0..packages.len() {
         program.scope(index).contribute_implementations(&mut pool);
     }
+    let prelude_packages: HashSet<Package> = packages
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, pkg)| pkg.language.map(|_| program.labels[idx].clone()))
+        .collect();
+    prune_unreachable_prelude_internals(&mut pool, &prelude_packages);
     cg::resolve_method_access(&mut pool);
     Ok(pool)
 }
@@ -660,11 +666,14 @@ impl Scope<'_, '_, '_> {
                                 .map(|param| param.name().clone())
                                 .collect(),
                             docstring: docstring.clone(),
-                            properties: body
-                                .fields()
-                                .iter()
-                                .map(|(name, ty, attrs)| self.property(name, ty, attrs))
-                                .collect(),
+                            properties: if matches!(crossing, baml_type::ClassCrossing::Opaque) {
+                                Vec::new()
+                            } else {
+                                body.fields()
+                                    .iter()
+                                    .map(|(name, ty, attrs)| self.property(name, ty, attrs))
+                                    .collect()
+                            },
                             crossing: *crossing,
                             json_omit_nulls: *json_omit_nulls,
                             static_methods,
@@ -1242,6 +1251,166 @@ fn enum_variant(name: &Name, attrs: Option<&ExportedEnumVariantAttrs>) -> cg::En
         docstring: attrs.and_then(|a| a.docstring.clone()),
         value: name.to_string(),
         json_rename: attrs.and_then(|a| a.json_rename.clone()),
+    }
+}
+
+fn is_prelude_internal(name: &cg::Name, prelude_packages: &HashSet<Package>) -> bool {
+    let ident = name.name().as_str();
+    prelude_packages.contains(name.key()) && ident.starts_with('_') && !ident.starts_with("__")
+}
+
+fn collect_ty_names(ty: &cg::Ty, out: &mut Vec<cg::Name>) {
+    cg::visit_type(ty, &mut |node| match node {
+        cg::Ty::Class(name, _)
+        | cg::Ty::Enum(name)
+        | cg::Ty::TypeAlias(name)
+        | cg::Ty::Interface(name, _, _)
+        | cg::Ty::EnumVariant(name, _) => out.push(name.clone()),
+        cg::Ty::AssociatedTypeProjection { interface, .. } => out.push(interface.name.clone()),
+        _ => {}
+    });
+}
+
+fn collect_fn_names(function: &cg::Function, out: &mut Vec<cg::Name>) {
+    for arg in &function.arguments {
+        collect_ty_names(&arg.ty, out);
+    }
+    collect_ty_names(&function.return_type, out);
+    if let Some(throws) = &function.throws {
+        collect_ty_names(throws, out);
+    }
+    for (_, watcher) in &function.watchers {
+        collect_ty_names(watcher, out);
+    }
+}
+
+/// Remove `_`-prefixed stdlib implementation helpers that no public symbol in
+/// the pool references (directly or transitively).
+///
+/// Pure-BAML stdlib modules define internal `_`-prefixed state classes and
+/// functions (for example `baml.json._SchemaAnalysis`, which holds
+/// `map<reflect.Type, int>`). Keeping unreachable stdlib internals in the SDK
+/// symbol pool leaks non-host-representable helper types into generated SDKs
+/// and fails host map-key validation. Any `_`-prefixed stdlib type that IS
+/// referenced by a public signature (such as `baml.http._ResponseBody` or
+/// `baml.stream._StreamValue`) remains reachable and is retained.
+fn prune_unreachable_prelude_internals(pool: &mut SymbolPool, prelude_packages: &HashSet<Package>) {
+    let mut reachable: HashSet<cg::Name> = pool
+        .keys()
+        .filter(|name| !is_prelude_internal(name, prelude_packages))
+        .cloned()
+        .collect();
+    let mut queue: Vec<cg::Name> = reachable.iter().cloned().collect();
+    let mut activated_impls: HashSet<(cg::Name, usize)> = HashSet::new();
+
+    loop {
+        while let Some(name) = queue.pop() {
+            let Some(symbol) = pool.get(&name) else {
+                continue;
+            };
+            let mut refs = Vec::new();
+            match symbol {
+                cg::Symbol::Function(function) => collect_fn_names(function, &mut refs),
+                cg::Symbol::Class(class) => {
+                    for prop in &class.properties {
+                        collect_ty_names(&prop.ty, &mut refs);
+                    }
+                    for method in class.static_methods.iter().chain(&class.instance_methods) {
+                        collect_fn_names(method, &mut refs);
+                    }
+                }
+                cg::Symbol::Enum(_) => {}
+                cg::Symbol::TypeAlias(alias) => collect_ty_names(&alias.resolves_to, &mut refs),
+                cg::Symbol::Interface(interface) => {
+                    for req in &interface.requires {
+                        refs.push(req.name.clone());
+                        for arg in &req.args {
+                            collect_ty_names(arg, &mut refs);
+                        }
+                    }
+                    for assoc in &interface.associated_types {
+                        if let Some(bound) = &assoc.bound {
+                            refs.push(bound.name.clone());
+                            for generic in &bound.generics {
+                                collect_ty_names(generic, &mut refs);
+                            }
+                            for (_, ty) in &bound.associated_types {
+                                collect_ty_names(ty, &mut refs);
+                            }
+                        }
+                        if let Some(default) = &assoc.default {
+                            collect_ty_names(default, &mut refs);
+                        }
+                    }
+                    for method in &interface.methods {
+                        collect_fn_names(&method.function, &mut refs);
+                    }
+                }
+            }
+            for target in refs {
+                if pool.contains_key(&target) && reachable.insert(target.clone()) {
+                    queue.push(target);
+                }
+            }
+        }
+
+        // Activate interface implementations whose `for_ty` only names
+        // already-reachable symbols. This avoids keeping an internal helper
+        // class alive solely because it implements a public interface (e.g.
+        // `baml.ops.Display`), while still tracing implementations for
+        // reachable types.
+        let mut newly_found = Vec::new();
+        for (iface_name, symbol) in pool.iter() {
+            if !reachable.contains(iface_name) {
+                continue;
+            }
+            let cg::Symbol::Interface(interface) = symbol else {
+                continue;
+            };
+            for (idx, imp) in interface.implementations.iter().enumerate() {
+                if activated_impls.contains(&(iface_name.clone(), idx)) {
+                    continue;
+                }
+                let mut for_names = Vec::new();
+                collect_ty_names(&imp.for_ty, &mut for_names);
+                if for_names
+                    .iter()
+                    .all(|n| !is_prelude_internal(n, prelude_packages) || reachable.contains(n))
+                {
+                    activated_impls.insert((iface_name.clone(), idx));
+                    for arg in &imp.interface_args {
+                        collect_ty_names(arg, &mut newly_found);
+                    }
+                    for (_, ty) in &imp.associated_types {
+                        collect_ty_names(ty, &mut newly_found);
+                    }
+                    for method in &imp.methods {
+                        collect_fn_names(&method.function, &mut newly_found);
+                    }
+                }
+            }
+        }
+        for target in newly_found {
+            if pool.contains_key(&target) && reachable.insert(target.clone()) {
+                queue.push(target);
+            }
+        }
+        if queue.is_empty() {
+            break;
+        }
+    }
+
+    pool.retain(|name, _| reachable.contains(name));
+    for symbol in pool.values_mut() {
+        if let cg::Symbol::Interface(interface) = symbol {
+            interface.implementations.retain(|imp| {
+                let mut for_names = Vec::new();
+                collect_ty_names(&imp.for_ty, &mut for_names);
+                for_names
+                    .iter()
+                    .all(|n| !is_prelude_internal(n, prelude_packages) || reachable.contains(n))
+            });
+        }
     }
 }
 

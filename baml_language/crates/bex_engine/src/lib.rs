@@ -2806,8 +2806,7 @@ impl BexEngine {
         // implements `sap.FromLlmOutput` by its shape.
         let describes_answer = matches!(
             op,
-            SysOp::BamlJsonSchema
-                | SysOp::AiInternalBuildOutputFormat
+            SysOp::AiInternalBuildOutputFormat
                 | SysOp::AiInternalRenderOutputFormat
                 | SysOp::AiInternalReachesMedia
         );

@@ -66,7 +66,7 @@ func TestAnOptionalFunctionField(t *testing.T) {
 func TestACsvReaderWithAGoOnSkip(t *testing.T) {
 	ctx := context.Background()
 	var skipped atomic.Int64
-	reader, err := baml_sdk.CsvReaderWith(ctx, "a,b\n1,2\n3\n4,5\n", func(_ context.Context, e baml.CsvError_9baf91a6) {
+	reader, err := baml_sdk.CsvReaderWith(ctx, "a,b\n1,2\n3\n4,5\n", func(_ context.Context, e baml.CsvError) {
 		skipped.Add(1)
 	})
 	if err != nil {

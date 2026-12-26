@@ -92,9 +92,7 @@ pub mod env {
     }
 }
 pub mod errors {
-    pub use ::std_common_bindings::errors::{
-        InvalidArgument, Io, LlmClient, ParseError, Timeout, Unsupported,
-    };
+    pub use ::std_common_bindings::errors::{InvalidArgument, Io, LlmClient, ParseError, Timeout};
 }
 pub mod fs {
     pub use ::std_common_bindings::fs::{
