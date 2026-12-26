@@ -165,6 +165,7 @@ pub(super) fn parse_func(
                     return Ok(Value::AnyOf(items, str.to_string().into()));
                 }
             },
+            Err(JsonishError::DepthLimitReached) => return Err(JsonishError::DepthLimitReached),
             Err(_e) => {}
         }
     }
@@ -213,6 +214,7 @@ pub(super) fn parse_func(
                     }
                 }
             }
+            Err(JsonishError::DepthLimitReached) => return Err(JsonishError::DepthLimitReached),
             Err(_e) => {}
         }
     }
@@ -673,6 +675,39 @@ i"#;
         assert!(
             has_escaped_object,
             "expected Unicode-escaped sentinel key to remain Value::Object, got {choices:#?}"
+        );
+    }
+
+    #[test]
+    fn repair_parser_preserves_bigint_and_bounds_nesting() {
+        fn has_exact_number(v: &Value<'_>, expected: &str) -> bool {
+            match v {
+                Value::Number(n, _) => n.to_string() == expected,
+                Value::Object(entries, _) => entries
+                    .iter()
+                    .any(|(_, val)| has_exact_number(val, expected)),
+                Value::Array(items, _) => items.iter().any(|val| has_exact_number(val, expected)),
+                Value::Markdown(_, inner, _) | Value::FixedJson(inner, _) => {
+                    has_exact_number(inner, expected)
+                }
+                Value::AnyOf(choices, _) => choices.iter().any(|c| has_exact_number(c, expected)),
+                Value::String(_, _) | Value::Boolean(_) | Value::Null => false,
+            }
+        }
+
+        let unclosed = r#"{"n":18446744073709551617"#;
+        let res = parse(unclosed, ParseOptions::default(), true).unwrap();
+        assert!(
+            has_exact_number(&res, "18446744073709551617"),
+            "expected unclosed object repair to preserve exact bigint digits, got {res:#?}"
+        );
+
+        let deeply_nested = "[".repeat(512);
+        let err = parse(&deeply_nested, ParseOptions::default(), true)
+            .expect_err("deeply nested unclosed arrays must hit depth limit");
+        assert!(
+            matches!(err, JsonishError::DepthLimitReached),
+            "expected DepthLimitReached, got {err:?}"
         );
     }
 }

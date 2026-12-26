@@ -717,10 +717,19 @@ impl<'s> JsonParseState<'s> {
         }
     }
 
+    const MAX_COLLECTION_DEPTH: usize = 128;
+
+    fn push_collection(&mut self, collection: JsonCollection<'s>) -> Result<(), JsonishError> {
+        if self.collection_stack.len() >= Self::MAX_COLLECTION_DEPTH {
+            return Err(JsonishError::DepthLimitReached);
+        }
+        self.collection_stack.push((collection, Vec::default()));
+        Ok(())
+    }
+
     /// Attempts to start parsing a new JSON value from the given token character.
     /// Pushes the appropriate collection type onto the stack and returns the
     /// number of additional characters consumed from `next`.
-    #[allow(clippy::unnecessary_wraps)]
     fn find_any_starting_value(
         &mut self,
         token: char,
@@ -728,20 +737,18 @@ impl<'s> JsonParseState<'s> {
     ) -> Result<usize, JsonishError> {
         match token {
             '{' => {
-                self.collection_stack.push((
-                    JsonCollection::Object(vec![], vec![], CompletionState::Incomplete),
-                    Vec::default(),
-                ));
+                self.push_collection(JsonCollection::Object(
+                    vec![],
+                    vec![],
+                    CompletionState::Incomplete,
+                ))?;
             }
             '[' | '(' if token == '[' || super::is_tuple_start(next.clone().map(|(_, c)| c)) => {
-                self.collection_stack.push((
-                    JsonCollection::Array(
-                        vec![],
-                        CompletionState::Incomplete,
-                        if token == '(' { ')' } else { ']' },
-                    ),
-                    Vec::default(),
-                ));
+                self.push_collection(JsonCollection::Array(
+                    vec![],
+                    CompletionState::Incomplete,
+                    if token == '(' { ')' } else { ']' },
+                ))?;
             }
             '"' => {
                 // Peek if next 2 characters are also quotes
@@ -752,24 +759,24 @@ impl<'s> JsonParseState<'s> {
                 };
 
                 if is_triple_quoted {
-                    self.collection_stack.push((
-                        JsonCollection::TripleQuotedString("".into(), CompletionState::Incomplete),
-                        Vec::default(),
-                    ));
+                    self.push_collection(JsonCollection::TripleQuotedString(
+                        "".into(),
+                        CompletionState::Incomplete,
+                    ))?;
                     return Ok(2);
                 }
                 // Reset quote tracking for the new string
                 self.reset_quote_tracking();
-                self.collection_stack.push((
-                    JsonCollection::QuotedString("".into(), CompletionState::Incomplete),
-                    Vec::default(),
-                ));
+                self.push_collection(JsonCollection::QuotedString(
+                    "".into(),
+                    CompletionState::Incomplete,
+                ))?;
             }
             '\'' => {
-                self.collection_stack.push((
-                    JsonCollection::SingleQuotedString("".into(), CompletionState::Incomplete),
-                    Vec::default(),
-                ));
+                self.push_collection(JsonCollection::SingleQuotedString(
+                    "".into(),
+                    CompletionState::Incomplete,
+                ))?;
             }
             '`' => {
                 // Peek if next 2 characters are also quotes
@@ -780,36 +787,33 @@ impl<'s> JsonParseState<'s> {
                 };
 
                 if is_triple_quoted {
-                    self.collection_stack.push((
-                        JsonCollection::TripleBacktickString {
-                            lang: None,
-                            path: None,
-                            content: ("".into(), CompletionState::Incomplete),
-                        },
-                        Vec::default(),
-                    ));
+                    self.push_collection(JsonCollection::TripleBacktickString {
+                        lang: None,
+                        path: None,
+                        content: ("".into(), CompletionState::Incomplete),
+                    })?;
                     return Ok(2);
                 }
-                self.collection_stack.push((
-                    JsonCollection::BacktickString("".into(), CompletionState::Incomplete),
-                    Vec::default(),
-                ));
+                self.push_collection(JsonCollection::BacktickString(
+                    "".into(),
+                    CompletionState::Incomplete,
+                ))?;
             }
             '/' => {
                 // Could be a comment
                 match next.peek() {
                     Some((_, '/')) => {
-                        self.collection_stack.push((
-                            JsonCollection::TrailingComment("".into(), CompletionState::Incomplete),
-                            Vec::default(),
-                        ));
+                        self.push_collection(JsonCollection::TrailingComment(
+                            "".into(),
+                            CompletionState::Incomplete,
+                        ))?;
                         return Ok(1);
                     }
                     Some((_, '*')) => {
-                        self.collection_stack.push((
-                            JsonCollection::BlockComment("".into(), CompletionState::Incomplete),
-                            Vec::default(),
-                        ));
+                        self.push_collection(JsonCollection::BlockComment(
+                            "".into(),
+                            CompletionState::Incomplete,
+                        ))?;
                         return Ok(1);
                     }
                     _ => {
@@ -819,13 +823,10 @@ impl<'s> JsonParseState<'s> {
                             self.collection_stack.last(),
                             Some((JsonCollection::Object(_, _, _), _))
                         ) {
-                            self.collection_stack.push((
-                                JsonCollection::UnquotedString(
-                                    token.to_string().into(),
-                                    CompletionState::Incomplete,
-                                ),
-                                Vec::default(),
-                            ));
+                            self.push_collection(JsonCollection::UnquotedString(
+                                token.to_string().into(),
+                                CompletionState::Incomplete,
+                            ))?;
                             return Ok(0);
                         }
                     }
@@ -833,13 +834,10 @@ impl<'s> JsonParseState<'s> {
             }
             x if x.is_whitespace() => {}
             x => {
-                self.collection_stack.push((
-                    JsonCollection::UnquotedString(
-                        x.to_string().into(),
-                        CompletionState::Incomplete,
-                    ),
-                    Vec::default(),
-                ));
+                self.push_collection(JsonCollection::UnquotedString(
+                    x.to_string().into(),
+                    CompletionState::Incomplete,
+                ))?;
                 if let CloseStringResult::Close(count, completion) =
                     self.should_close_unescaped_string(next)
                 {

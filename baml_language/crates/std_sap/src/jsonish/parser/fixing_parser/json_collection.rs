@@ -116,6 +116,16 @@ impl<'s> From<JsonCollection<'s>> for Option<Value<'s>> {
                     Value::Number(n.into(), completion_state)
                 } else if let Ok(n) = s.parse::<u64>() {
                     Value::Number(n.into(), completion_state)
+                } else if is_json_integer_literal(s) {
+                    const MAX_BIGINT_DECIMAL_DIGITS: usize = (1usize << 28) / 3 + 2;
+                    if s.len() <= MAX_BIGINT_DECIMAL_DIGITS {
+                        match s.parse::<serde_json::Number>() {
+                            Ok(n) => Value::Number(n, completion_state),
+                            Err(_) => Value::String(s.to_owned().into(), completion_state),
+                        }
+                    } else {
+                        Value::String(s.to_owned().into(), completion_state)
+                    }
                 } else if let Ok(n) = s.parse::<f64>() {
                     match serde_json::Number::from_f64(n) {
                         Some(n) => Value::Number(n, completion_state),
@@ -126,5 +136,14 @@ impl<'s> From<JsonCollection<'s>> for Option<Value<'s>> {
                 }
             }
         })
+    }
+}
+
+fn is_json_integer_literal(s: &str) -> bool {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    match digits.as_bytes() {
+        [b'0'] => true,
+        [b'1'..=b'9', rest @ ..] => rest.iter().all(u8::is_ascii_digit),
+        _ => false,
     }
 }

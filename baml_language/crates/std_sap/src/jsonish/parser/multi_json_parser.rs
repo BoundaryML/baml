@@ -71,6 +71,9 @@ pub(super) fn parse<'s>(
                         false,
                     ) {
                         Ok(json) => json_objects.push(json),
+                        Err(JsonishError::DepthLimitReached) => {
+                            return Err(JsonishError::DepthLimitReached);
+                        }
                         Err(_e) => {
                             // Ignore errors
                         }
@@ -93,6 +96,9 @@ pub(super) fn parse<'s>(
                 Ok(json) => {
                     complete_stack_head(&mut json_objects);
                     json_objects.push(json);
+                }
+                Err(JsonishError::DepthLimitReached) => {
+                    return Err(JsonishError::DepthLimitReached);
                 }
                 Err(_e) => {
                     // Ignore errors
