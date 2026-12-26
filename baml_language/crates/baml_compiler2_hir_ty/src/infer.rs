@@ -9036,6 +9036,16 @@ impl<'db> InferenceContext<'db> {
             (OwnArgs::Call(call), skip) if skip > 0 => OwnArgs::CallSkip(call, skip),
             (own, _) => own,
         };
+        // When a single-segment compiler alias (`set`) is shadowed by a
+        // top-level value binding (`const set: int[] = [1]`), static
+        // constructors (`set.from(...)`, `set.new()`) still resolve to the
+        // alias class, while instance methods (`set.length()`) fall through
+        // to the global receiver instead of being hijacked as UFCS calls.
+        let static_only = matches!(
+            prefix,
+            [single] if baml_type::compiler_aliases::by_spelling(single.as_str()).is_some()
+        ) && self.lower.resolve_type(head, prefix).is_none()
+            && self.lower.resolve_value(head, prefix).is_some();
         let inherent = match class {
             DeclRef::Source(class) => self.source_class_static_value(
                 class,
@@ -9044,6 +9054,7 @@ impl<'db> InferenceContext<'db> {
                 own,
                 anchor,
                 record_at,
+                static_only,
             ),
             DeclRef::External(class) => self.extern_class_static_value(
                 class,
@@ -9052,10 +9063,14 @@ impl<'db> InferenceContext<'db> {
                 own,
                 anchor,
                 record_at,
+                static_only,
             ),
         };
         if inherent.is_some() {
             return inherent;
+        }
+        if static_only {
+            return None;
         }
         // TIER: a type-qualified implements-block member on a class, wherever
         // it is declared - the bare spelling of the `(C as I).item` projection
@@ -9073,10 +9088,19 @@ impl<'db> InferenceContext<'db> {
         own: OwnArgs,
         anchor: ExprId,
         record_at: Option<ExprId>,
+        static_only: bool,
     ) -> Option<Ty> {
         let method = extern_class_method(self.db, class.head(self.db), member)?;
         let callable = DeclRef::External(method);
         let row = extern_function_row(self.db, method);
+        if static_only
+            && row
+                .params
+                .first()
+                .is_some_and(|p| p.name.as_deref() == Some("self"))
+        {
+            return None;
+        }
         let frame = callable_generic_frame(self.db, callable).params;
         let position = if self.is_reflect_package_function_lookup(callable) {
             crate::lower::TypePosition::ExtractionContract
@@ -9311,6 +9335,7 @@ impl<'db> InferenceContext<'db> {
         own: OwnArgs,
         anchor: ExprId,
         record_at: Option<ExprId>,
+        static_only: bool,
     ) -> Option<Ty> {
         let method = baml_compiler2_hir::item_data::class_data(self.db, class)
             .methods
@@ -9320,6 +9345,14 @@ impl<'db> InferenceContext<'db> {
                 baml_compiler2_hir::item_data::function_data(self.db, method).name == *member
             })?;
         let signature = function_signature(self.db, method);
+        if static_only
+            && signature
+                .params
+                .first()
+                .is_some_and(|p| p.name.as_str() == "self")
+        {
+            return None;
+        }
         let frame = crate::lower::class_generic_frame(self.db, class);
         let position = if self.is_reflect_package_function_lookup(DeclRef::Source(method)) {
             crate::lower::TypePosition::ExtractionContract

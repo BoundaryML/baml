@@ -1904,3 +1904,61 @@ function tries_to_use_wildcard(v: int | string) -> int {
         "`let _: int` must not introduce a usable `_` variable in scope, got:\n{tir2}"
     );
 }
+
+#[test]
+fn global_set_variable_method_call_is_not_hijacked_by_set_alias() {
+    let mut db = make_db();
+    let file = db.file(
+        "global_set.baml",
+        r#"
+const set: int[] = [1, 2];
+
+function main() -> int {
+    set.length()
+}
+"#,
+    );
+    let parse_errors = baml_parser::typed_parse_errors(&db, file);
+    let ast = baml_compiler2_hir::file_ast(&db, file);
+    let idx = baml_compiler2_hir::file_semantic_index(&db, file);
+    assert!(
+        parse_errors.is_empty() && ast.diagnostics.is_empty() && idx.diagnostics().is_empty(),
+        "global `const set: int[]` should have zero parse/AST/HIR diagnostics, got: {:?} {:?} {:?}",
+        parse_errors,
+        ast.diagnostics,
+        idx.diagnostics()
+    );
+    let tir = render_tir(&db, file);
+    assert!(
+        !tir.contains("  !! ") && !tir.contains("!error"),
+        "top-level `const set: int[] = [1, 2]; set.length()` should resolve to Array.length, got:\n{tir}"
+    );
+
+    // Static constructors on the `set` alias still work when a global is named `set`.
+    let mut db2 = make_db();
+    let f2 = db2.file(
+        "global_set_ctor.baml",
+        r#"
+const set: set<int> = set.from([1, 2]);
+
+function main() -> int {
+    set.length()
+}
+"#,
+    );
+    let parse_errors2 = baml_parser::typed_parse_errors(&db2, f2);
+    let ast2 = baml_compiler2_hir::file_ast(&db2, f2);
+    let idx2 = baml_compiler2_hir::file_semantic_index(&db2, f2);
+    assert!(
+        parse_errors2.is_empty() && ast2.diagnostics.is_empty() && idx2.diagnostics().is_empty(),
+        "global `const set: set<int> = set.from([1, 2])` should have zero parse/AST/HIR diagnostics, got: {:?} {:?} {:?}",
+        parse_errors2,
+        ast2.diagnostics,
+        idx2.diagnostics()
+    );
+    let tir2 = render_tir(&db2, f2);
+    assert!(
+        !tir2.contains("  !! ") && !tir2.contains("!error"),
+        "top-level `const set: set<int> = set.from([1, 2]); set.length()` should typecheck cleanly, got:\n{tir2}"
+    );
+}
