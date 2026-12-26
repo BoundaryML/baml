@@ -499,6 +499,14 @@ mod gc_guard {
         GcVal::from_tracked(builder, v)
     }
 
+    /// Emits a zero-runtime-cost SSA use of `val` so `FunctionBuilder::finalize`
+    /// keeps `val` rooted in GC stack maps across every preceding safepoint up
+    /// to this program point. The dead `isplit` result is eliminated after
+    /// `finalize()` has already inserted the spill and attached stack-map entries.
+    pub(super) fn emit_keep_alive(builder: &mut FunctionBuilder<'_>, val: GcVal) {
+        let _ = builder.ins().isplit(val.0);
+    }
+
     /// A 16-byte-aligned `ExplicitSlot` for `count` (at least one) `Value`s.
     fn value_array_slot(builder: &mut FunctionBuilder<'_>, count: usize) -> ir::StackSlot {
         super::explicit_slot(builder, count.max(1) * VALUE_SIZE, 4)
@@ -2369,6 +2377,15 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
                 let tval = self.lower_operand(first, unwind)?;
                 self.def_gc_var(self.type_arg_vars[slot_idx], tval);
+            }
+            StatementKind::Intrinsic {
+                op: IntrinsicOp::KeepAlive,
+                args,
+            } => {
+                for arg in args {
+                    let val = self.lower_operand(arg, unwind)?;
+                    gc_guard::emit_keep_alive(self.builder, val);
+                }
             }
             // Trace hooks are no-ops in AOT native mode.
             StatementKind::Drop(_)

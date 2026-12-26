@@ -678,10 +678,13 @@ fn collect_def_use(body: &MirFunctionBody) -> HashMap<Local, LocalDefUse> {
                 StatementKind::Drop(place) => {
                     collect_uses_in_place(place, block.id, stmt_ref, &mut def_use);
                 }
-                StatementKind::Intrinsic { args, .. } => {
-                    // Intrinsic args are reads — record uses for each operand
-                    for arg in args {
-                        collect_uses_in_operand(arg, block.id, stmt_ref, &mut def_use);
+                StatementKind::Intrinsic { op, args } => {
+                    // `KeepAlive` emits no VM bytecode (VM frames root all locals
+                    // until return), so skip recording a stack-pull use for it.
+                    if !matches!(op, IntrinsicOp::KeepAlive) {
+                        for arg in args {
+                            collect_uses_in_operand(arg, block.id, stmt_ref, &mut def_use);
+                        }
                     }
                 }
                 StatementKind::FreshCell { local, carry_value } => {

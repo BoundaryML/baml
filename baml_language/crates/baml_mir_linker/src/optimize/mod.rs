@@ -192,29 +192,140 @@ pub fn prune_inactive_function_bodies(
     pruned
 }
 
+/// Whether a value of linked `RuntimeTy` may be (or transitively hold) an
+/// instance of a class with a `baml.Cleanup` finalizer.
+fn linked_ty_may_contain_cleanup(
+    type_defs: &[(PackageIdx, LocalTypeDef)],
+    ty: &baml_bcu::mir::RuntimeTy,
+    visited: &mut rustc_hash::FxHashSet<usize>,
+) -> bool {
+    use baml_bcu::mir::RuntimeTy;
+    match ty {
+        RuntimeTy::Int
+        | RuntimeTy::Bigint
+        | RuntimeTy::Float
+        | RuntimeTy::String
+        | RuntimeTy::Bool
+        | RuntimeTy::Null
+        | RuntimeTy::Uint8Array
+        | RuntimeTy::Literal(..)
+        | RuntimeTy::Enum(_)
+        | RuntimeTy::EnumVariant(..)
+        | RuntimeTy::Type
+        | RuntimeTy::Resource
+        | RuntimeTy::PromptAst
+        | RuntimeTy::Never => false,
+        RuntimeTy::Function { .. } => true,
+        RuntimeTy::Future(val, err) => {
+            linked_ty_may_contain_cleanup(type_defs, val, visited)
+                || linked_ty_may_contain_cleanup(type_defs, err, visited)
+        }
+        RuntimeTy::Class(id, args) => {
+            if args
+                .iter()
+                .any(|a| linked_ty_may_contain_cleanup(type_defs, a, visited))
+            {
+                return true;
+            }
+            if !visited.insert(id.as_usize()) {
+                return false;
+            }
+            let result = (|| {
+                let Some((_, td)) = type_defs.get(id.as_usize()) else {
+                    return true;
+                };
+                let LocalTypeDecl::Class(cls) = &td.decl else {
+                    return true;
+                };
+                if cls.cleanup.is_some() {
+                    return true;
+                }
+                cls.fields
+                    .iter()
+                    .any(|f| linked_ty_may_contain_cleanup(type_defs, &f.ty, visited))
+            })();
+            visited.remove(&id.as_usize());
+            result
+        }
+        RuntimeTy::List(elem) => linked_ty_may_contain_cleanup(type_defs, elem, visited),
+        RuntimeTy::Map { key, value } => {
+            linked_ty_may_contain_cleanup(type_defs, key, visited)
+                || linked_ty_may_contain_cleanup(type_defs, value, visited)
+        }
+        RuntimeTy::Tuple(elems) | RuntimeTy::Union(elems) => elems
+            .iter()
+            .any(|e| linked_ty_may_contain_cleanup(type_defs, e, visited)),
+        RuntimeTy::Interface(..)
+        | RuntimeTy::TypeAlias(_)
+        | RuntimeTy::TypeVar(_)
+        | RuntimeTy::AssociatedTypeProjection { .. }
+        | RuntimeTy::Unknown => true,
+    }
+}
+
 /// Reconcile pre-link conservative `AggregateKind::Class::finalizable` flags
-/// against the authoritative linked `LocalClassDecl::cleanup` table so dead
-/// non-finalizable cross-package allocations can be discarded accurately.
+/// and `IntrinsicOp::KeepAlive` barriers against the authoritative linked
+/// `LocalClassDecl::cleanup` table so dead non-finalizable allocations and
+/// unneeded keep-alives can be discarded accurately.
 fn refine_finalizable_flags(type_defs: &[(PackageIdx, LocalTypeDef)], body: &mut MirFunctionBody) {
+    let any_cleanup = type_defs
+        .iter()
+        .any(|(_, td)| matches!(&td.decl, LocalTypeDecl::Class(cls) if cls.cleanup.is_some()));
+
     for block in &mut body.blocks {
         for stmt in &mut block.statements {
-            if let StatementKind::Assign {
-                value:
-                    Rvalue::Aggregate {
-                        kind:
-                            AggregateKind::Class {
-                                class, finalizable, ..
-                            },
-                        ..
-                    },
-                ..
-            } = &mut stmt.kind
-                && *finalizable
-                && let Some((_, td)) = type_defs.get(class.as_usize())
-                && let LocalTypeDecl::Class(cls) = &td.decl
-                && cls.cleanup.is_none()
-            {
-                *finalizable = false;
+            match &mut stmt.kind {
+                StatementKind::Assign {
+                    value:
+                        Rvalue::Aggregate {
+                            kind:
+                                AggregateKind::Class {
+                                    class, finalizable, ..
+                                },
+                            ..
+                        },
+                    ..
+                } if *finalizable => {
+                    if let Some((_, td)) = type_defs.get(class.as_usize())
+                        && let LocalTypeDecl::Class(cls) = &td.decl
+                        && cls.cleanup.is_none()
+                    {
+                        *finalizable = false;
+                    }
+                }
+                StatementKind::Intrinsic {
+                    op: baml_bcu::mir::IntrinsicOp::KeepAlive,
+                    args,
+                } => {
+                    let drop_keep_alive = if !any_cleanup {
+                        true
+                    } else if let [
+                        baml_bcu::mir::Operand::Copy(place) | baml_bcu::mir::Operand::Move(place),
+                    ] = args.as_slice()
+                    {
+                        let local = match place {
+                            Place::Local(l) => Some(*l),
+                            Place::Deref(cell) => cell.local(),
+                            _ => None,
+                        };
+                        if let Some(local) = local {
+                            let mut visited = rustc_hash::FxHashSet::default();
+                            !linked_ty_may_contain_cleanup(
+                                type_defs,
+                                &body.locals[local.0].ty,
+                                &mut visited,
+                            )
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if drop_keep_alive {
+                        stmt.kind = StatementKind::Nop;
+                    }
+                }
+                _ => {}
             }
         }
     }

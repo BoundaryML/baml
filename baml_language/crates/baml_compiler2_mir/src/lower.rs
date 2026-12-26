@@ -89,6 +89,11 @@ struct LoopContext {
     /// replay the defers declared inside the loop body so far (down to this
     /// depth) before jumping.
     defer_depth: usize,
+    /// Depth of `keep_alive_stack` at loop entry. `break`/`continue` keep
+    /// loop-body `baml.Cleanup` locals alive up to the loop-exit jump.
+    keep_alive_depth: usize,
+    /// Depth of `temp_keep_alives` at loop entry.
+    temp_keep_alive_depth: usize,
 }
 
 /// A `defer` body armed in the scope being lowered (BEP-042), with the
@@ -2007,6 +2012,8 @@ struct ParentBody {
     loop_context: Option<LoopContext>,
     /// `Some` when the closure body has a cleanup region of its own.
     defer_stack: Option<Vec<ArmedDefer>>,
+    keep_alive_stack: Vec<Local>,
+    temp_keep_alives: Vec<Local>,
     current_scope: FileScopeId,
     metadata_scope: MetadataScope,
     pending_lambdas: Vec<MirFunction>,
@@ -2163,6 +2170,19 @@ struct LoweringContext<'a, 'db> {
     /// `replay_defers_to_depth`. Swapped at lambda boundaries so a lambda body
     /// never replays the parent's defers.
     defer_stack: Vec<ArmedDefer>,
+
+    /// Stack of definitely-initialized locals in the current lexical scopes
+    /// whose type may hold a `baml.Cleanup` finalizer. Emitted via
+    /// `IntrinsicOp::KeepAlive` on every scope exit so GC stack maps keep the
+    /// local rooted until its lexical scope ends rather than dropping it at
+    /// its last SSA field read.
+    keep_alive_stack: Vec<Local>,
+
+    /// Stack of anonymous expression temporaries whose type may hold a
+    /// `baml.Cleanup` finalizer (e.g. `TempFile.open()` in
+    /// `fs.read(TempFile.open().path)`). Kept alive until the enclosing
+    /// statement or conditional sub-expression branch ends.
+    temp_keep_alives: Vec<Local>,
 
     /// Ordinals of the synthetic functions lowered so far under the
     /// top-level body — see [`SyntheticOrdinals`].
@@ -2747,6 +2767,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             iterator_assoc.into_boxed_slice(),
         ));
         let iter_local = self.temp(iter_ty);
+        let for_keep_alive_depth = self.keep_alive_stack.len();
         // `collection.iter()` on the collection's `Iterable` view, lowered as a
         // dispatch; the dispatch rewrite at the end of optimization
         // (`crate::dispatch`) makes it a direct call when the collection's
@@ -2761,6 +2782,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             &[],
             &Place::local(iter_local),
         )?;
+        self.push_keep_alive(iter_local);
 
         let bb_header = self.builder.create_block();
         let bb_body = self.builder.create_block();
@@ -2771,6 +2793,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             break_target: bb_exit,
             continue_target: bb_header,
             defer_depth: self.defer_stack.len(),
+            keep_alive_depth: self.keep_alive_stack.len(),
+            temp_keep_alive_depth: self.temp_keep_alives.len(),
         });
 
         if !self.builder.is_current_terminated() {
@@ -2799,21 +2823,29 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.emit_is_type_branch(next_local, self.baml_iter_done_ty(), bb_exit, bb_body)?;
 
         self.builder.set_current_block(bb_body);
+        let body_keep_alive_depth = self.keep_alive_stack.len();
+        let body_temp_depth = self.temp_keep_alives.len();
         // The element: `next`'s result past its `Done` test.
         let Place::Local(elem_local) = self.value_at(Place::local(next_local), elem_ty) else {
             unreachable!("a local's value at a type is a local");
         };
         self.bind_pattern(elem_local, binding, DefinitionSite::Statement(stmt_id))?;
+        self.push_keep_alive(elem_local);
+        self.push_keep_alive_for_pattern(binding, DefinitionSite::Statement(stmt_id));
 
         let body_temp = self.checked_temp(self.expr_ty(body)?);
         self.lower_expr(body, Place::local(body_temp))?;
 
+        self.pop_temp_keep_alives_to_depth(body_temp_depth);
         if !self.builder.is_current_terminated() {
+            self.emit_keep_alives_to_depth(body_keep_alive_depth);
             self.builder.goto(bb_header);
         }
+        self.keep_alive_stack.truncate(body_keep_alive_depth);
 
         self.loop_context = prev_loop;
         self.builder.set_current_block(bb_exit);
+        self.pop_keep_alives_to_depth(for_keep_alive_depth);
         Ok(())
     }
 
@@ -2846,6 +2878,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             break_target: bb_exit,
             continue_target: bb_body,
             defer_depth: self.defer_stack.len(),
+            keep_alive_depth: self.keep_alive_stack.len(),
+            temp_keep_alive_depth: self.temp_keep_alives.len(),
         });
 
         self.builder.set_current_block(bb_body);
@@ -3004,6 +3038,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             resolved_aliases: &pkg_data.resolved_aliases,
             interface_method_names: &pkg_data.interface_method_names,
             defer_stack: Vec::new(),
+            keep_alive_stack: Vec::new(),
+            temp_keep_alives: Vec::new(),
             synthetic_ordinals: SyntheticOrdinals::default(),
             chain_null_exits: Vec::new(),
             opt,
@@ -3075,6 +3111,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             resolved_aliases: &pkg_data.resolved_aliases,
             interface_method_names: &pkg_data.interface_method_names,
             defer_stack: Vec::new(),
+            keep_alive_stack: Vec::new(),
+            temp_keep_alives: Vec::new(),
             synthetic_ordinals: SyntheticOrdinals::default(),
             pending_lambdas: Vec::new(),
             scoped_type_binding_params: Vec::new(),
@@ -3152,6 +3190,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             resolved_aliases: &pkg_data.resolved_aliases,
             interface_method_names: &pkg_data.interface_method_names,
             defer_stack: Vec::new(),
+            keep_alive_stack: Vec::new(),
+            temp_keep_alives: Vec::new(),
             synthetic_ordinals: SyntheticOrdinals::default(),
             pending_lambdas: Vec::new(),
             scoped_type_binding_params: Vec::new(),
@@ -3337,7 +3377,281 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.declare_local(Some(name.clone()), ty)
         };
         self.record_binding(binding_id, local);
+        self.push_keep_alive(local);
         local
+    }
+
+    fn runtime_ty_may_contain_cleanup(
+        &self,
+        ty: &RuntimeTy,
+        visited: &mut rustc_hash::FxHashSet<DeclName>,
+    ) -> bool {
+        match ty {
+            RuntimeTy::Int
+            | RuntimeTy::Bigint
+            | RuntimeTy::Float
+            | RuntimeTy::String
+            | RuntimeTy::Bool
+            | RuntimeTy::Null
+            | RuntimeTy::Uint8Array
+            | RuntimeTy::Literal(..)
+            | RuntimeTy::Enum(_)
+            | RuntimeTy::EnumVariant(..)
+            | RuntimeTy::Type
+            | RuntimeTy::Resource
+            | RuntimeTy::PromptAst
+            | RuntimeTy::Never => false,
+            RuntimeTy::Function { .. } => true,
+            RuntimeTy::Future(val, err) => {
+                self.runtime_ty_may_contain_cleanup(val, visited)
+                    || self.runtime_ty_may_contain_cleanup(err, visited)
+            }
+            RuntimeTy::Class(head, args) => {
+                if args
+                    .iter()
+                    .any(|a| self.runtime_ty_may_contain_cleanup(a, visited))
+                {
+                    return true;
+                }
+                if !visited.insert(head.clone()) {
+                    return false;
+                }
+                let result = (|| {
+                    let Some(class_ref) = layout::class_ref_of(self.db, head) else {
+                        return true;
+                    };
+                    if crate::escape::may_finalize(
+                        self.db,
+                        self.file.source_root(self.db),
+                        &class_ref,
+                    ) {
+                        return true;
+                    }
+                    let generic_params = layout::class_generic_params(self.db, class_ref);
+                    layout::class_fields(self.db, class_ref)
+                        .iter()
+                        .any(|(_, fty)| {
+                            self.tir_ty_may_contain_cleanup(fty, &generic_params, args, visited)
+                        })
+                })();
+                visited.remove(head);
+                result
+            }
+            RuntimeTy::List(elem) => self.runtime_ty_may_contain_cleanup(elem, visited),
+            RuntimeTy::Map { key, value } => {
+                self.runtime_ty_may_contain_cleanup(key, visited)
+                    || self.runtime_ty_may_contain_cleanup(value, visited)
+            }
+            RuntimeTy::Tuple(elems) | RuntimeTy::Union(elems) => elems
+                .iter()
+                .any(|e| self.runtime_ty_may_contain_cleanup(e, visited)),
+            RuntimeTy::Interface(..)
+            | RuntimeTy::TypeAlias(_)
+            | RuntimeTy::TypeVar(_)
+            | RuntimeTy::AssociatedTypeProjection { .. }
+            | RuntimeTy::Unknown => true,
+        }
+    }
+
+    fn tir_ty_may_contain_cleanup(
+        &self,
+        ty: &Tir2Ty,
+        class_generic_params: &[ParamTy],
+        class_type_args: &[RuntimeTy],
+        visited: &mut rustc_hash::FxHashSet<DeclName>,
+    ) -> bool {
+        match ty {
+            Tir2Ty::Int
+            | Tir2Ty::Bigint
+            | Tir2Ty::Float
+            | Tir2Ty::String
+            | Tir2Ty::Bool
+            | Tir2Ty::Null
+            | Tir2Ty::Uint8Array
+            | Tir2Ty::Literal(..)
+            | Tir2Ty::Enum(_)
+            | Tir2Ty::EnumVariant(..)
+            | Tir2Ty::Type
+            | Tir2Ty::Resource
+            | Tir2Ty::PromptAst
+            | Tir2Ty::Never
+            | Tir2Ty::Error => false,
+            Tir2Ty::Function { .. } => true,
+            Tir2Ty::Future(val, err) => {
+                self.tir_ty_may_contain_cleanup(val, class_generic_params, class_type_args, visited)
+                    || self.tir_ty_may_contain_cleanup(
+                        err,
+                        class_generic_params,
+                        class_type_args,
+                        visited,
+                    )
+            }
+            Tir2Ty::TypeVar(param) => class_generic_params
+                .iter()
+                .position(|p| p.name() == param.name())
+                .and_then(|idx| class_type_args.get(idx))
+                .is_none_or(|arg| self.runtime_ty_may_contain_cleanup(arg, visited)),
+            Tir2Ty::Class(head, args) => {
+                if args.iter().any(|a| {
+                    self.tir_ty_may_contain_cleanup(
+                        a,
+                        class_generic_params,
+                        class_type_args,
+                        visited,
+                    )
+                }) {
+                    return true;
+                }
+                if !visited.insert(head.clone()) {
+                    return false;
+                }
+                let result = (|| {
+                    let Some(class_ref) = layout::class_ref_of(self.db, head) else {
+                        return true;
+                    };
+                    if crate::escape::may_finalize(
+                        self.db,
+                        self.file.source_root(self.db),
+                        &class_ref,
+                    ) {
+                        return true;
+                    }
+                    let inner_params = layout::class_generic_params(self.db, class_ref);
+                    let inner_args: Vec<RuntimeTy> = args
+                        .iter()
+                        .map(|a| self.convert_tir_ty_for_runtime(a))
+                        .collect();
+                    layout::class_fields(self.db, class_ref)
+                        .iter()
+                        .any(|(_, fty)| {
+                            self.tir_ty_may_contain_cleanup(
+                                fty,
+                                &inner_params,
+                                &inner_args,
+                                visited,
+                            )
+                        })
+                })();
+                visited.remove(head);
+                result
+            }
+            Tir2Ty::List(elem) => self.tir_ty_may_contain_cleanup(
+                elem,
+                class_generic_params,
+                class_type_args,
+                visited,
+            ),
+            Tir2Ty::Map { key, value } => {
+                self.tir_ty_may_contain_cleanup(key, class_generic_params, class_type_args, visited)
+                    || self.tir_ty_may_contain_cleanup(
+                        value,
+                        class_generic_params,
+                        class_type_args,
+                        visited,
+                    )
+            }
+            Tir2Ty::Tuple(elems) | Tir2Ty::Union(elems) => elems.iter().any(|e| {
+                self.tir_ty_may_contain_cleanup(e, class_generic_params, class_type_args, visited)
+            }),
+            Tir2Ty::Interface(..)
+            | Tir2Ty::TypeAlias(_)
+            | Tir2Ty::GenericTypeAlias(..)
+            | Tir2Ty::AssociatedTypeProjection { .. }
+            | Tir2Ty::Unknown => true,
+        }
+    }
+
+    fn push_keep_alive(&mut self, local: Local) {
+        let ty = self.local_decl_ty(local);
+        let mut visited = rustc_hash::FxHashSet::default();
+        if self.runtime_ty_may_contain_cleanup(&ty, &mut visited)
+            && !self.keep_alive_stack.contains(&local)
+        {
+            self.keep_alive_stack.push(local);
+        }
+    }
+
+    fn push_keep_alive_for_pattern(&mut self, pattern: AstPatId, site: DefinitionSite) {
+        let names: Vec<Name> = self.body.patterns[pattern]
+            .bound_names(&self.body.patterns)
+            .into_iter()
+            .cloned()
+            .collect();
+        for name in &names {
+            if let Some(binding_id) = self.binding_id_for_pattern_site_name(pattern, site, name)
+                && let Some(&local) = self.binding_locals.get(&binding_id)
+            {
+                self.push_keep_alive(local);
+            }
+        }
+    }
+
+    fn emit_keep_alive(&mut self, local: Local) {
+        if self.builder.is_current_terminated() {
+            return;
+        }
+        let place = self.value_place(local);
+        self.builder.push_statement(
+            StatementKind::Intrinsic {
+                op: IntrinsicOp::KeepAlive,
+                args: vec![Operand::Copy(place)],
+            },
+            None,
+        );
+    }
+
+    fn emit_keep_alives_to_depth(&mut self, depth: usize) {
+        if self.builder.is_current_terminated() || depth >= self.keep_alive_stack.len() {
+            return;
+        }
+        let locals: Vec<Local> = self.keep_alive_stack[depth..].to_vec();
+        for local in locals.into_iter().rev() {
+            self.emit_keep_alive(local);
+        }
+    }
+
+    fn pop_keep_alives_to_depth(&mut self, depth: usize) {
+        self.emit_keep_alives_to_depth(depth);
+        self.keep_alive_stack.truncate(depth);
+    }
+
+    fn push_temp_keep_alive(&mut self, local: Local) {
+        if self.builder.is_current_terminated() {
+            return;
+        }
+        let ty = self.local_decl_ty(local);
+        let mut visited = rustc_hash::FxHashSet::default();
+        if self.runtime_ty_may_contain_cleanup(&ty, &mut visited)
+            && !self.temp_keep_alives.contains(&local)
+        {
+            self.temp_keep_alives.push(local);
+        }
+    }
+
+    fn emit_temp_keep_alives_to_depth(&mut self, depth: usize) {
+        if self.builder.is_current_terminated() || depth >= self.temp_keep_alives.len() {
+            return;
+        }
+        let locals: Vec<Local> = self.temp_keep_alives[depth..].to_vec();
+        for local in locals.into_iter().rev() {
+            self.emit_keep_alive(local);
+        }
+    }
+
+    fn pop_temp_keep_alives_to_depth(&mut self, depth: usize) {
+        self.emit_temp_keep_alives_to_depth(depth);
+        self.temp_keep_alives.truncate(depth);
+    }
+
+    /// Lower `f` inside a scoped temporary keep-alive frame, draining any
+    /// anonymous `baml.Cleanup` temporaries materialized inside `f` before
+    /// returning (mirroring `self.shielded(...)` so conditional branches cannot
+    /// leak branch-local temporaries across join points).
+    fn with_temp_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> Lowered<T>) -> Lowered<T> {
+        let depth = self.temp_keep_alives.len();
+        let res = f(self);
+        self.pop_temp_keep_alives_to_depth(depth);
+        res
     }
 
     /// Record that the binding `name` introduces in `pattern` at `site` is
@@ -5274,6 +5588,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.builder.goto(self.exit_block);
         }
         self.builder.set_current_block(self.exit_block);
+        self.emit_temp_keep_alives_to_depth(0);
+        self.temp_keep_alives.clear();
+        self.emit_keep_alives_to_depth(0);
+        self.keep_alive_stack.clear();
         self.builder.return_();
         if cfg!(debug_assertions)
             && !matches!(self.current_metadata_scope, MetadataScope::TagArg(_))
@@ -5541,11 +5859,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
             self.builder.set_current_block(default_block);
             let value_place = self.value_place(value);
-            self.lower_default_expr(
-                default_ref.expr.expr(),
-                &parameter_defaults.defaults,
-                value_place.clone(),
-            )?;
+            self.with_temp_scope(|this| {
+                this.lower_default_expr(
+                    default_ref.expr.expr(),
+                    &parameter_defaults.defaults,
+                    value_place.clone(),
+                )
+            })?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(next_block);
             }
@@ -5556,6 +5876,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.builder.goto(next_block);
 
             self.builder.set_current_block(next_block);
+            self.push_keep_alive(value);
         }
         Ok(())
     }
@@ -5883,6 +6204,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             exit_block: self.exit_block,
             loop_context: self.loop_context.take(),
             defer_stack: own_defers.then(|| std::mem::take(&mut self.defer_stack)),
+            keep_alive_stack: std::mem::take(&mut self.keep_alive_stack),
+            temp_keep_alives: std::mem::take(&mut self.temp_keep_alives),
             current_scope: std::mem::replace(&mut self.current_scope, scope),
             metadata_scope: std::mem::replace(
                 &mut self.current_metadata_scope,
@@ -5947,6 +6270,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         if let Some(defer_stack) = parent.defer_stack {
             self.defer_stack = defer_stack;
         }
+        self.keep_alive_stack = parent.keep_alive_stack;
+        self.temp_keep_alives = parent.temp_keep_alives;
         self.current_scope = parent.current_scope;
         self.current_metadata_scope = parent.metadata_scope;
         self.capture_indices = parent.capture_indices;
@@ -6425,6 +6750,7 @@ impl LoweringContext<'_, '_> {
     ) -> Lowered<()> {
         let type_binding_scope_start = self.scoped_type_binding_params.len();
         let defer_depth = self.defer_stack.len();
+        let keep_alive_depth = self.keep_alive_stack.len();
         let incoming_unwind = self.builder.unwind();
 
         // BEP-042 Stage 2: a defer must also run when an exception propagates
@@ -6435,8 +6761,8 @@ impl LoweringContext<'_, '_> {
         // fall-through, return, break/continue — run the defers inline via
         // `replay_defers_to_depth`, each unwinding to the handler in force
         // where it was armed, so those copies never reach their own pad.
-        // (landing-pad block, the defer)
-        let mut defer_pads: Vec<(BlockId, ArmedDefer)> = Vec::new();
+        // (landing-pad block, the defer, keep_alive_stack depth when armed)
+        let mut defer_pads: Vec<(BlockId, ArmedDefer, usize)> = Vec::new();
         let mut shared_error: Option<Local> = None;
         // BEP-042 cause chain: a throw inside a defer pad — a sibling defer that
         // throws while the scope is already unwinding — is "during handling of"
@@ -6481,7 +6807,7 @@ impl LoweringContext<'_, '_> {
                     self.builder.transition_unwind(Some(pad));
                     // Registered for inline replay on the non-throwing exits.
                     self.defer_stack.push(armed);
-                    defer_pads.push((pad, armed));
+                    defer_pads.push((pad, armed, self.keep_alive_stack.len()));
                 }
                 None => {
                     self.lower_stmt(stmt_id)?;
@@ -6497,7 +6823,11 @@ impl LoweringContext<'_, '_> {
         let mut defers_replayed = false;
         if !self.builder.is_current_terminated() {
             match tail_expr {
-                Some(tail) => self.lower_expr(tail, dest)?,
+                Some(tail) => {
+                    let tail_temp_depth = self.temp_keep_alives.len();
+                    self.lower_expr(tail, dest)?;
+                    self.pop_temp_keep_alives_to_depth(tail_temp_depth);
+                }
                 // A block the checker typed `never` (it ends in a loop that
                 // does not exit) has no value to fall through with.
                 // One of its defers may be why: a defer that always throws
@@ -6505,6 +6835,7 @@ impl LoweringContext<'_, '_> {
                 // statements end, so the defers come first.
                 None if matches!(self.expr_ty(expr_id)?, RuntimeTy::Never) => {
                     self.replay_defers_to_depth(defer_depth)?;
+                    self.emit_keep_alives_to_depth(keep_alive_depth);
                     if !self.builder.is_current_terminated() {
                         self.builder.unreachable();
                     }
@@ -6518,6 +6849,7 @@ impl LoweringContext<'_, '_> {
         // Normal (non-throwing) fall-through: replay defers inline.
         if !defers_replayed && !self.builder.is_current_terminated() {
             self.replay_defers_to_depth(defer_depth)?;
+            self.emit_keep_alives_to_depth(keep_alive_depth);
         }
 
         // What follows the block unwinds past its defers again.
@@ -6525,13 +6857,27 @@ impl LoweringContext<'_, '_> {
 
         // Emit the landing pads out of line (reached via the exception table).
         // Reverse order so the innermost (last-armed) pad is laid out first.
-        for &(pad, armed) in defer_pads.iter().rev() {
+        // Each pad only has the locals that were already initialized when that
+        // `defer` was armed; truncating `keep_alive_stack` to each pad's depth
+        // ensures neither its body nor its rethrow touches locals declared
+        // after the `defer`. Expression temporaries from before the block do
+        // not belong to the pad's unwind context, so swap `temp_keep_alives`
+        // out while lowering pads.
+        let saved_temps = std::mem::take(&mut self.temp_keep_alives);
+        for (pad_idx, &(pad, armed, pad_keep_alive_depth)) in defer_pads.iter().enumerate().rev() {
+            self.keep_alive_stack.truncate(pad_keep_alive_depth);
+            let next_depth = if pad_idx == 0 {
+                keep_alive_depth
+            } else {
+                defer_pads[pad_idx - 1].2
+            };
             // The pad body unwinds to the handler in force where its defer
             // was armed (see `replay_defers_to_depth`) and is its own handler
             // body: a throw inside it is "during handling of" the in-flight
             // error.
             let out_of_line = self.builder.begin_out_of_line(pad, armed.unwind, Some(pad));
             self.lower_shielded_defer_body(armed.body)?;
+            self.pop_temp_keep_alives_to_depth(0);
             // A body that completes normally re-raises the in-flight error.
             // This block unwinds to the handler in force where the defer was
             // armed — an enclosing pad or `catch` in this function, or the
@@ -6543,6 +6889,7 @@ impl LoweringContext<'_, '_> {
             // chain. A rethrow, not a fresh throw, so the cause pre-walk does
             // not chain the error onto its own context (a self-link).
             if !self.builder.is_current_terminated() {
+                self.emit_keep_alives_to_depth(next_depth);
                 let error = shared_error.expect("a defer pad implies a shared error local exists");
                 let context =
                     shared_ctx.expect("a defer pad implies a shared context local exists");
@@ -6556,8 +6903,10 @@ impl LoweringContext<'_, '_> {
             }
             self.builder.end_out_of_line(out_of_line);
         }
+        self.temp_keep_alives = saved_temps;
 
         self.defer_stack.truncate(defer_depth);
+        self.keep_alive_stack.truncate(keep_alive_depth);
         self.scoped_type_binding_params
             .truncate(type_binding_scope_start);
         Ok(())
@@ -6867,6 +7216,8 @@ impl LoweringContext<'_, '_> {
                     // What follows in the source lands in a dead block.
                     let result = self.temp(RuntimeTy::Never);
                     self.lower_call(expr_id, callee, &arg_exprs, Place::local(result))?;
+                    self.emit_temp_keep_alives_to_depth(0);
+                    self.emit_keep_alives_to_depth(0);
                     self.never_entered();
                 } else {
                     self.lower_call(expr_id, callee, &arg_exprs, dest)?;
@@ -7093,7 +7444,9 @@ impl LoweringContext<'_, '_> {
                     None => self.assign_constant(Place::local(ret), Constant::Null),
                 }
                 // Run pending defers (LIFO) before jumping to the exit.
+                self.emit_temp_keep_alives_to_depth(0);
                 self.replay_defers_to_depth(0)?;
+                self.emit_keep_alives_to_depth(0);
                 self.builder.goto(self.exit_block);
                 // Subsequent code is unreachable; lower it into a dead block.
                 self.enter_dead_block();
@@ -7136,6 +7489,8 @@ impl LoweringContext<'_, '_> {
     /// a caught error's local (see `catch_rethrow_locals`), a new throw
     /// otherwise.
     fn emit_throw(&mut self, value: Operand) {
+        self.emit_temp_keep_alives_to_depth(0);
+        self.emit_keep_alives_to_depth(0);
         match self.caught_error_context(&value) {
             Some(context) => self.builder.rethrow(value, context),
             None => self.builder.throw(value),
@@ -8676,7 +9031,7 @@ impl LoweringContext<'_, '_> {
         // The expression has one value at its join, even when its eventual
         // destination has unrelated definitions (mutable locals/projections).
         let result = Place::Local(self.temp(RuntimeTy::Bool));
-        let lhs_op = self.lower_condition_operand(lhs)?;
+        let lhs_op = self.with_temp_scope(|this| this.lower_condition_operand(lhs))?;
         let bb_rhs = self.builder.create_block();
         let bb_decided = self.builder.create_block();
         let bb_join = self.builder.create_block();
@@ -8687,8 +9042,11 @@ impl LoweringContext<'_, '_> {
         }
 
         self.builder.set_current_block(bb_rhs);
-        let rhs_op = self.lower_condition_operand(rhs)?;
-        self.assign_operand(result.clone(), rhs_op);
+        self.with_temp_scope(|this| {
+            let rhs_op = this.lower_condition_operand(rhs)?;
+            this.assign_operand(result.clone(), rhs_op);
+            Ok(())
+        })?;
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -8733,7 +9091,7 @@ impl LoweringContext<'_, '_> {
         }
 
         self.builder.set_current_block(bb_null);
-        self.lower_expr(rhs, result.clone())?;
+        self.with_temp_scope(|this| this.lower_expr(rhs, result.clone()))?;
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -8754,6 +9112,7 @@ impl LoweringContext<'_, '_> {
         let bb_join = self.builder.create_block();
 
         // Push shared null exit
+        let chain_temp_depth = self.temp_keep_alives.len();
         self.chain_null_exits.push(bb_null);
 
         // Lower inner expression — Optional* nodes will jump to bb_null on null
@@ -8761,7 +9120,8 @@ impl LoweringContext<'_, '_> {
 
         self.chain_null_exits.pop();
 
-        // Non-null path: goto join
+        // Non-null path: drain chain-local temps before joining with null path.
+        self.pop_temp_keep_alives_to_depth(chain_temp_depth);
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -8786,6 +9146,7 @@ impl LoweringContext<'_, '_> {
         let bb_join = self.builder.create_block();
 
         // Push shared null exit — Optional* nodes inside will jump here on null
+        let chain_temp_depth = self.temp_keep_alives.len();
         self.chain_null_exits.push(bb_null);
 
         // Lower target as lvalue (this will trigger null checks at each ?. node)
@@ -8796,7 +9157,8 @@ impl LoweringContext<'_, '_> {
 
         self.chain_null_exits.pop();
 
-        // Non-null path: goto join
+        // Non-null path: drain chain-local temps before joining with null path.
+        self.pop_temp_keep_alives_to_depth(chain_temp_depth);
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -8819,6 +9181,7 @@ impl LoweringContext<'_, '_> {
         let bb_null = self.builder.create_block();
         let bb_join = self.builder.create_block();
 
+        let chain_temp_depth = self.temp_keep_alives.len();
         self.chain_null_exits.push(bb_null);
 
         let place = self.lower_lvalue(inner_target)?;
@@ -8826,6 +9189,7 @@ impl LoweringContext<'_, '_> {
 
         self.chain_null_exits.pop();
 
+        self.pop_temp_keep_alives_to_depth(chain_temp_depth);
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -11129,6 +11493,7 @@ impl<'db> LoweringContext<'_, 'db> {
         }
         let temp = self.checked_temp(ty);
         self.lower_expr(expr_id, Place::local(temp))?;
+        self.push_temp_keep_alive(temp);
         Ok(Operand::Copy(Place::Local(temp)))
     }
 
@@ -11251,7 +11616,8 @@ impl<'db> LoweringContext<'_, 'db> {
                 self.lower_condition(expr, on_false, on_true)?;
             }
             _ => {
-                let operand = self.lower_condition_operand(condition)?;
+                let operand =
+                    self.with_temp_scope(|this| this.lower_condition_operand(condition))?;
                 self.builder.branch(operand, on_true, on_false);
             }
         }
@@ -11292,18 +11658,25 @@ impl<'db> LoweringContext<'_, 'db> {
         test(self, bb_then, bb_else)?;
 
         self.builder.set_current_block(bb_then);
-        bind(self)?;
-        self.lower_expr(then_branch, dest.clone())?;
+        let then_keep_alive_depth = self.keep_alive_stack.len();
+        self.with_temp_scope(|this| {
+            bind(this)?;
+            this.lower_expr(then_branch, dest.clone())
+        })?;
+        self.pop_keep_alives_to_depth(then_keep_alive_depth);
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
 
         self.builder.set_current_block(bb_else);
-        if let Some(else_expr) = else_branch {
-            self.lower_expr(else_expr, dest)?;
-        } else {
-            self.assign_constant(dest, Constant::Null);
-        }
+        self.with_temp_scope(|this| {
+            if let Some(else_expr) = else_branch {
+                this.lower_expr(else_expr, dest)?;
+            } else {
+                this.assign_constant(dest, Constant::Null);
+            }
+            Ok(())
+        })?;
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -11339,7 +11712,9 @@ impl<'db> LoweringContext<'_, 'db> {
                     scrutinee_local,
                     pattern,
                     DefinitionSite::PatternBinding(pattern),
-                )
+                )?;
+                this.push_keep_alive_for_pattern(pattern, DefinitionSite::PatternBinding(pattern));
+                Ok(())
             },
             then_branch,
             else_branch,
@@ -13604,6 +13979,7 @@ impl LoweringContext<'_, '_> {
         }
 
         let stmt = self.body.stmts[stmt_id].clone();
+        let stmt_temp_depth = self.temp_keep_alives.len();
         match stmt {
             AstStmt::Expr(expr_id) => {
                 let ty = self.expr_ty(expr_id)?;
@@ -13679,9 +14055,11 @@ impl LoweringContext<'_, '_> {
                 // we don't emit a join edge. Use a throwaway temp as dest
                 // because diverging expressions don't write through it.
                 self.builder.set_current_block(bb_fail);
+                let else_temp_depth = self.temp_keep_alives.len();
                 let else_ty = self.expr_ty(else_expr)?;
                 let else_dest = self.checked_temp(else_ty);
                 self.lower_expr(else_expr, Place::local(else_dest))?;
+                self.pop_temp_keep_alives_to_depth(else_temp_depth);
                 // The checker requires the `else` to diverge, but a diverging
                 // expression need not end its block with a terminator (a
                 // call typed `never` returns to a successor), so terminate
@@ -13695,6 +14073,8 @@ impl LoweringContext<'_, '_> {
                 // plain `let`.
                 self.builder.set_current_block(bb_match);
                 self.bind_pattern(scrutinee, pattern, DefinitionSite::Statement(stmt_id))?;
+                self.push_keep_alive(scrutinee);
+                self.push_keep_alive_for_pattern(pattern, DefinitionSite::Statement(stmt_id));
             }
 
             AstStmt::Let {
@@ -13712,6 +14092,8 @@ impl LoweringContext<'_, '_> {
                 }
 
                 self.bind_pattern(scrutinee, pattern, DefinitionSite::Statement(stmt_id))?;
+                self.push_keep_alive(scrutinee);
+                self.push_keep_alive_for_pattern(pattern, DefinitionSite::Statement(stmt_id));
             }
 
             AstStmt::Let {
@@ -13759,7 +14141,9 @@ impl LoweringContext<'_, '_> {
                     let alias = self.declare_binding(pattern, site, extra, local_ty.clone())?;
                     let (alias_value, value) = (self.value_place(alias), self.value_place(local));
                     self.assign_operand(alias_value, Operand::Copy(value));
+                    self.push_keep_alive(alias);
                 }
+                self.push_keep_alive(local);
             }
 
             AstStmt::While {
@@ -13794,6 +14178,8 @@ impl LoweringContext<'_, '_> {
                     break_target: bb_exit,
                     continue_target: bb_after,
                     defer_depth: self.defer_stack.len(),
+                    keep_alive_depth: self.keep_alive_stack.len(),
+                    temp_keep_alive_depth: self.temp_keep_alives.len(),
                 });
 
                 if !self.builder.is_current_terminated() {
@@ -13809,9 +14195,11 @@ impl LoweringContext<'_, '_> {
                 self.lower_condition(condition, bb_body, bb_exit)?;
 
                 self.builder.set_current_block(bb_body);
+                let body_temp_depth = self.temp_keep_alives.len();
                 let body_ty = self.expr_ty(body)?;
                 let body_temp = self.checked_temp(body_ty);
                 self.lower_expr(body, Place::local(body_temp))?;
+                self.pop_temp_keep_alives_to_depth(body_temp_depth);
 
                 if !self.builder.is_current_terminated() {
                     self.builder.goto(bb_after);
@@ -13854,6 +14242,8 @@ impl LoweringContext<'_, '_> {
                     break_target: bb_exit,
                     continue_target: bb_header,
                     defer_depth: self.defer_stack.len(),
+                    keep_alive_depth: self.keep_alive_stack.len(),
+                    temp_keep_alive_depth: self.temp_keep_alives.len(),
                 });
 
                 if !self.builder.is_current_terminated() {
@@ -13868,19 +14258,28 @@ impl LoweringContext<'_, '_> {
                 // are re-lowered into a fresh local each pass. Mirrors
                 // `lower_if_let`'s scrutinee handling exactly.
                 self.builder.set_current_block(bb_header);
+                let header_temp_depth = self.temp_keep_alives.len();
                 let scrutinee_local = self.scrutinee_local(scrutinee)?;
+                self.pop_temp_keep_alives_to_depth(header_temp_depth);
                 self.lower_pattern_test(scrutinee_local, pattern, bb_body, bb_exit)?;
 
                 // Body: bind pattern locals (declared per pass, so a captured
                 // binding gives each pass's closures their own cell), lower
                 // the body (result discarded), then jump back to the header.
                 self.builder.set_current_block(bb_body);
+                let body_keep_alive_depth = self.keep_alive_stack.len();
+                let body_temp_depth = self.temp_keep_alives.len();
                 self.bind_pattern(scrutinee_local, pattern, DefinitionSite::Statement(stmt_id))?;
+                self.push_keep_alive(scrutinee_local);
+                self.push_keep_alive_for_pattern(pattern, DefinitionSite::Statement(stmt_id));
                 let body_temp = self.checked_temp(self.expr_ty(body)?);
                 self.lower_expr(body, Place::local(body_temp))?;
+                self.pop_temp_keep_alives_to_depth(body_temp_depth);
                 if !self.builder.is_current_terminated() {
+                    self.emit_keep_alives_to_depth(body_keep_alive_depth);
                     self.builder.goto(bb_header);
                 }
+                self.keep_alive_stack.truncate(body_keep_alive_depth);
 
                 // Exit.
                 self.loop_context = prev_loop;
@@ -13924,7 +14323,9 @@ impl LoweringContext<'_, '_> {
                     None => self.assign_constant(Place::local(ret), Constant::Null),
                 }
                 // Run all pending defers (LIFO).
+                self.emit_temp_keep_alives_to_depth(0);
                 self.replay_defers_to_depth(0)?;
+                self.emit_keep_alives_to_depth(0);
                 self.builder.goto(self.exit_block);
                 // Create a dead successor block for the builder cursor
                 // (subsequent statements in the same block-list are dead code)
@@ -13952,8 +14353,12 @@ impl LoweringContext<'_, '_> {
                         loop_ctx.continue_target
                     };
                     let defer_depth = loop_ctx.defer_depth;
+                    let keep_alive_depth = loop_ctx.keep_alive_depth;
+                    let temp_keep_alive_depth = loop_ctx.temp_keep_alive_depth;
                     // Run defers declared in the loop body.
+                    self.emit_temp_keep_alives_to_depth(temp_keep_alive_depth);
                     self.replay_defers_to_depth(defer_depth)?;
+                    self.emit_keep_alives_to_depth(keep_alive_depth);
                     self.builder.goto(target);
                 }
                 self.enter_dead_block();
@@ -13980,7 +14385,24 @@ impl LoweringContext<'_, '_> {
                     // assign through.
                 } else {
                     let place = self.lower_lvalue(target)?;
-                    self.lower_expr(value, place)?;
+                    let target_local = match &place {
+                        Place::Local(local) => Some(*local),
+                        Place::Deref(cell) => cell.local(),
+                        _ => None,
+                    };
+                    if let Some(local) = target_local
+                        && self.keep_alive_stack.contains(&local)
+                    {
+                        let rhs_ty = self.expr_ty(value)?;
+                        let rhs_tmp = self.checked_temp(rhs_ty);
+                        self.lower_expr(value, Place::local(rhs_tmp))?;
+                        self.emit_keep_alive(local);
+                        if !self.builder.is_current_terminated() {
+                            self.assign_operand(place, Operand::Copy(Place::Local(rhs_tmp)));
+                        }
+                    } else {
+                        self.lower_expr(value, place)?;
+                    }
                 }
             }
 
@@ -14013,6 +14435,7 @@ impl LoweringContext<'_, '_> {
             AstStmt::HeaderComment { .. } => {}
         }
 
+        self.pop_temp_keep_alives_to_depth(stmt_temp_depth);
         self.builder.current_source_span = prev_span;
         Ok(())
     }
@@ -14315,6 +14738,7 @@ impl LoweringContext<'_, '_> {
                 Place::local(value),
                 Operand::Copy(Place::local(scrutinee_local)),
             );
+            self.push_temp_keep_alive(value);
             scrutinee_local = value;
         }
 
@@ -14776,18 +15200,23 @@ impl LoweringContext<'_, '_> {
         dest: &Place,
         join: BlockId,
     ) -> Lowered<()> {
+        let keep_alive_depth = self.keep_alive_stack.len();
+        let arm_temp_depth = self.temp_keep_alives.len();
         self.bind_pattern_inner(
             scrutinee,
             pattern,
             arm.pattern,
             DefinitionSite::PatternBinding(arm.pattern),
         )?;
+        self.push_keep_alive_for_pattern(arm.pattern, DefinitionSite::PatternBinding(arm.pattern));
         if let Some(guard) = arm.guard {
             let bb_guarded = self.builder.create_block();
             self.lower_condition(guard, bb_guarded, bb_next)?;
             self.builder.set_current_block(bb_guarded);
         }
         self.lower_expr(arm.body, dest.clone())?;
+        self.pop_temp_keep_alives_to_depth(arm_temp_depth);
+        self.pop_keep_alives_to_depth(keep_alive_depth);
         if !self.builder.is_current_terminated() {
             self.builder.goto(join);
         }
@@ -14851,12 +15280,20 @@ impl LoweringContext<'_, '_> {
                 self.throw_no_arm_matched();
                 self.builder.set_current_block(bb_body);
             }
+            let keep_alive_depth = self.keep_alive_stack.len();
+            let arm_temp_depth = self.temp_keep_alives.len();
             self.bind_pattern(
                 scrutinee,
                 arm.pattern,
                 DefinitionSite::PatternBinding(arm.pattern),
             )?;
+            self.push_keep_alive_for_pattern(
+                arm.pattern,
+                DefinitionSite::PatternBinding(arm.pattern),
+            );
             self.lower_expr(arm.body, dest)?;
+            self.pop_temp_keep_alives_to_depth(arm_temp_depth);
+            self.pop_keep_alives_to_depth(keep_alive_depth);
             if !self.builder.is_current_terminated() {
                 self.builder.goto(join);
             }
@@ -16715,7 +17152,7 @@ impl LoweringContext<'_, '_> {
         // expression unwinds to the outer handler again.
         let outer_unwind = self.builder.unwind();
         self.builder.transition_unwind(Some(bb_handler));
-        self.lower_expr(base, dest.clone())?;
+        self.with_temp_scope(|this| this.lower_expr(base, dest.clone()))?;
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
@@ -16835,6 +17272,9 @@ impl LoweringContext<'_, '_> {
                 contract::meet(self.hir_facts(), &landing, &ty).unwrap_or(ty)
             });
         let error_copy = self.install_catch_binding(bindings.error, error_local, arm_ty)?;
+        if bindings.error.is_some() {
+            self.push_keep_alive(error_copy.unwrap_or(error_local));
+        }
         self.install_catch_binding(bindings.stack_trace, context_local, None)?;
         self.catch_rethrow_locals.push((error_local, context_local));
         self.catch_rethrow_locals
@@ -16854,9 +17294,14 @@ impl LoweringContext<'_, '_> {
         dest: Place,
         join: BlockId,
     ) -> Lowered<()> {
+        let keep_alive_depth = self.keep_alive_stack.len();
+        let arm_temp_depth = self.temp_keep_alives.len();
         let rethrow_mark = self.enter_switch_arm(otherwise, pattern)?;
         self.bind_pattern(scrutinee, pattern, DefinitionSite::PatternBinding(pattern))?;
+        self.push_keep_alive_for_pattern(pattern, DefinitionSite::PatternBinding(pattern));
         self.lower_expr(body, dest)?;
+        self.pop_temp_keep_alives_to_depth(arm_temp_depth);
+        self.pop_keep_alives_to_depth(keep_alive_depth);
         self.catch_rethrow_locals.truncate(rethrow_mark);
         if !self.builder.is_current_terminated() {
             self.builder.goto(join);
