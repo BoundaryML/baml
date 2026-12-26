@@ -66,6 +66,11 @@ pub(super) fn parse<'s>(
                 escaped = true;
             } else if character == delimiter {
                 quote = None;
+                if let Some(Frame::Object(state)) = stack.last_mut()
+                    && *state == ObjState::InValue
+                {
+                    *state = ObjState::Key;
+                }
             }
             continue;
         }
@@ -139,6 +144,11 @@ pub(super) fn parse<'s>(
                     );
                     if matches_open {
                         stack.pop();
+                        if let Some(Frame::Object(state)) = stack.last_mut()
+                            && *state == ObjState::InValue
+                        {
+                            *state = ObjState::Key;
+                        }
                     } else if in_unquoted {
                         after_ws = false;
                         continue;
@@ -314,6 +324,39 @@ print("Hello, world!")
         let input = format!("{{note:\nsee:{brackets}}}");
         let res = parse(&input, &ParseOptions::default())?;
         assert_eq!(res.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_nested_and_quoted_values_reset_parent_object_state() -> Result<(), JsonishError> {
+        let nested_input = "{a:{} b:{x:1}, c:2}";
+        let res = parse(nested_input, &ParseOptions::default())?;
+        assert_eq!(res.len(), 1);
+        let Value::AnyOf(candidates, raw) = &res[0] else {
+            panic!("Expected AnyOf, got {:#?}", res[0]);
+        };
+        assert_eq!(raw, nested_input);
+        assert!(
+            candidates.iter().any(|candidate| {
+                let obj = match candidate {
+                    Value::FixedJson(inner, _) => inner.as_ref(),
+                    other => other,
+                };
+                matches!(
+                    obj,
+                    Value::Object(fields, _) if fields.iter().any(|(k, _)| k == "c")
+                )
+            }),
+            "expected field `c` in parsed object, got {candidates:#?}"
+        );
+
+        let quoted_input = r#"{a:"x" b:{x:1}, c:2}"#;
+        let res = parse(quoted_input, &ParseOptions::default())?;
+        assert_eq!(res.len(), 1);
+        let Value::AnyOf(_, raw) = &res[0] else {
+            panic!("Expected AnyOf, got {:#?}", res[0]);
+        };
+        assert_eq!(raw, quoted_input);
         Ok(())
     }
 }
