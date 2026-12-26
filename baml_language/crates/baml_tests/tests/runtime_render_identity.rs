@@ -211,3 +211,92 @@ async fn output_format_allows_finite_union_of_generic_specializations_and_reject
         "expected Fan expansion diagnostic, got {detail:?}"
     );
 }
+
+#[tokio::test]
+async fn output_format_and_reaches_media_bound_expanding_llm_shapes() {
+    let output = baml_test!(
+        r##"
+        class GrowShape<T> {
+            raw string
+
+            implements sap.FromLlmOutput {
+                type Shape = GrowShape<T[]>
+
+                function from_llm_output(shape: GrowShape<T[]>) -> GrowShape<T> throws baml.json.DecodeError {
+                    GrowShape<T> { raw: shape.raw }
+                }
+            }
+        }
+
+        function main() -> string {
+            let media_res = {
+                let _ = ai.internal.reaches_media(GrowShape<int>.type());
+                "returned"
+            } catch (e) {
+                baml.errors.Unsupported => "unsupported",
+                _ => "other",
+            };
+            let rt = GrowShape<int>.type();
+            let render_ctx = ai.Context {
+                client: ai.ContextClient {
+                    name: "test",
+                    provider: "openai",
+                    default_role: "user",
+                    allowed_roles: ["user"],
+                },
+                tags: {},
+                _output_format: ai.internal.build_output_format(rt),
+            };
+            let _ = render_ctx.output_format();
+            media_res
+        }
+        "##
+    );
+
+    let Err(bex_engine::EngineError::UnhandledThrow {
+        value,
+        is_panic: true,
+        ..
+    }) = output.result
+    else {
+        panic!(
+            "expected GrowShape<int> to fail with deferred render panic, got: {:?}",
+            output.result
+        );
+    };
+    let detail = format!("{value:?}");
+    assert!(
+        detail.contains("Non-regular recursive generic class 'GrowShape' expands from 'GrowShape<int>' to 'GrowShape<int[]>'"),
+        "expected GrowShape expansion diagnostic, got {detail:?}"
+    );
+
+    let media_only = baml_test!(
+        r##"
+        class GrowShape<T> {
+            raw string
+
+            implements sap.FromLlmOutput {
+                type Shape = GrowShape<T[]>
+
+                function from_llm_output(shape: GrowShape<T[]>) -> GrowShape<T> throws baml.json.DecodeError {
+                    GrowShape<T> { raw: shape.raw }
+                }
+            }
+        }
+
+        function main() -> string {
+            {
+                let _ = ai.internal.reaches_media(GrowShape<int>.type());
+                "returned"
+            } catch (e) {
+                baml.errors.Unsupported => "unsupported",
+                _ => "other",
+            }
+        }
+        "##
+    );
+    assert_eq!(
+        media_only.result.expect("reaches_media should terminate"),
+        bex_engine::BexExternalValue::String("unsupported".into())
+    );
+}
