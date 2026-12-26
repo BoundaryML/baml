@@ -1043,6 +1043,13 @@ impl FnCx<'_, '_> {
                     let dst = self.type_args[slot];
                     self.assign_val(dst, v);
                 }
+                IntrinsicOp::KeepAlive => {
+                    for arg in args {
+                        if let Val::Boxed(v) = self.lower_operand_val(arg)? {
+                            self.inst(Inst::KeepAlive(v.header, v.payload));
+                        }
+                    }
+                }
                 IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_) => {}
             },
         }

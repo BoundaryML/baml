@@ -785,6 +785,10 @@ fn describe<'db>(
                 op: IntrinsicOp::Log(_),
                 ..
             } => "logged".into(),
+            StatementKind::Intrinsic {
+                op: IntrinsicOp::KeepAlive,
+                ..
+            } => "keep_alive".into(),
             StatementKind::Intrinsic { .. } => "trace hook".into(),
             StatementKind::FreshCell { .. } => "captured by a closure".into(),
             StatementKind::Assign {
@@ -1445,7 +1449,9 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
                         self.leak(arg);
                     }
                 }
-                IntrinsicOp::BindType { .. } | IntrinsicOp::BuiltinTraceHook(_) => {}
+                IntrinsicOp::BindType { .. }
+                | IntrinsicOp::BuiltinTraceHook(_)
+                | IntrinsicOp::KeepAlive => {}
             },
             StatementKind::VirtualFieldStore {
                 receiver, value, ..

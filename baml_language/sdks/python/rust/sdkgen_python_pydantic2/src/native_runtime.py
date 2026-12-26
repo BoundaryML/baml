@@ -2682,9 +2682,13 @@ class _State:
         # Host values (`baml.host.Value`): token -> [Python object, number of
         # times sent and not yet dropped by the library].
         self.host_values = {}
-        # call id -> set of asyncio tasks running its host calls, cancelled
-        # with it (and kept alive until they end).
+        # call id -> dict[id(task), task] of asyncio tasks running its host
+        # calls, cancelled with it (and kept alive until they end). Keyed by
+        # built-in identity so custom task `__hash__`/`__eq__` never runs under
+        # `self.lock`.
         self.call_tasks = {}
+        self._prune_event = threading.Event()
+        self._prune_thread = None
         self.host_lock = threading.RLock()
         self.pump_thread = None
         # call id -> (event loop, context) of each async call in flight: a
@@ -3562,11 +3566,17 @@ class _State:
         self._cancel_tasks(cid)
 
     def _cancel_tasks(self, cid):
-        tasks = self.call_tasks.get(cid)
-        if tasks:
-            for t in list(tasks):
-                self._cancelled_tasks.add(t)
+        with self.lock:
+            tasks = list((self.call_tasks.get(cid) or {}).values())
+        closed = False
+        for t in tasks:
+            self._cancelled_tasks.add(t)
+            try:
                 t.get_loop().call_soon_threadsafe(t.cancel)
+            except RuntimeError:
+                closed = True
+        if closed:
+            self._schedule_prune_call_tasks()
 
     def _discard_with(self, dec, status, data, seq):
         self._discard(status, data, dec, seq)
@@ -3991,38 +4001,100 @@ class _State:
         except BaseException as e:  # noqa: BLE001 - a task factory that fails ends the call with it
             self._send_reply(reply, *self._answer(h, cid, exc=e))
             return
-        tasks = self.call_tasks.setdefault(cid, set())
-        tasks.add(task)
-        self.call_task_adds += 1
-        if self.call_task_adds % 256 == 0:
-            self._prune_call_tasks()
+        task_key = id(task)
+        with self.lock:
+            tasks = self.call_tasks.setdefault(cid, {})
+            tasks[task_key] = task
+            self.call_task_adds += 1
+            prune = self.call_task_adds % 256 == 0
+        if prune:
+            self._schedule_prune_call_tasks()
 
         def done(t, cid=cid):
             if not replied and t.cancelled():
                 # Cancelled before it ran (a task factory can do that): no
                 # reply will come, so the call ends cancelled.
                 self._cancel(cid)
-            s = self.call_tasks.get(cid)
-            if s is not None:
-                s.discard(t)
-                if not s:
-                    self.call_tasks.pop(cid, None)
+            key = id(t)
+            with self.lock:
+                s = self.call_tasks.get(cid)
+                if s is not None and s.get(key) is t:
+                    del s[key]
+                    if not s:
+                        self.call_tasks.pop(cid, None)
 
         task.add_done_callback(done)
 
     def _prune_call_tasks(self):
         """Drops entries of tasks that are done or whose loop closed before
-        their done callback ran (that callback never runs then)."""
-        for cid, tasks in list(self.call_tasks.items()):
-            for t in list(tasks):
+        their done callback ran (that callback never runs then).
+
+        Task status checks (`done()`, `get_loop().is_closed()`) and dropping the
+        last reference to removed tasks both happen outside `self.lock` so a
+        custom task/loop or coroutine `finally` block never runs under the
+        runtime lock.
+        """
+        with self.lock:
+            snapshot = [(cid, list(tasks.items())) for cid, tasks in self.call_tasks.items()]
+        gone_by_cid = []
+        for cid, tasks in snapshot:
+            gone_tasks = []
+            for key, t in tasks:
                 try:
                     gone = t.done() or t.get_loop().is_closed()
                 except Exception:  # noqa: BLE001
                     gone = True
                 if gone:
-                    tasks.discard(t)
-            if not tasks:
-                self.call_tasks.pop(cid, None)
+                    gone_tasks.append((key, t))
+            if gone_tasks:
+                gone_by_cid.append((cid, gone_tasks))
+        if not gone_by_cid:
+            return
+        removed = []
+        with self.lock:
+            for cid, gone_tasks in gone_by_cid:
+                tasks = self.call_tasks.get(cid)
+                if tasks is None:
+                    continue
+                for key, t in gone_tasks:
+                    if tasks.get(key) is t:
+                        del tasks[key]
+                        removed.append(t)
+                if not tasks:
+                    self.call_tasks.pop(cid, None)
+        removed.clear()
+
+    def _schedule_prune_call_tasks(self):
+        """Wakes a dedicated off-pump daemon thread to prune finished or
+        closed-loop callback tasks without blocking the event reader,
+        application callers, or callback pool workers, and without queuing
+        unbounded work."""
+        if not self.call_tasks:
+            return
+        self._prune_event.set()
+        if self._prune_thread is None:
+            with self.host_lock:
+                if self._prune_thread is None:
+                    t = threading.Thread(
+                        target=self._prune_worker,
+                        name="baml-native-prune",
+                        daemon=True,
+                    )
+                    try:
+                        t.start()
+                    except RuntimeError:
+                        return
+                    self._prune_thread = t
+
+    def _prune_worker(self):
+        ev = self._prune_event
+        while True:
+            ev.wait()
+            ev.clear()
+            try:
+                self._prune_call_tasks()
+            except BaseException:  # noqa: BLE001
+                traceback.print_exc()
 
     def _ensure_pump_thread(self):
         if self.pump_thread is None:
@@ -4042,7 +4114,7 @@ class _State:
         # A new loop (each `asyncio.run` makes one): forget tasks of loops
         # that closed before their done callbacks ran.
         if self.call_tasks:
-            self._prune_call_tasks()
+            self._schedule_prune_call_tasks()
 
     def _sysop_send(self, op_id, status, data=b""):
         fn = self._sysop_complete
@@ -4344,8 +4416,9 @@ class _State:
         in a loop's reader callback (`loop` set) or the event thread."""
         if not self.drain_lock.acquire(blocking=block):
             return
+        drained = False
         try:
-            self._drain(loop)
+            drained = self._drain(loop)
         except Exception as e:  # noqa: BLE001 - a pump that stops must not strand its calls
             self.fail_all(f"the event pump stopped: {e!r}")
             traceback.print_exc()
@@ -4356,6 +4429,8 @@ class _State:
                     pass
         finally:
             self.drain_lock.release()
+        if drained and self.call_tasks:
+            self._schedule_prune_call_tasks()
 
     def _drain(self, loop):
         ev, pev = self.ev, self.pev
@@ -4365,13 +4440,13 @@ class _State:
             if rc == _EMPTY:
                 if len(buf) > 65536:
                     self.evbuf = ctypes.create_string_buffer(4096)
-                return
+                return True
             if rc == _TOO_SMALL:
                 self.evbuf = ctypes.create_string_buffer(max(ev.len, 2 * len(buf)))
                 continue
             if rc != _OK:
                 self.fail_all(f"the event pump stopped: baml_lib_next_event returned {rc}")
-                return
+                return False
             kind = ev.kind
             if kind == _EVENT_HOST_CALL:
                 self._on_host_call(ev, buf[: ev.len])

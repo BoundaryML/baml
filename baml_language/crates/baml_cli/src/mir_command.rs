@@ -893,6 +893,7 @@ fn intrinsic_name(op: IntrinsicOp) -> &'static str {
         IntrinsicOp::BindType { .. } => "bind_type",
         IntrinsicOp::ApplyTraceHook => "apply_trace_hook",
         IntrinsicOp::BuiltinTraceHook(_) => "builtin_trace_hook",
+        IntrinsicOp::KeepAlive => "keep_alive",
     }
 }
 

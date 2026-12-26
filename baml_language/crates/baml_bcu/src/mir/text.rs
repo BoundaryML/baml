@@ -367,7 +367,7 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                     }
                     write!(self.f, ")")?;
                 }
-                IntrinsicOp::ApplyTraceHook | IntrinsicOp::Log(_) => {
+                IntrinsicOp::ApplyTraceHook | IntrinsicOp::Log(_) | IntrinsicOp::KeepAlive => {
                     let name = intrinsic_name(*op).expect("a named intrinsic");
                     write!(self.f, "intrinsic {name}(")?;
                     self.operands(args)?;
@@ -930,8 +930,9 @@ pub fn trace_hook_from_name(name: &str) -> Option<BuiltinTraceHook> {
         .map(|&(mode, _)| mode)
 }
 
-const INTRINSICS: [(IntrinsicOp, &str); 5] = [
+const INTRINSICS: [(IntrinsicOp, &str); 6] = [
     (IntrinsicOp::ApplyTraceHook, "apply_trace_hook"),
+    (IntrinsicOp::KeepAlive, "keep_alive"),
     (IntrinsicOp::Log(LogLevel::Info), "log_info"),
     (IntrinsicOp::Log(LogLevel::Debug), "log_debug"),
     (IntrinsicOp::Log(LogLevel::Warn), "log_warn"),
