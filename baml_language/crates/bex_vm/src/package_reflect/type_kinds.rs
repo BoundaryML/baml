@@ -1343,10 +1343,6 @@ impl BamlClassEnumVariant for PackageReflectImpl {
             name,
             _owner_ty: owner_ty,
             _index: i64::try_from(idx).unwrap_or(0),
-            _alias: Value::NULL,
-            _description: Value::NULL,
-            _docstring: Value::NULL,
-            _other: Value::NULL,
         }
         .to_value(vm))
     }
