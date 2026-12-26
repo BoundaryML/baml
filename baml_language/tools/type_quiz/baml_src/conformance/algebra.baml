@@ -495,6 +495,7 @@ function kinds_never_seen() -> string[] throws never {
     [
         root.algebra.Kind.Class,
         root.algebra.Kind.Enum,
+        root.algebra.Kind.EnumVariant,
         root.algebra.Kind.Union,
         root.algebra.Kind.Literal,
         root.algebra.Kind.Array,
