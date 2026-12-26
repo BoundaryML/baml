@@ -1853,9 +1853,10 @@ pub fn class_lowering_ty(lang: LangRoots, qtn: DeclName, mut args: Vec<LoweringT
         }
         Some(AliasTarget::Type) => LoweringTy::Type,
         // Json expands through the alias resolver; intrinsics have no class;
-        // a media class is a class.
+        // media classes and `baml.Set` stay nominal classes.
         Some(
             AliasTarget::Media(_)
+            | AliasTarget::Set
             | AliasTarget::Json
             | AliasTarget::Void
             | AliasTarget::Never

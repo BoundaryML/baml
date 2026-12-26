@@ -4388,3 +4388,133 @@ function main_test() -> int {{
     );
     assert_eq!(releases("Sink.items = xs;", "5000050000"), []);
 }
+
+#[test]
+fn e2e_typed_wildcard_match_patterns() {
+    let src = r#"
+interface Named {
+    name: string,
+}
+
+class Dog {
+    name: string,
+    bark: int,
+    implements Named {}
+}
+
+class Cat {
+    name: string,
+    lives: int,
+    implements Named {}
+}
+
+class Box {
+    value: int | string,
+}
+
+function classify_prim(v: int | string) -> int {
+    match (v) {
+        let _: int => v + 10,
+        let _: string => v.length(),
+    }
+}
+
+function classify_pet(p: Dog | Cat) -> int {
+    match (p) {
+        let _: Dog => p.bark,
+        let _: Cat => p.lives,
+    }
+}
+
+function classify_iface(x: Named | int) -> int {
+    match (x) {
+        let _: Named => x.name.length(),
+        let _: int => x,
+    }
+}
+
+function classify_nested(xs: (int | string)[], b: Box) -> int {
+    let a = match (xs) {
+        [let _: int, ..] => 100,
+        _ => 0,
+    };
+    let c = match (b) {
+        Box { value: let _: string } => 200,
+        _ => 0,
+    };
+    a + c
+}
+
+function main_test() -> string {
+    let _: int = 999;
+    let p1 = classify_prim(5);
+    let p2 = classify_prim("abc");
+    let pet1 = classify_pet(Dog { name: "Rex", bark: 7 });
+    let pet2 = classify_pet(Cat { name: "Milo", lives: 9 });
+    let if1 = classify_iface(Dog { name: "Spot", bark: 1 });
+    let if2 = classify_iface(2);
+    let n1 = classify_nested([1, "x"], Box { value: "hi" });
+    let n2 = classify_nested(["x", 1], Box { value: 42 });
+    `${p1}|${p2}|${pet1}|${pet2}|${if1}|${if2}|${n1}|${n2}`
+}
+"#;
+    let program = link_single_package(src, OptLevel::Two);
+    let pack = single(&program, "main_test", "typed_wildcard");
+    let obj = compile_root(&program, Some(&pack), &O2);
+    let exe = Exe::link("typed_wildcard", &obj);
+    assert_eq!(exe.run_ok(&[], &[]), "15|3|7|9|4|2|300|0");
+}
+
+/// Built-in pure-BAML `set<T>` (`baml.Set<T>`) and `Array.is_empty()` work
+/// end-to-end through the Cranelift AOT compiler without breaking `map.set` or
+/// `let set = ...`.
+#[test]
+fn e2e_builtin_set_and_array_is_empty() {
+    let src = r#"
+function main_test() -> string {
+    let empty_arr: int[] = [];
+    let full_arr: int[] = [1, 2];
+    let arr_ok = empty_arr.is_empty() && !full_arr.is_empty();
+
+    let a: set<int> = set.new();
+    let init_empty = a.is_empty();
+    let add1 = a.add(1);
+    let add2 = a.add(2);
+    let add1_dup = a.add(1);
+    let add3 = a.add(3);
+    let b = set.from([3, 2, 1]);
+    let eq_ok = a == b;
+
+    let c = set.from([2, 3, 4]);
+    let u = a.union(c);
+    let inter = a.intersection(c);
+    let diff = a.difference(c);
+
+    let sum = 0;
+    for (let x in u) {
+        sum += x;
+    }
+
+    let ts: set<reflect.Type> = set.new();
+    ts.add(reflect.Type.of<int>());
+    ts.add(reflect.Type.of<string>());
+    ts.add(reflect.Type.of<int>());
+
+    let m: map<string, int> = {};
+    m.set("ok", 7);
+    let set = 5;
+
+    `${arr_ok}|${init_empty}|${add1}|${add2}|${add1_dup}|${add3}|${eq_ok}|${sum}|${inter.length()}|${diff.values().join(",")}|${ts.length()}|${m.get("ok") ?? 0}|${set}|${string.from(diff)}`
+}
+"#;
+    let program = link_single_package(src, OptLevel::Two);
+    let pack = single(&program, "main_test", "main_test");
+    let exe = Exe::link(
+        "builtin_set_and_array_is_empty",
+        &compile_root(&program, Some(&pack), &O2),
+    );
+    assert_eq!(
+        exe.run_ok(&[], &[]),
+        "true|true|true|true|false|true|true|10|2|1|2|7|5|set {1}"
+    );
+}

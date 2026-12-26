@@ -100,6 +100,18 @@ class Array<T> {
         `
     }
 
+    /// Returns `true` if the array has no elements. `O(1)`.
+    ///
+    /// # Examples
+    /// ```baml
+    /// [].is_empty()         // true
+    /// [1, 2, 3].is_empty()  // false
+    /// ```
+    /// baml:$trace=trace.hidden
+    function is_empty(self) -> bool throws never {
+        self.length() == 0
+    }
+
     /// Returns the element at `index`, or `null` if out of bounds.
     ///
     /// Resolves `index` exactly as the subscript does, negative indices
@@ -1114,6 +1126,176 @@ class Map<K, V> {
                 return;
             }
         `
+    }
+}
+
+/// An insertion-ordered collection of unique elements of `T`.
+///
+/// `Set<T>` is spelled `set<T>` in type position. Elements use the same hash
+/// and equality contract as `map<K, V>` keys (`baml.ops.Equals`).
+///
+/// Iteration order is the order in which elements were *first* inserted:
+/// re-adding an existing element keeps its original position, and `remove`
+/// preserves the order of the remaining elements.
+///
+/// Like arrays and maps, sets are heap objects with reference semantics:
+/// binding one to a second name or passing it to a function shares the same
+/// set, so mutating methods (`add`, `remove`, `clear`) are visible through
+/// every reference. Set operations (`union`, `intersection`, `difference`)
+/// return a fresh set without mutating either input.
+class Set<T> {
+    /// Backing storage mapping each element to `null` in insertion order.
+    _entries: map<T, null>,
+
+    /// Returns a new, empty set.
+    ///
+    /// # Examples
+    /// ```baml
+    /// let s: set<int> = set.new();
+    /// let s2 = baml.Set.new<string>();
+    /// ```
+    function new() -> Set<T> throws never {
+        let entries: map<T, null> = {};
+        Set<T> { _entries: entries }
+    }
+
+    /// Creates a set containing the unique elements of `items`, preserving
+    /// first-seen order.
+    ///
+    /// # Examples
+    /// ```baml
+    /// let s = set.from([1, 2, 2, 3]);
+    /// s.values()  // [1, 2, 3]
+    /// ```
+    function from(items: T[]) -> Set<T> throws never {
+        let entries: map<T, null> = {};
+        for (let item in items) {
+            entries.set(item, null);
+        }
+        Set<T> { _entries: entries }
+    }
+
+    /// Inserts `item` into the set. Returns `true` if `item` was newly
+    /// inserted, or `false` if it was already present. `O(1)`.
+    function add(self, item: T) -> bool throws never {
+        if (self._entries.has(item)) {
+            return false;
+        }
+        self._entries.set(item, null);
+        true
+    }
+
+    /// Returns `true` if the set contains `item`. `O(1)`.
+    function has(self, item: T) -> bool throws never {
+        self._entries.has(item)
+    }
+
+    /// Removes `item` from the set. Returns `true` if `item` was present and
+    /// removed, or `false` if it was absent. Preserves the insertion order of
+    /// the remaining elements.
+    function remove(self, item: T) -> bool throws never {
+        if (!self._entries.has(item)) {
+            return false;
+        }
+        self._entries.delete(item);
+        true
+    }
+
+    /// Returns the number of elements in the set. `O(1)`.
+    function length(self) -> int throws never {
+        self._entries.length()
+    }
+
+    /// Returns `true` if the set has no elements. `O(1)`.
+    /// baml:$trace=trace.hidden
+    function is_empty(self) -> bool throws never {
+        self._entries.length() == 0
+    }
+
+    /// Removes every element from the set, leaving `length() == 0`.
+    function clear(self) -> void throws never {
+        self._entries.clear();
+    }
+
+    /// Returns the elements of the set as an array in insertion order.
+    function values(self) -> T[] throws never {
+        self._entries.keys().collect()
+    }
+
+    /// Returns a new set containing every element present in `self` or
+    /// `other`, preserving `self`'s insertion order followed by new elements
+    /// from `other`. Neither input is mutated.
+    function union(self, other: Set<T>) -> Set<T> throws never {
+        let entries: map<T, null> = {};
+        for (let item in self._entries.keys()) {
+            entries.set(item, null);
+        }
+        for (let item in other._entries.keys()) {
+            entries.set(item, null);
+        }
+        Set<T> { _entries: entries }
+    }
+
+    /// Returns a new set containing elements present in both `self` and
+    /// `other`, preserving `self`'s insertion order. Neither input is mutated.
+    function intersection(self, other: Set<T>) -> Set<T> throws never {
+        let entries: map<T, null> = {};
+        for (let item in self._entries.keys()) {
+            if (other._entries.has(item)) {
+                entries.set(item, null);
+            }
+        }
+        Set<T> { _entries: entries }
+    }
+
+    /// Returns a new set containing elements present in `self` but not in
+    /// `other`, preserving `self`'s insertion order. Neither input is mutated.
+    function difference(self, other: Set<T>) -> Set<T> throws never {
+        let entries: map<T, null> = {};
+        for (let item in self._entries.keys()) {
+            if (!other._entries.has(item)) {
+                entries.set(item, null);
+            }
+        }
+        Set<T> { _entries: entries }
+    }
+
+    implements root.iter.Iterable {
+        type Item = T;
+        type Error = never;
+
+        /// Returns a lazy iterator over this set's elements in insertion order.
+        /// baml:$trace=trace.hidden
+        function iter(self) -> root.iter.Iterator<Item = T, Error = never> throws never {
+            self._entries.keys()
+        }
+    }
+
+    implements root.ops.Equals {
+        /// Returns `true` if `self` and `other` contain the same elements,
+        /// regardless of insertion order.
+        function eq(self, other: Self) -> bool throws never {
+            if (self._entries.length() != other._entries.length()) {
+                return false;
+            }
+            for (let item in self._entries.keys()) {
+                if (!other._entries.has(item)) {
+                    return false;
+                }
+            }
+            true
+        }
+
+        /// Feeds an order-independent hash of the set's elements into `state`.
+        function hash(self, state: root.hash.Hasher) -> void throws never {
+            root._hash_structural_default(self._entries, state)
+        }
+    }
+
+    implements root.ToString {
+        function to_string(self) -> string throws never {
+            "set {" + self.values().join(", ") + "}"
+        }
     }
 }
 

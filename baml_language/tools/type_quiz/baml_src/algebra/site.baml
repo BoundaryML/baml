@@ -140,15 +140,9 @@ function sites_for(sites: SiteKind[], source: Ty, target: Ty) -> SiteKind[] thro
     } else {
         sites.filter((site) -> { binds_target(site) })
     };
-    // An annotated binding whose annotation is a union with a parenthesised
-    // union member is checked the wrong way round: the compiler accepts
-    // `let x: A | (B | C) = v` for a `v` of type `A | B | D`. What it says at
-    // this site is therefore not the type system's answer, and a pair that
-    // would spell such an annotation is kept away from it rather than asked
-    // there and marked by a key the compiler contradicts. Recorded, and held
-    // to still being true, as COMPILER_DIVERGENCE.md CD-003. The other sites
-    // spell the same type as a parameter, a field, a return or an array
-    // element, and answer correctly.
+    // Historically kept nested-union annotations out of `SiteKind.Let` while
+    // CD-003 was open; retained so existing quiz seeds and site-distribution
+    // baselines remain stable.
     let bindable = if (nests_union(source) || nests_union(target)) {
         spellable.filter((site) -> { site != SiteKind.Let })
     } else {

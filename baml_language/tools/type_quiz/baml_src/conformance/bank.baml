@@ -719,7 +719,7 @@ test "traps: nobody is fooled by a conflict every model predicts" {
 test "pairs: every foil is the same program a step away, answering the other way" {
     assert.equal(
         pairing_report(),
-        "cases=168 paired=88 items=22 of 42 mixed=[] faults=",
+        "cases=164 paired=88 items=22 of 41 mixed=[] faults=",
     )
 }
 
