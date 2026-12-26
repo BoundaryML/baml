@@ -2687,8 +2687,8 @@ class _State:
         # built-in identity so custom task `__hash__`/`__eq__` never runs under
         # `self.lock`.
         self.call_tasks = {}
-        self._prune_scheduled = False
-        self._prune_dirty = False
+        self._prune_event = threading.Event()
+        self._prune_thread = None
         self.host_lock = threading.RLock()
         self.pump_thread = None
         # call id -> (event loop, context) of each async call in flight: a
@@ -4065,39 +4065,32 @@ class _State:
         removed.clear()
 
     def _schedule_prune_call_tasks(self):
-        """Queues a coalesced off-pump prune pass so custom task/loop status
-        checks never run on the event-delivery path."""
-        with self.lock:
-            if not self.call_tasks:
-                return
-            if self._prune_scheduled:
-                self._prune_dirty = True
-                return
-            self._prune_scheduled = True
-            self._prune_dirty = False
-        try:
-            self._submit(self._run_scheduled_prune)
-        except BaseException:
-            with self.lock:
-                self._prune_scheduled = False
-                self._prune_dirty = False
-            raise
+        """Wakes a dedicated off-pump daemon thread to prune finished or
+        closed-loop callback tasks without blocking the event reader,
+        competing with callback pool workers, or queuing unbounded work."""
+        if not self.call_tasks:
+            return
+        self._prune_event.set()
+        if self._prune_thread is None:
+            with self.host_lock:
+                if self._prune_thread is None:
+                    t = threading.Thread(
+                        target=self._prune_worker,
+                        name="baml-native-prune",
+                        daemon=True,
+                    )
+                    t.start()
+                    self._prune_thread = t
 
-    def _run_scheduled_prune(self):
-        try:
-            while True:
+    def _prune_worker(self):
+        ev = self._prune_event
+        while True:
+            ev.wait()
+            ev.clear()
+            try:
                 self._prune_call_tasks()
-                with self.lock:
-                    if self._prune_dirty and self.call_tasks:
-                        self._prune_dirty = False
-                        continue
-                    self._prune_scheduled = False
-                    return
-        except BaseException:
-            with self.lock:
-                self._prune_scheduled = False
-                self._prune_dirty = False
-            raise
+            except BaseException:  # noqa: BLE001
+                traceback.print_exc()
 
     def _ensure_pump_thread(self):
         if self.pump_thread is None:

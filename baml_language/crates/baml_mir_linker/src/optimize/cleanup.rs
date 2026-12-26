@@ -432,6 +432,13 @@ fn runtime_ty_cannot_contain_cleanup(ty: &baml_bcu::mir::RuntimeTy) -> bool {
 /// constants, non-cleanup primitives, or inlined closures (and their captured
 /// cells).
 pub(crate) fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
+    #[derive(Clone)]
+    enum KeepAliveDef {
+        Const,
+        Alias(Local),
+        Closure(Vec<Place>),
+    }
+
     let has_keep_alive = body.blocks.iter().any(|b| {
         b.statements.iter().any(|s| {
             matches!(
@@ -451,7 +458,13 @@ pub(crate) fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
     let defs = count_local_defs(body);
     let is_immutable_local = |l: Local| {
         !body.locals[l.0].is_captured
-            && (defs[l.0] == 1 || (l.0 >= 1 && l.0 <= arity && defs[l.0] == 0))
+            && if l.0 == 0 {
+                false
+            } else if l.0 <= arity {
+                defs[l.0] == 0
+            } else {
+                defs[l.0] == 1
+            }
     };
 
     let mut fresh_cells: Vec<Vec<(BlockId, usize)>> = vec![Vec::new(); n];
@@ -505,13 +518,6 @@ pub(crate) fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
         }
         seen
     };
-
-    #[derive(Clone)]
-    enum KeepAliveDef {
-        Const,
-        Alias(Local),
-        Closure(Vec<Place>),
-    }
 
     let mut single_def: Vec<Option<KeepAliveDef>> = vec![None; n];
     for block in &body.blocks {
@@ -611,6 +617,11 @@ pub(crate) fn simplify_keep_alives(body: &mut MirFunctionBody, arity: usize) {
                 ref args,
             } = stmt.kind
             else {
+                if !matches!(stmt.kind, StatementKind::Nop) {
+                    // Never deduplicate a later KeepAlive across an intervening
+                    // statement (e.g. an allocation, call, or store).
+                    seen_places.clear();
+                }
                 new_stmts.push(stmt);
                 continue;
             };
