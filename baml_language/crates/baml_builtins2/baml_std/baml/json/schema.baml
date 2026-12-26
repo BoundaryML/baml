@@ -179,43 +179,66 @@ function _alias_stack_contains(within: reflect.TypeAlias[], alias: reflect.TypeA
 /// any string is allowed, or the list of allowed string literals for
 /// `propertyNames`.
 function _map_keys(key: reflect.Type) -> string[]? throws root.errors.Unsupported {
-    let members: reflect.Type[] = [];
-    _flatten_union(key, members);
     let literals: string[] = [];
-    let any_string = false;
-    for (let member in members) {
-        match (member.kind()) {
-            let prim: reflect.Primitive => match (prim.kind()) {
-                reflect.primitive.Kind.String => {
-                    any_string = true;
-                },
-                _ => {
-                    throw root.errors.Unsupported {
-                        message: `json_schema: map key type \`${key.to_string()}\` has no JSON object key form; a key type must be \`string\` or string literals`,
-                    };
-                },
-            },
-            let lit: reflect.Literal => match (lit.value()) {
-                let s: string => {
-                    literals.push(s);
-                },
-                _ => {
-                    throw root.errors.Unsupported {
-                        message: `json_schema: map key type \`${key.to_string()}\` has no JSON object key form; a key type must be \`string\` or string literals`,
-                    };
-                },
-            },
-            _ => {
-                throw root.errors.Unsupported {
-                    message: `json_schema: map key type \`${key.to_string()}\` has no JSON object key form; a key type must be \`string\` or string literals`,
-                };
-            },
-        }
-    }
-    if (any_string) {
+    let within: reflect.TypeAlias[] = [];
+    if (_map_keys_walk(key, key, within, literals)) {
         return null;
     }
     literals
+}
+
+function _map_keys_walk(
+    root_key: reflect.Type,
+    ty: reflect.Type,
+    within: reflect.TypeAlias[],
+    literals: string[],
+) -> bool throws root.errors.Unsupported {
+    match (ty.kind()) {
+        let u: reflect.Union => {
+            let any_string = false;
+            for (let member in u.member_types()) {
+                if (_map_keys_walk(root_key, member, within, literals)) {
+                    any_string = true;
+                }
+            }
+            any_string
+        },
+        let alias: reflect.TypeAlias => {
+            if (_alias_stack_contains(within, alias)) {
+                throw root.errors.Unsupported {
+                    message: `json_schema: map key type \`${root_key.to_string()}\` has no JSON object key form; a key type must be \`string\` or string literals`,
+                };
+            }
+            within.push(alias);
+            let any_string = _map_keys_walk(root_key, alias.target(), within, literals);
+            let _ = within.pop();
+            any_string
+        },
+        let prim: reflect.Primitive => match (prim.kind()) {
+            reflect.primitive.Kind.String => true,
+            _ => {
+                throw root.errors.Unsupported {
+                    message: `json_schema: map key type \`${root_key.to_string()}\` has no JSON object key form; a key type must be \`string\` or string literals`,
+                };
+            },
+        },
+        let lit: reflect.Literal => match (lit.value()) {
+            let s: string => {
+                literals.push(s);
+                false
+            },
+            _ => {
+                throw root.errors.Unsupported {
+                    message: `json_schema: map key type \`${root_key.to_string()}\` has no JSON object key form; a key type must be \`string\` or string literals`,
+                };
+            },
+        },
+        _ => {
+            throw root.errors.Unsupported {
+                message: `json_schema: map key type \`${root_key.to_string()}\` has no JSON object key form; a key type must be \`string\` or string literals`,
+            };
+        },
+    }
 }
 
 /// (internal) Whether `null` is a value of `ty` (matching

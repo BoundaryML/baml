@@ -267,6 +267,7 @@ namespace baml.json:
   function _llm_shape
   function _llm_shape_hint
   function _map_keys
+  function _map_keys_walk
   function _media_kind
   function _media_schema
   function _naming_key
