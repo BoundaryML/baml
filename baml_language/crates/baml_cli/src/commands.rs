@@ -151,12 +151,6 @@ pub(crate) enum Commands {
     CodeQuality(crate::codequality_command::CodeQualityArgs),
 
     #[command(
-        about = "Open the BAML playground in a browser",
-        after_long_help = "Examples:\n  Open the nearest project:\n    baml playground\n\n  Serve a project without opening a browser:\n    baml playground --project-dir ./my-project --no-open"
-    )]
-    Playground(crate::playground_command::PlaygroundArgs),
-
-    #[command(
         subcommand,
         about = "Commands that also exist under `baml cloud`, run on this machine",
         after_long_help = "Examples:\n  Query this project's local recordings:\n    baml local recordings query \"SELECT span_name FROM spans LIMIT 5\""
@@ -402,7 +396,6 @@ impl RuntimeCli {
             Commands::Bridge(args) => run_command(args, cx),
             Commands::Describe(args) => run_command(args, cx),
             Commands::CodeQuality(args) => run_command(args, cx),
-            Commands::Playground(args) => run_command(args, cx),
             Commands::Local(LocalCommands::Recordings(command)) => command.run(cx, Backend::Local),
             Commands::Cloud(cloud) => match &cloud.command {
                 CloudCommands::Auth(command) => command.run(cx, &cloud.scope),
@@ -454,7 +447,6 @@ impl Commands {
                 | Self::Bridge(_)
                 | Self::Describe(_)
                 | Self::CodeQuality(_)
-                | Self::Playground(_)
                 | Self::Query(_)
                 | Self::Local(_)
         )

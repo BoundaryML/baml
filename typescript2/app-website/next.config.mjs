@@ -90,11 +90,6 @@ const nextConfig = {
         permanent: true,
       },
       {
-        source: '/playground',
-        destination: 'https://promptfiddle.com/',
-        permanent: false,
-      },
-      {
         source: '/chat',
         destination: 'https://dashboard.boundaryml.com/chat',
         permanent: true,
@@ -259,15 +254,10 @@ const nextConfig = {
     // turbopackPersistentCaching: true,
     // useCache: true,
   },
-  transpilePackages: [
-    'unist-util-visit',
-    'mdast',
-    '@b/pkg-playground',
-    '@b/pkg-proto',
-  ],
+  transpilePackages: ['unist-util-visit', 'mdast'],
   serverExternalPackages: ['shiki', '@boundaryml/baml'],
 
-  webpack: (config, { dev, webpack, nextRuntime }) => {
+  webpack: (config, { dev, webpack }) => {
     config.module.rules.push({
       test: /\.node$/,
       use: [
@@ -302,20 +292,6 @@ const nextConfig = {
           );
         },
       );
-    }
-
-    // These experiments are for the WASM playground in the client/server
-    // bundles. Do NOT apply them to the Edge runtime — overriding Next's stock
-    // Edge experiments (notably `layers`) produces a middleware bundle that
-    // fails to initialize on Vercel Edge (MIDDLEWARE_INVOCATION_FAILED).
-    if (nextRuntime !== 'edge') {
-      config.experiments = {
-        ...config.experiments,
-        asyncWebAssembly: true,
-        syncWebAssembly: true,
-        topLevelAwait: true,
-        layers: true,
-      };
     }
 
     // `typescript` is bundled for the in-editor autocomplete (@valtown/codemirror-ts).

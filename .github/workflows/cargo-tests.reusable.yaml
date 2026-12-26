@@ -157,7 +157,6 @@ jobs:
           --exclude bridge_swift
           --exclude bridge_typescript
           --exclude bridge_typescript_web
-          --exclude bridge_wasm
           --exclude baml_bridge
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
@@ -193,7 +192,6 @@ jobs:
           --exclude bridge_swift
           --exclude bridge_typescript
           --exclude bridge_typescript_web
-          --exclude bridge_wasm
           --exclude baml_bridge
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
@@ -356,7 +354,6 @@ jobs:
           --exclude bridge_swift
           --exclude bridge_typescript
           --exclude bridge_typescript_web
-          --exclude bridge_wasm
           --exclude baml_bridge
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
@@ -392,7 +389,6 @@ jobs:
           --exclude bridge_swift
           --exclude bridge_typescript
           --exclude bridge_typescript_web
-          --exclude bridge_wasm
           --exclude baml_bridge
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
@@ -634,7 +630,6 @@ jobs:
           --exclude bridge_swift
           --exclude bridge_typescript
           --exclude bridge_typescript_web
-          --exclude bridge_wasm
           --exclude baml_bridge
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
@@ -674,7 +669,6 @@ jobs:
           --exclude bridge_swift
           --exclude bridge_typescript
           --exclude bridge_typescript_web
-          --exclude bridge_wasm
           --exclude baml_bridge
           --exclude baml_sdkgen_types
           --exclude "sdkgen_*"
