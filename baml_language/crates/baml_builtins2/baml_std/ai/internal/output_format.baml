@@ -325,6 +325,10 @@ type _JsonNode = _JsonNodeLeaf
     | _JsonNodeProduct
     | _JsonNodeDef;
 
+// Distinct shaped types one walk follows before refusing, matching the
+// historic `MAX_SHAPED_TYPES` bound in `ParseReach`.
+const _OF_MAX_SHAPED_TYPES = 1024;
+
 class _JsonInhabitance {
     reader: _JsonReader,
     bodies: _JsonDefBody[],
@@ -335,6 +339,7 @@ class _JsonInhabitance {
     alias_entries: _JsonAliasEntry[],
     variants: map<reflect.Type, _JsonVariantInfo[]>,
     opaque: map<reflect.Type, _JsonStatus>,
+    shaped_count: int,
 
     function _find_alias_index(self, alias: reflect.TypeAlias) -> int? throws never {
         for (let entry in self.alias_entries) {
@@ -759,6 +764,62 @@ class _OfEmptyClassFrame {
     type_args: reflect.Type[],
     max_arg_depth: int,
     growth_steps: int,
+    generic_refs: int,
+}
+
+function _of_empty_expansion_growth(
+    cls: reflect.Class,
+    cur_args: reflect.Type[],
+    cur_depth: int,
+    cur_generic_refs: int,
+    within_classes: _OfEmptyClassFrame[],
+) -> int? throws never {
+    if (cur_args.is_empty()) {
+        return 0;
+    }
+    let cur_growth = 0;
+    let distinct_classes: reflect.Class[] = [];
+    let budget = 0;
+    for (let frame in within_classes) {
+        if (!frame.type_args.is_empty()) {
+            let seen = false;
+            for (let existing in distinct_classes) {
+                if (existing.same_declaration(frame.cls)) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) {
+                distinct_classes.push(frame.cls);
+                budget += frame.type_args.length() + frame.generic_refs;
+            }
+        }
+        if (frame.cls.same_declaration(cls)) {
+            if (
+                cur_depth > frame.max_arg_depth
+                    && _of_args_strictly_embed_under_ctor(cur_args, frame.type_args)
+            ) {
+                let step = frame.growth_steps + 1;
+                if (step > cur_growth) {
+                    cur_growth = step;
+                }
+            }
+        }
+    }
+    let seen_cur = false;
+    for (let existing in distinct_classes) {
+        if (existing.same_declaration(cls)) {
+            seen_cur = true;
+            break;
+        }
+    }
+    if (!seen_cur) {
+        budget += cur_args.length() + cur_generic_refs;
+    }
+    if (cur_growth > budget) {
+        return null;
+    }
+    cur_growth
 }
 
 function _of_has_empty_value(
@@ -817,58 +878,31 @@ function _of_has_empty_value(
             }
             let cur_args = cls.type_args();
             let cur_depth = _of_args_max_depth(cur_args);
-            let cur_growth = 0;
-            if (!cur_args.is_empty()) {
-                let distinct_classes: reflect.Class[] = [];
-                let budget = 0;
-                for (let frame in within_classes) {
-                    if (!frame.type_args.is_empty()) {
-                        let seen = false;
-                        for (let existing in distinct_classes) {
-                            if (existing.same_declaration(frame.cls)) {
-                                seen = true;
-                                break;
-                            }
-                        }
-                        if (!seen) {
-                            distinct_classes.push(frame.cls);
-                            budget += frame.type_args.length() + _of_generic_field_count(frame.cls);
-                        }
-                    }
-                    if (frame.cls.same_declaration(cls)) {
-                        if (
-                            cur_depth > frame.max_arg_depth
-                                && _of_args_strictly_embed_under_ctor(cur_args, frame.type_args)
-                        ) {
-                            let step = frame.growth_steps + 1;
-                            if (step > cur_growth) {
-                                cur_growth = step;
-                            }
-                        }
-                    }
-                }
-                let seen_cur = false;
-                for (let existing in distinct_classes) {
-                    if (existing.same_declaration(cls)) {
-                        seen_cur = true;
-                        break;
-                    }
-                }
-                if (!seen_cur) {
-                    budget += cur_args.length() + _of_generic_field_count(cls);
-                }
-                if (cur_growth > budget) {
-                    // Unboundedly expanding generic recursion cannot produce a
-                    // finite empty value.
-                    return false;
-                }
-            }
+            let cur_generic_refs = if (cur_args.is_empty()) {
+                0
+            } else {
+                _of_generic_field_count(cls)
+            };
+            let cur_growth = if let g: int = _of_empty_expansion_growth(
+                cls,
+                cur_args,
+                cur_depth,
+                cur_generic_refs,
+                within_classes,
+            ) {
+                g
+            } else {
+                // Unboundedly expanding generic recursion cannot produce a
+                // finite empty value.
+                return false;
+            };
             within_classes.push(_OfEmptyClassFrame {
                 ty: ty,
                 cls: cls,
                 type_args: cur_args,
                 max_arg_depth: cur_depth,
                 growth_steps: cur_growth,
+                generic_refs: cur_generic_refs,
             });
             let all = true;
             for (let f in cls.fields()) {
@@ -901,9 +935,11 @@ function _of_has_empty_value(
     }
 }
 
-function _of_json_discover(analysis: _JsonInhabitance, ty: reflect.Type) -> void
-    throws baml.errors.Unsupported
-{
+function _of_json_discover(
+    analysis: _JsonInhabitance,
+    ty: reflect.Type,
+    ancestry: _OfEmptyClassFrame[],
+) -> void throws baml.errors.Unsupported {
     _of_check_for_reader(ty, analysis.reader);
     match (ty.kind()) {
         let p: reflect.Primitive => {
@@ -924,9 +960,19 @@ function _of_json_discover(analysis: _JsonInhabitance, ty: reflect.Type) -> void
                 return;
             }
             if let shape: reflect.Type = _of_llm_shape(ty) {
+                if (analysis.shaped_count >= _OF_MAX_SHAPED_TYPES) {
+                    throw baml.errors.Unsupported {
+                        message: "the `sap.FromLlmOutput` shapes reached from `"
+                            + ty.to_string()
+                            + "` reach more than "
+                            + `${_OF_MAX_SHAPED_TYPES}`
+                            + " types",
+                    };
+                }
+                analysis.shaped_count += 1;
                 let at = analysis._insert(_JsonDefShaped { target: shape });
                 let _ = analysis.enum_index.set(ty, at);
-                _of_json_discover(analysis, shape);
+                _of_json_discover(analysis, shape, ancestry);
                 return;
             }
             let vs: _JsonVariantInfo[] = [];
@@ -945,9 +991,19 @@ function _of_json_discover(analysis: _JsonInhabitance, ty: reflect.Type) -> void
                 return;
             }
             if let shape: reflect.Type = _of_llm_shape(enum_ty) {
+                if (analysis.shaped_count >= _OF_MAX_SHAPED_TYPES) {
+                    throw baml.errors.Unsupported {
+                        message: "the `sap.FromLlmOutput` shapes reached from `"
+                            + enum_ty.to_string()
+                            + "` reach more than "
+                            + `${_OF_MAX_SHAPED_TYPES}`
+                            + " types",
+                    };
+                }
+                analysis.shaped_count += 1;
                 let at = analysis._insert(_JsonDefShaped { target: shape });
                 let _ = analysis.enum_index.set(enum_ty, at);
-                _of_json_discover(analysis, shape);
+                _of_json_discover(analysis, shape, ancestry);
                 return;
             }
             let vs: _JsonVariantInfo[] = [];
@@ -961,18 +1017,18 @@ function _of_json_discover(analysis: _JsonInhabitance, ty: reflect.Type) -> void
         },
         let _: reflect.Union => {
             for (let member in _of_flatten_union_members(ty)) {
-                _of_json_discover(analysis, member);
+                _of_json_discover(analysis, member, ancestry);
             }
         },
         let arr: reflect.Array => {
-            _of_json_discover(analysis, arr.element_type());
+            _of_json_discover(analysis, arr.element_type(), ancestry);
         },
         let m: reflect.Map => {
-            _of_json_discover(analysis, m.value_type());
+            _of_json_discover(analysis, m.value_type(), ancestry);
         },
         let tup: reflect.Tuple => {
             for (let elem in tup.element_types()) {
-                _of_json_discover(analysis, elem);
+                _of_json_discover(analysis, elem, ancestry);
             }
         },
         let cls: reflect.Class => {
@@ -986,10 +1042,51 @@ function _of_json_discover(analysis: _JsonInhabitance, ty: reflect.Type) -> void
             if (analysis.class_index.has(ty)) {
                 return;
             }
+            let cur_args = cls.type_args();
+            let cur_depth = _of_args_max_depth(cur_args);
             if let shape: reflect.Type = _of_llm_shape(ty) {
+                if (analysis.shaped_count >= _OF_MAX_SHAPED_TYPES) {
+                    throw baml.errors.Unsupported {
+                        message: "the `sap.FromLlmOutput` shapes reached from `"
+                            + ty.to_string()
+                            + "` reach more than "
+                            + `${_OF_MAX_SHAPED_TYPES}`
+                            + " types",
+                    };
+                }
+                let cur_generic_refs = if (cur_args.is_empty()) {
+                    0
+                } else {
+                    _of_generic_type_count(shape)
+                };
+                let cur_growth = if let g: int = _of_empty_expansion_growth(
+                    cls,
+                    cur_args,
+                    cur_depth,
+                    cur_generic_refs,
+                    ancestry,
+                ) {
+                    g
+                } else {
+                    throw baml.errors.Unsupported {
+                        message: "Non-regular recursive generic class '"
+                            + cls.declaration_name()
+                            + "' expands through sap.FromLlmOutput shape",
+                    };
+                };
+                analysis.shaped_count += 1;
                 let at = analysis._insert(_JsonDefShaped { target: shape });
                 let _ = analysis.class_index.set(ty, at);
-                _of_json_discover(analysis, shape);
+                ancestry.push(_OfEmptyClassFrame {
+                    ty: ty,
+                    cls: cls,
+                    type_args: cur_args,
+                    max_arg_depth: cur_depth,
+                    growth_steps: cur_growth,
+                    generic_refs: cur_generic_refs,
+                });
+                _of_json_discover(analysis, shape, ancestry);
+                let _ = ancestry.pop();
                 return;
             }
             if (cls.class_kind() == reflect.class.Kind.Rust) {
@@ -997,6 +1094,26 @@ function _of_json_discover(analysis: _JsonInhabitance, ty: reflect.Type) -> void
                 let _ = analysis.class_index.set(ty, at);
                 return;
             }
+            let cur_generic_refs = if (cur_args.is_empty()) {
+                0
+            } else {
+                _of_generic_field_count(cls)
+            };
+            let cur_growth = if let g: int = _of_empty_expansion_growth(
+                cls,
+                cur_args,
+                cur_depth,
+                cur_generic_refs,
+                ancestry,
+            ) {
+                g
+            } else {
+                throw baml.errors.Unsupported {
+                    message: "Non-regular recursive generic class '"
+                        + cls.declaration_name()
+                        + "' expands unboundedly",
+                };
+            };
             let fields: reflect.Type[] = [];
             let has_unfillable = false;
             for (let f in cls.fields()) {
@@ -1013,9 +1130,18 @@ function _of_json_discover(analysis: _JsonInhabitance, ty: reflect.Type) -> void
                 has_unfillable: has_unfillable,
             });
             let _ = analysis.class_index.set(ty, at);
+            ancestry.push(_OfEmptyClassFrame {
+                ty: ty,
+                cls: cls,
+                type_args: cur_args,
+                max_arg_depth: cur_depth,
+                growth_steps: cur_growth,
+                generic_refs: cur_generic_refs,
+            });
             for (let ft in fields) {
-                _of_json_discover(analysis, ft);
+                _of_json_discover(analysis, ft, ancestry);
             }
+            let _ = ancestry.pop();
         },
         let alias: reflect.TypeAlias => {
             if (analysis._find_alias_index(alias) != null) {
@@ -1027,7 +1153,7 @@ function _of_json_discover(analysis: _JsonInhabitance, ty: reflect.Type) -> void
                 alias: alias,
                 index: at,
             });
-            _of_json_discover(analysis, target);
+            _of_json_discover(analysis, target, ancestry);
         },
         _ => {},
     }
@@ -1050,8 +1176,9 @@ function _of_json_inhabit_of(root_ty: reflect.Type, reader: _JsonReader) -> _Jso
         alias_entries: [],
         variants: variants,
         opaque: opaque,
+        shaped_count: 0,
     };
-    _of_json_discover(analysis, root_ty);
+    _of_json_discover(analysis, root_ty, []);
     analysis.solve();
     analysis
 }
@@ -1071,7 +1198,7 @@ function _reaches_media_walk(
         return false;
     }
     if let shape: reflect.Type = _of_llm_shape(ty) {
-        if (!seen_shaped.add(ty)) {
+        if (seen_shaped.length() >= _OF_MAX_SHAPED_TYPES || !seen_shaped.add(ty)) {
             return false;
         }
         return _reaches_media_walk(shape, analysis, seen_classes, seen_shaped, seen_aliases);
@@ -1264,6 +1391,7 @@ class _OfClassFrame {
     shaped: bool,
     max_arg_depth: int,
     growth_steps: int,
+    generic_refs: int,
     expanded_from: _OfExpansion?,
 }
 
@@ -1330,6 +1458,113 @@ function _of_generic_field_count(cls: reflect.Class) -> int throws never {
         _of_collect_generic_classes(f.type, seen, [], found);
     }
     found.length()
+}
+
+function _of_generic_type_count(ty: reflect.Type) -> int throws never {
+    let seen: set<reflect.Type> = set.new();
+    let found: set<reflect.Type> = set.new();
+    _of_collect_generic_classes(ty, seen, [], found);
+    found.length()
+}
+
+class _OfExpansionCheck {
+    growth_steps: int,
+    expanded_from: _OfExpansion?,
+    error: string?,
+}
+
+function _of_check_generic_expansion(
+    ty: reflect.Type,
+    cls: reflect.Class,
+    cur_args: reflect.Type[],
+    cur_depth: int,
+    cur_generic_refs: int,
+    ancestry: _OfClassFrame[],
+) -> _OfExpansionCheck throws never {
+    if (cur_args.is_empty()) {
+        return _OfExpansionCheck {
+            growth_steps: 0,
+            expanded_from: null,
+            error: null,
+        };
+    }
+    let cur_growth = 0;
+    let cur_expanded_from: _OfExpansion? = null;
+    let distinct_classes: reflect.Class[] = [];
+    let budget = 0;
+    for (let anc in ancestry) {
+        if let anc_cls: reflect.Class = anc.cls {
+            if (!anc.type_args.is_empty()) {
+                let seen = false;
+                for (let existing in distinct_classes) {
+                    if (existing.same_declaration(anc_cls)) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) {
+                    distinct_classes.push(anc_cls);
+                    budget += anc.type_args.length() + anc.generic_refs;
+                }
+            }
+            if (anc_cls.same_declaration(cls)) {
+                if (
+                    cur_depth > anc.max_arg_depth
+                        && _of_args_strictly_embed_under_ctor(cur_args, anc.type_args)
+                ) {
+                    let step = anc.growth_steps + 1;
+                    if (step > cur_growth) {
+                        cur_growth = step;
+                        cur_expanded_from = if let prior: _OfExpansion = anc.expanded_from {
+                            prior
+                        } else {
+                            _OfExpansion {
+                                ancestor_ty: anc.ty,
+                                instantiation_ty: ty,
+                            }
+                        };
+                    }
+                }
+            }
+        }
+    }
+    let seen_cur = false;
+    for (let existing in distinct_classes) {
+        if (existing.same_declaration(cls)) {
+            seen_cur = true;
+            break;
+        }
+    }
+    if (!seen_cur) {
+        budget += cur_args.length() + cur_generic_refs;
+    }
+    if (cur_growth > budget) {
+        let report = if let prior: _OfExpansion = cur_expanded_from {
+            prior
+        } else {
+            _OfExpansion {
+                ancestor_ty: ty,
+                instantiation_ty: ty,
+            }
+        };
+        let err = "Non-regular recursive generic class '"
+            + cls.declaration_name()
+            + "' expands from '"
+            + _of_class_instantiation_key(report.ancestor_ty)
+            + "' to '"
+            + _of_class_instantiation_key(report.instantiation_ty)
+            + "'";
+        return _OfExpansionCheck {
+            growth_steps: cur_growth,
+            expanded_from: cur_expanded_from,
+            error: err,
+        };
+    }
+    _OfExpansionCheck {
+        growth_steps: cur_growth,
+        expanded_from: cur_expanded_from,
+        error: null,
+    }
 }
 
 function _of_ctor_depth(
@@ -1644,19 +1879,56 @@ function _of_walk_shaped(
                 + "' itself";
         }
     }
+    if (content.shapes.has(ty)) {
+        return null;
+    }
+    let frame_cls: reflect.Class? = null;
+    let frame_args: reflect.Type[] = [];
+    let frame_depth = 0;
+    let frame_growth = 0;
+    let frame_generic_refs = 0;
+    let frame_expanded_from: _OfExpansion? = null;
+    if let cls: reflect.Class = ty.kind() {
+        let cur_args = cls.type_args();
+        let cur_depth = _of_args_max_depth(cur_args);
+        let cur_generic_refs = if (cur_args.is_empty()) {
+            0
+        } else {
+            _of_generic_type_count(shape)
+        };
+        let check =
+            _of_check_generic_expansion(ty, cls, cur_args, cur_depth, cur_generic_refs, ancestry);
+        if let err: string = check.error {
+            return err;
+        }
+        frame_cls = cls;
+        frame_args = cur_args;
+        frame_depth = cur_depth;
+        frame_growth = check.growth_steps;
+        frame_generic_refs = cur_generic_refs;
+        frame_expanded_from = check.expanded_from;
+    }
+    if (content.shapes.length() >= _OF_MAX_SHAPED_TYPES) {
+        return "the `sap.FromLlmOutput` shapes reached from `"
+            + ty.to_string()
+            + "` reach more than "
+            + `${_OF_MAX_SHAPED_TYPES}`
+            + " types";
+    }
     let _ = content.shapes.set(ty, _OfShaped {
         shape: shape,
         hint: _of_llm_shape_hint(ty),
     });
     ancestry.push(_OfClassFrame {
         ty: ty,
-        cls: null,
-        type_args: [],
+        cls: frame_cls,
+        type_args: frame_args,
         output_name: ty.to_string(),
         shaped: true,
-        max_arg_depth: 0,
-        growth_steps: 0,
-        expanded_from: null,
+        max_arg_depth: frame_depth,
+        growth_steps: frame_growth,
+        generic_refs: frame_generic_refs,
+        expanded_from: frame_expanded_from,
     });
     let err = _of_walk_ty(shape, content, visited_enums, visited_aliases, ancestry);
     let _ = ancestry.pop();
@@ -1707,82 +1979,24 @@ function _of_walk_ty(
             // instantiations do not materialize exponentially-sized key strings.
             let cur_args = cls.type_args();
             let cur_depth = _of_args_max_depth(cur_args);
-            let cur_growth = 0;
-            let cur_expanded_from: _OfExpansion? = null;
-            if (!cur_args.is_empty()) {
-                let distinct_classes: reflect.Class[] = [];
-                let budget = 0;
-                for (let anc in ancestry) {
-                    if (!anc.shaped) {
-                        if let anc_cls: reflect.Class = anc.cls {
-                            if (!anc.type_args.is_empty()) {
-                                let seen = false;
-                                for (let existing in distinct_classes) {
-                                    if (existing.same_declaration(anc_cls)) {
-                                        seen = true;
-                                        break;
-                                    }
-                                }
-                                if (!seen) {
-                                    distinct_classes.push(anc_cls);
-                                    budget +=
-                                        anc.type_args.length() + _of_generic_field_count(anc_cls);
-                                }
-                            }
-                            if (anc_cls.same_declaration(cls)) {
-                                if (
-                                    cur_depth > anc.max_arg_depth
-                                        && _of_args_strictly_embed_under_ctor(
-                                            cur_args,
-                                            anc.type_args,
-                                        )
-                                ) {
-                                    let step = anc.growth_steps + 1;
-                                    if (step > cur_growth) {
-                                        cur_growth = step;
-                                        cur_expanded_from =
-                                            if let prior: _OfExpansion = anc.expanded_from {
-                                                prior
-                                            } else {
-                                                _OfExpansion {
-                                                    ancestor_ty: anc.ty,
-                                                    instantiation_ty: ty,
-                                                }
-                                            };
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                let seen_cur = false;
-                for (let existing in distinct_classes) {
-                    if (existing.same_declaration(cls)) {
-                        seen_cur = true;
-                        break;
-                    }
-                }
-                if (!seen_cur) {
-                    budget += cur_args.length() + _of_generic_field_count(cls);
-                }
-                if (cur_growth > budget) {
-                    let report = if let prior: _OfExpansion = cur_expanded_from {
-                        prior
-                    } else {
-                        _OfExpansion {
-                            ancestor_ty: ty,
-                            instantiation_ty: ty,
-                        }
-                    };
-                    return "Non-regular recursive generic class '"
-                        + output_name
-                        + "' expands from '"
-                        + _of_class_instantiation_key(report.ancestor_ty)
-                        + "' to '"
-                        + _of_class_instantiation_key(report.instantiation_ty)
-                        + "'";
-                }
+            let cur_generic_refs = if (cur_args.is_empty()) {
+                0
+            } else {
+                _of_generic_field_count(cls)
+            };
+            let check = _of_check_generic_expansion(
+                ty,
+                cls,
+                cur_args,
+                cur_depth,
+                cur_generic_refs,
+                ancestry,
+            );
+            if let err: string = check.error {
+                return err;
             }
+            let cur_growth = check.growth_steps;
+            let cur_expanded_from = check.expanded_from;
 
             if (cls.class_kind() == reflect.class.Kind.Rust) {
                 return null;
@@ -1819,6 +2033,7 @@ function _of_walk_ty(
                 shaped: false,
                 max_arg_depth: cur_depth,
                 growth_steps: cur_growth,
+                generic_refs: cur_generic_refs,
                 expanded_from: cur_expanded_from,
             });
             for (let field in fields) {
