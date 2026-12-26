@@ -946,25 +946,21 @@ mod tests {
         assert_eq!(baml["playgroundProtocol"], 3, "mirrors the WS hello");
         assert_eq!(baml["minSupportedClientPlaygroundProtocol"], 3);
         assert!(baml["toolchainVersion"].is_string());
-        for client in [
-            "typescript2/pkg-playground/src/protocol.ts",
-            "typescript2/app-vscode-ext/src/compat.ts",
-        ] {
-            let path = format!("{}/../../../{client}", env!("CARGO_MANIFEST_DIR"));
-            let source =
-                std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
-            let min = ts_const(&source, "BAML_PLAYGROUND_PROTOCOL_MIN");
-            let max = ts_const(&source, "BAML_PLAYGROUND_PROTOCOL_MAX");
-            assert!(
-                (min..=max).contains(&PLAYGROUND_PROTOCOL),
-                "{client} speaks {min}..={max}, not the server's {PLAYGROUND_PROTOCOL}"
-            );
-            assert!(
-                MIN_SUPPORTED_CLIENT_PLAYGROUND_PROTOCOL <= max,
-                "{client}'s newest protocol {max} is below the server's minimum \
-                 {MIN_SUPPORTED_CLIENT_PLAYGROUND_PROTOCOL}"
-            );
-        }
+        let client = "typescript2/app-vscode-ext/src/compat.ts";
+        let path = format!("{}/../../../{client}", env!("CARGO_MANIFEST_DIR"));
+        let source =
+            std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let min = ts_const(&source, "BAML_LSP_PROTOCOL_MIN");
+        let max = ts_const(&source, "BAML_LSP_PROTOCOL_MAX");
+        assert!(
+            (min..=max).contains(&LSP_PROTOCOL),
+            "{client} speaks {min}..={max}, not the server's {LSP_PROTOCOL}"
+        );
+        assert!(
+            MIN_SUPPORTED_CLIENT_LSP_PROTOCOL <= max,
+            "{client}'s newest protocol {max} is below the server's minimum \
+             {MIN_SUPPORTED_CLIENT_LSP_PROTOCOL}"
+        );
     }
 
     /// The value of `export const NAME = <number>;` in a TypeScript source.

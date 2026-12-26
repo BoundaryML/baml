@@ -25,7 +25,7 @@ allowBuilds:
   msw: true
   # native build needs system liblzma headers, which CI/Vercel images lack.
   # Was `pnpm.neverBuiltDependencies` in package.json before pnpm 11 stopped
-  # reading that field; just-bash (app-promptfiddle) works without it.
+  # reading that field.
   node-liblzma: false
   # installs Prisma CLI engine metadata
   prisma: true

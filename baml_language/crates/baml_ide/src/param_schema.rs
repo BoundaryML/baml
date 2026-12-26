@@ -894,13 +894,9 @@ function plain(x: int) -> int { x }
         );
     }
 
-    /// Pins the exact wire shape of `params` + `types` against the golden
-    /// fixture that the TS side (`param-schema-golden.test.ts` in
-    /// pkg-playground) validates against its `worker-protocol.ts` mirror —
-    /// the FQN and shape contracts are otherwise enforced only by convention.
-    /// On drift, update the fixture and both mirrors together.
+    /// Pins the exact wire shape of `params` + `types`.
     #[test]
-    fn wire_shape_matches_the_ts_golden_fixture() {
+    fn wire_shape_matches_golden_snapshot() {
         let (db, package) = db_with(&[(
             "main.baml",
             r#"
@@ -922,10 +918,62 @@ function plain(x: int) -> int { x }
             "params": params_json(&listing, "golden"),
             "types": types_json(&listing),
         });
-        let golden: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../typescript2/pkg-playground/src/__fixtures__/param-schema-golden.json"
-        ))
-        .expect("golden fixture should contain valid JSON");
+        let golden = serde_json::json!({
+            "params": [
+                { "hasDefault": false, "name": "p", "schema": { "name": "user.Person", "type": "ref" } },
+                { "hasDefault": false, "name": "c", "schema": { "name": "user.Color", "type": "ref" } },
+                { "hasDefault": false, "name": "j", "schema": { "name": "user.JSON", "type": "ref" } },
+                { "hasDefault": false, "name": "s", "schema": { "name": "user.Status", "type": "enumVariant", "value": "Active" } },
+                { "hasDefault": false, "name": "l", "schema": { "item": { "type": "string" }, "type": "list" } },
+                { "hasDefault": false, "name": "m", "schema": { "key": { "type": "string" }, "type": "map", "value": { "type": "float" } } },
+                { "hasDefault": false, "name": "u", "schema": { "type": "union", "variants": [{ "type": "int" }, { "type": "string" }] } },
+                { "hasDefault": false, "name": "i", "schema": { "kind": "image", "type": "media" } },
+                {
+                    "hasDefault": false,
+                    "name": "t",
+                    "schema": {
+                        "elements": [
+                            { "type": "int" },
+                            {
+                                "inner": {
+                                    "elements": [{ "name": "user.Color", "type": "ref" }],
+                                    "type": "tuple"
+                                },
+                                "type": "optional"
+                            }
+                        ],
+                        "type": "tuple"
+                    }
+                },
+                { "defaultExpression": "3", "hasDefault": true, "name": "x", "schema": { "type": "int" } }
+            ],
+            "types": {
+                "user.Color": { "kind": "enum", "values": ["Red", "Green", "Blue"] },
+                "user.JSON": {
+                    "kind": "alias",
+                    "schema": {
+                        "type": "union",
+                        "variants": [
+                            { "type": "string" },
+                            { "item": { "name": "user.JSON", "type": "ref" }, "type": "list" }
+                        ]
+                    }
+                },
+                "user.Nested": {
+                    "fields": [{ "name": "x", "schema": { "type": "int" } }],
+                    "kind": "class"
+                },
+                "user.Person": {
+                    "fields": [
+                        { "name": "name", "schema": { "type": "string" } },
+                        { "name": "age", "schema": { "inner": { "type": "int" }, "type": "optional" } },
+                        { "name": "color", "schema": { "name": "user.Color", "type": "ref" } },
+                        { "name": "nested", "schema": { "name": "user.Nested", "type": "ref" } }
+                    ],
+                    "kind": "class"
+                }
+            }
+        });
         assert_eq!(
             actual,
             golden,
