@@ -1329,7 +1329,14 @@ impl<'db> SemanticIndexBuilder<'db> {
                     span: first.name_span,
                 });
             }
-            let class_crate = c.rust_crate.as_deref().unwrap_or("default");
+            let root = file_package(self.db, self.file).root;
+            let default_crate = (root.kind(self.db) == baml_base::SourceRootKind::Stdlib)
+                .then(|| root.self_name(self.db))
+                .flatten()
+                .and_then(|name| baml_base::LangPackage::from_manifest_name(name.as_str()))
+                .and_then(baml_base::LangPackage::default_rust_crate)
+                .unwrap_or("default");
+            let class_crate = c.rust_crate.as_deref().unwrap_or(default_crate);
             for method in &c.methods {
                 let is_self_method = method
                     .params

@@ -1828,7 +1828,7 @@ fn runs_natively(
     });
     match linked.package(pkg).kind {
         PackageKind::Ordinary => (true, "external crate"),
-        PackageKind::Language(lang) => match crate_name {
+        PackageKind::Language(lang) => match crate_name.or_else(|| lang.default_rust_crate()) {
             Some("baml_runtime") => (false, "rust \"baml_runtime\" (not in the native runtime)"),
             Some(_) => (true, "external crate"),
             None => {
