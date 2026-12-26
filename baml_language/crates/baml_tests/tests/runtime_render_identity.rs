@@ -1,9 +1,8 @@
 //! BEP-066 R-3 executable oracles now live in
 //! `baml_src/runtime_render_identity/` as native BAML tests. This file
 //! keeps only the host-boundary case: `ai.OutputFormat._render` declares
-//! `throws never` yet throws `RenderPrompt` for a program the compiler
-//! admitted but cannot render, so the error is uncatchable in BAML and the
-//! runtime reports the undeclared throw as an internal error that still
+//! `throws never` yet panics for a program the compiler admitted but cannot
+//! render, so the panic is uncatchable by ordinary `catch` in BAML and still
 //! carries the render diagnostic.
 
 use baml_tests::baml_test;
@@ -33,27 +32,21 @@ async fn output_format_surfaces_deferred_recursive_generic_error() {
         "##
     );
 
-    let Err(bex_engine::EngineError::VmInternalError(
-        bex_vm::errors::VmInternalError::UndeclaredThrow {
-            operation,
-            declared,
-            detail,
-        },
-    )) = output.result
+    let Err(bex_engine::EngineError::UnhandledThrow {
+        value,
+        is_panic: true,
+        ..
+    }) = output.result
     else {
         panic!(
-            "expected the undeclared RenderPrompt as an internal error, got: {:?}",
+            "expected a render panic carrying the diagnostic, got: {:?}",
             output.result
         );
     };
-    assert_eq!(declared, "never");
+    let detail = format!("{value:?}");
     assert!(
-        operation.contains("render"),
-        "the render operation is named, got {operation:?}"
-    );
-    assert!(
-        detail.contains("baml.errors.RenderPrompt"),
-        "the thrown class is named, got {detail:?}"
+        detail.contains("UserPanic"),
+        "expected UserPanic, got {detail:?}"
     );
     assert!(
         detail.contains(

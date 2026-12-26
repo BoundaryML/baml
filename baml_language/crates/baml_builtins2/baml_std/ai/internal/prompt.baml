@@ -40,9 +40,9 @@ function validate_output_type(return_type: reflect.Type) -> void
 }
 
 /// Render a return type's schema with the default output-format options.
-//baml:effects none
-//rust:async
-rust function render_output_format(return_type: reflect.Type) -> string throws never
+function render_output_format(return_type: reflect.Type) -> string throws never {
+    _render_output_format_default(return_type)
+}
 
 /// Whether a value of `t` can hold media anywhere a model's JSON answer fills:
 /// in a union member, a list element, a map value, a class field that is not
@@ -51,18 +51,19 @@ rust function render_output_format(return_type: reflect.Type) -> string throws n
 /// no JSON form, which `baml.json.schema` drops. A model returns the media it
 /// generates as content of its own, never inside its text, so a client that
 /// holds the answer to a JSON Schema rejects an output type that can.
-//baml:effects none
-//rust:async
-rust function reaches_media(t: reflect.Type) -> bool throws baml.errors.Unsupported
+function reaches_media(t: reflect.Type) -> bool throws baml.errors.Unsupported {
+    _reaches_media_impl(t)
+}
 
-/// Local spelling of the public handle, so the builtin-IO extractor keeps
-/// resolving the return type to `ai.OutputFormat`'s generated struct.
+/// Local spelling of the public handle.
 type OutputFormat = root.OutputFormat;
 
 /// Build the output-format handle used by render contexts.
-//baml:effects none
-//rust:async
-rust function build_output_format(return_type: reflect.Type) -> OutputFormat throws never
+function build_output_format(return_type: reflect.Type) -> OutputFormat throws never {
+    root.OutputFormat {
+        _content: _build_output_format_content(return_type),
+    }
+}
 
 /// Marker used to distinguish an omitted output-format option from an
 /// explicit `null`.

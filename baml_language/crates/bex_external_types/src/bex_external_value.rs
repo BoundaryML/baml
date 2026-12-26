@@ -251,7 +251,6 @@ impl TraceControl {
             | RustPayload::TlsKeys(_)
             | RustPayload::HostValue(_)
             | RustPayload::Prompt(_)
-            | RustPayload::OutputFormat(_)
             | RustPayload::Lock(_) => None,
         }
     }
@@ -1008,7 +1007,6 @@ pub fn payload_value(payload: &bex_vm_types::RustPayload) -> Option<BexExternalV
         | RustPayload::ReservedSpan(_)
         | RustPayload::File(_)
         | RustPayload::Glob(_)
-        | RustPayload::OutputFormat(_)
         | RustPayload::Lock(_)
         | RustPayload::TcpStream(_)
         | RustPayload::TcpListener(_)

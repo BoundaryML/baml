@@ -3184,39 +3184,6 @@ impl io::IoNamespaceWs for NativeSysOps {
     }
 }
 
-// ============================================================================
-impl io::IoNamespaceAiInternal for NativeSysOps {
-    fn render_output_format(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        return_type: ::sys_types::SapTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        sys_ops::render_output_format_op(&return_type, ctx)
-    }
-
-    fn build_output_format(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        return_type: ::sys_types::SapTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<owned::ai::OutputFormat> {
-        sys_ops::build_output_format_op(&return_type, ctx)
-    }
-
-    fn reaches_media(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        t: ::sys_types::SapTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<bool> {
-        sys_ops::reaches_media_op(&t, ctx)
-    }
-}
-
 // BEP-034 Future methods live on the heap `Object::Future` itself (atomic
 // state + SetOnce + cancel token) and are dispatched via the native-call
 // path (`rust function` in `future/future.baml`), not through sys-ops.
