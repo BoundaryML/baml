@@ -1372,6 +1372,33 @@ fn copy_source(cx: &ClassifyCx<'_>, du: &LocalDefUse) -> Option<Local> {
         .then_some(source)
 }
 
+/// Whether any `Assign` defining this local has observable side effects,
+/// can trap, or constructs a `baml.Cleanup` finalizable object — so the
+/// emitter must not classify it as `Dead` (skipping evaluation) even when
+/// its only MIR use was an `IntrinsicOp::KeepAlive` barrier.
+fn def_must_execute(body: &MirFunctionBody, du: &LocalDefUse) -> bool {
+    du.all_defs.iter().any(|&(block_id, stmt_ref)| {
+        let StatementRef::Statement(idx) = stmt_ref else {
+            return false;
+        };
+        let StatementKind::Assign { value, .. } = &body.block(block_id).statements[idx].kind else {
+            return false;
+        };
+        memory::rvalue_can_trap(value)
+            || matches!(value, Rvalue::Heap { op, .. } if op.has_side_effects())
+            || matches!(
+                value,
+                Rvalue::Aggregate {
+                    kind: baml_compiler2_mir::AggregateKind::Class {
+                        finalizable: true,
+                        ..
+                    },
+                    ..
+                }
+            )
+    })
+}
+
 /// Classify each local as Virtual, Real, `PhiLike`, `CopyOf`, or Dead.
 ///
 /// Returns both the classifications and the `copy_sources` map for copy propagation.
@@ -1434,6 +1461,10 @@ fn classify_locals(
             // Virtual/CopyOf/PhiLike classification would inline away the slot.
             LocalClassification::Real
         } else if narrow_bind_destinations.contains(&local) || landing_locals.contains(&local) {
+            LocalClassification::Real
+        } else if idx != 0 && du.uses.is_empty() && def_must_execute(body, du) {
+            // Side-effecting, trapping, or finalizable assignment whose only
+            // MIR use was an `IntrinsicOp::KeepAlive` barrier must still run.
             LocalClassification::Real
         } else if idx != 0
             && du.uses.is_empty()

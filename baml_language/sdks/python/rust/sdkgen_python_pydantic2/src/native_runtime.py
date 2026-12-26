@@ -3576,7 +3576,7 @@ class _State:
             except RuntimeError:
                 closed = True
         if closed:
-            self._prune_call_tasks()
+            self._schedule_prune_call_tasks()
 
     def _discard_with(self, dec, status, data, seq):
         self._discard(status, data, dec, seq)
@@ -4008,7 +4008,7 @@ class _State:
             self.call_task_adds += 1
             prune = self.call_task_adds % 256 == 0
         if prune:
-            self._prune_call_tasks()
+            self._schedule_prune_call_tasks()
 
         def done(t, cid=cid):
             if not replied and t.cancelled():
@@ -4067,7 +4067,8 @@ class _State:
     def _schedule_prune_call_tasks(self):
         """Wakes a dedicated off-pump daemon thread to prune finished or
         closed-loop callback tasks without blocking the event reader,
-        competing with callback pool workers, or queuing unbounded work."""
+        application callers, or callback pool workers, and without queuing
+        unbounded work."""
         if not self.call_tasks:
             return
         self._prune_event.set()
@@ -4079,7 +4080,10 @@ class _State:
                         name="baml-native-prune",
                         daemon=True,
                     )
-                    t.start()
+                    try:
+                        t.start()
+                    except RuntimeError:
+                        return
                     self._prune_thread = t
 
     def _prune_worker(self):
@@ -4110,7 +4114,7 @@ class _State:
         # A new loop (each `asyncio.run` makes one): forget tasks of loops
         # that closed before their done callbacks ran.
         if self.call_tasks:
-            self._prune_call_tasks()
+            self._schedule_prune_call_tasks()
 
     def _sysop_send(self, op_id, status, data=b""):
         fn = self._sysop_complete
@@ -4426,10 +4430,7 @@ class _State:
         finally:
             self.drain_lock.release()
         if drained and self.call_tasks:
-            try:
-                self._schedule_prune_call_tasks()
-            except RuntimeError:
-                pass
+            self._schedule_prune_call_tasks()
 
     def _drain(self, loop):
         ev, pev = self.ev, self.pev
