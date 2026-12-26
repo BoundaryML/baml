@@ -1965,19 +1965,25 @@ function test_crypto_random_sap() -> string throws never {
     };
 
     let sap_parse = {
-        let _ = sap.parse<int>("42");
-        "missed"
+        let v = sap.parse<int>("42");
+        `${v}`
     } catch (_) {
         baml.errors.ParseError => "sap_parse_err",
     };
     let sap_coerce = {
-        let _ = sap.coerce<int>(42);
-        "missed"
+        let v = sap.coerce<int>(42);
+        `${v}`
     } catch (_) {
         baml.errors.ParseError => "sap_coerce_err",
     };
+    let sap_parse_err = {
+        let _ = sap.parse<int>("not_a_number");
+        "missed"
+    } catch (_) {
+        baml.errors.ParseError => "sap_parse_err",
+    };
 
-    `${digest}|${x_det},${c_det},${sys_len}|${a256_ok},${a128_ok},${cc_ok},${xcc_ok},${tamper}|${sap_parse},${sap_coerce}`
+    `${digest}|${x_det},${c_det},${sys_len}|${a256_ok},${a128_ok},${cc_ok},${xcc_ok},${tamper}|${sap_parse},${sap_coerce},${sap_parse_err}`
 }
 
 function main_test() -> string throws never {
@@ -2027,7 +2033,7 @@ function main_test() -> string throws never {
     );
     assert_eq!(
         lines[4],
-        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824|true,true,16|true,true,true,true,dec_fail|sap_parse_err,sap_coerce_err"
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824|true,true,16|true,true,true,true,dec_fail|42,42,sap_parse_err"
     );
 }
 
