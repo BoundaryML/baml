@@ -8,9 +8,7 @@
 //!
 //! Trivia (whitespace, comments) never appear in a node; they stay in the
 //! token array between the tokens nodes own. A `///` or `//baml:` line is
-//! syntax a declaration owns; a `//#` header line is a statement in a block
-//! ([`HeaderStmt`]) or, directly above a function, the function's title
-//! ([`HeaderLine`]).
+//! syntax a declaration owns.
 
 mod exprs;
 mod items;
@@ -61,7 +59,7 @@ crate::define_tree! {
         MapEntry, ObjectLiteral, ObjectField, SpreadElement,
         // statements
         ExprStmt, AssignStmt, EmptyStmt, LetStmt, TypeBindingStmt, DeferStmt, WhileStmt, WhileLetStmt, ForStmt,
-        ForInHeader, ParenForInHeader, CForHeader, HeaderStmt, DocLine, Directive, HeaderLine, LetItem,
+        ForInHeader, ParenForInHeader, CForHeader, DocLine, Directive, LetItem,
         // templates
         BacktickString, TemplateInterp, TemplateFor, TemplateForOpen, TemplateIf, TemplateIfOpen,
         TemplateElif, TemplateElse, TemplateEndTag,

@@ -580,11 +580,7 @@ fn collect_default_stmt_forward_references(
                 refs,
             );
         }
-        Stmt::Return(None)
-        | Stmt::Break
-        | Stmt::Continue
-        | Stmt::Missing
-        | Stmt::HeaderComment { .. } => {}
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::Missing => {}
     }
 }
 

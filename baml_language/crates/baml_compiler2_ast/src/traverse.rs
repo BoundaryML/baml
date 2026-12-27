@@ -158,7 +158,7 @@ impl ExprBody {
     /// statement's own expression slots contribute.
     pub fn stmt_children(&self, id: StmtId, out: &mut Vec<BodyNode>) {
         match &self.stmts[id] {
-            Stmt::Break | Stmt::Continue | Stmt::Missing | Stmt::HeaderComment { .. } => {}
+            Stmt::Break | Stmt::Continue | Stmt::Missing => {}
             Stmt::Expr(expr) | Stmt::Throw { value: expr } | Stmt::Defer { body: expr } => {
                 out.push(BodyNode::Expr(*expr));
             }

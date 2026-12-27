@@ -19,11 +19,7 @@ pub(crate) fn code_lines(tree: &FileTree, lines: &LineIndex<'_>, range: TextRang
     for idx in tokens.iter() {
         let kind = tokens.kind(idx);
         let token_range = tokens.range(idx);
-        if !range.contains_range(token_range)
-            || kind.is_trivia()
-            || kind.is_doc()
-            || kind == TokenKind::HeaderComment
-        {
+        if !range.contains_range(token_range) || kind.is_trivia() || kind.is_doc() {
             continue;
         }
         let start = lines.line(token_range.start().into());

@@ -2002,7 +2002,6 @@ fn unowned_tokens(
                 kind,
                 TokenKind::DocComment
                     | TokenKind::DirectiveComment
-                    | TokenKind::HeaderComment
                     | TokenKind::Semicolon
                     | TokenKind::Comma
             )

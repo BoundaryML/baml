@@ -10,8 +10,8 @@
 use baml_syntax::{
     nodes::{
         AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, Block, CForHeader,
-        DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt, HeaderStmt, LetElse, LetStmt,
-        ParenForInHeader, TypeBindingStmt, WhileLetStmt, WhileStmt,
+        DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt, LetElse, LetStmt, ParenForInHeader,
+        TypeBindingStmt, WhileLetStmt, WhileStmt,
     },
     token::TokenIdx,
     tree::{Id, NodeUnion as _},
@@ -386,13 +386,5 @@ impl FormatNode for CForHeader {
             Doc::SOFT_LINE,
             f.token(f.tree.present(node.r)),
         ]))
-    }
-}
-
-/// A `//#` section heading, on a line of its own, without its trailing
-/// blanks.
-impl FormatNode for HeaderStmt {
-    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        super::items::comment_line(f, f.tree.get(id).token)
     }
 }

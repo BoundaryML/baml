@@ -2446,7 +2446,7 @@ fn docstring_prefixed_body(docstring: Option<&str>, body: &str) -> String {
 /// The source text over `range` with non-doc comments removed.
 ///
 /// Comment removal is **CST-token based**: only `LINE_COMMENT` (excluding `///`
-/// docs), `BLOCK_COMMENT`, and `HEADER_COMMENT` tokens are dropped. A `//`
+/// docs) and `BLOCK_COMMENT` tokens are dropped. A `//`
 /// sequence inside a string/prompt literal (`#"…"#`) is a string token, not a
 /// comment token, so it is never touched. A whole-line comment is removed with
 /// its indentation and trailing newline; a trailing inline comment is removed
@@ -2484,7 +2484,6 @@ fn clean_body_source(
             TokenKind::LineComment
                 | TokenKind::BlockComment
                 | TokenKind::UnclosedBlockComment
-                | TokenKind::HeaderComment
                 | TokenKind::DirectiveComment
         ) {
             continue;

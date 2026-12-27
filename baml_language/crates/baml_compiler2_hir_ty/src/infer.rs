@@ -4336,7 +4336,7 @@ impl<'db> InferenceContext<'db> {
                 // after the loop is as unreachable as after it.
                 self.continue_from(exits);
             }
-            _ => {
+            Stmt::Missing => {
                 let mut children = Vec::new();
                 body.stmt_children(stmt, &mut children);
                 for node in children {

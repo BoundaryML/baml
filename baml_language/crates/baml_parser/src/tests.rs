@@ -94,21 +94,17 @@ fn missing_pieces_are_reported_once() {
     ));
 }
 
+/// `//#` is lexed as an ordinary line comment trivia and accepted everywhere.
 #[test]
-fn header_comments_outside_blocks_are_reported() {
-    insta::assert_snapshot!(tree(
-        "//# ok before an expression function\nfunction f() -> int { 1 }\n//# not ok before a class\nclass C { //# nor in a body\n a: int }\n//# not ok before an LLM function\nfunction g() -> int {\n  client: \"x\"\n  prompt: \"y\"\n}\n"
-    ));
-}
-
-/// A `//#` line directly above a function is its title, one per function,
-/// in any order with its docs; above a method too. A second one, or one
-/// above any other declaration, is an error.
-#[test]
-fn function_titles_are_owned() {
-    insta::assert_snapshot!(tree(
-        "//# Title\n/// doc\nfunction f() -> int { 1 }\n/// doc first\n//## Second-level title\nfunction g() -> int {\n  client: \"x\"\n  prompt: \"y\"\n}\n//# one\n//# two\nfunction h() -> int { 1 }\nclass C {\n  //# method title\n  function m(self) -> int { 1 }\n}\n"
-    ));
+fn hash_line_comments_parse_as_ordinary_comments() {
+    let parsed = parse(
+        "//# before function\nfunction f() -> int {\n  //# inside block\n  1\n}\n//# before class\nclass C {\n  //# inside class\n  a: int\n}\n//# before LLM function\nfunction g() -> int {\n  //# inside LLM function\n  client: \"x\"\n  prompt: \"y\"\n}\n",
+    );
+    assert!(
+        parsed.errors.is_empty(),
+        "unexpected parse errors: {:?}",
+        parsed.errors
+    );
 }
 
 /// A prefix operator binds above every binary operator: `-a * b` is
@@ -126,18 +122,6 @@ fn prefix_operators_bind_above_binary_operators() {
 fn there_are_no_increment_operators() {
     insta::assert_snapshot!(tree(
         "function f(x: int) -> int {\n  let a = --x;\n  let b = ++x;\n  a\n}\n"
-    ));
-}
-
-/// Headers where no statement can stand never panic: a `let` with nothing
-/// after it, a header before the `}` that ends a body, a signature whose
-/// `->` a comment split (from the formatter fuzz corpus).
-#[test]
-fn header_comment_recovery_never_panics() {
-    insta::assert_snapshot!(tree("let//#\n}"));
-    insta::assert_snapshot!(tree("let//#\n   "));
-    insta::assert_snapshot!(tree(
-        "function classify(n: int) -/*C1*/> string {\n    //# statements\n    let label = match (n) {\n        0 => \"zero\",\n        _ => \"big\",\n    };\n    //# result\n    label\n}\n"
     ));
 }
 
@@ -413,7 +397,7 @@ fn docs_and_directives_are_fields_of_their_declaration() {
         .iter()
         .map(|doc| match doc {
             AnyDoc::Directive(id) => Some(t.get(*id).kind),
-            AnyDoc::Doc(_) | AnyDoc::Header(_) | AnyDoc::Bogus(_) => None,
+            AnyDoc::Doc(_) | AnyDoc::Bogus(_) => None,
         })
         .collect();
     assert_eq!(

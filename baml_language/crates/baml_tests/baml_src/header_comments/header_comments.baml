@@ -1,31 +1,31 @@
-// Header comments (`//#`) are statement-level nodes for the visualizer.
-// They are only valid in expression contexts, including function bodies
-// and match arms.
+// `//#` comments are plain line comments and are valid anywhere an ordinary
+// `//` comment is allowed.
 
 interface Sound {
-    // Ordinary comments remain valid before interface members.
+    //# interface member comment
     function sound(self) -> string throws never
 }
 
+//# class comment
 class Dog {
-    // Ordinary comments remain valid before fields.
+    //# field comment
     name string
-    // Ordinary comments remain valid before implements blocks.
+    //# implements comment
     implements Sound {
-        // Ordinary comments remain valid before implementation members.
+        //# method comment
         function sound(self) -> string {
             //# statement position
             "woof"
+            //# trailing comment after final expression
         }
     }
 }
 
 function classify(n: int) -> string {
     match (n) {
-        // A `//#` header is a statement: between arms it is an error, so
-        // these are ordinary comments.
+        //# before first arm
         0 => "zero",
-        // between arms
+        //# between arms
         1 | 2 | 3 => "small",
         _ => "big",
     }

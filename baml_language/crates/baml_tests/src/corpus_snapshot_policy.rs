@@ -188,7 +188,7 @@ pub(super) const FORMATTER: &[Example] = &[
     Example {
         path: "fixtures/top_level_header_comment/repro.baml",
         functions: &[],
-        reason: "A function-level `//#` title stays above its function.",
+        reason: "A leading `//#` line comment stays above its function.",
     },
     Example {
         path: "fixtures/parser_expressions/precedence.baml",
