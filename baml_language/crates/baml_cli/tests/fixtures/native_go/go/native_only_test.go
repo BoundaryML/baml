@@ -263,28 +263,50 @@ func TestCancelSoak(t *testing.T) {
 // results; the handles in them are still released in the library.
 func TestDroppedResultsReleaseTheirHandles(t *testing.T) {
 	l := lib(t)
+	// Calibrate the spin count to ~20ms on this host so a 1ms context deadline
+	// always expires mid-computation, even on fast Apple Silicon runners.
+	spinN := int64(20_000_000)
+	for attempt := 0; attempt < 5; attempt++ {
+		start := time.Now()
+		if _, err := baml_sdk.Spin(context.Background(), spinN); err != nil {
+			t.Fatal(err)
+		}
+		elapsed := time.Since(start)
+		if elapsed >= 20*time.Millisecond {
+			break
+		}
+		if elapsed < time.Microsecond {
+			spinN *= 10
+		} else {
+			spinN = int64(float64(spinN) * float64(25*time.Millisecond) / float64(elapsed))
+		}
+	}
 	for i := 0; i < 20; i++ {
 		ctx1, cancel1 := context.WithTimeout(context.Background(), time.Millisecond)
-		if _, err := baml_sdk.SpinTokens(ctx1, 20_000_000, 50); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := baml_sdk.SpinTokens(ctx1, spinN, 50); !errors.Is(err, context.DeadlineExceeded) {
 			cancel1()
 			t.Fatalf("SpinTokens with an ended context = %v", err)
 		}
 		cancel1()
 		ctx2, cancel2 := context.WithTimeout(context.Background(), time.Millisecond)
-		if _, err := baml_sdk.SpinAdder(ctx2, 20_000_000, 1); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := baml_sdk.SpinAdder(ctx2, spinN, 1); !errors.Is(err, context.DeadlineExceeded) {
 			cancel2()
 			t.Fatalf("SpinAdder with an ended context = %v", err)
 		}
 		cancel2()
 	}
-	libraryHandles := func() float64 {
+	libraryStats := func() map[string]any {
 		var m map[string]any
 		_ = json.Unmarshal(l.Stats(), &m)
-		h, _ := m["handles"].(float64)
-		return h
+		return m
 	}
-	waitFor(t, "the library's handles to return to zero", func() bool {
-		return libraryHandles() == 0 && l.HandleCount() == 0
+	waitFor(t, "the library's handles and detached calls to return to zero", func() bool {
+		m := libraryStats()
+		return m["handles"] == float64(0) &&
+			m["calls_in_flight"] == float64(0) &&
+			m["results_kept"] == float64(0) &&
+			m["events_queued"] == float64(0) &&
+			l.HandleCount() == 0
 	})
 }
 
