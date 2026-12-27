@@ -1516,7 +1516,7 @@ fn qualified_class_name(cls_ref: Ref<'_, ClassObject>) -> String {
         .namespace_path()
         .as_deref()
         .filter(|s| !s.is_empty());
-    let name: &str = &cls_ref.name();
+    let name: &str = cls_ref.name();
     match (pkg.as_deref(), ns) {
         (Some(p), Some(n)) => format!("{p}.{n}.{name}"),
         (Some(p), None) => format!("{p}.{name}"),
@@ -1595,7 +1595,7 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
             }
             ObjectLayout::EnumVariant => {
                 let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
-                out.push_str(unsafe { &*(*ev).name });
+                out.push_str(unsafe { &(*ev).name });
             }
             ObjectLayout::Type => {
                 let ty_obj = unsafe { &*value_as_raw_ptr(val).cast::<TypeObject>() };

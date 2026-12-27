@@ -1399,6 +1399,7 @@ impl ImplRuleIndex {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct ReachState<'a> {
     program: &'a LinkedMirProgram,
     options: ReachOptions,

@@ -2383,7 +2383,7 @@ fn functions_reaching_unimplemented_builtins_are_left_out() {
         .collect();
     assert_eq!(left.len(), 1, "{}", h.s.describe["not_exported"]);
     let why = left[0]["reason"].as_str().unwrap();
-    assert!(why.contains("trace.current_span_id"), "{why}");
+    assert!(why.contains("reflect.Class.builder"), "{why}");
     // `dur` calls `baml.time.Duration.from_milliseconds`, a rust function
     // the runtime has; `kind_of` calls `reflect.Type.of_value`, which the
     // runtime implements since `bex2-stdlib-complete`.
