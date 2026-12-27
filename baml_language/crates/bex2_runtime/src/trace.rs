@@ -19,7 +19,7 @@ use baml_type::RealizedTy;
 use bex2_abi::{OSWorker, enum_variant_to_value, value_as_raw_ptr, value_layout};
 use bex2_heap_types::{
     EnumVariantObject, LangPackage, ObjectLayout, RustInstanceData, RustInstanceObject, ThinPtr,
-    TypeHead, TypeObject, Value, arc_payload_vtable,
+    TypeHead, TypeObject, Value, arc_payload_vtable, arc_payload_vtable_eq,
 };
 
 use crate::{
@@ -30,9 +30,9 @@ use crate::{
 static NEXT_SPAN_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Opaque payload backing `trace.SpanId`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct NoopSpanId {
-    _id: u64,
+    id: u64,
 }
 
 /// Owned metadata entry value stored inside detached `NoopOptions`.
@@ -142,6 +142,27 @@ fn alloc_trace_rust_instance<T: Send + Sync + 'static>(
     };
     let raw_ptr = Arc::into_raw(Arc::new(payload)).cast_mut().cast::<c_void>();
     let vtable = arc_payload_vtable::<T>();
+    let data = unsafe { RustInstanceData::new(raw_ptr, Some(vtable)) };
+    let inst = unsafe { w.alloc_rust_instance(cls, data, &[]) };
+    unsafe { bex2_heap::rust_instance_to_value(inst) }
+}
+
+fn alloc_trace_rust_instance_eq<T: PartialEq + core::hash::Hash + Send + Sync + 'static>(
+    w: &mut OSWorker,
+    class_name: &str,
+    payload: T,
+) -> Value {
+    let Some(cls) =
+        program_of(w).and_then(|p| p.find_lang_class(LangPackage::Trace, "", class_name))
+    else {
+        throw_user_panic(
+            w,
+            &format!("trace.{class_name} class missing from static metadata"),
+        );
+        return Value::NULL;
+    };
+    let raw_ptr = Arc::into_raw(Arc::new(payload)).cast_mut().cast::<c_void>();
+    let vtable = arc_payload_vtable_eq::<T>();
     let data = unsafe { RustInstanceData::new(raw_ptr, Some(vtable)) };
     let inst = unsafe { w.alloc_rust_instance(cls, data, &[]) };
     unsafe { bex2_heap::rust_instance_to_value(inst) }
@@ -380,7 +401,7 @@ pub unsafe extern "C" fn trace_reserved_span_id(
     let w = unsafe { &mut *worker };
     let id = read_rust_payload::<NoopReservedSpan>(unsafe { arg_at(argv, 0) })
         .map_or_else(|| NEXT_SPAN_ID.fetch_add(1, Ordering::Relaxed), |r| r.id);
-    let val = alloc_trace_rust_instance(w, "SpanId", NoopSpanId { _id: id });
+    let val = alloc_trace_rust_instance_eq(w, "SpanId", NoopSpanId { id });
     write_out(out, val);
 }
 
@@ -780,6 +801,48 @@ fn sanitize_assignments(text: &str) -> String {
     out
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Percent-decodes a URL query parameter name (`%XX` and `+` → space) for
+/// credential classification without altering the original parameter spelling.
+fn percent_decode_query_name(name: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = name.as_bytes();
+    if !bytes.contains(&b'%') && !bytes.contains(&b'+') {
+        return std::borrow::Cow::Borrowed(name);
+    }
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                    decoded.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    decoded.push(b'%');
+                    i += 1;
+                }
+            }
+            b'+' => {
+                decoded.push(b' ');
+                i += 1;
+            }
+            b => {
+                decoded.push(b);
+                i += 1;
+            }
+        }
+    }
+    std::borrow::Cow::Owned(String::from_utf8_lossy(&decoded).into_owned())
+}
+
 fn sanitize_url_at(url: &str, depth: usize) -> String {
     let (url, fragment) = match url.split_once('#') {
         Some((url, fragment)) => (url, Some(fragment)),
@@ -809,7 +872,10 @@ fn sanitize_url_at(url: &str, depth: usize) -> String {
                 sanitized.push('&');
             }
             match pair.split_once('=') {
-                Some((name, value)) if !value.is_empty() && is_credential_name(name) => {
+                Some((name, value))
+                    if !value.is_empty()
+                        && is_credential_name(&percent_decode_query_name(name)) =>
+                {
                     sanitized.push_str(name);
                     sanitized.push('=');
                     sanitized.push_str(REDACTED);
@@ -900,5 +966,54 @@ pub unsafe extern "C" fn ai_internal_sanitize_request_header(
         write_out(out, val);
     } else {
         write_out(out, value_val);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_url_redacts_percent_encoded_credential_query_names() {
+        assert_eq!(
+            sanitize_text_at("https://example.test/?api_ke%79=secret", 0),
+            "https://example.test/?api_ke%79=REDACTED"
+        );
+        assert_eq!(
+            sanitize_text_at("https://example.test/?api%5Fkey=secret&page%5fnum=2", 0),
+            "https://example.test/?api%5Fkey=REDACTED&page%5fnum=2"
+        );
+        assert_eq!(
+            sanitize_text_at("https://example.test/?api+key=secret&q=ok", 0),
+            "https://example.test/?api+key=REDACTED&q=ok"
+        );
+        assert_eq!(
+            sanitize_text_at("https://example.test/?%61%70%69%5f%6b%65%79=s", 0),
+            "https://example.test/?%61%70%69%5f%6b%65%79=REDACTED"
+        );
+    }
+
+    #[test]
+    fn noop_span_id_vtable_eq_and_hash() {
+        let vt = arc_payload_vtable_eq::<NoopSpanId>();
+        let mk = |id: u64| {
+            let raw = Arc::into_raw(Arc::new(NoopSpanId { id }))
+                .cast_mut()
+                .cast::<c_void>();
+            unsafe { RustInstanceData::new(raw, Some(vt)) }
+        };
+        let a1 = mk(42);
+        let a2 = mk(42);
+        let b = mk(43);
+        let eq_fn = vt.eq_fn.expect("NoopSpanId vtable must define eq_fn");
+        let hash_fn = vt.hash_fn.expect("NoopSpanId vtable must define hash_fn");
+        unsafe {
+            assert!(eq_fn(a1.data().cast_const(), a2.data().cast_const()));
+            assert!(!eq_fn(a1.data().cast_const(), b.data().cast_const()));
+            assert_eq!(
+                hash_fn(a1.data().cast_const()),
+                hash_fn(a2.data().cast_const())
+            );
+        }
     }
 }

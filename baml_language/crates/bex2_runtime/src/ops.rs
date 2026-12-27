@@ -10,7 +10,6 @@
 
 use std::{
     ffi::c_void,
-    fmt::Write as _,
     ptr::{self, NonNull},
     sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence},
 };
@@ -864,6 +863,13 @@ pub(crate) unsafe fn hash_value_depth_fast(
             Ok(fold_hash_u32(acc))
         }
         ObjectLayout::EnumVariant => {
+            if let Some((iface, method_idx)) = lookup_structural_iface(w, HookKind::Hash)
+                && unsafe {
+                    resolve_custom_interface_method(w, val, Some(iface), method_idx).is_some()
+                }
+            {
+                return Err(FastHashErr::NeedsResumable);
+            }
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
             let disc = u64::from(unsafe { (*ev).index });
             let tag_raw = unsafe { (*ev).type_tag.raw() };
@@ -1534,10 +1540,70 @@ fn qualified_class_name(cls_ref: Ref<'_, ClassObject>) -> String {
 ///
 /// Never invokes user `baml.ToString` overrides, uses fully-qualified class names
 /// (`user.ns.MyError`, `baml.panics.DivisionByZero`), and truncates cycles, deep
-/// nesting (> 32), or wide graphs (> 256 nodes) with `…`.
+/// nesting (> 32), wide graphs (> 256 nodes), or oversized output (> 64 KiB)
+/// with `…`.
 pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: Value) -> String {
     const MAX_DIAG_DEPTH: usize = 32;
     const MAX_DIAG_NODES: usize = 256;
+    const MAX_DIAG_BYTES: usize = FORMAT_MAX_BYTES;
+
+    struct DiagBuf {
+        out: String,
+        truncated: bool,
+    }
+
+    impl DiagBuf {
+        fn new() -> Self {
+            Self {
+                out: String::new(),
+                truncated: false,
+            }
+        }
+
+        #[inline]
+        fn is_full(&self) -> bool {
+            self.truncated || self.out.len() >= MAX_DIAG_BYTES
+        }
+
+        fn push_str(&mut self, s: &str) {
+            if self.truncated {
+                return;
+            }
+            let rem = MAX_DIAG_BYTES.saturating_sub(self.out.len());
+            if s.len() <= rem {
+                self.out.push_str(s);
+                return;
+            }
+            let mut end = rem;
+            while end > 0 && !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.out.push_str(&s[..end]);
+            self.out.push('…');
+            self.truncated = true;
+        }
+
+        fn push_char(&mut self, c: char) {
+            let mut buf = [0u8; 4];
+            self.push_str(c.encode_utf8(&mut buf));
+        }
+
+        fn push_escaped_str(&mut self, s: &str) {
+            self.push_char('"');
+            for ch in s.chars() {
+                if self.truncated {
+                    return;
+                }
+                for esc in ch.escape_debug() {
+                    if self.truncated {
+                        return;
+                    }
+                    self.push_char(esc);
+                }
+            }
+            self.push_char('"');
+        }
+    }
 
     fn render(
         w: &mut OSWorker,
@@ -1546,15 +1612,18 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
         depth: usize,
         nodes: &mut usize,
         active: &mut Vec<usize>,
-        out: &mut String,
+        out: &mut DiagBuf,
     ) {
+        if out.is_full() {
+            return;
+        }
         if *nodes >= MAX_DIAG_NODES {
-            out.push('…');
+            out.push_char('…');
             return;
         }
         *nodes += 1;
         if depth > MAX_DIAG_DEPTH {
-            out.push('…');
+            out.push_char('…');
             return;
         }
 
@@ -1571,7 +1640,7 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
             return;
         }
         if let Some(i) = val.as_int() {
-            let _ = write!(out, "{i}");
+            out.push_str(&i.to_string());
             return;
         }
         if let Some(f) = val.as_float() {
@@ -1579,7 +1648,7 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
             return;
         }
         let Some(layout) = (unsafe { value_layout(val) }) else {
-            let _ = write!(out, "<immediate tag={:?}>", val.header().type_tag());
+            out.push_str(&format!("<immediate tag={:?}>", val.header().type_tag()));
             return;
         };
         match layout {
@@ -1592,12 +1661,12 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                 render(w, inner, nested, depth + 1, nodes, active, out);
             }
             ObjectLayout::BigInt => {
-                let _ = write!(out, "{}", unsafe { bigint_to_num(val) });
+                out.push_str(&unsafe { bigint_to_num(val) }.to_string());
             }
             ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
                 let s = unsafe { read_str(val).unwrap_or("") };
                 if nested {
-                    let _ = write!(out, "{s:?}");
+                    out.push_escaped_str(s);
                 } else {
                     out.push_str(s);
                 }
@@ -1608,7 +1677,7 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
             }
             ObjectLayout::Type => {
                 let ty_obj = unsafe { &*value_as_raw_ptr(val).cast::<TypeObject>() };
-                let _ = write!(out, "{}", ty_obj.ty);
+                out.push_str(&ty_obj.ty.to_string());
             }
             ObjectLayout::RustInstance => {
                 let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
@@ -1621,7 +1690,7 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                         .iter()
                         .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
                 {
-                    out.push('…');
+                    out.push_char('…');
                     return;
                 }
                 let raw = value_as_raw_ptr(val);
@@ -1632,7 +1701,7 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                 let cls_ref = unsafe { class_ptr.as_ref() };
                 out.push_str(&qualified_class_name(cls_ref));
                 let fields = cls_ref.fields();
-                if fields.is_empty() || is_concrete_media_class(cls_ref) {
+                if fields.is_empty() || is_concrete_media_class(cls_ref) || out.is_full() {
                     return;
                 }
                 let mark = w.root_mark();
@@ -1641,11 +1710,14 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                 let type_args = usize::from(*cls_ref.type_args());
                 out.push_str(" { ");
                 for (i, field) in fields.iter().enumerate() {
+                    if out.is_full() {
+                        break;
+                    }
                     if i > 0 {
                         out.push_str(", ");
                     }
                     if *nodes >= MAX_DIAG_NODES {
-                        out.push('…');
+                        out.push_char('…');
                         break;
                     }
                     out.push_str(&field.name);
@@ -1666,7 +1738,7 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                         .iter()
                         .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
                 {
-                    out.push('…');
+                    out.push_char('…');
                     return;
                 }
                 let mark = w.root_mark();
@@ -1674,13 +1746,16 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                 active.push(r_arr);
                 let arr_ptr = value_as_raw_ptr(val).cast::<ArrayObject>();
                 let (len, _) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
-                out.push('[');
+                out.push_char('[');
                 for i in 0..len {
+                    if out.is_full() {
+                        break;
+                    }
                     if i > 0 {
                         out.push_str(", ");
                     }
                     if *nodes >= MAX_DIAG_NODES {
-                        out.push('…');
+                        out.push_char('…');
                         break;
                     }
                     let cur_arr = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
@@ -1693,7 +1768,7 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                     };
                     render(w, elem, true, depth + 1, nodes, active, out);
                 }
-                out.push(']');
+                out.push_char(']');
                 active.pop();
                 w.pop_roots_to(mark);
             }
@@ -1704,7 +1779,7 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                         .iter()
                         .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
                 {
-                    out.push('…');
+                    out.push_char('…');
                     return;
                 }
                 let mark = w.root_mark();
@@ -1716,13 +1791,16 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                     ))
                 };
                 let len = unsafe { *tup.as_ref().len() } as usize;
-                out.push('(');
+                out.push_char('(');
                 for i in 0..len {
+                    if out.is_full() {
+                        break;
+                    }
                     if i > 0 {
                         out.push_str(", ");
                     }
                     if *nodes >= MAX_DIAG_NODES {
-                        out.push('…');
+                        out.push_char('…');
                         break;
                     }
                     let cur_raw = value_as_raw_ptr(w.get_root(r_tup));
@@ -1730,9 +1808,9 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                     render(w, elem, true, depth + 1, nodes, active, out);
                 }
                 if len == 1 {
-                    out.push(',');
+                    out.push_char(',');
                 }
-                out.push(')');
+                out.push_char(')');
                 active.pop();
                 w.pop_roots_to(mark);
             }
@@ -1743,7 +1821,7 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                         .iter()
                         .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
                 {
-                    out.push('…');
+                    out.push_char('…');
                     return;
                 }
                 let mark = w.root_mark();
@@ -1753,13 +1831,16 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                     .into_iter()
                     .map(|(k, v, _)| (w.push_root(k), w.push_root(v)))
                     .collect();
-                out.push('{');
+                out.push_char('{');
                 for (i, (rk, rv)) in entries.into_iter().enumerate() {
+                    if out.is_full() {
+                        break;
+                    }
                     if i > 0 {
                         out.push_str(", ");
                     }
                     if *nodes >= MAX_DIAG_NODES {
-                        out.push('…');
+                        out.push_char('…');
                         break;
                     }
                     let kv = w.get_root(rk);
@@ -1768,25 +1849,28 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
                     let vv = w.get_root(rv);
                     render(w, vv, true, depth + 1, nodes, active, out);
                 }
-                out.push('}');
+                out.push_char('}');
                 active.pop();
                 w.pop_roots_to(mark);
             }
             ObjectLayout::Bytes => {
                 let bytes = copy_atomic_bytes(unsafe { read_bytes_slice(val).unwrap_or(&[]) });
-                out.push('[');
+                out.push_char('[');
                 for (i, b) in bytes.iter().enumerate() {
+                    if out.is_full() {
+                        break;
+                    }
                     if i > 0 {
                         out.push_str(", ");
                     }
                     if *nodes >= MAX_DIAG_NODES {
-                        out.push('…');
+                        out.push_char('…');
                         break;
                     }
                     *nodes += 1;
-                    let _ = write!(out, "{b}");
+                    out.push_str(&b.to_string());
                 }
-                out.push(']');
+                out.push_char(']');
             }
             ObjectLayout::Closure
             | ObjectLayout::RawFunction
@@ -1798,11 +1882,11 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
         }
     }
 
-    let mut out = String::new();
+    let mut out = DiagBuf::new();
     let mut nodes = 0usize;
     let mut active = Vec::new();
     render(worker, val, false, 0, &mut nodes, &mut active, &mut out);
-    out
+    out.out
 }
 
 pub(crate) unsafe fn format_value_depth(

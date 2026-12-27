@@ -730,6 +730,38 @@ impl HashDriver {
                         }
                         unreachable!("hash_value_depth_fast handles non-hooked RustInstance");
                     }
+                    Some(ObjectLayout::EnumVariant) => {
+                        if let Some((iface, method_idx)) =
+                            lookup_structural_iface(w, HookKind::Hash)
+                            && unsafe {
+                                resolve_custom_interface_method(w, val, Some(iface), method_idx)
+                                    .is_some()
+                            }
+                        {
+                            let hasher = unsafe { new_default_hasher_via_class(w) };
+                            if w.has_exception() || hasher.is_null() {
+                                return DriverStep::Done(Ok(1));
+                            }
+                            let r_hasher = pool.push(w, hasher);
+                            if let Some(call) = unsafe {
+                                resolve_virtual_hook_call(
+                                    w,
+                                    pool,
+                                    r_val,
+                                    Some(iface),
+                                    u32::try_from(method_idx)
+                                        .expect("Equals.hash method index fits u32"),
+                                    Some(r_hasher),
+                                )
+                            } {
+                                self.active.push(r_val);
+                                self.frames.push(HashFrame::AfterCustomHook { r_hasher });
+                                return DriverStep::Call(call);
+                            }
+                            return DriverStep::Done(Ok(1));
+                        }
+                        unreachable!("hash_value_depth_fast handles non-hooked EnumVariant");
+                    }
                     Some(ObjectLayout::Array) => {
                         let cur_arr = value_as_raw_ptr(val).cast::<ArrayObject>();
                         let (len, _) = unsafe { snapshot_array_len_and_storage(cur_arr) };
@@ -1701,6 +1733,12 @@ impl EqDriver {
                         unreachable!("value_eq_depth_fast handles non-hooked RustInstance");
                     }
                     Some(ObjectLayout::EnumVariant) => {
+                        let a = value_as_raw_ptr(vl).cast::<bex2_heap_types::EnumVariantObject>();
+                        let b = value_as_raw_ptr(vr).cast::<bex2_heap_types::EnumVariantObject>();
+                        if unsafe { (*a).owner != (*b).owner } {
+                            self.pending_res = Some(false);
+                            continue;
+                        }
                         if let Some((iface, method_idx)) = lookup_structural_iface(w, HookKind::Eq)
                             && let Some(call) = unsafe {
                                 resolve_virtual_hook_call(
@@ -1717,10 +1755,7 @@ impl EqDriver {
                             self.frames.push(EqFrame::AfterEqHook);
                             return DriverStep::Call(call);
                         }
-                        let a = value_as_raw_ptr(vl).cast::<bex2_heap_types::EnumVariantObject>();
-                        let b = value_as_raw_ptr(vr).cast::<bex2_heap_types::EnumVariantObject>();
-                        self.pending_res =
-                            Some(unsafe { (*a).owner == (*b).owner && (*a).index == (*b).index });
+                        self.pending_res = Some(unsafe { (*a).index == (*b).index });
                     }
                     Some(ObjectLayout::Array) => {
                         self.push_active(r_l, r_r);
@@ -4808,11 +4843,7 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
         let trace_str = unsafe { format_stack_trace_value(w.get_root(r_trace)) };
         let _ = write!(text, "{trace_str}");
         let err_val = w.get_root(r_err);
-        let err_str = if let Some(s) = unsafe { read_str(err_val) } {
-            s.to_string()
-        } else {
-            unsafe { format_error_value_structural(w, err_val) }
-        };
+        let err_str = unsafe { format_error_value_structural(w, err_val) };
         let _ = write!(text, "\n{err_str}");
     }
     w.pop_roots_to(mark);

@@ -3524,26 +3524,27 @@ function check_all() -> string {
   // 3. Non-string-keyed maps are rejected with DecodeError (matching the VM and
   //    `json_general_map_boundaries`), while duplicate raw JSON keys in a
   //    string-keyed map resolve last-write-wins in first-key order.
-  let int_map_val = {
-    let int_map = baml.json.decode<map<int, int>>("{\"1\":10,\"01\":20,\"1\":30}");
-    int_map[1]
+  let int_map_rejected = {
+    let _ = baml.json.decode<map<int, int>>("{\"1\":10,\"01\":20,\"1\":30}");
+    false
   } catch (e) {
-    let err: baml.json.DecodeError => {
-      let empty: map<string, int> = {};
-      let str_map = baml.json.decode<map<string, int>>("{\"a\":10,\"b\":20,\"a\":30}") catch (_) {
-        _ => empty,
-      };
-      let first_key = match (str_map._entry_at(0)) {
-        let p: (string, int) => p.0,
-        null => "",
-      };
-      if (first_key == "a" && (str_map.get("a") ?? 0) == 30 && (str_map.get("b") ?? 0) == 20) {
-        30
-      } else {
-        -2
-      }
-    },
-    _ => -1,
+    let err: baml.json.DecodeError => true,
+    _ => false,
+  };
+  let empty: map<string, int> = {};
+  let str_map = baml.json.decode<map<string, int>>("{\"a\":10,\"b\":20,\"a\":30}") catch (_) {
+    _ => empty,
+  };
+  let first_key = match (str_map._entry_at(0)) {
+    let p: (string, int) => p.0,
+    null => "",
+  };
+  let int_map_val = if (!int_map_rejected) {
+    -1
+  } else if (first_key == "a" && (str_map.get("a") ?? 0) == 30 && (str_map.get("b") ?? 0) == 20) {
+    30
+  } else {
+    -2
   };
 
   // 4. Unknown class fields still validate numbers and lone surrogates, while
