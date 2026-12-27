@@ -226,8 +226,17 @@ fn enum_has_custom_equals(vm: &BexVm, head: bex_vm_types::TypeHead) -> bool {
     let Some(equals_head) = vm.lang_head(crate::lang_items::BAML_OPS_EQUALS) else {
         return false;
     };
-    let resolver =
-        crate::package_baml::resolve::ImplResolver::for_value(vm, Value::object(head.ptr()));
+    let owner = match vm.get_object(head.ptr()) {
+        Object::Enum(enum_def) => enum_def
+            .owner
+            .package()
+            .and_then(|owner| vm.runtime_owner(owner)),
+        _ => None,
+    };
+    let resolver = match owner {
+        Some(owner) => crate::package_baml::resolve::ImplResolver::for_package(vm, owner),
+        None => crate::package_baml::resolve::ImplResolver::new(vm),
+    };
     let ty = RealizedTy::Enum(head);
     let Some((rule, _)) = resolver.resolve_implements_rule(&ty, equals_head, &[]) else {
         return false;

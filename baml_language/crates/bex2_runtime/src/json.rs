@@ -1858,11 +1858,15 @@ fn literal_matches_node(node: &JsonNode, lit: &Literal) -> bool {
     match lit {
         Literal::Int(expected) => node.as_i64() == Some(*expected),
         Literal::Bool(expected) => node.as_bool() == Some(*expected),
-        Literal::Float(expected_str) => expected_str
-            .parse::<f64>()
-            .ok()
-            .zip(node.as_f64())
-            .is_some_and(|(e, a)| (e - a).abs() < f64::EPSILON),
+        Literal::Float(expected_str) =>
+        {
+            #[allow(clippy::float_cmp)]
+            expected_str
+                .parse::<f64>()
+                .ok()
+                .zip(node.as_f64())
+                .is_some_and(|(e, a)| a == e)
+        }
         Literal::String(expected) => node.as_str() == Some(expected.as_str()),
         Literal::Bigint(expected) => decode_bigint_node(node).as_ref() == Some(expected),
     }

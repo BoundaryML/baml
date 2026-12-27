@@ -269,17 +269,31 @@ struct OverflowCursor {
 }
 
 impl OverflowCursor {
+    fn advance_pos(line: &mut usize, col: &mut usize, s: &str) {
+        for ch in s.chars() {
+            if ch == '\n' {
+                *line += 1;
+                *col = 0;
+            } else {
+                *col += 1;
+            }
+        }
+    }
+
     fn scan(text: &str) -> Self {
         let bytes = text.as_bytes();
         let mut locations = Vec::new();
         let mut i = 0;
+        let mut pos_at = 0;
+        let mut line = 1usize;
+        let mut col = 0usize;
         while i < bytes.len() {
             match bytes[i] {
                 b'"' => {
                     i += 1;
                     while i < bytes.len() {
                         if bytes[i] == b'\\' {
-                            i += 2;
+                            i = (i + 2).min(bytes.len());
                         } else if bytes[i] == b'"' {
                             i += 1;
                             break;
@@ -300,10 +314,9 @@ impl OverflowCursor {
                     if token.contains(['.', 'e', 'E'])
                         && !token.parse::<f64>().is_ok_and(f64::is_finite)
                     {
-                        let line_start = text[..i].rfind('\n').map_or(0, |nl| nl + 1);
-                        let line = text[..i].matches('\n').count() + 1;
-                        let column = text[line_start..i].chars().count();
-                        locations.push((line, column));
+                        Self::advance_pos(&mut line, &mut col, &text[pos_at..i]);
+                        pos_at = i;
+                        locations.push((line, col));
                     }
                 }
                 _ => i += 1,
@@ -2478,6 +2491,7 @@ unsafe fn copy_baml_json_val(
             idx: usize,
         },
         Map {
+            frame_mark: usize,
             r_dst: usize,
             r_entries: Vec<(usize, usize)>,
             idx: usize,
@@ -2674,6 +2688,7 @@ unsafe fn copy_baml_json_val(
                         });
                     }
                     Some(ObjectLayout::Map) => {
+                        let frame_mark = w.root_mark();
                         let r_src = w.push_root(src);
                         let snapshot = unsafe { snapshot_map_entries_rooted(w, r_src) };
                         let raw_roots: Vec<(usize, usize)> = snapshot
@@ -2692,6 +2707,7 @@ unsafe fn copy_baml_json_val(
                         let dst = w.alloc_map_val(r_entries.len(), str_ty, json_ty);
                         let r_dst = w.push_root(dst);
                         clone_frames.push(CloneFrame::Map {
+                            frame_mark,
                             r_dst,
                             r_entries,
                             idx: 0,
@@ -2744,6 +2760,7 @@ unsafe fn copy_baml_json_val(
                 }
             }
             CloneFrame::Map {
+                frame_mark,
                 r_dst,
                 r_entries,
                 idx,
@@ -2756,7 +2773,7 @@ unsafe fn copy_baml_json_val(
                     cur_src = Some(w.get_root(rv));
                 } else {
                     let finished = w.get_root(*r_dst);
-                    let pop_to = r_entries.first().map_or(*r_dst, |&(rk, _)| rk - 1);
+                    let pop_to = *frame_mark;
                     clone_frames.pop();
                     w.pop_roots_to(pop_to);
                     cur_out = Some(finished);
