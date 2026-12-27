@@ -225,14 +225,15 @@ fn comments_at_the_edges_of_the_file_belong_to_the_outermost_item_or_the_root() 
 
 #[test]
 fn owned_comment_tokens_are_not_placed() {
-    // A `//#` line in a block is a statement, so the plain comment after it
-    // leads the next statement. A `///` line is the declaration's own.
+    // A `///` line is the declaration's own doc comment, while `//#` is an
+    // ordinary line comment and is placed on the following statement.
     assert_eq!(
         attachments(
             "/// doc\n// plain between docs\n/// more\nfunction f() -> int {\n    //# section // not a comment\n    // after the header\n    g()\n}\n"
         ),
         [
             "// plain between docs -> Leading DocLine [OwnLine]",
+            "//# section // not a comment -> Leading CallExpr [OwnLine]",
             "// after the header -> Leading CallExpr [OwnLine]",
         ]
     );

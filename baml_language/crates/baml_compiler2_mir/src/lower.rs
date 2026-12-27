@@ -14434,8 +14434,6 @@ impl LoweringContext<'_, '_> {
                 self.builder.set_current_block(unreachable_block);
                 self.never_entered();
             }
-
-            AstStmt::HeaderComment { .. } => {}
         }
 
         self.pop_temp_keep_alives_to_depth(stmt_temp_depth);

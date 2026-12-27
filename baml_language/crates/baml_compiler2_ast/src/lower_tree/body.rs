@@ -9,8 +9,8 @@ use baml_syntax::{
         AnyArrayElement, AnyArrayPatternElement, AnyElse, AnyExpr, AnyForHeader, AnyForInit,
         AnyForStep, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember,
         AnyPattern, AnyStmt, AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern, Block,
-        DestructurePattern, FileTree, GenericArgs, HeaderStmt, IfExpr, IfLetExpr, LambdaExpr,
-        LetStmt, ObjectLiteral, ParamList, PathExpr, StringLit, TestDef, UnaryExpr, WithClause,
+        DestructurePattern, FileTree, GenericArgs, IfExpr, IfLetExpr, LambdaExpr, LetStmt,
+        ObjectLiteral, ParamList, PathExpr, StringLit, TestDef, UnaryExpr, WithClause,
     },
     ops,
     token::TokenKind,
@@ -160,7 +160,6 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
             )
         }
         AnyStmt::For(id) => for_stmt(ctx, v, id),
-        AnyStmt::Header(id) => header_stmt(ctx, v, id),
         AnyStmt::TypeBinding(id) => {
             let node = *v.node(id);
             let span = v.range_of(id);
@@ -541,16 +540,6 @@ pub(super) fn step_stmt(ctx: &mut LoweringContext, v: View<'_>, step: AnyForStep
         }
         AnyForStep::Bogus(bogus) => ctx.alloc_stmt(Stmt::Missing, v.range_of(bogus)),
     }
-}
-
-/// `//# Title`: the level is the number of `#`s, the name the rest.
-fn header_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<HeaderStmt>) -> StmtId {
-    let text = v.text(v.node(id).token.idx);
-    let after_slashes = text.strip_prefix("//").unwrap_or(text);
-    let level = after_slashes.chars().take_while(|c| *c == '#').count();
-    let title = after_slashes[level..].trim();
-    let name = Name::new(if title.is_empty() { "_" } else { title });
-    ctx.alloc_stmt(Stmt::HeaderComment { name, level }, v.range_of(id))
 }
 
 // ── Expressions ──────────────────────────────────────────────────────────────

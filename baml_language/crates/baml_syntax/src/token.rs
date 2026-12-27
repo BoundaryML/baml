@@ -64,12 +64,6 @@ pub enum TokenKind {
     #[group(doc)]
     #[describe = "`//baml:` or `//rust:` directive"]
     DirectiveComment,
-    /// `//#…`: a section heading — a statement in a block, or the title
-    /// directly above a function. Syntax, not trivia; anywhere else it is an
-    /// error.
-    #[group(doc)]
-    #[describe = "`//#` header comment"]
-    HeaderComment,
     /// Not nested; closes at the first `*/`.
     #[group(trivia)]
     #[describe = "`/* */` comment"]
@@ -688,9 +682,9 @@ pub mod sets {
         /// before its attributes and keyword.
         DocToken = DocComment | DirectiveComment;
         /// A comment of any spelling, whichever group the grammar files it
-        /// under (`//#` is a statement, `///` a doc, the rest trivia).
+        /// under (`///` a doc, `//baml:`/`//rust:` a directive, the rest trivia).
         CommentToken = LineComment | BlockComment | UnclosedBlockComment | DocComment
-            | DirectiveComment | HeaderComment;
+            | DirectiveComment;
     }
 
     /// Any token that may name something: a word, a contextual keyword, or a

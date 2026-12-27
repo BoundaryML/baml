@@ -9,11 +9,11 @@ use baml_syntax::{
         AnyItem, AnyLlmField, AnyStringLike, ArgList, AssocBound, AssocDefault, AssocTypeDecl,
         AssocTypeDef, Attribute, BacktickString, BlockAttr, BoundArm, ClassDef, ClientField,
         DefaultValue, Directive, DirectiveKind, DocLine, DottedName, EnumDef, EnumVariant, Field,
-        FunctionDef, GenericParam, GenericParamBounds, GenericParamList, HeaderLine,
-        ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, LlmBody,
-        MethodSig, Name, Param, ParamList, PathSegment, PromptField, RemovedItem, RequiresClause,
-        ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, ToolsField, TypeAliasDef,
-        TypeAscription, TypeBindingStmt,
+        FunctionDef, GenericParam, GenericParamBounds, GenericParamList, ImplementsBlock,
+        ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, LlmBody, MethodSig, Name, Param,
+        ParamList, PathSegment, PromptField, RemovedItem, RequiresClause, ReturnType, SourceFile,
+        StringLit, TestDef, ThrowsClause, ToolsField, TypeAliasDef, TypeAscription,
+        TypeBindingStmt,
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, lit, punct,
@@ -38,8 +38,6 @@ use crate::{
 const HASH_STRING_REMOVED: &str = "Hash string literals like `#\"...\"#` are no longer supported. Use quoted strings or backtick strings instead.";
 const TYPE_BUILDER_REMOVED: &str =
     "`type_builder` blocks were removed; runtime type construction is `reflect` (BEP-066)";
-const HEADER_COMMENT_MISPLACED: &str = "a `//#` header is a statement inside a block, or the title directly above a function; it is not allowed here";
-const HEADER_COMMENT_REPEATED: &str = "a function has one `//#` title; this is a second one";
 
 /// A keyword that always starts a fresh item at module scope; inside a body
 /// it means a closing brace is missing.
@@ -421,8 +419,6 @@ impl Parse for BlockAttr {
 pub(crate) enum DocPart {
     Doc(Token![DocComment]),
     Directive(Token![DocToken], DirectiveKind),
-    /// A `//#` line: a function's title, an error above anything else.
-    Header(Token![HeaderComment]),
     /// A `//baml:` line naming no directive, or a malformed trace hook.
     Invalid(Token![DocToken], DocProblem),
 }
@@ -440,11 +436,10 @@ pub(crate) enum DocProblem {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum DocOwner<'a> {
     /// A function definition, named once its name has parsed: directives are
-    /// its attributes, with one trace hook at most, and a `//#` line above it
-    /// is its title, one at most.
+    /// its attributes, with one trace hook at most.
     Function { name: Option<&'a str> },
     /// An interface definition: accepts `//baml:in_class_only`; function
-    /// directives and `//#` headers are rejected.
+    /// directives are rejected.
     Interface,
     /// Any other declaration or member: no directives are accepted.
     Other,
@@ -459,23 +454,20 @@ impl DocPart {
     fn token(&self) -> TokenIdx {
         match self {
             DocPart::Doc(token) => token.idx,
-            DocPart::Header(token) => token.idx,
             DocPart::Directive(token, _) | DocPart::Invalid(token, _) => token.idx,
         }
     }
 }
 
-/// What precedes a declaration — `///` doc lines, `//baml:` directives and
-/// `//#` header lines — in source order, parsed before anything decides what
+/// What precedes a declaration — `///` doc lines and `//baml:` directives —
+/// in source order, parsed before anything decides what
 /// they belong to: the caller dispatches on the token after them. A `@@`
 /// attribute is never one of these: it is written inside the body of the
 /// declaration it is for.
 fn leading_docs(p: &mut Parser<'_, '_>) -> Vec<DocPart> {
     let mut parts = Vec::new();
     loop {
-        if let Some(token) = p.cur.eat::<doc::HeaderComment>() {
-            parts.push(DocPart::Header(token));
-        } else if let Some(token) = p.cur.eat::<doc::DocComment>() {
+        if let Some(token) = p.cur.eat::<doc::DocComment>() {
             parts.push(doc_line(p, token));
         } else if let Some(token) = p.cur.eat::<doc::DirectiveComment>() {
             parts.push(directive(p, token));
@@ -517,13 +509,11 @@ fn trace_hook(token: Token![DocToken], value: &str) -> DocPart {
 }
 
 /// The nodes of a declaration's docs, now that it owns them. A directive the
-/// owner cannot take, a second trace hook, a line that is no directive, or a
-/// `//#` header above anything but a function (or a second one above a
-/// function) is a `Bogus` with its error, so a `Directive` or `HeaderLine`
-/// node is always one its owner accepts.
+/// owner cannot take, a second trace hook, or a line that is no directive is a
+/// `Bogus` with its error, so a `Directive` node is always one its owner
+/// accepts.
 fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -> Vec<AnyDoc> {
     let mut hook_seen = false;
-    let mut header_seen = false;
     docs.into_iter()
         .map(|part| {
             // The declaration's keyword has been read by now: each node
@@ -533,17 +523,6 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
             let text = p.cur.text_of(token).trim_end();
             let message = match owner {
                 DocOwner::Function { name } => match part {
-                    DocPart::Header(header) => {
-                        if header_seen {
-                            return rejected_header(p, token, HEADER_COMMENT_REPEATED);
-                        }
-                        header_seen = true;
-                        return AnyDoc::Header(p.alloc_to(
-                            Mark::of(header),
-                            end,
-                            HeaderLine { token: header },
-                        ));
-                    }
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -573,9 +552,6 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     },
                 },
                 DocOwner::Interface => match part {
-                    DocPart::Header(_) => {
-                        return rejected_header(p, token, HEADER_COMMENT_MISPLACED);
-                    }
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -609,9 +585,6 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                     }
                 },
                 DocOwner::Other => match part {
-                    DocPart::Header(_) => {
-                        return rejected_header(p, token, HEADER_COMMENT_MISPLACED);
-                    }
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
                     }
@@ -648,51 +621,17 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
         .collect()
 }
 
-/// A `//#` line its declaration cannot take (above anything but a function,
-/// or a second one above a function), as its own `Bogus`.
-fn rejected_header(p: &mut Parser<'_, '_>, token: TokenIdx, message: &str) -> AnyDoc {
-    let range = p.cur.token_range(token);
-    let error = ParseError::InvalidSyntax {
-        message: message.to_string(),
-        range,
-    };
-    AnyDoc::Bogus(p.bogus_tokens(TokenRange::new(token, TokenIdx(token.0 + 1)), error))
-}
-
 /// Docs that precede nothing they can document: one `Bogus` over their lines,
-/// with the error; `None` when there are none. A run of `//#` headers alone
-/// gets the header message.
+/// with the error; `None` when there are none.
 fn reject_docs(p: &mut Parser<'_, '_>, docs: &[DocPart]) -> Option<Id<Bogus>> {
     let (first, last) = (docs.first()?.token(), docs.last()?.token());
     let tokens = TokenRange::new(first, TokenIdx(last.0 + 1));
     let range = p.cur.text_range(tokens);
-    let error = if docs.iter().all(|doc| matches!(doc, DocPart::Header(_))) {
-        ParseError::InvalidSyntax {
-            message: HEADER_COMMENT_MISPLACED.to_string(),
-            range,
-        }
-    } else {
-        ParseError::InvalidDirective {
-            message: "`///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment".to_string(),
-            range,
-        }
+    let error = ParseError::InvalidDirective {
+        message: "`///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment".to_string(),
+        range,
     };
     Some(p.bogus_tokens(tokens, error))
-}
-
-/// A run of `//#` lines in an LLM body, where neither a statement nor a
-/// title can stand: one `Bogus` over the run, with the error.
-fn header_run(p: &mut Parser<'_, '_>) -> Id<Bogus> {
-    let mark = p.cur.mark();
-    while p.cur.eat::<doc::HeaderComment>().is_some() {}
-    let range = p.cur.text_range(p.cur.range_from(mark));
-    p.bogus_since(
-        mark,
-        ParseError::InvalidSyntax {
-            message: HEADER_COMMENT_MISPLACED.to_string(),
-            range,
-        },
-    )
 }
 
 /// Where a declaration with `docs` begins: at its first doc line, else at
@@ -1130,8 +1069,6 @@ impl Parse for LlmBody {
                 let sep_mark = p.cur.mark();
                 p.cur.skip();
                 fields.push(AnyLlmField::Bogus(p.bogus_since(sep_mark, error)));
-            } else if p.cur.at(TokenKind::HeaderComment) {
-                fields.push(AnyLlmField::Bogus(header_run(p)));
             } else {
                 // A name is quoted as written; anything else by its kind, so
                 // the message never embeds a whole string literal.

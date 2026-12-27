@@ -547,7 +547,6 @@ fn in_prose(spec: &Speculative, token: TokenIdx) -> bool {
             | TokenKind::UnclosedBlockComment
             | TokenKind::DocComment
             | TokenKind::DirectiveComment
-            | TokenKind::HeaderComment
             | TokenKind::TemplateChunk
     ) || StringToken::KINDS.contains(kind)
     {

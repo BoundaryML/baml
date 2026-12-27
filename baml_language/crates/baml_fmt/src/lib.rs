@@ -278,33 +278,25 @@ mod rejection_tests {
         }
     }
 
-    /// A `//#` line directly above a function is its title and stays there.
+    /// A `//#` comment directly above a function formats as a normal line comment.
     #[test]
-    fn function_titles_are_kept() {
+    fn hash_comment_above_function_is_kept() {
         let source = "//# generated text\nfunction generate() -> string {\n    client: \"openai/gpt-4o\"\n    prompt: `hello`\n}\n";
-        let formatted =
-            format(source, &FormatOptions::default()).expect("a titled function formats");
+        let formatted = format(source, &FormatOptions::default())
+            .expect("a function with a leading `//#` comment formats");
         assert_eq!(formatted, source);
     }
 
-    /// `//#` header comments are statement-level syntax, or a function's
-    /// title; anywhere else they are a parse error the formatter surfaces
-    /// instead of moving them.
+    /// `//#` comments are plain line comments and format cleanly anywhere.
     #[test]
-    fn header_comments_in_declarations_are_rejected() {
+    fn hash_line_comments_in_declarations_format() {
         for source in [
-            "interface Animal {\n    //# methods\n    function name(self) -> string\n}\n",
+            "interface Animal {\n    //# methods\n    function name(self) -> string;\n}\n",
             "//# generated text\nclass Generated {\n    text: string,\n}\n",
         ] {
-            let error = format(source, &FormatOptions::default())
-                .expect_err("formatter should reject headers outside blocks");
-            // A header outside a block is a parse error, so the formatter
-            // refuses the file as it refuses any other.
-            assert!(
-                matches!(&error, FormatterError::ParseErrors(errors)
-                    if errors.iter().any(|error| error.to_string().contains("`//#` header"))),
-                "{error:?}"
-            );
+            let formatted = format(source, &FormatOptions::default())
+                .expect("formatter should accept `//#` as a regular line comment");
+            assert_eq!(formatted, source);
         }
     }
 

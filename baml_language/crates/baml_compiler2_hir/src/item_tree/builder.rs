@@ -80,7 +80,6 @@ impl ItemTreeBuilder {
                 declarative_meta: f.declarative_meta.clone(),
                 metadata: f.metadata,
                 docstring: f.docstring.clone(),
-                header_title: f.header_title.clone(),
                 is_tagged_template_tag: f.is_tagged_template_tag,
                 effects: f.effects,
                 directives: f.directives,
@@ -265,8 +264,6 @@ impl ItemTreeBuilder {
                     explicit_trace_passthrough: false,
                 },
                 docstring: m.docstring.clone(),
-                // An interface's method signature has no `//#` title.
-                header_title: None,
                 is_tagged_template_tag: false,
                 effects: None,
                 directives: ast::RustDirectives::NONE,

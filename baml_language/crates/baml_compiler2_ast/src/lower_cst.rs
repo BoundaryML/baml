@@ -434,7 +434,6 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
             crate::ast::FunctionOrigin::TestInitializer,
         ),
         docstring: None,
-        header_title: None,
         is_tagged_template_tag: false,
         trust_me_bro: None,
         directives: crate::ast::RustDirectives::NONE,

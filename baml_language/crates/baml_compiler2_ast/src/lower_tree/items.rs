@@ -245,25 +245,10 @@ impl<'t> Items<'t> {
 
     // ── Docs, directives, attributes ─────────────────────────────────────────
 
-    /// A function's `//#` title: the header line's text after its `#`s,
-    /// trimmed; `None` when there is no header or the title is empty.
-    fn header_title(&self, docs: List<AnyDoc>) -> Option<String> {
-        self.v.tree.list(docs).iter().find_map(|doc| {
-            let AnyDoc::Header(id) = doc else { return None };
-            let text = self.v.text(self.v.node(*id).token.idx);
-            let title = text
-                .strip_prefix("//")
-                .unwrap_or(text)
-                .trim_start_matches('#')
-                .trim();
-            (!title.is_empty()).then(|| title.to_string())
-        })
-    }
-
     /// A declaration's docstring: its `///` lines joined with `\n`, each
-    /// without the `///` and one optional leading space. A plain comment,
-    /// a blank line or a `//#` title between the lines is transparent (as in
-    /// Rust); a directive or a trace hook is not a line of it.
+    /// without the `///` and one optional leading space. A plain comment or
+    /// blank line between the lines is transparent (as in Rust); a directive
+    /// or a trace hook is not a line of it.
     fn docstring(&self, docs: List<AnyDoc>) -> Option<String> {
         let lines: Vec<String> = self
             .v
@@ -272,7 +257,7 @@ impl<'t> Items<'t> {
             .iter()
             .filter_map(|doc| match doc {
                 AnyDoc::Doc(id) => Some(self.v.node(*id).token.idx),
-                AnyDoc::Directive(_) | AnyDoc::Header(_) | AnyDoc::Bogus(_) => None,
+                AnyDoc::Directive(_) | AnyDoc::Bogus(_) => None,
             })
             .map(|token| {
                 let text = self.v.text(token);
@@ -396,7 +381,7 @@ impl<'t> Items<'t> {
     fn trace_hook(&self, docs: List<AnyDoc>) -> Option<TraceHookDirective> {
         let mut hooks = self.v.tree.list(docs).iter().filter_map(|doc| match doc {
             AnyDoc::Directive(id) if self.v.node(*id).kind == DirectiveKind::Trace => Some(*id),
-            AnyDoc::Directive(_) | AnyDoc::Doc(_) | AnyDoc::Header(_) | AnyDoc::Bogus(_) => None,
+            AnyDoc::Directive(_) | AnyDoc::Doc(_) | AnyDoc::Bogus(_) => None,
         });
         let directive = *self.v.node(hooks.next()?);
         let second = hooks.next();
@@ -653,7 +638,6 @@ impl<'t> Items<'t> {
             })
             .unzip();
         let docstring = self.docstring(func.docs);
-        let header_title = self.header_title(func.docs);
         let is_tagged_template_tag = self.has_directive(func.docs, DirectiveKind::TaggedString);
         let trust_me_bro = if self.has_directive(func.docs, DirectiveKind::TrustMeBroSuspend) {
             Some(ast::TrustMeBroKind::Suspend)
@@ -720,7 +704,6 @@ impl<'t> Items<'t> {
                 ..FunctionMetadata::user_facing(FunctionOrigin::UserDefined)
             },
             docstring,
-            header_title,
             is_tagged_template_tag,
             trust_me_bro,
             directives,

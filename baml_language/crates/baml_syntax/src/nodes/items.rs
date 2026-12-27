@@ -484,17 +484,7 @@ pub struct BlockAttr {
 pub enum AnyDoc {
     Doc(Id<DocLine>),
     Directive(Id<Directive>),
-    Header(Id<HeaderLine>),
     Bogus(Id<Bogus>),
-}
-
-/// A `//#` header line directly above a function: the function's title,
-/// which the control-flow visualizer labels its node with. A function takes
-/// one; above any other declaration, or twice, it is an error (in a block it
-/// is a statement instead, see `HeaderStmt`).
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct HeaderLine {
-    pub token: Token![HeaderComment],
 }
 
 /// One `///` line of a declaration's documentation. Its text is the token's

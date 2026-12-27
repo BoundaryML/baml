@@ -9,7 +9,7 @@ use baml_syntax::{
     nodes::{
         AnyDoc, AnyFunctionBody, AnyLlmField, AnyType, AssocTypeDecl, AssocTypeDef, Attribute,
         ClassDef, ClientField, DefaultValue, Directive, DocLine, EnumDef, EnumVariant, Field,
-        FunctionDef, GenericParamList, HeaderLine, ImplementsBlock, ImplementsFor, InterfaceDef,
+        FunctionDef, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
         InterfaceFieldLink, LetItem, LlmBody, MethodSig, Name, Param, ParamList, PromptField,
         RequiresClause, ReturnType, StringLit, TestDef, ThrowsClause, ToolsField, TypeAliasDef,
         TypeAscription, WithClause,
@@ -46,12 +46,6 @@ impl FormatNode for DocLine {
 }
 
 impl FormatNode for Directive {
-    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        comment_line(f, f.tree.get(id).token)
-    }
-}
-
-impl FormatNode for HeaderLine {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         comment_line(f, f.tree.get(id).token)
     }
