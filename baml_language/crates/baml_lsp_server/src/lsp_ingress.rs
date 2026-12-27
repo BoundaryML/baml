@@ -1,10 +1,10 @@
 //! Process-scoped, transport-neutral LSP ingress scheduling.
 //!
 //! The scheduler is deliberately synchronous: callers put one instance behind
-//! their process-owned mutex and let both stdio and browser adapters submit the
-//! same [`lsp_server::Message`] representation. It owns admission ordering,
-//! lifecycle validation, request response ownership, and bounded memory
-//! accounting; handlers still own the actual LSP operation.
+//! their process-owned mutex and submit [`lsp_server::Message`] frames to it.
+//! It owns admission ordering, lifecycle validation, request response
+//! ownership, and bounded memory accounting; handlers still own the actual LSP
+//! operation.
 //!
 //! Cancellation tokens returned by this module are operation-owned response
 //! signals: claiming one settles who answers the client. The running query is
@@ -60,8 +60,8 @@ impl SessionId {
     }
 }
 
-/// Request response identity. Request IDs may be reused by a replacement
-/// browser connection, so a bare [`RequestId`] is never sufficient.
+/// Request response identity. Request IDs may be reused across sessions, so a
+/// bare [`RequestId`] is never sufficient.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ResponseToken {
     session_id: SessionId,
@@ -89,11 +89,6 @@ impl IngressSequence {
     pub const fn get(self) -> u64 {
         self.0
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransportKind {
-    Stdio,
 }
 
 /// Per-connection lifecycle.
@@ -163,7 +158,7 @@ impl MessagePolicy {
         }
     }
 
-    /// Shared default classification used by both transports. Integrators may
+    /// Default classification for incoming LSP messages. Integrators may
     /// override ordinary custom requests, but known lifecycle and mutation
     /// methods are always upgraded to their protected class.
     #[must_use]
@@ -595,7 +590,7 @@ impl IngressScheduler {
     }
 
     /// Opens a fresh connection.
-    pub fn open_session(&mut self, _transport: TransportKind) -> OpenSession {
+    pub fn open_session(&mut self) -> OpenSession {
         let session_id = SessionId(self.next_session_id);
         self.next_session_id = self.next_session_id.saturating_add(1);
         self.sessions.insert(
@@ -1652,7 +1647,7 @@ mod tests {
     #[test]
     fn lifecycle_advances_only_after_ordered_responses() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
 
         assert!(matches!(
             scheduler.admit_message(session, request(1, "textDocument/hover"), 20),
@@ -1709,7 +1704,7 @@ mod tests {
     #[test]
     fn duplicate_initialize_and_wrong_state_initialized_are_deterministic() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         assert_eq!(
             scheduler.admit_message(
                 session,
@@ -1737,7 +1732,7 @@ mod tests {
     #[test]
     fn read_overload_rejects_new_request_while_reserve_admits_mutation() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
 
         assert!(matches!(
@@ -1768,7 +1763,7 @@ mod tests {
         tight.normal_items = 1;
         tight.reserved_items = 1;
         let mut scheduler = IngressScheduler::new(tight).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
 
         assert!(matches!(
@@ -1789,7 +1784,7 @@ mod tests {
     #[test]
     fn only_adjacent_same_uri_full_changes_coalesce() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
 
         let first = scheduler.admit_message(session, full_change("file:///a.baml", 2, "old"), 80);
@@ -1856,7 +1851,7 @@ mod tests {
         roomy.outbound_response_items = 8;
         roomy.outbound_response_bytes = 800;
         let mut scheduler = IngressScheduler::new(roomy).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
 
         let first = scheduler.admit_message(session, full_change("file:///a.baml", 2, "first"), 20);
@@ -1919,7 +1914,7 @@ mod tests {
         bounded.control_items = 1;
         bounded.control_bytes = 10;
         let mut scheduler = IngressScheduler::new(bounded).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
 
         let AdmissionResult::Admitted {
@@ -1956,7 +1951,7 @@ mod tests {
     #[test]
     fn client_responses_share_fifo_ingress_after_initialize() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
         let response = Message::Response(lsp_server::Response {
             id: RequestId::from(99),
@@ -1979,7 +1974,7 @@ mod tests {
     #[test]
     fn queued_cancel_removes_work_and_normal_result_loses_response_race() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
         let AdmissionResult::Admitted {
             response_token: Some(token),
@@ -2016,7 +2011,7 @@ mod tests {
     #[test]
     fn running_cancel_signals_once_and_late_result_is_discarded() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
         let AdmissionResult::Admitted {
             response_token: Some(token),
@@ -2060,7 +2055,7 @@ mod tests {
     #[test]
     fn committed_side_effect_ignores_running_cancel() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
         let AdmissionResult::Admitted {
             response_token: Some(token),
@@ -2096,7 +2091,7 @@ mod tests {
     #[test]
     fn forced_cancellation_of_protected_methods_cannot_be_downgraded() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
 
         let AdmissionResult::Admitted {
@@ -2131,7 +2126,7 @@ mod tests {
     #[test]
     fn execute_command_cancel_is_linearized_at_dispatch() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
 
         let AdmissionResult::Admitted {
@@ -2193,7 +2188,7 @@ mod tests {
     #[test]
     fn control_path_remains_available_when_normal_queue_is_saturated() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
         let AdmissionResult::Admitted {
             response_token: Some(_),
@@ -2219,7 +2214,7 @@ mod tests {
     #[test]
     fn pipelined_initialized_is_accepted_after_the_response_is_ordered() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
 
         let AdmissionResult::Admitted {
             response_token: Some(token),
@@ -2285,7 +2280,7 @@ mod tests {
     #[test]
     fn pipelined_initialized_is_dropped_when_the_response_was_not_ordered() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
 
         assert!(matches!(
             scheduler.admit_message(session, request(1, "initialize"), 20),
@@ -2318,7 +2313,7 @@ mod tests {
     #[test]
     fn permanently_oversized_messages_are_contained_per_message() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
 
         // Side-effecting request over normal+reserve bytes (200+200).
@@ -2373,7 +2368,7 @@ mod tests {
     #[test]
     fn oversized_mutation_notification_is_admitted_with_byte_overshoot() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
 
         // 500 bytes > normal+reserve (200+200): admitted, not dropped.
@@ -2420,7 +2415,7 @@ mod tests {
         tight.normal_items = 1;
         tight.reserved_items = 1;
         let mut scheduler = IngressScheduler::new(tight).unwrap();
-        let session = scheduler.open_session(TransportKind::Stdio).session_id;
+        let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
 
         assert!(matches!(

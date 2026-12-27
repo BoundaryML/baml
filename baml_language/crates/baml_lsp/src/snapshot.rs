@@ -4,20 +4,13 @@
 //! a handler needs. Its lifetime is a *deadlock invariant*, not a convention:
 //! Salsa's `set_*` blocks the owner thread until every cloned handle is
 //! dropped, so a snapshot parked in a struct, cached, or held by a thread that
-//! is itself waiting on the owner would stall every mutation (and on wasm,
-//! where the owner is the only thread, hang the tab). The type enforces the
-//! shape structurally: no `Clone`, a crate-private constructor, and the only
+//! is itself waiting on the owner would stall every mutation. The type enforces
+//! the shape structurally: no `Clone`, a crate-private constructor, and the only
 //! consumer is [`crate::executor::spawn_read`], whose wrapper owns the
 //! snapshot, lends it to the task as `&Snapshot`, and drops it *before*
 //! reporting the result.
 
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::{path::PathBuf, sync::Arc};
 
 use baml_db::ProjectDatabase;
 
@@ -61,7 +54,6 @@ pub struct Snapshot {
     roots: Arc<RootsView>,
     open_documents: Arc<OpenDocuments>,
     cx: RequestCx,
-    live: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for Snapshot {
@@ -82,16 +74,13 @@ impl Snapshot {
         roots: Arc<RootsView>,
         open_documents: Arc<OpenDocuments>,
         cx: RequestCx,
-        live: Arc<AtomicUsize>,
     ) -> Self {
-        live.fetch_add(1, Ordering::SeqCst);
         Self {
             db: db.clone(),
             revision,
             roots,
             open_documents,
             cx,
-            live,
         }
     }
 
@@ -120,12 +109,6 @@ impl Snapshot {
     /// which [`run_guarded`] reports as [`TaskFailure::Cancelled`].
     pub fn cancellation_token(&self) -> salsa::CancellationToken {
         salsa::Database::cancellation_token(&self.db)
-    }
-}
-
-impl Drop for Snapshot {
-    fn drop(&mut self) {
-        self.live.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

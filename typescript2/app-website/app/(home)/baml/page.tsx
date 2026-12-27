@@ -29,13 +29,7 @@ export const metadata = createMetadata({
 
 /** A BAML sample, as a live editor. */
 function Baml({ sample }: { sample: Sample }) {
-  return (
-    <LiveCode
-      code={sample.code}
-      filename={sample.file}
-      runnable={sample.runnable}
-    />
-  );
+  return <LiveCode code={sample.code} filename={sample.file} />;
 }
 
 /** Shell, SQL, or another language's code, as typed. */

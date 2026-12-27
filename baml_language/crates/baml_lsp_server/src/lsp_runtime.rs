@@ -39,7 +39,7 @@ use parking_lot::Mutex;
 use crate::lsp_ingress::{
     AdmissionResult, CancelEffect, ControlAdmission, DispatchItem, IngressLimits, IngressScheduler,
     LifecycleState, ProtocolError, ResponseClaim, ResponseOutcome, ResponseSizeError,
-    ResponseToken, SchedulerEvent, SessionId, SessionTermination, TerminationReason, TransportKind,
+    ResponseToken, SchedulerEvent, SessionId, SessionTermination, TerminationReason,
 };
 
 /// How soon the owner retries a response parked behind a saturated sink.
@@ -77,7 +77,7 @@ fn session_key(session_id: SessionId) -> SessionKey {
 
 /// Connection-owned LSP output. The sink lives behind a tombstone so an
 /// asynchronous tail retaining an old session handle cannot write after
-/// browser takeover or transport close.
+/// transport close.
 pub struct RevocableSessionSender {
     sink: Mutex<Option<Sink>>,
 }
@@ -224,13 +224,12 @@ impl LspRuntime {
 
     pub fn open_session(
         &self,
-        transport: TransportKind,
         sink: Sink,
         close: Close,
         after_notification: Option<NotificationHook>,
     ) -> OpenedSession {
         let _delivery = self.delivery_gate.lock();
-        let opened = self.scheduler.lock().open_session(transport);
+        let opened = self.scheduler.lock().open_session();
         let outbound = Arc::new(RevocableSessionSender::new(sink.clone()));
         self.endpoints.lock().insert(
             opened.session_id,
@@ -364,11 +363,11 @@ impl LspRuntime {
 
     /// Transport-side teardown of a terminated session, then the owner-side
     /// teardown as one posted continuation: documents the session owned are
-    /// first handed to a surviving overlay of the same physical file (browser
-    /// takeover of a file the editor still has open), then the protocol
-    /// session is dropped, which closes every document it still holds —
-    /// including one whose `didOpen` applied after the scheduler had already
-    /// forgotten the session.
+    /// first handed to a surviving overlay of the same physical file (if
+    /// another session still has it open), then the protocol session is
+    /// dropped, which closes every document it still holds — including one
+    /// whose `didOpen` applied after the scheduler had already forgotten the
+    /// session.
     fn finish_termination(&self, termination: &SessionTermination) {
         self.pending_responses
             .lock()
@@ -1192,7 +1191,6 @@ mod tests {
         let (runtime, _state) = runtime_without_worker();
         let messages = Arc::new(Mutex::new(Vec::new()));
         let opened = runtime.open_session(
-            TransportKind::Stdio,
             scripted_sink(
                 [SinkDelivery::Saturated, SinkDelivery::Sent],
                 messages.clone(),
@@ -1265,12 +1263,7 @@ mod tests {
         };
         let (runtime, _state) = runtime_without_worker_with_limits(limits);
         let messages = Arc::new(Mutex::new(Vec::new()));
-        let opened = runtime.open_session(
-            TransportKind::Stdio,
-            capturing_sink(messages.clone()),
-            Arc::new(|| {}),
-            None,
-        );
+        let opened = runtime.open_session(capturing_sink(messages.clone()), Arc::new(|| {}), None);
         initialize(&runtime, opened.session_id);
         let AdmissionResult::Admitted {
             response_token: Some(token),
@@ -1309,12 +1302,7 @@ mod tests {
     fn client_response_routes_through_the_server_request_seam() {
         let (runtime, mut state) = runtime_without_worker();
         let messages = Arc::new(Mutex::new(Vec::new()));
-        let opened = runtime.open_session(
-            TransportKind::Stdio,
-            capturing_sink(messages),
-            Arc::new(|| {}),
-            None,
-        );
+        let opened = runtime.open_session(capturing_sink(messages), Arc::new(|| {}), None);
         initialize(&runtime, opened.session_id);
 
         let observed = Arc::new(Mutex::new(None));
@@ -1363,11 +1351,7 @@ mod tests {
     #[test]
     fn execute_command_cancel_before_dispatch_owns_response() {
         let (runtime, _state) = runtime_without_worker();
-        let session_id = runtime
-            .scheduler
-            .lock()
-            .open_session(TransportKind::Stdio)
-            .session_id;
+        let session_id = runtime.scheduler.lock().open_session().session_id;
         initialize(&runtime, session_id);
         let token = admit_command(&runtime, session_id, 2);
 
@@ -1387,11 +1371,7 @@ mod tests {
     #[test]
     fn execute_command_cancel_after_dispatch_leaves_normal_response_owner() {
         let (runtime, _state) = runtime_without_worker();
-        let session_id = runtime
-            .scheduler
-            .lock()
-            .open_session(TransportKind::Stdio)
-            .session_id;
+        let session_id = runtime.scheduler.lock().open_session().session_id;
         initialize(&runtime, session_id);
         let token = admit_command(&runtime, session_id, 2);
         let Some(SchedulerEvent::Dispatch(dispatch)) = runtime.scheduler.lock().next_event() else {
@@ -1420,12 +1400,7 @@ mod tests {
     fn protocol_session_opens_on_first_dispatch_and_closes_on_termination() {
         let (runtime, mut state) = runtime_without_worker();
         let messages = Arc::new(Mutex::new(Vec::new()));
-        let opened = runtime.open_session(
-            TransportKind::Stdio,
-            capturing_sink(messages),
-            Arc::new(|| {}),
-            None,
-        );
+        let opened = runtime.open_session(capturing_sink(messages), Arc::new(|| {}), None);
         let key = session_key(opened.session_id);
         assert!(state.session(key).is_err());
 
@@ -1455,12 +1430,7 @@ mod tests {
     fn dropped_responder_answers_internal_error_and_releases_the_reservation() {
         let (runtime, _state) = runtime_without_worker();
         let messages = Arc::new(Mutex::new(Vec::new()));
-        let opened = runtime.open_session(
-            TransportKind::Stdio,
-            capturing_sink(messages.clone()),
-            Arc::new(|| {}),
-            None,
-        );
+        let opened = runtime.open_session(capturing_sink(messages.clone()), Arc::new(|| {}), None);
         initialize(&runtime, opened.session_id);
 
         let token = admit_command(&runtime, opened.session_id, 2);
@@ -1493,12 +1463,7 @@ mod tests {
     fn leaked_responders_do_not_exhaust_the_outbound_budget() {
         let (runtime, _state) = runtime_without_worker();
         let messages = Arc::new(Mutex::new(Vec::new()));
-        let opened = runtime.open_session(
-            TransportKind::Stdio,
-            capturing_sink(messages),
-            Arc::new(|| {}),
-            None,
-        );
+        let opened = runtime.open_session(capturing_sink(messages), Arc::new(|| {}), None);
         initialize(&runtime, opened.session_id);
 
         let limits = LspRuntime::default_limits();

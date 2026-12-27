@@ -28,7 +28,6 @@
       "!**/.turbo/**",
       "!**/*.min.*",
       "!app-website/public/aiesyd26/**",
-      "!bun.lock",
       "!**/.vscode-test/**",
       "!**/tools/oxlint/anti-slop/**",
       "!**/build/**",

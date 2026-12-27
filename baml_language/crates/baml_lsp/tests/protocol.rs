@@ -744,11 +744,10 @@ fn an_open_document_keeps_a_withdrawn_folders_project_until_it_closes() {
     );
 }
 
-/// A folder the host itself announces (`baml lsp --workspace`, the root
-/// `baml playground` starts on) is discovered before any client connects,
-/// its standing diagnostics reach the session that initializes later, and a
-/// client withdrawing the same folder does not take the host's project
-/// with it.
+/// A folder the host itself announces (`baml lsp --workspace`) is discovered
+/// before any client connects, its standing diagnostics reach the session that
+/// initializes later, and a client withdrawing the same folder does not take
+/// the host's project with it.
 #[test]
 fn a_host_folder_is_discovered_without_a_session_and_outlives_a_withdrawal() {
     let mut h = Harness::new();

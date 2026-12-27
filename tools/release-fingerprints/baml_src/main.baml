@@ -113,10 +113,6 @@ function families() -> Family[] {
             expectation: Unfingerprinted { why: "the Rust reference does not link baml_artifact" },
         },
         Family {
-            name: "baml-playground-dist",
-            expectation: Unfingerprinted { why: "playground assets run no BAML engine" },
-        },
-        Family {
             name: "baml-vscode-vsix",
             expectation: Unfingerprinted { why: "the extension runs no BAML engine" },
         },
@@ -204,7 +200,7 @@ function unpack(archive: string) -> string? {
 /// Returns a problem unless `binary` contains `commit`.
 ///
 /// A plain byte search is exact here: nothing but the build fingerprint embeds
-/// the full commit id (bridge_wasm's build stamp is 7 characters).
+/// the full commit id.
 function fingerprint_problem(binary: string, commit: string) -> string? {
     let result = baml.sys.run(
         "grep",
@@ -341,7 +337,6 @@ test "every artifact name belongs to exactly one family" {
         "native-verify-x86_64-unknown-linux-gnu",
         "native-cross-pack-macos-musl-log",
         "native-cross-packed-macos-musl",
-        "baml-playground-dist",
         "baml-vscode-vsix",
         "rust-sdk-crate",
         "go-sdk-mirror",
