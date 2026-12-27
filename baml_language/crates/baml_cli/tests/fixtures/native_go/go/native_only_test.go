@@ -295,14 +295,18 @@ func TestDroppedResultsReleaseTheirHandles(t *testing.T) {
 		}
 		cancel2()
 	}
-	libraryHandles := func() float64 {
+	libraryStats := func() map[string]any {
 		var m map[string]any
 		_ = json.Unmarshal(l.Stats(), &m)
-		h, _ := m["handles"].(float64)
-		return h
+		return m
 	}
-	waitFor(t, "the library's handles to return to zero", func() bool {
-		return libraryHandles() == 0 && l.HandleCount() == 0
+	waitFor(t, "the library's handles and detached calls to return to zero", func() bool {
+		m := libraryStats()
+		return m["handles"] == float64(0) &&
+			m["calls_in_flight"] == float64(0) &&
+			m["results_kept"] == float64(0) &&
+			m["events_queued"] == float64(0) &&
+			l.HandleCount() == 0
 	})
 }
 
