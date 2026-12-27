@@ -3521,30 +3521,25 @@ function check_all() -> string {
     let err: baml.json.DecodeError => Point { x: -666 },
   };
 
-  // 3. Non-string-keyed maps are rejected with DecodeError (matching the VM and
-  //    `json_general_map_boundaries`), while duplicate raw JSON keys in a
-  //    string-keyed map resolve last-write-wins in first-key order.
-  let int_map_rejected = {
-    let _ = baml.json.decode<map<int, int>>("{\"1\":10,\"01\":20,\"1\":30}");
+  // 3. Duplicate raw JSON keys in non-string-keyed maps resolve in first-key order
+  //    before key conversion (`"1"`->30 then `"01"`->20 => map[1] == 20), while
+  //    unsupported key types like `float` still throw DecodeError.
+  let float_map_rejected = {
+    let _ = baml.json.decode<map<float, int>>("{}");
     false
   } catch (e) {
     let err: baml.json.DecodeError => true,
     _ => false,
   };
-  let empty: map<string, int> = {};
-  let str_map = baml.json.decode<map<string, int>>("{\"a\":10,\"b\":20,\"a\":30}") catch (_) {
-    _ => empty,
-  };
-  let first_key = match (str_map._entry_at(0)) {
-    let p: (string, int) => p.0,
-    null => "",
-  };
-  let int_map_val = if (!int_map_rejected) {
-    -1
-  } else if (first_key == "a" && (str_map.get("a") ?? 0) == 30 && (str_map.get("b") ?? 0) == 20) {
-    30
-  } else {
+  let int_map_val = if (!float_map_rejected) {
     -2
+  } else {
+    {
+      let int_map = baml.json.decode<map<int, int>>("{\"1\":10,\"01\":20,\"1\":30}");
+      int_map[1]
+    } catch (_) {
+      _ => -1,
+    }
   };
 
   // 4. Unknown class fields still validate numbers and lone surrogates, while
@@ -3637,7 +3632,7 @@ function check_all() -> string {
     )
     .expect("write json_edge_cases.baml");
 
-    let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|30|7|-777|-777|2|true|-555|2|-666|ok|decode_err|map<string, baml.json.json>/true/baml.json.json[]";
+    let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555|2|-666|ok|decode_err|map<string, baml.json.json>/true/baml.json.json[]";
 
     let wasm_out = baml_cli_cmd()
         .args([

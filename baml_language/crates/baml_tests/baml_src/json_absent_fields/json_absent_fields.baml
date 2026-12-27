@@ -19,9 +19,9 @@ class AbsentKinds {
 
 /// `Required` read three ways: `decode` from text, `to` from the parsed value,
 /// and as the member a union tries.
-function required_payloads(
-    text: string,
-) -> string throws baml.json.ParseError | baml.json.DecodeError | baml.json.SerializationError {
+function required_payloads(text: string) -> string
+    throws baml.json.ParseError | baml.json.DecodeError | baml.json.SerializationError
+{
     let decoded = baml.json.decode<Required>(text);
     let converted = baml.json.to<Required>(baml.json.parse(text));
     let member = baml.json.decode<Required | int>(text);
@@ -38,13 +38,15 @@ function required_payloads(
 
 test "a missing json field decodes to null (B-1913)" {
     assert.equal(required_payloads("{\"id\":\"x\"}"), "null,null,null");
-    assert.equal(required_payloads("{\"id\":\"x\",\"payload\":[1]}"), "[1],[1],[1]")
+    assert.equal(
+        required_payloads("{\"id\":\"x\",\"payload\":[1]}"),
+        "[1],[1],[1]",
+    )
 }
 
-function absent_kinds(
-    text: string,
-    naming: baml.json.Naming,
-) -> string throws baml.json.ParseError | baml.json.DecodeError | baml.json.SerializationError {
+function absent_kinds(text: string, naming: baml.json.Naming) -> string
+    throws baml.json.ParseError | baml.json.DecodeError | baml.json.SerializationError
+{
     let decoded = baml.json.decode<AbsentKinds>(text, naming = naming);
     let converted = baml.json.to<AbsentKinds>(baml.json.parse(text), naming = naming);
     baml.json.stringify(decoded) + "|" + baml.json.stringify(converted)
@@ -73,8 +75,11 @@ function missing_id(text: string, naming: baml.json.Naming) -> string {
 }
 
 test "a field whose type does not admit null is still required" {
-    assert.equal(missing_id("{}", baml.json.Naming.Declared), "missing required field `id`");
-    assert.equal(
+    assert.contains(
+        missing_id("{}", baml.json.Naming.Declared),
+        "missing required field `id`",
+    );
+    assert.contains(
         missing_id("{\"id\":\"x\"}", baml.json.Naming.Aliased),
         "missing required field `key`",
     )
@@ -86,7 +91,9 @@ class AbsentOverride {
 
 implement baml.FromJson for AbsentOverride {
     function from_json(j: json) -> AbsentOverride {
-        AbsentOverride { label: "from override" }
+        AbsentOverride {
+            label: "from override",
+        }
     }
 }
 
@@ -111,10 +118,9 @@ class OmitNulls {
     tags: map<string, json>?,
 }
 
-function round_trip(
-    value: OmitNulls,
-    naming: baml.json.Naming,
-) -> string throws baml.json.ParseError | baml.json.DecodeError | baml.json.SerializationError {
+function round_trip(value: OmitNulls, naming: baml.json.Naming) -> string
+    throws baml.json.ParseError | baml.json.DecodeError | baml.json.SerializationError
+{
     let text = baml.json.stringify(value, naming = naming, omit_nulls = true);
     let decoded = baml.json.decode<OmitNulls>(text, naming = naming);
     let converted = baml.json.to<OmitNulls>(
@@ -125,7 +131,13 @@ function round_trip(
 }
 
 test "a value written without its nulls reads back the same" {
-    let value = OmitNulls { name: "Ada", payload: null, extra: null, nickname: null, tags: null };
+    let value = OmitNulls {
+        name: "Ada",
+        payload: null,
+        extra: null,
+        nickname: null,
+        tags: null,
+    };
     let full = "{\"name\":\"Ada\",\"payload\":null,\"extra\":null,\"nickname\":null,\"tags\":null}";
     assert.equal(
         round_trip(value, baml.json.Naming.Declared),
@@ -158,5 +170,8 @@ class LiteralAbsent {
 
 test "a class literal may leave out unknown and json fields" {
     let literal = LiteralAbsent { a: 1 };
-    assert.equal(baml.json.stringify(literal), "{\"a\":1,\"extra\":null,\"payload\":null}")
+    assert.equal(
+        baml.json.stringify(literal),
+        "{\"a\":1,\"extra\":null,\"payload\":null}",
+    )
 }

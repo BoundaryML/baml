@@ -37,12 +37,15 @@ fn string_map_entries(
     }
     map.snapshot_entries()
         .into_iter()
-        .map(
-            |(key, value)| match key.as_object_ptr().map(|ptr| vm.get_object(ptr)) {
-                Some(Object::String(key)) => Ok((key.clone(), value)),
-                _ => Err(STRING_MAP_REQUIRED),
-            },
-        )
+        .map(|(key, value)| {
+            if let Ok(s) = vm.as_string(&key) {
+                Ok((s.clone(), value))
+            } else {
+                super::encode_json_map_key(vm, key, super::JsonNaming::new(false))
+                    .map(|k| (bex_vm_types::BexStr::from(k), value))
+                    .map_err(|_| STRING_MAP_REQUIRED)
+            }
+        })
         .collect()
 }
 

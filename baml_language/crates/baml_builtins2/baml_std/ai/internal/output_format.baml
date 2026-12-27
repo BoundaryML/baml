@@ -683,20 +683,41 @@ function _of_is_media_for_reader(ty: reflect.Type, reader: _JsonReader) -> bool 
 }
 
 function _of_check_schema_map_keys(key: reflect.Type) -> void throws baml.errors.Unsupported {
-    for (let member in _of_flatten_union_members(key)) {
+    let members = _of_flatten_union_members(key);
+    if (members.is_empty()) {
+        throw baml.errors.Unsupported {
+            message: "json_schema: map key type `"
+                + key.to_string()
+                + "` has no JSON object key form; a key type must be string, int, bigint, bool, enum, or literals thereof",
+        };
+    }
+    for (let member in members) {
         let ok = match (member.kind()) {
-            let p: reflect.Primitive => p.kind() == reflect.primitive.Kind.String,
-            let lit: reflect.Literal => match (lit.value()) {
-                let _: string => true,
+            let p: reflect.Primitive => match (p.kind()) {
+                reflect.primitive.Kind.String
+                | reflect.primitive.Kind.Unknown
+                | reflect.primitive.Kind.Never
+                | reflect.primitive.Kind.Int
+                | reflect.primitive.Kind.Bigint
+                | reflect.primitive.Kind.Bool => true,
                 _ => false,
             },
+            let lit: reflect.Literal => match (lit.value()) {
+                let _: string => true,
+                let _: int => true,
+                let _: bigint => true,
+                let _: bool => true,
+                _ => false,
+            },
+            let _: reflect.Enum => true,
+            let _: reflect.EnumVariant => true,
             _ => false,
         };
         if (!ok) {
             throw baml.errors.Unsupported {
                 message: "json_schema: map key type `"
                     + key.to_string()
-                    + "` has no JSON object key form; a key type must be `string` or string literals",
+                    + "` has no JSON object key form; a key type must be string, int, bigint, bool, enum, or literals thereof",
             };
         }
     }

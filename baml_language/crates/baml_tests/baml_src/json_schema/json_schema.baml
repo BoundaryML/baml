@@ -43,13 +43,19 @@ test "a bigint literal is its decimal string" {
 }
 
 test "unknown is rejected" {
-    assert.contains(schema_error(reflect.Type.of<unknown>()), "`unknown` admits every value")
+    assert.contains(
+        schema_error(reflect.Type.of<unknown>()),
+        "`unknown` admits every value",
+    )
 }
 
 // ─── Types with no JSON form ──────────────────────────────────────────────────
 
 test "a uint8array alone has no schema" {
-    assert.contains(schema_error(uint8array.type()), "`uint8array` has no JSON form")
+    assert.contains(
+        schema_error(uint8array.type()),
+        "`uint8array` has no JSON form",
+    )
 }
 
 test "a union drops a member with no JSON form" {
@@ -60,11 +66,17 @@ test "a union drops a member with no JSON form" {
 }
 
 test "an optional uint8array is only null" {
-    assert.equal(schema_text(reflect.Type.of<uint8array?>()), "{\"type\":\"null\"}")
+    assert.equal(
+        schema_text(reflect.Type.of<uint8array?>()),
+        "{\"type\":\"null\"}",
+    )
 }
 
 test "a list of uint8array has no schema" {
-    assert.contains(schema_error(reflect.Type.of<uint8array[]>()), "`uint8array` has no JSON form")
+    assert.contains(
+        schema_error(reflect.Type.of<uint8array[]>()),
+        "`uint8array` has no JSON form",
+    )
 }
 
 test "a map of uint8array has no schema" {
@@ -75,7 +87,10 @@ test "a map of uint8array has no schema" {
 }
 
 test "a list of never is only the empty list" {
-    assert.equal(schema_text(reflect.Type.of<never[]>()), "{\"type\":\"array\",\"maxItems\":0}")
+    assert.equal(
+        schema_text(reflect.Type.of<never[]>()),
+        "{\"type\":\"array\",\"maxItems\":0}",
+    )
 }
 
 test "a map of never is only the empty object" {
@@ -103,7 +118,10 @@ test "a class that requires a uint8array has no schema" {
 }
 
 test "a union drops a class that requires a uint8array" {
-    assert.equal(schema_text(reflect.Type.of<SchemaBlob | string>()), "{\"type\":\"string\"}")
+    assert.equal(
+        schema_text(reflect.Type.of<SchemaBlob | string>()),
+        "{\"type\":\"string\"}",
+    )
 }
 
 test "a class with an optional uint8array keeps the field as null" {
@@ -111,7 +129,7 @@ test "a class with an optional uint8array keeps the field as null" {
     assert.equal(
         baml.json.stringify(baml.json.path<json>(schema, ".properties.bytes")),
         "{\"type\":\"null\"}",
-    )
+    );
     assert.equal(baml.json.path<string[]>(schema, ".required"), ["name"])
 }
 
@@ -126,25 +144,40 @@ class SchemaChain {
     next: SchemaChain?,
 }
 
-type SchemaNested = SchemaNested[]
+type SchemaNested = SchemaNested[];
 
 test "a class whose every value is cyclic has no schema" {
-    assert.contains(schema_error(SchemaLoop.type()), "every value of `json_schema.SchemaLoop` is cyclic")
+    assert.contains(
+        schema_error(SchemaLoop.type()),
+        "every value of `json_schema.SchemaLoop` is cyclic",
+    )
 }
 
 test "a union drops a class whose every value is cyclic" {
-    assert.equal(schema_text(reflect.Type.of<SchemaLoop | bool>()), "{\"type\":\"boolean\"}")
+    assert.equal(
+        schema_text(reflect.Type.of<SchemaLoop | bool>()),
+        "{\"type\":\"boolean\"}",
+    )
 }
 
 test "a class that can end its chain lowers" {
     let schema = baml.json.schema(SchemaChain.type());
-    assert.equal(baml.json.path<string>(schema, ".properties.next.anyOf[0].$ref"), "#/$defs/json_schema.SchemaChain")
-    assert.equal(baml.json.path<string>(schema, ".$defs[\"json_schema.SchemaChain\"].type"), "object")
+    assert.equal(
+        baml.json.path<string>(schema, ".properties.next.anyOf[0].$ref"),
+        "#/$defs/json_schema.SchemaChain",
+    );
+    assert.equal(
+        baml.json.path<string>(schema, ".$defs[\"json_schema.SchemaChain\"].type"),
+        "object",
+    )
 }
 
 test "a recursive alias of lists lowers" {
     let schema = baml.json.schema(reflect.Type.of<SchemaNested>());
-    assert.equal(baml.json.path<string>(schema, ".$ref"), "#/$defs/json_schema.SchemaNested")
+    assert.equal(
+        baml.json.path<string>(schema, ".$ref"),
+        "#/$defs/json_schema.SchemaNested",
+    );
     assert.equal(
         baml.json.path<string>(schema, ".$defs[\"json_schema.SchemaNested\"].items.$ref"),
         "#/$defs/json_schema.SchemaNested",
@@ -161,25 +194,80 @@ test "string literal map keys become propertyNames" {
 }
 
 enum SchemaKey {
-    A
-    B
+    A,
+    B,
 }
 
-test "an int map key is rejected" {
-    assert.contains(schema_error(reflect.Type.of<map<int, bool>>()), "has no JSON object key form")
+class SchemaKeyClass {
+    id: int,
 }
 
-test "an enum map key is rejected" {
-    assert.contains(schema_error(reflect.Type.of<map<SchemaKey, bool>>()), "has no JSON object key form")
+test "int and bigint map keys become integer-pattern propertyNames" {
+    assert.equal(
+        schema_text(reflect.Type.of<map<int, bool>>()),
+        "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"boolean\"},\"propertyNames\":{\"pattern\":\"^-?(0|[1-9][0-9]*)$\"}}",
+    );
+    assert.equal(
+        schema_text(reflect.Type.of<map<bigint, bool>>()),
+        "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"boolean\"},\"propertyNames\":{\"pattern\":\"^-?(0|[1-9][0-9]*)$\"}}",
+    )
+}
+
+test "bool, literal, union, and enum map keys become propertyNames" {
+    assert.equal(
+        schema_text(reflect.Type.of<map<bool, int>>()),
+        "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"integer\",\"minimum\":-9223372036854775808,\"maximum\":9223372036854775807},\"propertyNames\":{\"enum\":[\"false\",\"true\"]}}",
+    );
+    assert.equal(
+        schema_text(reflect.Type.of<map<1 | 2, string>>()),
+        "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"propertyNames\":{\"enum\":[\"1\",\"2\"]}}",
+    );
+    assert.equal(
+        schema_text(reflect.Type.of<map<int | "auto", bool>>()),
+        "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"boolean\"},\"propertyNames\":{\"anyOf\":[{\"pattern\":\"^-?(0|[1-9][0-9]*)$\"},{\"enum\":[\"auto\"]}]}}",
+    );
+    assert.equal(
+        schema_text(reflect.Type.of<map<SchemaKey, bool>>()),
+        "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"boolean\"},\"propertyNames\":{\"enum\":[\"A\",\"B\"]}}",
+    );
+    assert.equal(
+        baml.json.stringify(baml.json.schema(
+            reflect.Type.of<map<SchemaTone, bool>>(),
+            naming = baml.json.Naming.Aliased,
+        )),
+        "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"boolean\"},\"propertyNames\":{\"enum\":[\"calm\",\"Loud\"]}}",
+    )
+}
+
+test "float and class map keys are rejected" {
+    assert.contains(
+        schema_error(reflect.Type.of<map<float, bool>>()),
+        "has no JSON object key form",
+    );
+    assert.contains(
+        schema_error(reflect.Type.of<map<SchemaKeyClass, bool>>()),
+        "has no JSON object key form",
+    )
 }
 
 // ─── Media ────────────────────────────────────────────────────────────────────
 
 test "an image is the tagged media object" {
     let schema = baml.json.schema(image.type());
-    assert.equal(baml.json.path<string>(schema, ".properties.kind.const"), "image")
-    assert.equal(baml.json.path<string[]>(schema, ".properties.source.enum"), ["url", "base64"])
-    assert.equal(baml.json.path<string[]>(schema, ".required"), ["kind", "source", "value", "mime"])
+    assert.equal(
+        baml.json.path<string>(schema, ".properties.kind.const"),
+        "image",
+    );
+    assert.equal(
+        baml.json.path<string[]>(schema, ".properties.source.enum"),
+        ["url", "base64"],
+    );
+    assert.equal(baml.json.path<string[]>(schema, ".required"), [
+        "kind",
+        "source",
+        "value",
+        "mime",
+    ])
 }
 
 // ─── Definition names ─────────────────────────────────────────────────────────
@@ -190,18 +278,30 @@ test "two classes with one name get distinct definitions" {
     let holder = reflect.Class.new("SchemaTwins", { "first": left, "second": right });
     let type Holder = holder;
     let schema = baml.json.schema(reflect.Type.of<Holder>());
-    assert.equal(baml.json.path<string>(schema, ".properties.first.$ref"), "#/$defs/SchemaTwin")
-    assert.equal(baml.json.path<string>(schema, ".properties.second.$ref"), "#/$defs/SchemaTwin_2")
-    assert.equal(baml.json.path<string>(schema, ".$defs.SchemaTwin.properties.left.type"), "integer")
-    assert.equal(baml.json.path<string>(schema, ".$defs.SchemaTwin_2.properties.right.type"), "string")
+    assert.equal(
+        baml.json.path<string>(schema, ".properties.first.$ref"),
+        "#/$defs/SchemaTwin",
+    );
+    assert.equal(
+        baml.json.path<string>(schema, ".properties.second.$ref"),
+        "#/$defs/SchemaTwin_2",
+    );
+    assert.equal(
+        baml.json.path<string>(schema, ".$defs.SchemaTwin.properties.left.type"),
+        "integer",
+    );
+    assert.equal(
+        baml.json.path<string>(schema, ".$defs.SchemaTwin_2.properties.right.type"),
+        "string",
+    )
 }
 
 // ─── Naming ───────────────────────────────────────────────────────────────────
 
 enum SchemaTone {
-    Calm @sap.Alias(name = "calm")
-    Loud
-    Hidden @sap.Skip
+    Calm @sap.Alias(name = "calm"),
+    Loud,
+    Hidden @sap.Skip,
 }
 
 class SchemaNamed {
@@ -218,16 +318,42 @@ class SchemaSkipsImage {
 
 test "declared names ignore alias and skip" {
     let schema = baml.json.schema(SchemaNamed.type());
-    assert.equal(baml.json.path<map<string, json>>(schema, ".properties").keys().collect(), ["title", "tone", "note", "extra"])
-    assert.equal(baml.json.path<string[]>(schema, ".required"), ["title", "tone", "note"])
-    assert.equal(baml.json.path<string[]>(schema, ".properties.tone.enum"), ["Calm", "Loud", "Hidden"])
+    assert.equal(
+        baml.json
+            .path<map<string, json>>(schema, ".properties")
+            .keys()
+            .collect(),
+        ["title", "tone", "note", "extra"],
+    );
+    assert.equal(baml.json.path<string[]>(schema, ".required"), [
+        "title",
+        "tone",
+        "note",
+    ]);
+    assert.equal(baml.json.path<string[]>(schema, ".properties.tone.enum"), [
+        "Calm",
+        "Loud",
+        "Hidden",
+    ])
 }
 
 test "aliased names follow alias and leave out skip" {
     let schema = baml.json.schema(SchemaNamed.type(), naming = baml.json.Naming.Aliased);
-    assert.equal(baml.json.path<map<string, json>>(schema, ".properties").keys().collect(), ["headline", "tone"])
-    assert.equal(baml.json.path<string[]>(schema, ".required"), ["headline", "tone"])
-    assert.equal(baml.json.path<string[]>(schema, ".properties.tone.enum"), ["calm", "Loud"])
+    assert.equal(
+        baml.json
+            .path<map<string, json>>(schema, ".properties")
+            .keys()
+            .collect(),
+        ["headline", "tone"],
+    );
+    assert.equal(baml.json.path<string[]>(schema, ".required"), [
+        "headline",
+        "tone",
+    ]);
+    assert.equal(baml.json.path<string[]>(schema, ".properties.tone.enum"), [
+        "calm",
+        "Loud",
+    ])
 }
 
 test "a skipped field with no empty value has no aliased schema" {
@@ -239,10 +365,13 @@ test "a skipped field with no empty value has no aliased schema" {
             let err: baml.errors.Unsupported => err.message,
         },
         "field `json_schema.SchemaSkipsImage.picture` is `@sap.Skip`",
-    )
+    );
     // Declared names carry the field, so the image is read as JSON.
     assert.equal(
-        baml.json.path<string>(baml.json.schema(SchemaSkipsImage.type()), ".properties.picture.properties.kind.const"),
+        baml.json.path<string>(
+            baml.json.schema(SchemaSkipsImage.type()),
+            ".properties.picture.properties.kind.const",
+        ),
         "image",
     )
 }
@@ -286,13 +415,25 @@ function decode_error(text: string, aliased: bool) -> string {
 }
 
 test "aliased decoding rejects a declared name and a skipped variant" {
-    assert.contains(decode_error(`{"title": "Hi", "tone": "Calm"}`, true), "missing required field `headline`")
-    assert.contains(decode_error(`{"headline": "Hi", "tone": "Hidden"}`, true), "unknown variant `Hidden`")
-    assert.contains(decode_error(`{"headline": "Hi", "tone": "Calm"}`, true), "unknown variant `Calm`")
+    assert.contains(
+        decode_error(`{"title": "Hi", "tone": "Calm"}`, true),
+        "missing required field `headline`",
+    );
+    assert.contains(
+        decode_error(`{"headline": "Hi", "tone": "Hidden"}`, true),
+        "unknown variant `Hidden`",
+    );
+    assert.contains(
+        decode_error(`{"headline": "Hi", "tone": "Calm"}`, true),
+        "unknown variant `Calm`",
+    )
 }
 
 test "declared decoding rejects an alias" {
-    assert.contains(decode_error(`{"headline": "Hi", "tone": "Calm", "note": ""}`, false), "missing required field `title`")
+    assert.contains(
+        decode_error(`{"headline": "Hi", "tone": "Calm", "note": ""}`, false),
+        "missing required field `title`",
+    )
 }
 
 function decode_skips_image() -> string {
@@ -305,7 +446,10 @@ function decode_skips_image() -> string {
 }
 
 test "aliased decoding rejects a skipped field with no empty value" {
-    assert.contains(decode_skips_image(), "field `json_schema.SchemaSkipsImage.picture` is `@sap.Skip`")
+    assert.contains(
+        decode_skips_image(),
+        "field `json_schema.SchemaSkipsImage.picture` is `@sap.Skip`",
+    )
 }
 
 // ─── Decoding recursive aliases, functions and null fields ────────────────────
@@ -314,7 +458,7 @@ class SchemaLeaf {
     value: int,
 }
 
-type SchemaTree = SchemaLeaf | SchemaTree[]
+type SchemaTree = SchemaLeaf | SchemaTree[];
 
 function decode_tree_leaf_kind() -> string {
     let tree = baml.json.decode<SchemaTree>(`[[{"value": 1}], {"value": 2}]`);
@@ -346,7 +490,7 @@ test "a recursive alias rejects a value its definition does not admit" {
     assert.equal(decode_tree_mismatch(), "DecodeError")
 }
 
-type SchemaThunk = () -> int throws never
+type SchemaThunk = () -> int throws never;
 
 function decode_thunk_or_string() -> string {
     match (baml.json.decode<SchemaThunk | string>(`"x"`)) {

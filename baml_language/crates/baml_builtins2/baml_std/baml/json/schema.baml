@@ -175,68 +175,147 @@ function _alias_stack_contains(within: reflect.TypeAlias[], alias: reflect.TypeA
     false
 }
 
-/// (internal) Validates a map's key type for JSON Schema. Returns `null` when
-/// any string is allowed, or the list of allowed string literals for
-/// `propertyNames`.
-function _map_keys(key: reflect.Type) -> string[]? throws root.errors.Unsupported {
-    let literals: string[] = [];
-    let within: reflect.TypeAlias[] = [];
-    if (_map_keys_walk(key, key, within, literals)) {
-        return null;
+/// (internal) Parsed JSON Schema `propertyNames` constraints for a map's key type.
+class _MapKeyConstraint {
+    any_string: bool,
+    int_pattern: bool,
+    literals: string[],
+}
+
+function _push_unique_str(list: string[], value: string) -> void throws never {
+    for (let existing in list) {
+        if (existing == value) {
+            return;
+        }
     }
-    literals
+    list.push(value);
+}
+
+function _unsupported_map_key(root_key: reflect.Type) -> root.errors.Unsupported throws never {
+    root.errors.Unsupported {
+        message: `json_schema: map key type \`${root_key.to_string()}\` has no JSON object key form; a key type must be string, int, bigint, bool, enum, or literals thereof`,
+    }
+}
+
+/// (internal) Validates a map's key type for JSON Schema and collects
+/// `propertyNames` constraints under `naming`.
+function _map_keys(key: reflect.Type, naming: Naming) -> _MapKeyConstraint
+    throws root.errors.Unsupported
+{
+    let out = _MapKeyConstraint {
+        any_string: false,
+        int_pattern: false,
+        literals: [],
+    };
+    let within: reflect.TypeAlias[] = [];
+    _map_keys_walk(key, key, naming, within, out);
+    out
 }
 
 function _map_keys_walk(
     root_key: reflect.Type,
     ty: reflect.Type,
+    naming: Naming,
     within: reflect.TypeAlias[],
-    literals: string[],
-) -> bool throws root.errors.Unsupported {
+    out: _MapKeyConstraint,
+) -> void throws root.errors.Unsupported {
     match (ty.kind()) {
         let u: reflect.Union => {
-            let any_string = false;
-            for (let member in u.member_types()) {
-                if (_map_keys_walk(root_key, member, within, literals)) {
-                    any_string = true;
-                }
+            let members = u.member_types();
+            if (members.is_empty()) {
+                throw _unsupported_map_key(root_key);
             }
-            any_string
+            for (let member in members) {
+                _map_keys_walk(root_key, member, naming, within, out);
+            }
         },
         let alias: reflect.TypeAlias => {
             if (_alias_stack_contains(within, alias)) {
-                throw root.errors.Unsupported {
-                    message: `json_schema: map key type \`${root_key.to_string()}\` has no JSON object key form; a key type must be \`string\` or string literals`,
-                };
+                throw _unsupported_map_key(root_key);
             }
             within.push(alias);
-            let any_string = _map_keys_walk(root_key, alias.target(), within, literals);
+            _map_keys_walk(root_key, alias.target(), naming, within, out);
             let _ = within.pop();
-            any_string
         },
         let prim: reflect.Primitive => match (prim.kind()) {
-            reflect.primitive.Kind.String => true,
+            reflect.primitive.Kind.String | reflect.primitive.Kind.Unknown => {
+                out.any_string = true;
+            },
+            reflect.primitive.Kind.Int | reflect.primitive.Kind.Bigint => {
+                out.int_pattern = true;
+            },
+            reflect.primitive.Kind.Bool => {
+                _push_unique_str(out.literals, "false");
+                _push_unique_str(out.literals, "true");
+            },
+            reflect.primitive.Kind.Never => {},
             _ => {
-                throw root.errors.Unsupported {
-                    message: `json_schema: map key type \`${root_key.to_string()}\` has no JSON object key form; a key type must be \`string\` or string literals`,
-                };
+                throw _unsupported_map_key(root_key);
             },
         },
         let lit: reflect.Literal => match (lit.value()) {
             let s: string => {
-                literals.push(s);
-                false
+                _push_unique_str(out.literals, s);
+            },
+            let i: int => {
+                _push_unique_str(out.literals, i.to_string());
+            },
+            let bi: bigint => {
+                _push_unique_str(out.literals, bi.to_string());
+            },
+            let b: bool => {
+                _push_unique_str(out.literals, if (b) { "true" } else { "false" });
             },
             _ => {
-                throw root.errors.Unsupported {
-                    message: `json_schema: map key type \`${root_key.to_string()}\` has no JSON object key form; a key type must be \`string\` or string literals`,
-                };
+                throw _unsupported_map_key(root_key);
             },
         },
+        let enm: reflect.Enum => {
+            for (let v in enm.values()) {
+                if (!_naming_shows(naming, v.has_tag<sap.Skip>())) {
+                    continue;
+                }
+                let alias_tag = v.tag<sap.Alias>();
+                let alias_name: string? = if let tag: sap.Alias = alias_tag {
+                    tag.name
+                } else {
+                    null
+                };
+                let rename_tag = v.tag<Rename>();
+                let rename_key: string? = if let tag: Rename = rename_tag {
+                    tag.key
+                } else {
+                    null
+                };
+                _push_unique_str(
+                    out.literals,
+                    _naming_key(naming, v.name, alias_name, rename_key),
+                );
+            }
+        },
+        let ev: reflect.EnumVariant => {
+            let v = ev.value();
+            if (_naming_shows(naming, v.has_tag<sap.Skip>())) {
+                let alias_tag = v.tag<sap.Alias>();
+                let alias_name: string? = if let tag: sap.Alias = alias_tag {
+                    tag.name
+                } else {
+                    null
+                };
+                let rename_tag = v.tag<Rename>();
+                let rename_key: string? = if let tag: Rename = rename_tag {
+                    tag.key
+                } else {
+                    null
+                };
+                _push_unique_str(
+                    out.literals,
+                    _naming_key(naming, v.name, alias_name, rename_key),
+                );
+            }
+        },
         _ => {
-            throw root.errors.Unsupported {
-                message: `json_schema: map key type \`${root_key.to_string()}\` has no JSON object key form; a key type must be \`string\` or string literals`,
-            };
+            throw _unsupported_map_key(root_key);
         },
     }
 }
@@ -481,7 +560,7 @@ class _SchemaAnalysis {
                 self.discover(arr.element_type());
             },
             let m: reflect.Map => {
-                let _ = _map_keys(m.key_type());
+                let _ = _map_keys(m.key_type(), self.naming);
                 self.discover(m.value_type());
             },
             let tup: reflect.Tuple => {
@@ -1314,7 +1393,7 @@ class _SchemaBuilder {
                 out
             },
             let m: reflect.Map => {
-                let keys = _map_keys(m.key_type());
+                let keys = _map_keys(m.key_type(), self.naming);
                 let val_ty = m.value_type();
                 let additional: json = match (self.analysis.status(val_ty)) {
                     _SchemaStatus.Json => self.emit(val_ty),
@@ -1322,13 +1401,28 @@ class _SchemaBuilder {
                 };
                 let out: map<string, json> =
                     { "type": "object", "additionalProperties": additional };
-                if let lit_keys: string[] = keys {
-                    let enum_vals: json[] = [];
-                    for (let k in lit_keys) {
-                        enum_vals.push(k);
+                if (!keys.any_string) {
+                    if (keys.int_pattern && keys.literals.is_empty()) {
+                        let prop_names: map<string, json> = { "pattern": _bigint_pattern() };
+                        let _ = out.set("propertyNames", prop_names);
+                    } else if (!keys.int_pattern) {
+                        let enum_vals: json[] = [];
+                        for (let k in keys.literals) {
+                            enum_vals.push(k);
+                        }
+                        let prop_names: map<string, json> = { "enum": enum_vals };
+                        let _ = out.set("propertyNames", prop_names);
+                    } else {
+                        let enum_vals: json[] = [];
+                        for (let k in keys.literals) {
+                            enum_vals.push(k);
+                        }
+                        let pattern_branch: map<string, json> = { "pattern": _bigint_pattern() };
+                        let enum_branch: map<string, json> = { "enum": enum_vals };
+                        let branches: json[] = [pattern_branch, enum_branch];
+                        let prop_names: map<string, json> = { "anyOf": branches };
+                        let _ = out.set("propertyNames", prop_names);
                     }
-                    let prop_names: map<string, json> = { "enum": enum_vals };
-                    let _ = out.set("propertyNames", prop_names);
                 }
                 out
             },

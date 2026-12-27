@@ -191,6 +191,8 @@ impl JsonNode {
                 {
                     return Err(DecodeErr::new("cyclic JSON value"));
                 }
+                check_map_key_type_serializable(w, raw.cast::<MapObject>())
+                    .map_err(|e| DecodeErr::new(e.message))?;
                 let mark = w.root_mark();
                 let r_map = w.push_root(val);
                 active.push(r_map);
@@ -204,10 +206,13 @@ impl JsonNode {
                 let mut entries = Vec::with_capacity(rooted.len());
                 for (rk, rv) in rooted {
                     let kv = w.get_root(rk);
-                    let Some(k_str) = (unsafe { read_str(kv) }).map(str::to_owned) else {
-                        active.pop();
-                        w.pop_roots_to(mark);
-                        return Err(DecodeErr::new("JSON objects require string keys"));
+                    let k_str = match unsafe { encode_map_key_str(kv, false) } {
+                        Ok(s) => s,
+                        Err(e) => {
+                            active.pop();
+                            w.pop_roots_to(mark);
+                            return Err(DecodeErr::new(e.message));
+                        }
                     };
                     let vv = w.get_root(rv);
                     match unsafe { Self::from_baml_json_depth(w, vv, active, depth + 1) } {
@@ -1354,7 +1359,12 @@ unsafe fn decode_class_fast(
             Value::NULL
         } else {
             worker.pop_roots_to(mark);
-            return Err(DecodeErr::new(format!("missing required field `{lookup_name}`")).into());
+            return Err(DecodeErr::new(format!(
+                "missing required field `{lookup_name}` on class `{}`",
+                &**cls_ref.name()
+            ))
+            .prepend_field(lookup_name)
+            .into());
         };
 
         let cur_raw = value_as_raw_ptr(worker.get_root(r_inst));
@@ -1907,6 +1917,18 @@ fn parse_json_map_key_realized(
             let en = unsafe { head.declaration().cast::<EnumObject>() };
             unsafe { parse_enum_variant_str(en, key, aliased) }
         }
+        RealizedTy::EnumVariant(head, expected_variant) => {
+            let en = unsafe { head.declaration().cast::<EnumObject>() };
+            let val = unsafe { parse_enum_variant_str(en, key, aliased) }?;
+            let ev = unsafe { &*value_as_raw_ptr(val).cast::<EnumVariantObject>() };
+            if &*ev.name == expected_variant.as_str() {
+                Ok(val)
+            } else {
+                Err(format!(
+                    "expected enum variant `{expected_variant}`, got `{key}`"
+                ))
+            }
+        }
         RealizedTy::Int => key
             .parse::<i64>()
             .map(Value::int)
@@ -1914,10 +1936,6 @@ fn parse_json_map_key_realized(
         RealizedTy::Bigint => parse_decimal_bigint(key)
             .map(|bi| alloc_num_bigint(worker, &bi))
             .ok_or_else(|| format!("expected bigint map key, got `{key}`")),
-        RealizedTy::Float => key
-            .parse::<f64>()
-            .map(Value::float)
-            .map_err(|e| format!("expected float map key: {e}")),
         RealizedTy::Bool => match key {
             "true" => Ok(Value::boolean(true)),
             "false" => Ok(Value::boolean(false)),
@@ -2140,9 +2158,15 @@ fn key_ty_is_decodable(ty: &RealizedTy<TypeHead>, within: &mut Vec<usize>) -> bo
         RealizedTy::String
         | RealizedTy::Unknown
         | RealizedTy::Never
+        | RealizedTy::Int
+        | RealizedTy::Bigint
+        | RealizedTy::Bool
         | RealizedTy::Enum(_)
         | RealizedTy::EnumVariant(..)
-        | RealizedTy::Literal(Literal::String(_), _) => true,
+        | RealizedTy::Literal(
+            Literal::String(_) | Literal::Int(_) | Literal::Bigint(_) | Literal::Bool(_),
+            _,
+        ) => true,
         RealizedTy::TypeAlias(head) => {
             let addr = head.declaration().addr().as_ptr() as usize;
             if within.contains(&addr) {
@@ -2161,8 +2185,8 @@ fn key_ty_is_decodable(ty: &RealizedTy<TypeHead>, within: &mut Vec<usize>) -> bo
     }
 }
 
-/// Returns `Err(DecodeErr)` if a map target's key type cannot hold JSON string/enum keys
-/// (e.g. `map<int, string>`), even when decoding `{}`.
+/// Returns `Err(DecodeErr)` if a map target's key type cannot hold JSON object keys
+/// (`string`, `int`, `bigint`, `bool`, `enum`, or literals thereof), even when decoding `{}`.
 pub(crate) fn check_map_key_type_decodable(
     worker: &OSWorker,
     key_ty: JsonTy<'_>,
@@ -2171,7 +2195,9 @@ pub(crate) fn check_map_key_type_decodable(
     let realized = realize_json_ty(worker, key_ty, type_args);
     let mut within = Vec::new();
     if !key_ty_is_decodable(&realized, &mut within) {
-        return Err(DecodeErr::new("JSON objects only support string keys"));
+        return Err(DecodeErr::new(
+            "JSON object keys must be string, int, bigint, bool, or enum",
+        ));
     }
     Ok(())
 }
@@ -2181,9 +2207,15 @@ fn key_ty_is_serializable(ty: &RealizedTy<TypeHead>, within: &mut Vec<usize>) ->
         RealizedTy::String
         | RealizedTy::Unknown
         | RealizedTy::Never
+        | RealizedTy::Int
+        | RealizedTy::Bigint
+        | RealizedTy::Bool
         | RealizedTy::Enum(_)
         | RealizedTy::EnumVariant(..)
-        | RealizedTy::Literal(Literal::String(_), _) => true,
+        | RealizedTy::Literal(
+            Literal::String(_) | Literal::Int(_) | Literal::Bigint(_) | Literal::Bool(_),
+            _,
+        ) => true,
         RealizedTy::TypeAlias(head) => {
             let addr = head.declaration().addr().as_ptr() as usize;
             if within.contains(&addr) {
@@ -2200,8 +2232,8 @@ fn key_ty_is_serializable(ty: &RealizedTy<TypeHead>, within: &mut Vec<usize>) ->
     }
 }
 
-/// Returns `Err(SerializeErr)` if a map's static key type cannot hold string/enum
-/// JSON keys (e.g. `map<int, string>`, `map<1, string>`, `map<int[], string>`),
+/// Returns `Err(SerializeErr)` if a map's static key type cannot hold JSON object keys
+/// (e.g. `map<float, string>`, `map<KeyClass, string>`, `map<int[], string>`),
 /// even when the map is empty.
 pub(crate) fn check_map_key_type_serializable(
     w: &OSWorker,
@@ -2209,7 +2241,12 @@ pub(crate) fn check_map_key_type_serializable(
 ) -> Result<(), SerializeErr> {
     let key_ty = unsafe { (*map_ptr).key_ty };
     let sentinels = w.sentinels();
-    if key_ty == sentinels.string_type || key_ty == sentinels.unknown_type {
+    if key_ty == sentinels.string_type
+        || key_ty == sentinels.unknown_type
+        || key_ty == sentinels.int_type
+        || key_ty == sentinels.bigint_type
+        || key_ty == sentinels.bool_type
+    {
         return Ok(());
     }
     let key_ty_ref = unsafe { key_ty.as_ref() };
@@ -2217,35 +2254,46 @@ pub(crate) fn check_map_key_type_serializable(
     if !key_ty_is_serializable(&key_ty_ref.ty, &mut within) {
         return Err(SerializeErr::new(
             "map_key",
-            "JSON objects require string keys",
+            "JSON object keys must be string, int, bigint, bool, or enum",
         ));
     }
     Ok(())
 }
 
-/// Encodes a single map key `Value` into a JSON object key string, respecting
-/// enum variant naming and rejecting `@skip` variants under `Naming.Aliased`.
+/// Encodes a single map key `Value` into a JSON object key string (`string`, `int`,
+/// `bigint`, `bool`, or `enum`), respecting enum variant naming and rejecting
+/// `@sap.Skip` variants under `Naming.Aliased`.
 pub(crate) unsafe fn encode_map_key_str(key: Value, aliased: bool) -> Result<String, SerializeErr> {
+    let key = unwrap_cells(key).unwrap_or(key);
     if let Some(s) = unsafe { read_str(key) } {
         return Ok(s.to_owned());
     }
-    if unsafe { value_layout(key) } == Some(ObjectLayout::EnumVariant) {
-        let ev = unsafe { &*value_as_raw_ptr(key).cast::<EnumVariantObject>() };
-        if aliased && ev.attrs.skip {
-            return Err(SerializeErr::new(
-                "enum",
-                format!(
-                    "enum variant `{}` is `@sap.Skip`, so JSON has no name for it",
-                    &*ev.name
-                ),
-            ));
-        }
-        return Ok(enum_variant_json_key(ev, aliased).to_owned());
+    if let Some(i) = key.as_int() {
+        return Ok(i.to_string());
     }
-    Err(SerializeErr::new(
-        "map_key",
-        "JSON objects require string keys",
-    ))
+    if let Some(b) = key.as_boolean() {
+        return Ok(if b { "true" } else { "false" }.to_owned());
+    }
+    match unsafe { value_layout(key) } {
+        Some(ObjectLayout::BigInt) => Ok(unsafe { bigint_to_num(key) }.to_string()),
+        Some(ObjectLayout::EnumVariant) => {
+            let ev = unsafe { &*value_as_raw_ptr(key).cast::<EnumVariantObject>() };
+            if aliased && ev.attrs.skip {
+                return Err(SerializeErr::new(
+                    "enum",
+                    format!(
+                        "enum variant `{}` is `@sap.Skip`, so JSON has no name for it",
+                        &*ev.name
+                    ),
+                ));
+            }
+            Ok(enum_variant_json_key(ev, aliased).to_owned())
+        }
+        _ => Err(SerializeErr::new(
+            "map_key",
+            "JSON object keys must be string, int, bigint, bool, or enum",
+        )),
+    }
 }
 
 pub(crate) unsafe fn value_to_json_node_depth_fast(

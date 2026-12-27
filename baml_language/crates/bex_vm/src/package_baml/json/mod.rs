@@ -52,7 +52,7 @@ pub(super) fn json_alias_ty(vm: &BexVm) -> RealizedTy {
     RealizedTy::TypeAlias(head)
 }
 
-const STRING_MAP_REQUIRED: &str = "JSON requires maps with string keys";
+const STRING_MAP_REQUIRED: &str = "JSON object keys must be string, int, bigint, bool, or enum";
 
 /// The error for a JSON object or array that contains itself: the walks
 /// refuse it where they meet it again instead of descending forever.
@@ -214,10 +214,362 @@ fn indent_text(vm: &mut BexVm, indent: Value) -> Result<String, VmRustFnError> {
 
 // ─── JSON objects ────────────────────────────────────────────────────────────
 
-/// Whether `map` has string keys, the only keys a JSON object has.
+/// Whether `ty` is a valid JSON map key type for decoding (`string`, `unknown`,
+/// `never`, `int`, `bigint`, `bool`, `enum`, `enum variant`, literals of
+/// `string`/`int`/`bigint`/`bool`, type aliases, or non-empty unions thereof).
+fn is_json_map_key_decodable(ty: &RealizedTy, vm: &BexVm) -> bool {
+    let mut within = Vec::new();
+    is_json_map_key_decodable_inner(ty, vm, &mut within)
+}
+
+fn is_json_map_key_decodable_inner(ty: &RealizedTy, vm: &BexVm, within: &mut Vec<HeapPtr>) -> bool {
+    match ty {
+        RealizedTy::String
+        | RealizedTy::Unknown
+        | RealizedTy::Never
+        | RealizedTy::Int
+        | RealizedTy::Bigint
+        | RealizedTy::Bool
+        | RealizedTy::Enum(_)
+        | RealizedTy::EnumVariant(..)
+        | RealizedTy::Literal(
+            baml_type::Literal::String(_)
+            | baml_type::Literal::Int(_)
+            | baml_type::Literal::Bigint(_)
+            | baml_type::Literal::Bool(_),
+            _,
+        ) => true,
+        RealizedTy::TypeAlias(head) => {
+            let ptr = head.ptr();
+            if within.contains(&ptr) {
+                return false;
+            }
+            let Object::TypeAlias(decl) = vm.get_object(ptr) else {
+                return false;
+            };
+            within.push(ptr);
+            let ok = is_json_map_key_decodable_inner(&decl.definition, vm, within);
+            within.pop();
+            ok
+        }
+        RealizedTy::Union(members) => {
+            !members.is_empty()
+                && members
+                    .iter()
+                    .all(|m| is_json_map_key_decodable_inner(m, vm, within))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `ty` can hold at least one valid JSON map key type for serialization.
+fn is_json_map_key_serializable(ty: &RealizedTy, vm: &BexVm) -> bool {
+    let mut within = Vec::new();
+    is_json_map_key_serializable_inner(ty, vm, &mut within)
+}
+
+fn is_json_map_key_serializable_inner(
+    ty: &RealizedTy,
+    vm: &BexVm,
+    within: &mut Vec<HeapPtr>,
+) -> bool {
+    match ty {
+        RealizedTy::String
+        | RealizedTy::Unknown
+        | RealizedTy::Never
+        | RealizedTy::Int
+        | RealizedTy::Bigint
+        | RealizedTy::Bool
+        | RealizedTy::Enum(_)
+        | RealizedTy::EnumVariant(..)
+        | RealizedTy::Literal(
+            baml_type::Literal::String(_)
+            | baml_type::Literal::Int(_)
+            | baml_type::Literal::Bigint(_)
+            | baml_type::Literal::Bool(_),
+            _,
+        ) => true,
+        RealizedTy::TypeAlias(head) => {
+            let ptr = head.ptr();
+            if within.contains(&ptr) {
+                return false;
+            }
+            let Object::TypeAlias(decl) = vm.get_object(ptr) else {
+                return false;
+            };
+            within.push(ptr);
+            let ok = is_json_map_key_serializable_inner(&decl.definition, vm, within);
+            within.pop();
+            ok
+        }
+        RealizedTy::Union(members) => members
+            .iter()
+            .any(|m| is_json_map_key_serializable_inner(m, vm, within)),
+        _ => false,
+    }
+}
+
+/// Whether `map`'s declared key type admits JSON object keys.
 fn string_keyed(vm: &BexVm, map: &Map) -> bool {
-    matches!(*map.key_ty, RealizedTy::String)
-        || baml_type::normalize::is_string_key(map.key_ty.as_ty(), vm)
+    matches!(
+        *map.key_ty,
+        RealizedTy::String
+            | RealizedTy::Unknown
+            | RealizedTy::Int
+            | RealizedTy::Bigint
+            | RealizedTy::Bool
+    ) || is_json_map_key_serializable(&map.key_ty, vm)
+}
+
+/// Encodes a runtime VM map key `Value` into its JSON object key string.
+fn encode_json_map_key(
+    vm: &BexVm,
+    mut key: Value,
+    naming: JsonNaming,
+) -> Result<String, (&'static str, String)> {
+    while let Some(ptr) = key.as_object_ptr() {
+        if let Object::Cell(cell) = vm.get_object(ptr) {
+            key = cell.load();
+        } else {
+            break;
+        }
+    }
+    match key.kind() {
+        ValueKind::Int(i) => Ok(i.to_string()),
+        ValueKind::Bool(b) => Ok(if b { "true" } else { "false" }.to_owned()),
+        ValueKind::Object(ptr) => match vm.get_object(ptr) {
+            Object::String(s) => Ok(s.to_string()),
+            Object::Int(i) => Ok(i.to_string()),
+            Object::Bigint(bi) => Ok(bi.to_string()),
+            Object::Variant(var) => {
+                let Object::Enum(e) = vm.get_object(var.enm) else {
+                    return Err(("map_key", STRING_MAP_REQUIRED.to_owned()));
+                };
+                let Some(v) = e.variants.get(var.index) else {
+                    return Err(("map_key", STRING_MAP_REQUIRED.to_owned()));
+                };
+                if !naming.shows(v.skip) {
+                    return Err((
+                        "enum",
+                        format!(
+                            "enum variant `{}` is `@sap.Skip`, so JSON has no name for it",
+                            v.name
+                        ),
+                    ));
+                }
+                Ok(naming
+                    .key(&v.name, v.alias.as_deref(), v.json_rename.as_deref())
+                    .to_owned())
+            }
+            _ => Err(("map_key", STRING_MAP_REQUIRED.to_owned())),
+        },
+        _ => Err(("map_key", STRING_MAP_REQUIRED.to_owned())),
+    }
+}
+
+/// Parses a JSON object key string into a typed VM `Value` according to `key`.
+fn parse_json_map_key(
+    vm: &mut BexVm,
+    written: &str,
+    key: &RealizedTy,
+    naming: JsonNaming,
+) -> Result<Value, String> {
+    let mut within = Vec::new();
+    parse_json_map_key_inner(vm, written, key, naming, &mut within)
+}
+
+fn parse_json_map_key_inner(
+    vm: &mut BexVm,
+    written: &str,
+    key: &RealizedTy,
+    naming: JsonNaming,
+    within: &mut Vec<HeapPtr>,
+) -> Result<Value, String> {
+    match key {
+        RealizedTy::String | RealizedTy::Unknown => Ok(Value::object(vm.alloc_string(written))),
+        RealizedTy::Int => written
+            .parse::<i64>()
+            .map(|i| vm.int_value(i))
+            .map_err(|e| format!("map key does not match declared key type: expected int: {e}")),
+        RealizedTy::Bigint => parse_decimal_bigint(written)
+            .ok_or_else(|| {
+                format!("map key does not match declared key type: expected bigint, got `{written}`")
+            })
+            .and_then(|bi| {
+                vm.try_alloc_bigint(Arc::new(bi)).map_err(|_| {
+                    format!("map key does not match declared key type: bigint `{written}` exceeds maximum size")
+                })
+            }),
+        RealizedTy::Bool => match written {
+            "true" => Ok(Value::bool(true)),
+            "false" => Ok(Value::bool(false)),
+            _ => Err(format!(
+                "map key does not match declared key type: expected bool (`true`/`false`), got `{written}`"
+            )),
+        },
+        RealizedTy::Enum(head) => match variant_named(vm, *head, written, naming) {
+            Ok(Some(idx)) => Ok(Value::object(vm.alloc_variant(head.ptr(), idx))),
+            _ => Err(format!(
+                "map key does not match declared key type: unknown enum variant `{written}`"
+            )),
+        },
+        RealizedTy::EnumVariant(head, expected) => {
+            match variant_written_as(vm, *head, expected, written, naming) {
+                Some(idx) => Ok(Value::object(vm.alloc_variant(head.ptr(), idx))),
+                None => Err(format!(
+                    "map key does not match declared key type: expected enum variant `{expected}`, got `{written}`"
+                )),
+            }
+        }
+        RealizedTy::Literal(lit, _) => match lit {
+            baml_type::Literal::String(expected) => {
+                if written == expected {
+                    Ok(Value::object(vm.alloc_string(written)))
+                } else {
+                    Err(format!(
+                        "map key does not match declared key type: expected \"{expected}\", got \"{written}\""
+                    ))
+                }
+            }
+            baml_type::Literal::Int(expected) => match written.parse::<i64>() {
+                Ok(v) if v == *expected => Ok(vm.int_value(v)),
+                _ => Err(format!(
+                    "map key does not match declared key type: expected `{expected}`, got `{written}`"
+                )),
+            },
+            baml_type::Literal::Bigint(expected) => match parse_decimal_bigint(written) {
+                Some(v) if v == *expected => vm.try_alloc_bigint(Arc::new(v)).map_err(|_| {
+                    format!("map key does not match declared key type: bigint `{written}` exceeds maximum size")
+                }),
+                _ => Err(format!(
+                    "map key does not match declared key type: expected `{expected}`, got `{written}`"
+                )),
+            },
+            baml_type::Literal::Bool(expected) => {
+                let parsed = match written {
+                    "true" => Some(true),
+                    "false" => Some(false),
+                    _ => None,
+                };
+                if parsed == Some(*expected) {
+                    Ok(Value::bool(*expected))
+                } else {
+                    Err(format!(
+                        "map key does not match declared key type: expected `{expected}`, got `{written}`"
+                    ))
+                }
+            }
+            baml_type::Literal::Float(_) => Err(STRING_MAP_REQUIRED.to_owned()),
+        },
+        RealizedTy::TypeAlias(head) => {
+            let ptr = head.ptr();
+            if within.contains(&ptr) {
+                return Err("cyclic type alias in JSON map key".to_owned());
+            }
+            let Object::TypeAlias(decl) = vm.get_object(ptr) else {
+                return Err(STRING_MAP_REQUIRED.to_owned());
+            };
+            let def = decl.definition.clone();
+            within.push(ptr);
+            let res = parse_json_map_key_inner(vm, written, &def, naming, within);
+            within.pop();
+            res
+        }
+        RealizedTy::Union(members) => {
+            if members.is_empty() {
+                return Err(STRING_MAP_REQUIRED.to_owned());
+            }
+            let mut last_err = String::new();
+            for m in members {
+                match parse_json_map_key_inner(vm, written, m, naming, within) {
+                    Ok(v) => return Ok(v),
+                    Err(e) => last_err = e,
+                }
+            }
+            Err(last_err)
+        }
+        _ => Err(STRING_MAP_REQUIRED.to_owned()),
+    }
+}
+
+/// Computes the exact VM `MapData` key hash for any JSON primitive map key
+/// (`string`, `int`, `bigint`, `bool`, `enum`), matching `hashing.rs`.
+fn json_map_key_hash(vm: &BexVm, key: Value) -> u64 {
+    use std::hash::Hasher;
+    fn hash_framed(tag: u8, payload: &[u8]) -> u64 {
+        let mut h = bex_vm_types::map_key_hasher();
+        h.write(&[tag]);
+        h.write(&(payload.len() as u64).to_le_bytes());
+        h.write(payload);
+        h.finish()
+    }
+    match key.kind() {
+        ValueKind::Int(v) => bex_vm_types::map_int_hash(v),
+        ValueKind::Bool(b) => {
+            let mut h = bex_vm_types::map_key_hasher();
+            h.write(&[2, u8::from(b)]);
+            h.finish()
+        }
+        ValueKind::Object(ptr) => match vm.get_object(ptr) {
+            Object::Int(v) => bex_vm_types::map_int_hash(*v),
+            Object::String(s) => bex_vm_types::map_string_hash(s.as_str()),
+            Object::Bigint(bi) => hash_framed(4, &bi.to_signed_bytes_le()),
+            Object::Variant(var) => {
+                let Object::Enum(enm) = vm.get_object(var.enm) else {
+                    return 0;
+                };
+                let mut h = bex_vm_types::map_key_hasher();
+                let tag_bytes = enm.type_tag.as_i64().to_le_bytes();
+                h.write(&[10]);
+                h.write(&(tag_bytes.len() as u64).to_le_bytes());
+                h.write(&tag_bytes);
+                h.write(&(var.index as u64).to_le_bytes());
+                h.finish()
+            }
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// Value equality for JSON primitive map keys (`string`, `int`, `bigint`, `bool`, `enum`).
+fn json_map_keys_eq(vm: &BexVm, a: Value, b: Value) -> bool {
+    let as_int = |v: Value| match v.kind() {
+        ValueKind::Int(i) => Some(i),
+        ValueKind::Object(p) => match vm.get_object(p) {
+            Object::Int(i) => Some(*i),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let (Some(ia), Some(ib)) = (as_int(a), as_int(b)) {
+        return ia == ib;
+    }
+    match (a.kind(), b.kind()) {
+        (ValueKind::Bool(ba), ValueKind::Bool(bb)) => ba == bb,
+        (ValueKind::Object(pa), ValueKind::Object(pb)) => {
+            match (vm.get_object(pa), vm.get_object(pb)) {
+                (Object::String(sa), Object::String(sb)) => sa == sb,
+                (Object::Bigint(ba), Object::Bigint(bb)) => ba == bb,
+                (Object::Variant(va), Object::Variant(vb)) => {
+                    va.enm == vb.enm && va.index == vb.index
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Inserts or overwrites `(key, value)` in `data` using VM map key hashing & equality.
+fn map_data_set_json_key(vm: &BexVm, data: &mut bex_vm_types::MapData, key: Value, value: Value) {
+    let hash = json_map_key_hash(vm, key);
+    let epoch = data.epoch();
+    let existing = data
+        .find_hashed(hash, |cand| Some(json_map_keys_eq(vm, *cand, key)))
+        .ok()
+        .flatten();
+    let _ = data.set_if_epoch(epoch, existing, hash, key, value);
 }
 
 /// The value under `key` (whose map hash is `hash`) in the string-keyed map
@@ -301,27 +653,24 @@ fn fallback_tag_error(
     })
 }
 
-/// The entries of the string-keyed map at `ptr`, in order.
+/// The entries of the JSON-object map at `ptr`, in order, with each key
+/// converted to its JSON key string.
 fn string_entries(vm: &BexVm, ptr: HeapPtr) -> Vec<(BexStr, Value)> {
     let Object::Map(map) = vm.get_object(ptr) else {
         return Vec::new();
     };
     map.snapshot_entries()
         .into_iter()
-        .filter_map(|(key, value)| Some((vm.as_string(&key).ok()?.clone(), value)))
+        .filter_map(|(key, value)| {
+            if let Ok(s) = vm.as_string(&key) {
+                Some((s.clone(), value))
+            } else {
+                encode_json_map_key(vm, key, JsonNaming::new(false))
+                    .ok()
+                    .map(|k| (BexStr::from(k), value))
+            }
+        })
         .collect()
-}
-
-/// Whether the JSON key `written` is a value of the map key type `key`.
-fn key_fits(vm: &BexVm, written: &str, key: &RealizedTy) -> bool {
-    baml_type::normalize::is_subtype(
-        &baml_type::Ty::Literal(
-            baml_type::Literal::String(written.to_owned()),
-            baml_type::Freshness::Regular,
-        ),
-        key.as_ty(),
-        vm,
-    )
 }
 
 /// `json` copied as a `json` value, as it has always been copied into a
@@ -386,18 +735,22 @@ fn copy_json(vm: &mut BexVm, json: Value) -> Result<Value, (&'static str, String
                             if !string_keyed(vm, map) {
                                 return Err((STRING_MAP_REQUIRED, path(&open, vm)));
                             }
-                            Some((
-                                map.snapshot_entries()
-                                    .into_iter()
-                                    .map(|(key, v)| {
-                                        let hash = vm.as_string(&key).map_or(0, |key| {
-                                            bex_vm_types::map_string_hash(key.as_str())
-                                        });
-                                        (Some((hash, key)), v)
-                                    })
-                                    .collect(),
-                                true,
-                            ))
+                            let snapshot = map.snapshot_entries();
+                            let mut keyed = Vec::with_capacity(snapshot.len());
+                            for (key, v) in snapshot {
+                                if let Ok(s) = vm.as_string(&key) {
+                                    let hash = bex_vm_types::map_string_hash(s.as_str());
+                                    keyed.push((Some((hash, key)), v));
+                                } else {
+                                    let k_str =
+                                        encode_json_map_key(vm, key, JsonNaming::new(false))
+                                            .map_err(|_| (STRING_MAP_REQUIRED, path(&open, vm)))?;
+                                    let hash = bex_vm_types::map_string_hash(&k_str);
+                                    let str_val = Value::object(vm.alloc_string(k_str));
+                                    keyed.push((Some((hash, str_val)), v));
+                                }
+                            }
+                            Some((keyed, true))
                         }
                         _ => None,
                     };
@@ -440,8 +793,8 @@ fn copy_json(vm: &mut BexVm, json: Value) -> Result<Value, (&'static str, String
         let copied = if copying.is_map {
             let mut data = bex_vm_types::MapData::new();
             for ((key, _), value) in copying.children.into_iter().zip(copying.copied) {
-                let (hash, key) = key.unwrap_or_else(|| unreachable!("map children have keys"));
-                data.insert_hashed(hash, key, value);
+                let (_, key) = key.unwrap_or_else(|| unreachable!("map children have keys"));
+                map_data_set_json_key(vm, &mut data, key, value);
             }
             vm.alloc(Object::Map(Map::new(
                 RealizedTy::String,

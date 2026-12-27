@@ -100,8 +100,14 @@ function decode_message<T>(text: string) -> string {
 }
 
 test "a number past float does not parse (B-1818)" {
-    assert.equal(parse_message("1e400"), "number out of range at line 1 column 5");
-    assert.equal(parse_message("[1, -2.5e999]"), "number out of range at line 1 column 12");
+    assert.equal(
+        parse_message("1e400"),
+        "number out of range at line 1 column 5",
+    );
+    assert.equal(
+        parse_message("[1, -2.5e999]"),
+        "number out of range at line 1 column 12",
+    );
     assert.equal(
         decode_message<float>("1e400"),
         "ParseError: number out of range at line 1 column 5",
@@ -147,18 +153,13 @@ test "each value with no JSON form names its reason" {
     assert.equal(from_reason(bytes), "uint8array");
     assert.equal(stringify_reason([bytes]).split(" ").at(0), "uint8array");
     assert.equal(from_reason(returns_one), "function");
-    assert.equal(
-        from_reason((x: int) -> int {
-            x + 1
-        }),
-        "function",
-    );
+    assert.equal(from_reason((x: int) -> int { x + 1 }), "function");
     assert.equal(from_reason({ "f": returns_one }), "function");
     let task = spawn { 1 };
     assert.equal(from_reason(task), "future");
     let _ = await task;
-    let keyed: map<int, string> = {};
-    keyed[1] = "one";
+    let keyed: map<float, string> = {};
+    keyed[1.5] = "one";
     assert.equal(from_reason(keyed), "map_key")
 }
 

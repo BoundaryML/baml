@@ -2460,6 +2460,15 @@ unsafe fn decode_baml_val_depth(
             {
                 return None;
             }
+            if crate::json::check_map_key_type_decodable(w, key_ty, type_args).is_err()
+                || crate::json::check_map_key_type_serializable(
+                    w,
+                    raw.cast::<bex2_heap_types::MapObject>(),
+                )
+                .is_err()
+            {
+                return None;
+            }
             let mark = w.root_mark();
             let r_src = w.push_root(val);
             active.push(r_src);

@@ -857,11 +857,19 @@ impl Walker<'_, '_> {
         if !super::string_keyed(vm, map) {
             return Err(self.refuse(vm, STRING_MAP_REQUIRED, "map_key"));
         }
-        let children = map
-            .snapshot_entries()
-            .into_iter()
-            .map(|(key, value)| (Some(Slot::Key(key)), value))
-            .collect();
+        let entries = map.snapshot_entries();
+        let mut children = Vec::with_capacity(entries.len());
+        for (key, value) in entries {
+            let key_val = if vm.as_string(&key).is_ok() {
+                key
+            } else {
+                match super::encode_json_map_key(vm, key, self.options.naming) {
+                    Ok(k_str) => Value::object(vm.alloc_string(k_str)),
+                    Err((reason, msg)) => return Err(self.refuse(vm, msg, reason)),
+                }
+            };
+            children.push((Some(Slot::Key(key_val)), value));
+        }
         self.push(vm, ptr, FrameKind::Object, children, spliced)?;
         sink.begin_object(vm);
         Ok(())

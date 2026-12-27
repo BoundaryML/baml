@@ -3405,9 +3405,13 @@ impl JsonDecodeDriver {
                                 Value::NULL,
                             );
                         } else {
-                            missing_err = Some(DecodeErr::new(format!(
-                                "missing required field `{lookup_name}`"
-                            )));
+                            missing_err = Some(
+                                DecodeErr::new(format!(
+                                    "missing required field `{lookup_name}` on class `{}`",
+                                    &**cls_ref.name()
+                                ))
+                                .prepend_field(lookup_name),
+                            );
                             break;
                         }
                     }
