@@ -106,7 +106,7 @@ Dependencies vary by distribution. The setup script will guide you.
 
 ### TypeScript Workspace (`typescript2/`)
 
-The TypeScript apps and packages (VS Code extension, webview, playground, website, developer docs) live in the `typescript2/` pnpm workspace:
+The TypeScript apps and packages (VS Code extension, grammars, website, developer docs) live in the `typescript2/` pnpm workspace:
 
 ```bash
 cd typescript2
@@ -132,9 +132,6 @@ cargo test --lib -p bex_project
 
 # Format with the repo's import style (fixes most lints)
 cargo fmt -- --config imports_granularity="Crate" --config group_imports="StdExternalCrate"
-
-# The LSP/runtime crates must also compile for the browser playground
-cargo check --target wasm32-unknown-unknown -p bridge_wasm
 ```
 
 Start with `baml_language/ARCHITECTURE.md` for the compiler pipeline and

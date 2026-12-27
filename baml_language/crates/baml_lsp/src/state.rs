@@ -385,10 +385,6 @@ pub(crate) struct Found {
 /// [`GlobalState::set_source_observer`]).
 pub type SourceObserver = Arc<dyn Fn(&Applied) + Send + Sync>;
 
-/// A host's implementation of the open-panel command (see
-/// [`GlobalState::set_open_panel_handler`]).
-pub type OpenPanelHandler = Arc<dyn Fn(&crate::dispatch::OpenPanelRequest) + Send + Sync>;
-
 pub struct GlobalState {
     db: ProjectDatabase,
     revision: SourceRevision,
@@ -418,9 +414,6 @@ pub struct GlobalState {
     /// the owner thread with the owner's own `&Applied`: it must only hand the
     /// facts off (a channel send), never block or re-enter the state.
     source_observer: Option<SourceObserver>,
-    /// How this host opens the playground. `None` means it has none, which
-    /// is why the capability (and therefore code lenses) is not advertised.
-    open_panel_handler: Option<OpenPanelHandler>,
     handle: OwnerHandle,
     events: crossbeam_channel::Receiver<OwnerEvent>,
 }
@@ -458,7 +451,6 @@ impl GlobalState {
             in_flight_reads: HashMap::new(),
             fs,
             source_observer: None,
-            open_panel_handler: None,
             handle: OwnerHandle { tx },
             events,
         };
@@ -481,16 +473,6 @@ impl GlobalState {
     /// observer per process; installing a second replaces the first.
     pub fn set_source_observer(&mut self, observer: SourceObserver) {
         self.source_observer = Some(observer);
-    }
-
-    /// Install the host's playground opener. Advertised capabilities are read
-    /// at `initialize`, so this must be installed before any client connects.
-    pub fn set_open_panel_handler(&mut self, handler: OpenPanelHandler) {
-        self.open_panel_handler = Some(handler);
-    }
-
-    pub fn open_panel_handler(&self) -> Option<&OpenPanelHandler> {
-        self.open_panel_handler.as_ref()
     }
 
     // ── Read side ─────────────────────────────────────────────────────────
