@@ -3344,7 +3344,9 @@ pub mod crypto {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -3440,7 +3442,9 @@ pub mod crypto {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -3536,7 +3540,9 @@ pub mod crypto {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -3787,7 +3793,9 @@ pub mod crypto {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -4021,7 +4029,9 @@ pub mod crypto {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -4117,7 +4127,9 @@ pub mod crypto {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -4213,7 +4225,9 @@ pub mod crypto {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -5512,7 +5526,9 @@ pub mod csv {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -6403,7 +6419,9 @@ pub mod csv {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -6630,7 +6648,9 @@ pub mod csv {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -7485,7 +7505,9 @@ pub mod fs {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -7578,7 +7600,9 @@ pub mod fs {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -8205,7 +8229,9 @@ pub mod glob {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -8525,7 +8551,9 @@ pub mod hash {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -9389,7 +9417,9 @@ pub mod http {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -9485,7 +9515,9 @@ pub mod http {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -9581,7 +9613,9 @@ pub mod http {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -9677,7 +9711,9 @@ pub mod http {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -9773,7 +9809,9 @@ pub mod http {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -10276,7 +10314,9 @@ pub mod net {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -10372,7 +10412,9 @@ pub mod net {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -10468,7 +10510,9 @@ pub mod net {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -12772,7 +12816,9 @@ pub mod random {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -12983,7 +13029,9 @@ pub mod random {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -13787,7 +13835,9 @@ pub mod regex {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -14622,7 +14672,9 @@ pub mod sys {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -14895,7 +14947,9 @@ pub mod sys {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -15097,7 +15151,9 @@ pub mod sys {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -17181,7 +17237,9 @@ pub mod url {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -17274,7 +17332,9 @@ pub mod url {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,
@@ -17526,7 +17586,9 @@ pub mod ws {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,

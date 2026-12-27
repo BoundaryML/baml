@@ -1085,9 +1085,14 @@ pub(crate) unsafe fn hash_value_depth_fast(
             } else {
                 u64::from(fnv1a_32(cls_ref.name().as_bytes()))
             };
-            let id = lazy_identity_id(ri_ref.identity_id());
+            let payload = ri_ref.payload();
+            let key_bits = if let Some(hash_fn) = payload.vtable().and_then(|v| v.hash_fn) {
+                unsafe { hash_fn(payload.data().cast_const()) }
+            } else {
+                lazy_identity_id(ri_ref.identity_id())
+            };
             Ok(fold_hash_u32(splitmix64(
-                0x3c6e_f372_fe94_f82b ^ cls_seed ^ id.rotate_left(17),
+                0x3c6e_f372_fe94_f82b ^ cls_seed ^ key_bits.rotate_left(17),
             )))
         }
         ObjectLayout::Future => {
@@ -1543,11 +1548,15 @@ pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: V
         active: &mut Vec<usize>,
         out: &mut String,
     ) {
-        if depth > MAX_DIAG_DEPTH || *nodes >= MAX_DIAG_NODES {
+        if *nodes >= MAX_DIAG_NODES {
             out.push('…');
             return;
         }
         *nodes += 1;
+        if depth > MAX_DIAG_DEPTH {
+            out.push('…');
+            return;
+        }
 
         if val.is_null() {
             out.push_str("null");
@@ -8271,6 +8280,7 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
                 | ObjectLayout::Tuple
                 | ObjectLayout::Bytes
                 | ObjectLayout::RustInstance
+                | ObjectLayout::Closure
         )
     ) && let Some(existing) = state.visited.find(w, val)
     {
@@ -8412,9 +8422,11 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
             let dst = unsafe { bex2_heap::rust_instance_to_value(dst_ri) };
             let r_dst = w.push_root(dst);
             state.visited.insert(w, r_src, r_dst);
-            if !unsafe {
-                has_custom_structural_hook(w, cls.as_ref(), w.get_root(r_dst), HookKind::Hash)
-            } {
+            if vtable.hash_fn.is_none()
+                && !unsafe {
+                    has_custom_structural_hook(w, cls.as_ref(), w.get_root(r_dst), HookKind::Hash)
+                }
+            {
                 state.cloned_identity_roots.push(r_dst);
             }
             w.get_root(r_dst)
@@ -8451,6 +8463,7 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
                 unsafe { Value::object(bex2_abi::TAG_OBJ_FUNCTION, dst_clo.cast::<Object>()) };
             let r_dst = w.push_root(dst);
             state.visited.insert(w, r_src, r_dst);
+            state.cloned_identity_roots.push(r_dst);
             w.get_root(r_dst)
         }
         // Primitives, immutable strings/bigints/enums/types, futures, and
@@ -8573,7 +8586,8 @@ unsafe fn deep_copy_drain(w: &mut OSWorker, state: &mut DeepCopyState) {
 }
 
 /// Returns `true` iff the freshly copied object graph rooted at `root` can
-/// structurally hash any cloned identity-hashed `RustInstance` in `identities`.
+/// structurally hash any cloned identity-hashed object (`RustInstance` without
+/// `hash_fn`, or `Closure`) in `identities`.
 /// Stops at `Instance`s with custom `Hash` hooks (whose fields are not structural hash
 /// inputs), visits each unique object at most once, and performs zero GC allocations.
 fn key_reaches_cloned_identity(
@@ -8643,6 +8657,13 @@ fn key_reaches_cloned_identity(
                     stack.push(mk);
                     stack.push(mv);
                 }
+            }
+            Some(ObjectLayout::BoundMethod) => {
+                let raw = value_as_raw_ptr(v);
+                let bm = unsafe {
+                    ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+                };
+                stack.push(unsafe { *bm.as_ref().receiver() });
             }
             _ => {}
         }
@@ -10609,10 +10630,15 @@ pub(crate) unsafe fn hash_structural_depth_fast(
             let ri_ref = unsafe { ri.as_ref() };
             let cls_ref = unsafe { ri_ref.class().as_ref() };
             let type_tag = cls_ref.type_tag().raw();
-            let id = lazy_identity_id(ri_ref.identity_id());
+            let ri_payload = ri_ref.payload();
+            let key_bits = if let Some(hash_fn) = ri_payload.vtable().and_then(|v| v.hash_fn) {
+                unsafe { hash_fn(ri_payload.data().cast_const()) }
+            } else {
+                lazy_identity_id(ri_ref.identity_id())
+            };
             let mut payload = [0u8; 16];
             payload[..8].copy_from_slice(&type_tag.to_le_bytes());
-            payload[8..].copy_from_slice(&id.to_le_bytes());
+            payload[8..].copy_from_slice(&key_bits.to_le_bytes());
             push_framed_hash_bytes(buf, 12, &payload);
             finish_scope(w, active, Ok(true))
         }

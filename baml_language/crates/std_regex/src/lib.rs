@@ -45,6 +45,15 @@ pub mod regex {
                 )
         }
     }
+
+    impl Eq for Regex {}
+
+    impl std::hash::Hash for Regex {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.0.pattern.hash(state);
+            matches!(self.0.engine, super::Engine::Backtracking(_)).hash(state);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

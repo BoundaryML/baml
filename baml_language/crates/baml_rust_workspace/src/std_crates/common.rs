@@ -581,7 +581,9 @@ fn instance_fn(symbol: &Ident) -> TokenStream {
         pub fn instance_eq<
             's,
             __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
+                + ::core::cmp::PartialEq
+                + ::core::hash::Hash,
         >(
             gc: &mut __G,
             value: T,

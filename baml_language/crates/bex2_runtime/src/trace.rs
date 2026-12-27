@@ -23,7 +23,7 @@ use bex2_heap_types::{
 };
 
 use crate::{
-    ops::read_str,
+    ops::{map_set, read_str, snapshot_map_entries_rooted},
     reflect::{alloc_instance_with_fields, arg_at, program_of, throw_user_panic},
 };
 
@@ -35,6 +35,16 @@ struct NoopSpanId {
     _id: u64,
 }
 
+/// Owned metadata entry value stored inside detached `NoopOptions`.
+#[derive(Debug, Clone)]
+enum MetaVal {
+    String(String),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Null,
+}
+
 /// Detached tracing options payload backing `trace.Options`.
 #[derive(Debug, Clone, Default)]
 struct NoopOptions {
@@ -44,6 +54,57 @@ struct NoopOptions {
     output: Option<bool>,
     error: Option<bool>,
     distinct_id: Option<String>,
+    /// Shallow metadata patch in insertion order (`Null` records key removal).
+    metadata: Vec<(String, MetaVal)>,
+}
+
+fn value_to_meta(val: Value) -> MetaVal {
+    if val.is_null() {
+        return MetaVal::Null;
+    }
+    if let Some(b) = val.as_boolean() {
+        return MetaVal::Bool(b);
+    }
+    if let Some(i) = val.as_int() {
+        return MetaVal::Int(i);
+    }
+    if let Some(f) = val.as_float() {
+        return MetaVal::Float(f);
+    }
+    if let Some(s) = unsafe { read_str(val) } {
+        return MetaVal::String(s.to_owned());
+    }
+    MetaVal::Null
+}
+
+fn meta_to_value(w: &mut OSWorker, v: &MetaVal) -> Value {
+    match v {
+        MetaVal::String(s) => w.alloc_string_val(s),
+        MetaVal::Int(i) => Value::int(*i),
+        MetaVal::Float(f) => Value::float(*f),
+        MetaVal::Bool(b) => Value::boolean(*b),
+        MetaVal::Null => Value::NULL,
+    }
+}
+
+fn merge_metadata_arg(w: &mut OSWorker, dst: &mut Vec<(String, MetaVal)>, map_val: Value) {
+    if map_val.is_null() || unsafe { value_layout(map_val) } != Some(ObjectLayout::Map) {
+        return;
+    }
+    let mark = w.root_mark();
+    let r_map = w.push_root(map_val);
+    let entries = unsafe { snapshot_map_entries_rooted(w, r_map) };
+    for (k, v, _) in entries {
+        if let Some(ks) = unsafe { read_str(k) } {
+            let mv = value_to_meta(v);
+            if let Some(slot) = dst.iter_mut().find(|(existing, _)| existing == ks) {
+                slot.1 = mv;
+            } else {
+                dst.push((ks.to_owned(), mv));
+            }
+        }
+    }
+    w.pop_roots_to(mark);
 }
 
 /// Payload backing `trace.ReservedSpan`.
@@ -182,6 +243,15 @@ fn alloc_settings_val(w: &mut OSWorker, opts: &NoopOptions) -> Value {
 
     let meta_val = alloc_empty_metadata_map(w, true);
     let r_meta = w.push_root(meta_val);
+    for (k, v) in &opts.metadata {
+        let iter_mark = w.root_mark();
+        let kv = w.alloc_string_val(k);
+        let r_k = w.push_root(kv);
+        let vv = meta_to_value(w, v);
+        let r_v = w.push_root(vv);
+        unsafe { map_set(w, w.get_root(r_meta), w.get_root(r_k), w.get_root(r_v)) };
+        w.pop_roots_to(iter_mark);
+    }
 
     let ctx_opts_val = alloc_instance_with_fields(
         w,
@@ -214,14 +284,18 @@ pub unsafe extern "C" fn trace_options_context(
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
+    let mark = w.root_mark();
+    let r_meta = w.push_root(unsafe { arg_at(argv, 1) });
+    let r_distinct = w.push_root(unsafe { arg_at(argv, 2) });
     let mut opts = read_rust_payload::<NoopOptions>(unsafe { arg_at(argv, 0) })
         .cloned()
         .unwrap_or_default();
-    let distinct_val = unsafe { arg_at(argv, 2) };
-    if let Some(s) = unsafe { read_str(distinct_val) } {
+    merge_metadata_arg(w, &mut opts.metadata, w.get_root(r_meta));
+    if let Some(s) = unsafe { read_str(w.get_root(r_distinct)) } {
         opts.distinct_id = Some(s.to_owned());
     }
     let val = alloc_trace_rust_instance(w, "Options", opts);
+    w.pop_roots_to(mark);
     write_out(out, val);
 }
 
@@ -350,7 +424,7 @@ pub unsafe extern "C" fn trace_span(worker: *mut OSWorker, argv: *const Value, o
         inputs: unsafe { arg_at(argv, 0) }.as_boolean(),
         output: unsafe { arg_at(argv, 1) }.as_boolean(),
         error: unsafe { arg_at(argv, 2) }.as_boolean(),
-        distinct_id: None,
+        ..NoopOptions::default()
     };
     let val = alloc_trace_rust_instance(w, "Options", opts);
     write_out(out, val);
@@ -370,12 +444,16 @@ pub unsafe extern "C" fn trace_current_span_id(
 #[unsafe(export_name = "__baml_rust_F_5_trace_0_9__ucontext")]
 pub unsafe extern "C" fn trace_context(worker: *mut OSWorker, argv: *const Value, out: *mut Value) {
     let w = unsafe { &mut *worker };
-    let distinct_id = unsafe { read_str(arg_at(argv, 1)) }.map(str::to_owned);
-    let opts = NoopOptions {
-        distinct_id,
+    let mark = w.root_mark();
+    let r_meta = w.push_root(unsafe { arg_at(argv, 0) });
+    let r_distinct = w.push_root(unsafe { arg_at(argv, 1) });
+    let mut opts = NoopOptions {
+        distinct_id: unsafe { read_str(w.get_root(r_distinct)) }.map(str::to_owned),
         ..NoopOptions::default()
     };
+    merge_metadata_arg(w, &mut opts.metadata, w.get_root(r_meta));
     let val = alloc_trace_rust_instance(w, "Options", opts);
+    w.pop_roots_to(mark);
     write_out(out, val);
 }
 

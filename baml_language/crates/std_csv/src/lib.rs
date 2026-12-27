@@ -80,6 +80,12 @@ pub mod csv {
             self.0 == other.0
         }
     }
+    impl Eq for Record {}
+    impl std::hash::Hash for Record {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
     pub struct _ReaderState(pub(crate) Mutex<ReaderState>);
     pub struct _WriterState(pub(crate) Mutex<WriterState>);
 }
@@ -163,7 +169,7 @@ impl CsvHeader {
 }
 
 /// One cell of a record, with whether its text was quoted.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 struct CsvCell {
     text: String,
     quoted: bool,
@@ -174,7 +180,6 @@ struct CsvCell {
 pub(crate) struct CsvRecord {
     cells: Vec<CsvCell>,
     header: Option<Arc<CsvHeader>>,
-    #[allow(dead_code)]
     null_values: Arc<[String]>,
     byte: i64,
     line: i64,
@@ -185,9 +190,23 @@ impl PartialEq for CsvRecord {
     fn eq(&self, other: &Self) -> bool {
         self.cells == other.cells
             && self.header.as_ref().map(|h| &h.names) == other.header.as_ref().map(|h| &h.names)
+            && self.null_values == other.null_values
             && self.byte == other.byte
             && self.line == other.line
             && self.record == other.record
+    }
+}
+
+impl Eq for CsvRecord {}
+
+impl std::hash::Hash for CsvRecord {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.cells.hash(state);
+        self.header.as_ref().map(|h| &h.names).hash(state);
+        self.null_values.hash(state);
+        self.byte.hash(state);
+        self.line.hash(state);
+        self.record.hash(state);
     }
 }
 
