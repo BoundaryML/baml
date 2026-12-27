@@ -9,9 +9,7 @@ body:
       description: Which Boundary product are you using?
       options:
         - BAML
-        - VS Code Playground
         - Boundary Studio
-        - Prompt Fiddle
         - Other
     validations:
       required: true

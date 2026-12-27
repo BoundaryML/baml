@@ -231,12 +231,6 @@ impl LspRuntime {
     ) -> OpenedSession {
         let _delivery = self.delivery_gate.lock();
         let opened = self.scheduler.lock().open_session(transport);
-        if let Some(takeover) = &opened.takeover {
-            // Revoke the old sink and reconcile its overlays before exposing
-            // the replacement endpoint. A surviving stdio owner is
-            // restored instead of being erased by the synthetic didClose.
-            self.finish_termination(takeover);
-        }
         let outbound = Arc::new(RevocableSessionSender::new(sink.clone()));
         self.endpoints.lock().insert(
             opened.session_id,
@@ -573,11 +567,10 @@ impl LspRuntime {
                         self.restore_surviving_overlay(state, &identity);
                     }
                 } else {
-                    // Browser takeover/transport close won while this
-                    // mutation was applying. Hand the just-applied document
-                    // to a surviving overlay now; the termination's posted
-                    // continuation closes whatever the dead session still
-                    // holds.
+                    // Transport close won while this mutation was applying.
+                    // Hand the just-applied document to a surviving overlay
+                    // now; the termination's posted continuation closes
+                    // whatever the dead session still holds.
                     self.restore_orphaned_document(state, &tracking);
                 }
             }
@@ -1123,105 +1116,6 @@ mod tests {
             "$/cancelRequest".to_string(),
             serde_json::json!({ "id": id }),
         ))
-    }
-
-    fn log_message(method: &str) -> serde_json::Value {
-        serde_json::json!({ "type": 3, "message": method })
-    }
-
-    #[test]
-    fn browser_takeover_tombstones_old_outbound_without_leaking_to_new_or_stdio() {
-        let (runtime, mut state) = runtime_without_worker();
-        let stdio_messages = Arc::new(Mutex::new(Vec::new()));
-        let old_browser_messages = Arc::new(Mutex::new(Vec::new()));
-        let new_browser_messages = Arc::new(Mutex::new(Vec::new()));
-        let close: Close = Arc::new(|| {});
-
-        let stdio = runtime.open_session(
-            TransportKind::Stdio,
-            capturing_sink(stdio_messages.clone()),
-            close.clone(),
-            None,
-        );
-        let old_browser = runtime.open_session(
-            TransportKind::Browser,
-            capturing_sink(old_browser_messages.clone()),
-            close.clone(),
-            None,
-        );
-        // A drive-less file URI fails `Url::to_file_path` on Windows.
-        let shared_uri = if cfg!(windows) {
-            "file:///C:/tmp/shared-overlay.baml".to_string()
-        } else {
-            "file:///tmp/shared-overlay.baml".to_string()
-        };
-        let shared_identity = canonical_document_identity_str(&shared_uri).unwrap();
-        {
-            let mut scheduler = runtime.scheduler.lock();
-            scheduler.record_document_open(stdio.session_id, shared_uri.clone(), Some(3));
-            scheduler.record_document_open(old_browser.session_id, shared_uri.clone(), Some(7));
-        }
-        runtime.document_overlays.lock().insert(
-            (stdio.session_id, shared_identity.clone()),
-            lsp_types::TextDocumentItem {
-                uri: lsp_types::Url::parse(&shared_uri).unwrap(),
-                language_id: "baml".to_string(),
-                version: 3,
-                text: "function stdio() -> int { 3 }".to_string(),
-            },
-        );
-        runtime.document_overlays.lock().insert(
-            (old_browser.session_id, shared_identity.clone()),
-            lsp_types::TextDocumentItem {
-                uri: lsp_types::Url::parse(&shared_uri).unwrap(),
-                language_id: "baml".to_string(),
-                version: 7,
-                text: "function browser() -> int { 7 }".to_string(),
-            },
-        );
-        let stale_sender = runtime.endpoint(old_browser.session_id).unwrap().outbound;
-        let new_browser = runtime.open_session(
-            TransportKind::Browser,
-            capturing_sink(new_browser_messages.clone()),
-            close,
-            None,
-        );
-        // The takeover's owner-side teardown runs as a posted continuation.
-        pump_owner_events(&mut state);
-        let stdio_messages_after_restore = stdio_messages.lock().len();
-
-        // The retained old sender models a late diagnostic/tail clone: it is
-        // tombstoned, while the live sessions still deliver.
-        assert!(matches!(
-            stale_sender.send_notification("window/logMessage", log_message("late-old-browser")),
-            Err(LspError::ClientClosed)
-        ));
-        runtime
-            .endpoint(stdio.session_id)
-            .unwrap()
-            .outbound
-            .send_notification("window/logMessage", log_message("stdio"))
-            .unwrap();
-        runtime
-            .endpoint(new_browser.session_id)
-            .unwrap()
-            .outbound
-            .send_notification("window/logMessage", log_message("new-browser"))
-            .unwrap();
-
-        assert!(old_browser_messages.lock().is_empty());
-        assert_eq!(
-            stdio_messages.lock().len(),
-            stdio_messages_after_restore + 1
-        );
-        assert_eq!(new_browser_messages.lock().len(), 1);
-        let overlays = runtime.document_overlays.lock();
-        assert!(overlays.contains_key(&(stdio.session_id, shared_identity.clone())));
-        assert!(!overlays.contains_key(&(old_browser.session_id, shared_identity)));
-        assert!(
-            state.session(session_key(old_browser.session_id)).is_err(),
-            "the superseded protocol session must be gone"
-        );
     }
 
     #[cfg(unix)]

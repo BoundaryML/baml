@@ -94,12 +94,9 @@ impl IngressSequence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportKind {
     Stdio,
-    Browser,
 }
 
-/// Per-connection lifecycle. `Superseded` is reported in takeover effects;
-/// superseded sessions themselves are removed so reconnect churn cannot grow
-/// an unbounded tombstone map.
+/// Per-connection lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleState {
     PreInitialize,
@@ -109,7 +106,6 @@ pub enum LifecycleState {
     ShutdownResponding,
     Shutdown,
     Exited,
-    Superseded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -449,7 +445,6 @@ pub enum TerminationReason {
     NormalExit,
     EarlyExit,
     TransportClosed,
-    BrowserSuperseded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -467,10 +462,6 @@ pub struct SessionTermination {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenSession {
     pub session_id: SessionId,
-    /// Present only when a new browser session atomically revoked the previous
-    /// browser session. The adapter must close these document overlays before
-    /// exposing `session_id` to the replacement transport.
-    pub takeover: Option<SessionTermination>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -568,7 +559,6 @@ pub struct IngressScheduler {
     next_session_id: u64,
     next_sequence: u64,
     sessions: HashMap<SessionId, Session>,
-    active_browser: Option<SessionId>,
     normal: VecDeque<QueuedItem>,
     control: VecDeque<QueuedCancel>,
     pending_cancels: HashSet<ResponseToken>,
@@ -590,7 +580,6 @@ impl IngressScheduler {
             next_session_id: 1,
             next_sequence: 1,
             sessions: HashMap::new(),
-            active_browser: None,
             normal: VecDeque::new(),
             control: VecDeque::new(),
             pending_cancels: HashSet::new(),
@@ -605,16 +594,8 @@ impl IngressScheduler {
         })
     }
 
-    /// Opens a fresh connection. Opening a browser connection atomically
-    /// revokes the previous browser session and returns the cleanup work that
-    /// must be applied before the replacement socket is exposed.
-    pub fn open_session(&mut self, transport: TransportKind) -> OpenSession {
-        let takeover = if transport == TransportKind::Browser {
-            self.active_browser
-                .and_then(|old| self.terminate(old, TerminationReason::BrowserSuperseded))
-        } else {
-            None
-        };
+    /// Opens a fresh connection.
+    pub fn open_session(&mut self, _transport: TransportKind) -> OpenSession {
         let session_id = SessionId(self.next_session_id);
         self.next_session_id = self.next_session_id.saturating_add(1);
         self.sessions.insert(
@@ -625,23 +606,12 @@ impl IngressScheduler {
                 documents: BTreeMap::new(),
             },
         );
-        if transport == TransportKind::Browser {
-            self.active_browser = Some(session_id);
-        }
-        OpenSession {
-            session_id,
-            takeover,
-        }
+        OpenSession { session_id }
     }
 
     #[must_use]
     pub fn lifecycle(&self, session_id: SessionId) -> Option<LifecycleState> {
         self.sessions.get(&session_id).map(|s| s.lifecycle)
-    }
-
-    #[must_use]
-    pub fn active_browser(&self) -> Option<SessionId> {
-        self.active_browser
     }
 
     pub fn set_negotiated_capabilities(
@@ -1361,14 +1331,7 @@ impl IngressScheduler {
         reason: TerminationReason,
     ) -> Option<SessionTermination> {
         let session = self.sessions.remove(&session_id)?;
-        if self.active_browser == Some(session_id) {
-            self.active_browser = None;
-        }
-        let final_lifecycle = if reason == TerminationReason::BrowserSuperseded {
-            LifecycleState::Superseded
-        } else {
-            LifecycleState::Exited
-        };
+        let final_lifecycle = LifecycleState::Exited;
 
         let mut dropped_normal_items = 0;
         let mut retained = VecDeque::with_capacity(self.normal.len());
@@ -1482,8 +1445,7 @@ fn lifecycle_action(state: LifecycleState, message: &Message) -> LifecycleAction
             ),
             LifecycleState::ShutdownResponding
             | LifecycleState::Shutdown
-            | LifecycleState::Exited
-            | LifecycleState::Superseded => LifecycleAction::Reject(
+            | LifecycleState::Exited => LifecycleAction::Reject(
                 ProtocolErrorKind::InvalidRequest,
                 "request received after shutdown began",
             ),
@@ -1510,8 +1472,7 @@ fn lifecycle_action(state: LifecycleState, message: &Message) -> LifecycleAction
             }
             LifecycleState::ShutdownResponding
             | LifecycleState::Shutdown
-            | LifecycleState::Exited
-            | LifecycleState::Superseded => {
+            | LifecycleState::Exited => {
                 LifecycleAction::Drop(DropReason::NotificationAfterShutdown)
             }
         },
@@ -1524,8 +1485,7 @@ fn lifecycle_action(state: LifecycleState, message: &Message) -> LifecycleAction
             }
             LifecycleState::ShutdownResponding
             | LifecycleState::Shutdown
-            | LifecycleState::Exited
-            | LifecycleState::Superseded => {
+            | LifecycleState::Exited => {
                 LifecycleAction::Drop(DropReason::NotificationAfterShutdown)
             }
         },
@@ -1749,7 +1709,7 @@ mod tests {
     #[test]
     fn duplicate_initialize_and_wrong_state_initialized_are_deterministic() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let session = scheduler.open_session(TransportKind::Browser).session_id;
+        let session = scheduler.open_session(TransportKind::Stdio).session_id;
         assert_eq!(
             scheduler.admit_message(
                 session,
@@ -1994,32 +1954,6 @@ mod tests {
     }
 
     #[test]
-    fn browser_replacement_starts_with_fresh_capabilities() {
-        let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let old = scheduler.open_session(TransportKind::Browser).session_id;
-        assert!(matches!(
-            scheduler.admit_message(old, request(1, "initialize"), 20),
-            AdmissionResult::Admitted { .. }
-        ));
-        scheduler
-            .set_negotiated_capabilities(old, serde_json::json!({ "positionEncoding": "utf-8" }))
-            .unwrap();
-        assert!(scheduler.negotiated_capabilities(old).is_some());
-
-        let replacement = scheduler.open_session(TransportKind::Browser);
-        assert!(replacement.takeover.is_some());
-        assert!(
-            scheduler
-                .negotiated_capabilities(replacement.session_id)
-                .is_none()
-        );
-        assert_eq!(
-            scheduler.lifecycle(replacement.session_id),
-            Some(LifecycleState::PreInitialize)
-        );
-    }
-
-    #[test]
     fn client_responses_share_fifo_ingress_after_initialize() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
         let session = scheduler.open_session(TransportKind::Stdio).session_id;
@@ -2254,45 +2188,6 @@ mod tests {
             scheduler.claim_response(&running_token, ResponseOutcome::Success),
             ResponseClaim::Claimed
         );
-    }
-
-    #[test]
-    fn browser_takeover_revokes_old_work_docs_and_response_identity() {
-        let mut scheduler = IngressScheduler::new(limits()).unwrap();
-        let old = scheduler.open_session(TransportKind::Browser).session_id;
-        initialize(&mut scheduler, old, 1);
-        assert!(scheduler.record_document_open(old, "file:///old.baml", Some(7)));
-        let AdmissionResult::Admitted {
-            response_token: Some(old_token),
-            ..
-        } = scheduler.admit_message(old, request(9, "textDocument/hover"), 20)
-        else {
-            panic!("old request must be admitted");
-        };
-        let _ = scheduler.next_event();
-
-        let replacement = scheduler.open_session(TransportKind::Browser);
-        let takeover = replacement
-            .takeover
-            .expect("old browser must be superseded");
-        assert_eq!(takeover.session_id, old);
-        assert_eq!(takeover.final_lifecycle, LifecycleState::Superseded);
-        assert_eq!(takeover.owned_documents[0].uri, "file:///old.baml");
-        assert_eq!(scheduler.active_browser(), Some(replacement.session_id));
-        assert_eq!(
-            scheduler.claim_response(&old_token, ResponseOutcome::Success),
-            ResponseClaim::UnknownOrSuperseded
-        );
-
-        // Reusing request id 9 in the replacement is safe because the session
-        // component of ResponseToken differs.
-        assert!(matches!(
-            scheduler.admit_message(replacement.session_id, request(9, "initialize"), 20),
-            AdmissionResult::Admitted {
-                response_token: Some(_),
-                ..
-            }
-        ));
     }
 
     #[test]

@@ -940,7 +940,6 @@ jobs:
         working-directory: baml_language/sdks/typescript/bridge_typescript
 
       # Node / TypeScript (protobufjs) — writes into sdks/typescript/bridge_typescript/typescript_src/proto/.
-      # build:debug also regenerates typescript2/pkg-proto/src/generated/ (ts-proto / buf).
       - name: "Generate Node/TypeScript proto bindings (sdks/typescript/bridge_typescript)"
         run: pnpm build:debug
         working-directory: baml_language/sdks/typescript/bridge_typescript
@@ -974,7 +973,6 @@ jobs:
             baml_language/sdks/rust/bridge_rust/src/wire
             baml_language/sdks/swift/Sources/BamlBridge/Proto
             baml_language/sdks/swift/Sources/CBamlBridge/include
-            typescript2/pkg-proto
           )
           README="baml_language/crates/bridge_ctypes/README.md"
           STATUS=$(git status --porcelain -- "${PATHS[@]}")

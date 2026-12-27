@@ -6,7 +6,7 @@
     "turbo": "^2.8.9",
     "typescript": "^5.7.0"
   },
-  "name": "baml-playground-v2",
+  "name": "baml-typescript2",
   "packageManager": "pnpm@11.1.3",
   "private": true,
   "scripts": {
