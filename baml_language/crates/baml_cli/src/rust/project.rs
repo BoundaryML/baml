@@ -131,6 +131,28 @@ pub(crate) fn sync_all(
     Ok(packages)
 }
 
+/// Read-only check for whether the package at `root` has any Rust items or a
+/// BAML-managed `Cargo.toml`. Does not write to disk.
+pub(crate) fn has_rust(db: &ProjectDatabase, root: SourceRoot) -> Result<bool> {
+    let may_have_rust = root
+        .files(db)
+        .iter()
+        .any(|file| file.text(db).contains("rust"));
+    let dir = dir_of(db, root)?;
+    let has_manifest = matches!(PackageManifest::read(&dir), Ok(Some(_)));
+    if !may_have_rust && !has_manifest {
+        return Ok(false);
+    }
+    if has_manifest {
+        return Ok(true);
+    }
+    let bcu: Arc<BcuModule> = lower_package_local(db, root, OptLevel::Zero)
+        .as_ref()
+        .map_err(|error| anyhow!("cannot compile `{}`: {error}", dir.display()))?
+        .clone();
+    Ok(bcu.has_rust())
+}
+
 /// Writes the Rust crates of the package at `root`, and the files it needs to
 /// start with. `None` if it has no Rust. If it is not a part of the project at
 /// `home`, nothing is written into its own folder.

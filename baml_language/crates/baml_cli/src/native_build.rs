@@ -21,10 +21,13 @@ use crate::{
     rust::{self, RustOptions, RustPackage},
 };
 
-/// How much to optimize the user's Rust.
+/// Controls native/Wasm link and metadata settings (`baml build` vs `run`/`test`).
+///
+/// Cargo's Rust build profile is controlled separately via `--rust-profile` and
+/// `[rust].profile` (defaulting to `release` across all commands).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeBuildProfile {
-    /// For `baml run` and `baml test`, where a fast build matters more.
+    /// For `baml run` and `baml test`.
     Dev,
     /// For `baml build`.
     Release,

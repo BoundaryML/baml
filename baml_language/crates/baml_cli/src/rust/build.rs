@@ -29,7 +29,7 @@ use super::{
     read, relative, slashes, write, write_inside,
 };
 use crate::{
-    native_build::{NativeBuildConfig, NativeBuildProfile},
+    native_build::NativeBuildConfig,
     native_link::{self, ExtraLinkInputs, NativeOutputKind},
 };
 
@@ -78,10 +78,8 @@ pub(crate) fn build(
     if is_cross {
         cargo.add_target(triple)?;
     }
-    let profile = match config.profile {
-        NativeBuildProfile::Dev => "dev",
-        NativeBuildProfile::Release => "release",
-    };
+    let profile = super::resolve_profile(project, config.rust.rust_profile)?;
+    let profile = profile.as_str();
     // A package that is not for wasm can ask for features that do not compile
     // there, such as the network of `tokio`. Those must not get into a program
     // without that package.
@@ -157,12 +155,13 @@ pub(crate) fn check(packages: &[RustPackage], home: &Home, options: RustOptions)
     let members = Members::read(&cargo, &home.dir, &home.dir)?;
     let profiles = profiles(manifest.table.get("profile"), &user_crates(&members, home))?;
     let host = native_link::host_target_triple();
+    let profile = super::resolve_profile(home, options.rust_profile)?;
     let command = || {
         let mut command = cargo.command(&home.dir);
         command.args(["check", "--quiet"]);
-        // What `baml test --native` compiles for this computer can be used
-        // again, and the other way round.
-        shared_args(&mut command, &home.dir, "dev", &host, &profiles);
+        // Share the same Cargo profile and target dir across `check --rust`,
+        // `test`, `run`, and `build` so dependencies compile once.
+        shared_args(&mut command, &home.dir, profile.as_str(), &host, &profiles);
         if console::colors_enabled_stderr() {
             command.args(["--color", "always"]);
         }
