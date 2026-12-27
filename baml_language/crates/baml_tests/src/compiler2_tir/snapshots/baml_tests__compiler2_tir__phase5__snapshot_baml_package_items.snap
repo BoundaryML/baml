@@ -239,6 +239,7 @@ namespace baml.json:
   class SerializationError { methods: [] }
   class _AliasIndexEntry { methods: [] }
   class _AliasKeyEntry { methods: [] }
+  class _MapKeyConstraint { methods: [] }
   class _SchemaAnalysis { methods: [new, _find_alias_index, _insert_def, discover, solve, _enum_leaf_status, inhabited, status, _finite, _body_inhabited, _body_status, _body_finite, witness_reason, _witness_walk, _witness_def] }
   class _SchemaBuilder { methods: [new, _allocate_key, _class_def_key, _alias_entry, emit, shaped, union_schema, reference_class, reference_alias, class_object] }
   class _SchemaDef { methods: [] }
@@ -273,9 +274,11 @@ namespace baml.json:
   function _naming_key
   function _naming_shows
   function _path
+  function _push_unique_str
   function _shallow_copy_json_map
   function _stringify
   function _to<T>
+  function _unsupported_map_key
   function _variant_documentation
   function _with_null
   function decode<T>

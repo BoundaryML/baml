@@ -252,6 +252,7 @@ impl TextDecoder<'_, '_> {
         // first-key order before key conversion and invalid keys produce full
         // DecodeErrors.
         if !matches!(key, RealizedTy::String) {
+            self.slow_path_only = true;
             return Err(Stop);
         }
         self.parser.reader.open_object()?;

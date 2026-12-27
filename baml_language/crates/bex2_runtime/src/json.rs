@@ -88,11 +88,64 @@ pub(crate) enum JsonTy<'a> {
     Dynamic,
 }
 
+/// Relocation-safe O(1) active container cycle tracker backed by `OSWorker`
+/// root slots. Rebuilds its address set automatically whenever `Heap::gc_epoch`
+/// advances across a safepoint.
+pub(crate) struct RootedActiveSet {
+    roots: Vec<usize>,
+    addrs: HashSet<usize>,
+    gc_epoch: u64,
+}
+
+impl RootedActiveSet {
+    pub(crate) fn new(w: &OSWorker, initial_roots: &[usize]) -> Self {
+        let mut addrs = HashSet::with_capacity(initial_roots.len());
+        for &r in initial_roots {
+            addrs.insert(value_as_raw_ptr(w.get_root(r)) as usize);
+        }
+        Self {
+            roots: initial_roots.to_vec(),
+            addrs,
+            gc_epoch: w.heap().gc_epoch(),
+        }
+    }
+
+    #[inline]
+    fn sync(&mut self, w: &OSWorker) {
+        let cur = w.heap().gc_epoch();
+        if cur != self.gc_epoch {
+            self.addrs.clear();
+            for &r in &self.roots {
+                self.addrs.insert(value_as_raw_ptr(w.get_root(r)) as usize);
+            }
+            self.gc_epoch = cur;
+        }
+    }
+
+    pub(crate) fn push(&mut self, w: &OSWorker, r_container: usize) -> bool {
+        self.sync(w);
+        let addr = value_as_raw_ptr(w.get_root(r_container)) as usize;
+        if !self.addrs.insert(addr) {
+            return false;
+        }
+        self.roots.push(r_container);
+        true
+    }
+
+    pub(crate) fn pop(&mut self, w: &OSWorker) {
+        self.sync(w);
+        if let Some(r) = self.roots.pop() {
+            let addr = value_as_raw_ptr(w.get_root(r)) as usize;
+            self.addrs.remove(&addr);
+        }
+    }
+}
+
 /// Single intermediate JSON tree shared by decode, encode, `json.from`, and `json.to`.
 ///
 /// Allows non-finite `f64` (`NaN`/`±Infinity`) for in-memory `json` values (`NB-24`)
 /// and preserves insertion order for objects.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) enum JsonNode {
     Null,
     Bool(bool),
@@ -102,6 +155,95 @@ pub(crate) enum JsonNode {
     String(String),
     Array(Vec<JsonNode>),
     Object(Vec<(String, JsonNode)>),
+}
+
+impl Clone for JsonNode {
+    fn clone(&self) -> Self {
+        enum CloneFrame<'a> {
+            Array {
+                items: &'a [JsonNode],
+                idx: usize,
+                out: Vec<JsonNode>,
+            },
+            Object {
+                entries: &'a [(String, JsonNode)],
+                idx: usize,
+                out: Vec<(String, JsonNode)>,
+            },
+        }
+
+        let mut frames: Vec<CloneFrame<'_>> = Vec::new();
+        let mut cur_src: Option<&JsonNode> = Some(self);
+        let mut cur_out: Option<JsonNode> = None;
+
+        loop {
+            if let Some(src) = cur_src.take() {
+                match src {
+                    Self::Null => cur_out = Some(Self::Null),
+                    Self::Bool(b) => cur_out = Some(Self::Bool(*b)),
+                    Self::Int(i) => cur_out = Some(Self::Int(*i)),
+                    Self::BigInt(bi) => cur_out = Some(Self::BigInt(bi.clone())),
+                    Self::Float(f) => cur_out = Some(Self::Float(*f)),
+                    Self::String(s) => cur_out = Some(Self::String(s.clone())),
+                    Self::Array(items) => {
+                        frames.push(CloneFrame::Array {
+                            items,
+                            idx: 0,
+                            out: Vec::with_capacity(items.len()),
+                        });
+                    }
+                    Self::Object(entries) => {
+                        frames.push(CloneFrame::Object {
+                            entries,
+                            idx: 0,
+                            out: Vec::with_capacity(entries.len()),
+                        });
+                    }
+                }
+            }
+
+            if let Some(node) = cur_out.take() {
+                match frames.last_mut() {
+                    None => return node,
+                    Some(CloneFrame::Array { out, .. }) => out.push(node),
+                    Some(CloneFrame::Object {
+                        entries, idx, out, ..
+                    }) => {
+                        let key = entries[idx.saturating_sub(1)].0.clone();
+                        out.push((key, node));
+                    }
+                }
+            }
+
+            let Some(top) = frames.last_mut() else {
+                unreachable!("root clone returned above");
+            };
+            match top {
+                CloneFrame::Array { items, idx, out } => {
+                    if *idx < items.len() {
+                        let next = &items[*idx];
+                        *idx += 1;
+                        cur_src = Some(next);
+                    } else {
+                        let completed = Self::Array(std::mem::take(out));
+                        frames.pop();
+                        cur_out = Some(completed);
+                    }
+                }
+                CloneFrame::Object { entries, idx, out } => {
+                    if *idx < entries.len() {
+                        let next = &entries[*idx].1;
+                        *idx += 1;
+                        cur_src = Some(next);
+                    } else {
+                        let completed = Self::Object(std::mem::take(out));
+                        frames.pop();
+                        cur_out = Some(completed);
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Drop for JsonNode {
@@ -190,14 +332,14 @@ impl JsonNode {
     pub(crate) unsafe fn from_baml_json(w: &mut OSWorker, val: Value) -> Result<Self, DecodeErr> {
         enum FromBamlFrame {
             Array {
-                raw: usize,
-                items: Vec<Value>,
+                frame_mark: usize,
+                r_arr: usize,
                 idx: usize,
                 out: Vec<JsonNode>,
             },
             Object {
-                raw: usize,
-                entries: Vec<(String, Value)>,
+                frame_mark: usize,
+                entries: Vec<(String, usize)>,
                 idx: usize,
                 out: Vec<(String, JsonNode)>,
             },
@@ -218,12 +360,13 @@ impl JsonNode {
             err
         }
 
-        let mut active: HashSet<usize> = HashSet::new();
+        let outer_mark = w.root_mark();
+        let mut active = RootedActiveSet::new(w, &[]);
         let mut frames: Vec<FromBamlFrame> = Vec::new();
         let mut cur_val: Option<Value> = Some(val);
         let mut cur_node: Option<JsonNode> = None;
 
-        loop {
+        let res = loop {
             if let Some(v) = cur_val.take() {
                 let v = unwrap_cells(v).unwrap_or(v);
                 if v.is_null() {
@@ -236,7 +379,7 @@ impl JsonNode {
                     cur_node = Some(Self::Float(f));
                 } else {
                     let Some(layout) = (unsafe { value_layout(v) }) else {
-                        return Err(unwind_path(
+                        break Err(unwind_path(
                             &frames,
                             DecodeErr::new("value is not a valid JSON value"),
                         ));
@@ -253,71 +396,68 @@ impl JsonNode {
                             ));
                         }
                         ObjectLayout::Array => {
-                            let raw_ptr = value_as_raw_ptr(v);
-                            let raw = raw_ptr as usize;
-                            if !active.insert(raw) {
-                                return Err(unwind_path(
-                                    &frames,
-                                    DecodeErr::fatal(CYCLIC_JSON_MSG),
-                                ));
+                            let frame_mark = w.root_mark();
+                            let r_arr = w.push_root(v);
+                            if !active.push(w, r_arr) {
+                                break Err(unwind_path(&frames, DecodeErr::fatal(CYCLIC_JSON_MSG)));
                             }
-                            let (len, st) = unsafe {
+                            let raw_ptr = value_as_raw_ptr(w.get_root(r_arr));
+                            let (len, _) = unsafe {
                                 snapshot_array_len_and_storage(raw_ptr.cast::<ArrayObject>())
                             };
-                            let data =
-                                unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                            let mut items = Vec::with_capacity(len);
-                            for i in 0..len {
-                                items.push(unsafe { (*data.add(i)).get_relaxed() });
-                            }
                             frames.push(FromBamlFrame::Array {
-                                raw,
-                                items,
+                                frame_mark,
+                                r_arr,
                                 idx: 0,
                                 out: Vec::with_capacity(len),
                             });
                         }
                         ObjectLayout::Map => {
-                            let raw_ptr = value_as_raw_ptr(v);
-                            let raw = raw_ptr as usize;
-                            if !active.insert(raw) {
-                                return Err(unwind_path(
-                                    &frames,
-                                    DecodeErr::fatal(CYCLIC_JSON_MSG),
-                                ));
+                            let frame_mark = w.root_mark();
+                            let r_map = w.push_root(v);
+                            if !active.push(w, r_map) {
+                                break Err(unwind_path(&frames, DecodeErr::fatal(CYCLIC_JSON_MSG)));
                             }
+                            let raw_ptr = value_as_raw_ptr(w.get_root(r_map));
                             if let Err(e) =
                                 check_map_key_type_serializable(w, raw_ptr.cast::<MapObject>())
                             {
-                                return Err(unwind_path(&frames, DecodeErr::new(e.message)));
+                                break Err(unwind_path(&frames, DecodeErr::new(e.message)));
                             }
-                            let mark = w.root_mark();
-                            let r_map = w.push_root(v);
                             let snapshot = unsafe { snapshot_map_entries_rooted(w, r_map) };
-                            w.pop_roots_to(mark);
+                            let mut seen_keys = HashSet::with_capacity(snapshot.len());
                             let mut entries = Vec::with_capacity(snapshot.len());
+                            let mut key_err = None;
                             for (ek, ev, _) in snapshot {
                                 let k_str = match unsafe { encode_map_key_str(ek, false) } {
                                     Ok(s) => s,
                                     Err(e) => {
-                                        return Err(unwind_path(
-                                            &frames,
-                                            DecodeErr::new(e.message),
-                                        ));
+                                        key_err = Some(DecodeErr::new(e.message));
+                                        break;
                                     }
                                 };
-                                entries.push((k_str, ev));
+                                if !seen_keys.insert(k_str.clone()) {
+                                    key_err = Some(DecodeErr::new(format!(
+                                        "duplicate JSON object key `{k_str}` after key conversion"
+                                    )));
+                                    break;
+                                }
+                                let r_ev = w.push_root(ev);
+                                entries.push((k_str, r_ev));
+                            }
+                            if let Some(err) = key_err {
+                                break Err(unwind_path(&frames, err));
                             }
                             let cap = entries.len();
                             frames.push(FromBamlFrame::Object {
-                                raw,
+                                frame_mark,
                                 entries,
                                 idx: 0,
                                 out: Vec::with_capacity(cap),
                             });
                         }
                         _ => {
-                            return Err(unwind_path(
+                            break Err(unwind_path(
                                 &frames,
                                 DecodeErr::new(format!(
                                     "expected JSON value, got runtime layout {layout:?}"
@@ -330,7 +470,7 @@ impl JsonNode {
 
             if let Some(node) = cur_node.take() {
                 match frames.last_mut() {
-                    None => return Ok(node),
+                    None => break Ok(node),
                     Some(FromBamlFrame::Array { out, .. }) => out.push(node),
                     Some(FromBamlFrame::Object {
                         entries, idx, out, ..
@@ -346,43 +486,51 @@ impl JsonNode {
             };
             match top {
                 FromBamlFrame::Array {
-                    raw,
-                    items,
+                    frame_mark,
+                    r_arr,
                     idx,
                     out,
                 } => {
-                    if *idx < items.len() {
-                        let next = items[*idx];
+                    let arr_ptr = value_as_raw_ptr(w.get_root(*r_arr)).cast::<ArrayObject>();
+                    let (len, st) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
+                    if *idx < len {
+                        let data =
+                            unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+                        let next = unsafe { (*data.add(*idx)).get_relaxed() };
                         *idx += 1;
                         cur_val = Some(next);
                     } else {
-                        let raw_addr = *raw;
+                        let pop_mark = *frame_mark;
                         let completed = Self::Array(std::mem::take(out));
                         frames.pop();
-                        active.remove(&raw_addr);
+                        active.pop(w);
+                        w.pop_roots_to(pop_mark);
                         cur_node = Some(completed);
                     }
                 }
                 FromBamlFrame::Object {
-                    raw,
+                    frame_mark,
                     entries,
                     idx,
                     out,
                 } => {
                     if *idx < entries.len() {
-                        let next = entries[*idx].1;
+                        let next = w.get_root(entries[*idx].1);
                         *idx += 1;
                         cur_val = Some(next);
                     } else {
-                        let raw_addr = *raw;
+                        let pop_mark = *frame_mark;
                         let completed = Self::Object(std::mem::take(out));
                         frames.pop();
-                        active.remove(&raw_addr);
+                        active.pop(w);
+                        w.pop_roots_to(pop_mark);
                         cur_node = Some(completed);
                     }
                 }
             }
-        }
+        };
+        w.pop_roots_to(outer_mark);
+        res
     }
 
     /// Materializes this [`JsonNode`] iteratively into a dynamic BAML `json` [`Value`]
@@ -1480,13 +1628,22 @@ pub(crate) fn type_reaches_from_json_hook(
     ty: JsonTy<'_>,
     type_args: &[RealizedTy<TypeHead>],
 ) -> bool {
+    const MAX_HOOK_SCAN_STEPS: usize = 512;
+
     let root = realize_json_ty(w, ty, type_args);
     let mut stack: Vec<RealizedTy<TypeHead>> = vec![root];
     let mut visited_classes: HashSet<(usize, Box<[RealizedTy<TypeHead>]>)> = HashSet::new();
     let mut visited_enums: HashSet<usize> = HashSet::new();
     let mut visited_aliases: HashSet<usize> = HashSet::new();
+    let mut steps: usize = 0;
 
     while let Some(cur) = stack.pop() {
+        steps += 1;
+        if steps > MAX_HOOK_SCAN_STEPS {
+            // Bound polymorphic recursion (e.g. `class Nest<T> { inner: Nest<T[]>? }`)
+            // by conservatively delegating to the hook-aware resumable decoder.
+            return true;
+        }
         match cur {
             RealizedTy::Class(head, args) => {
                 let cls = unsafe { head.declaration().cast::<ClassObject>() };
@@ -2504,7 +2661,7 @@ unsafe fn parse_json_node_depth_fast_inner(
     alias_steps: usize,
     opts: JsonReadOpts,
 ) -> Result<Value, FastDecodeErr> {
-    if depth >= MAX_RECURSION_DEPTH {
+    if depth > MAX_RECURSION_DEPTH {
         return Err(DecodeErr::fatal(MAX_NESTING_MSG).into());
     }
     if alias_steps >= MAX_ALIAS_STEPS {
@@ -3203,23 +3360,35 @@ pub(crate) unsafe fn encode_map_key_str(key: Value, aliased: bool) -> Result<Str
     }
 }
 
-/// Collects `(json_key, value, is_flatten_key)` entries for encoding a class
-/// instance, honoring `@sap.Skip`, `@baml.json.Rename`, `@@baml.json.OmitNulls`,
-/// shared keys, and `@baml.json.Flatten` inline splicing where any non-omitted
-/// declared field wins over a colliding flattened map key.
-pub(crate) unsafe fn collect_instance_encode_fields(
+/// Collects `(json_key, value_root, is_flatten_key)` entries for encoding a
+/// GC-rooted class instance, honoring `@sap.Skip`, `@baml.json.Rename`,
+/// `@@baml.json.OmitNulls`, shared keys, and `@baml.json.Flatten` inline
+/// splicing where any non-omitted declared field wins over a colliding
+/// flattened map key.
+///
+/// Every returned `usize` is a live `OSWorker` root slot pushed onto `worker`
+/// BEFORE any safepoint-capable `snapshot_map_entries_rooted` call, so moving
+/// GC cannot invalidate pending entries. The caller is responsible for popping
+/// `worker`'s root stack back to its pre-call mark once the entries are consumed.
+pub(crate) unsafe fn collect_instance_encode_fields_rooted(
     worker: &mut OSWorker,
-    raw_ptr: *mut u8,
-    type_args: usize,
-    fields_meta: &[ClassField],
+    r_inst: usize,
     cur_opts: JsonWriteOpts,
-) -> Result<Vec<(String, Value, bool)>, SerializeErr> {
-    enum RawSlot {
-        Declared(String, Value),
-        Flatten(Value),
+) -> Result<Vec<(String, usize, bool)>, SerializeErr> {
+    enum RootedSlot {
+        Declared(String, usize),
+        Flatten(usize),
     }
 
-    let mut raw_slots: Vec<RawSlot> = Vec::with_capacity(fields_meta.len());
+    let raw_ptr = value_as_raw_ptr(worker.get_root(r_inst));
+    let inst =
+        unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw_ptr.cast())) };
+    let class = unsafe { *inst.as_ref().class() };
+    let cls_ref = unsafe { class.as_ref() };
+    let type_args = usize::from(*cls_ref.type_args());
+    let fields_meta = cls_ref.fields();
+
+    let mut rooted_slots: Vec<RootedSlot> = Vec::with_capacity(fields_meta.len());
     for (i, field) in fields_meta.iter().enumerate() {
         if cur_opts.aliased && field.attrs.skip {
             continue;
@@ -3227,45 +3396,53 @@ pub(crate) unsafe fn collect_instance_encode_fields(
         let raw_fv = unsafe { (*instance_slots_ptr(raw_ptr).add(type_args + i)).get_relaxed() };
         let field_val = unwrap_cells(raw_fv).unwrap_or(raw_fv);
         if field.attrs.json_flatten {
-            raw_slots.push(RawSlot::Flatten(field_val));
+            let r_flat = worker.push_root(field_val);
+            rooted_slots.push(RootedSlot::Flatten(r_flat));
             continue;
         }
         if (cur_opts.omit_nulls || field.attrs.json_omit_null) && field_val.is_null() {
             continue;
         }
         let key = field_json_key(field, cur_opts.aliased).to_owned();
-        if let Some(existing) = raw_slots.iter_mut().find_map(|s| match s {
-            RawSlot::Declared(k, v) if *k == key => Some(v),
+        let r_val = worker.push_root(field_val);
+        if let Some(existing) = rooted_slots.iter_mut().find_map(|s| match s {
+            RootedSlot::Declared(k, rv) if *k == key => Some(rv),
             _ => None,
         }) {
-            *existing = field_val;
+            *existing = r_val;
         } else {
-            raw_slots.push(RawSlot::Declared(key, field_val));
+            rooted_slots.push(RootedSlot::Declared(key, r_val));
         }
     }
 
-    let declared_keys: Vec<String> = raw_slots
+    let declared_keys: HashSet<String> = rooted_slots
         .iter()
         .filter_map(|s| match s {
-            RawSlot::Declared(k, _) => Some(k.clone()),
-            RawSlot::Flatten(_) => None,
+            RootedSlot::Declared(k, _) => Some(k.clone()),
+            RootedSlot::Flatten(_) => None,
         })
         .collect();
 
-    let mut out = Vec::with_capacity(raw_slots.len());
-    for slot in raw_slots {
+    let mut out = Vec::with_capacity(rooted_slots.len());
+    for slot in rooted_slots {
         match slot {
-            RawSlot::Declared(k, v) => out.push((k, v, false)),
-            RawSlot::Flatten(map_val) => {
+            RootedSlot::Declared(k, rv) => out.push((k, rv, false)),
+            RootedSlot::Flatten(r_map) => {
+                let map_val = worker.get_root(r_map);
                 if unsafe { value_layout(map_val) } == Some(ObjectLayout::Map) {
-                    let mark = worker.root_mark();
-                    let r_map = worker.push_root(map_val);
                     let snapshot = unsafe { snapshot_map_entries_rooted(worker, r_map) };
-                    worker.pop_roots_to(mark);
+                    let mut seen_flat_keys = HashSet::with_capacity(snapshot.len());
                     for (ek, ev, _) in snapshot {
                         let k_str = unsafe { encode_map_key_str(ek, cur_opts.aliased) }?;
+                        if !seen_flat_keys.insert(k_str.clone()) {
+                            return Err(SerializeErr::new(
+                                "map_key",
+                                format!("duplicate JSON object key `{k_str}` after key conversion"),
+                            ));
+                        }
                         if !declared_keys.contains(&k_str) {
-                            out.push((k_str, ev, true));
+                            let r_ev = worker.push_root(ev);
+                            out.push((k_str, r_ev, true));
                         }
                     }
                 }
@@ -3276,34 +3453,42 @@ pub(crate) unsafe fn collect_instance_encode_fields(
 }
 
 /// Iterative heap-stack BAML [`Value`] -> [`JsonNode`] fast-path serializer
-/// with O(1) active-set cycle detection (handles arbitrarily deep acyclic values
-/// such as 100k-deep lists without stack overflow) and immediate non-finite float
-/// rejection when `opts.reject_non_finite` is set.
+/// with relocation-safe O(1) active-set cycle detection (handles arbitrarily
+/// deep acyclic values such as 100k-deep lists without stack overflow) and
+/// immediate non-finite float rejection when `opts.reject_non_finite` is set.
 #[allow(clippy::too_many_lines)]
 pub(crate) unsafe fn value_to_json_node_with_active_fast(
     worker: &mut OSWorker,
     val: Value,
-    initial_active: &[usize],
+    initial_active_roots: &[usize],
     opts: JsonWriteOpts,
 ) -> Result<JsonNode, FastSerializeErr> {
     enum FastEncodeFrame {
         Array {
-            raw: usize,
-            items: Vec<Value>,
+            frame_mark: usize,
+            r_arr: usize,
+            idx: usize,
+            child_opts: JsonWriteOpts,
+            out: Vec<JsonNode>,
+        },
+        Tuple {
+            frame_mark: usize,
+            r_tup: usize,
+            len: usize,
             idx: usize,
             child_opts: JsonWriteOpts,
             out: Vec<JsonNode>,
         },
         Map {
-            raw: usize,
-            entries: Vec<(String, Value)>,
+            frame_mark: usize,
+            entries: Vec<(String, usize)>,
             idx: usize,
             child_opts: JsonWriteOpts,
             out: Vec<(String, JsonNode)>,
         },
         Instance {
-            raw: usize,
-            fields: Vec<(String, Value, bool)>,
+            frame_mark: usize,
+            fields: Vec<(String, usize, bool)>,
             idx: usize,
             child_opts: JsonWriteOpts,
             out: Vec<(String, JsonNode)>,
@@ -3313,7 +3498,7 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
     fn unwind_encode_path(frames: &[FastEncodeFrame], mut err: SerializeErr) -> SerializeErr {
         for frame in frames.iter().rev() {
             match frame {
-                FastEncodeFrame::Array { idx, .. } => {
+                FastEncodeFrame::Array { idx, .. } | FastEncodeFrame::Tuple { idx, .. } => {
                     err = err.prepend_index(idx.saturating_sub(1));
                 }
                 FastEncodeFrame::Map { entries, idx, .. } => {
@@ -3332,12 +3517,13 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
         err
     }
 
-    let mut active: HashSet<usize> = initial_active.iter().copied().collect();
+    let outer_mark = worker.root_mark();
+    let mut active = RootedActiveSet::new(worker, initial_active_roots);
     let mut frames: Vec<FastEncodeFrame> = Vec::new();
     let mut cur_val: Option<(Value, JsonWriteOpts)> = Some((val, opts));
     let mut cur_node: Option<JsonNode> = None;
 
-    loop {
+    let res = loop {
         if let Some((v, cur_opts)) = cur_val.take() {
             let v = unwrap_cells(v).unwrap_or(v);
             if v.is_null() {
@@ -3348,12 +3534,12 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                 cur_node = Some(JsonNode::Int(i));
             } else if let Some(f) = v.as_float() {
                 if cur_opts.reject_non_finite && !f.is_finite() {
-                    return Err(unwind_encode_path(&frames, non_finite_float_err(f)).into());
+                    break Err(unwind_encode_path(&frames, non_finite_float_err(f)).into());
                 }
                 cur_node = Some(JsonNode::Float(f));
             } else {
                 let Some(layout) = (unsafe { value_layout(v) }) else {
-                    return Err(unwind_encode_path(
+                    break Err(unwind_encode_path(
                         &frames,
                         SerializeErr::new(
                             "unserializable",
@@ -3385,7 +3571,7 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                     ObjectLayout::EnumVariant => {
                         let ev = unsafe { &*value_as_raw_ptr(v).cast::<EnumVariantObject>() };
                         if cur_opts.aliased && ev.attrs.skip {
-                            return Err(unwind_encode_path(
+                            break Err(unwind_encode_path(
                                 &frames,
                                 SerializeErr::new(
                                     "enum",
@@ -3402,90 +3588,99 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                         ));
                     }
                     ObjectLayout::Array => {
-                        let raw_ptr = value_as_raw_ptr(v);
-                        let raw = raw_ptr as usize;
-                        if !active.insert(raw) {
-                            return Err(unwind_encode_path(
+                        let frame_mark = worker.root_mark();
+                        let r_arr = worker.push_root(v);
+                        if !active.push(worker, r_arr) {
+                            break Err(unwind_encode_path(
                                 &frames,
                                 SerializeErr::new("cycle", "cyclic array in JSON serialization"),
                             )
                             .into());
                         }
-                        let (len, st) = unsafe {
+                        let raw_ptr = value_as_raw_ptr(worker.get_root(r_arr));
+                        let (len, _) = unsafe {
                             snapshot_array_len_and_storage(raw_ptr.cast::<ArrayObject>())
                         };
-                        let data =
-                            unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let mut items = Vec::with_capacity(len);
-                        for i in 0..len {
-                            items.push(unsafe { (*data.add(i)).get_relaxed() });
-                        }
                         frames.push(FastEncodeFrame::Array {
-                            raw,
-                            items,
+                            frame_mark,
+                            r_arr,
                             idx: 0,
                             child_opts,
                             out: Vec::with_capacity(len),
                         });
                     }
                     ObjectLayout::Tuple => {
-                        let raw_ptr = value_as_raw_ptr(v);
-                        let raw = raw_ptr as usize;
-                        if !active.insert(raw) {
-                            return Err(unwind_encode_path(
+                        let frame_mark = worker.root_mark();
+                        let r_tup = worker.push_root(v);
+                        if !active.push(worker, r_tup) {
+                            break Err(unwind_encode_path(
                                 &frames,
                                 SerializeErr::new("cycle", "cyclic tuple in JSON serialization"),
                             )
                             .into());
                         }
+                        let raw_ptr = value_as_raw_ptr(worker.get_root(r_tup));
                         let tup = unsafe {
                             ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(
                                 raw_ptr.cast(),
                             ))
                         };
                         let len = unsafe { *tup.as_ref().len() } as usize;
-                        let mut items = Vec::with_capacity(len);
-                        for i in 0..len {
-                            items.push(unsafe { (*tuple_data_ptr(raw_ptr).add(i)).value });
-                        }
-                        frames.push(FastEncodeFrame::Array {
-                            raw,
-                            items,
+                        frames.push(FastEncodeFrame::Tuple {
+                            frame_mark,
+                            r_tup,
+                            len,
                             idx: 0,
                             child_opts,
                             out: Vec::with_capacity(len),
                         });
                     }
                     ObjectLayout::Map => {
-                        let raw_ptr = value_as_raw_ptr(v);
-                        let raw = raw_ptr as usize;
-                        if !active.insert(raw) {
-                            return Err(unwind_encode_path(
+                        let frame_mark = worker.root_mark();
+                        let r_map = worker.push_root(v);
+                        if !active.push(worker, r_map) {
+                            break Err(unwind_encode_path(
                                 &frames,
                                 SerializeErr::new("cycle", "cyclic map in JSON serialization"),
                             )
                             .into());
                         }
+                        let raw_ptr = value_as_raw_ptr(worker.get_root(r_map));
                         if let Err(e) =
                             check_map_key_type_serializable(worker, raw_ptr.cast::<MapObject>())
                         {
-                            return Err(unwind_encode_path(&frames, e).into());
+                            break Err(unwind_encode_path(&frames, e).into());
                         }
-                        let mark = worker.root_mark();
-                        let r_map = worker.push_root(v);
                         let snapshot = unsafe { snapshot_map_entries_rooted(worker, r_map) };
-                        worker.pop_roots_to(mark);
+                        let mut seen_keys = HashSet::with_capacity(snapshot.len());
                         let mut entries = Vec::with_capacity(snapshot.len());
+                        let mut key_err = None;
                         for (ek, ev, _) in snapshot {
                             let k_str = match unsafe { encode_map_key_str(ek, cur_opts.aliased) } {
                                 Ok(s) => s,
-                                Err(e) => return Err(unwind_encode_path(&frames, e).into()),
+                                Err(e) => {
+                                    key_err = Some(e);
+                                    break;
+                                }
                             };
-                            entries.push((k_str, ev));
+                            if !seen_keys.insert(k_str.clone()) {
+                                key_err = Some(SerializeErr::new(
+                                    "map_key",
+                                    format!(
+                                        "duplicate JSON object key `{k_str}` after key conversion"
+                                    ),
+                                ));
+                                break;
+                            }
+                            let r_ev = worker.push_root(ev);
+                            entries.push((k_str, r_ev));
+                        }
+                        if let Some(e) = key_err {
+                            break Err(unwind_encode_path(&frames, e).into());
                         }
                         let cap = entries.len();
                         frames.push(FastEncodeFrame::Map {
-                            raw,
+                            frame_mark,
                             entries,
                             idx: 0,
                             child_opts,
@@ -3499,10 +3694,10 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                                 has_custom_structural_hook(worker, cls_ref, v, HookKind::ToJson)
                             }
                         {
-                            return Err(FastSerializeErr::NeedsResumable);
+                            break Err(FastSerializeErr::NeedsResumable);
                         }
                         let cname = cls_ref.name().to_string();
-                        return Err(unwind_encode_path(
+                        break Err(unwind_encode_path(
                             &frames,
                             SerializeErr::new(
                                 "unserializable",
@@ -3512,10 +3707,10 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                         .into());
                     }
                     ObjectLayout::Instance => {
-                        let raw_ptr = value_as_raw_ptr(v);
-                        let raw = raw_ptr as usize;
-                        if !active.insert(raw) {
-                            return Err(unwind_encode_path(
+                        let frame_mark = worker.root_mark();
+                        let r_inst = worker.push_root(v);
+                        if !active.push(worker, r_inst) {
+                            break Err(unwind_encode_path(
                                 &frames,
                                 SerializeErr::new(
                                     "cycle",
@@ -3524,6 +3719,8 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                             )
                             .into());
                         }
+                        let inst_val = worker.get_root(r_inst);
+                        let raw_ptr = value_as_raw_ptr(inst_val);
                         let inst = unsafe {
                             ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
                                 raw_ptr.cast(),
@@ -3533,13 +3730,18 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                         let cls_ref = unsafe { class.as_ref() };
                         if !cur_opts.skip_top_custom_hook
                             && unsafe {
-                                has_custom_structural_hook(worker, cls_ref, v, HookKind::ToJson)
+                                has_custom_structural_hook(
+                                    worker,
+                                    cls_ref,
+                                    inst_val,
+                                    HookKind::ToJson,
+                                )
                             }
                         {
-                            return Err(FastSerializeErr::NeedsResumable);
+                            break Err(FastSerializeErr::NeedsResumable);
                         }
                         if cls_ref.kind().contains(ClassKind::RUST) {
-                            return Err(unwind_encode_path(
+                            break Err(unwind_encode_path(
                                 &frames,
                                 SerializeErr::new(
                                     "unserializable",
@@ -3560,25 +3762,20 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                                 (*instance_slots_ptr(raw_ptr).add(type_args + fb_idx)).get_relaxed()
                             };
                             let fb_val = unwrap_cells(raw_fv).unwrap_or(raw_fv);
-                            active.remove(&raw);
+                            active.pop(worker);
+                            worker.pop_roots_to(frame_mark);
                             cur_val = Some((fb_val, child_opts));
                             continue;
                         }
                         let field_entries = match unsafe {
-                            collect_instance_encode_fields(
-                                worker,
-                                raw_ptr,
-                                type_args,
-                                fields_meta,
-                                cur_opts,
-                            )
+                            collect_instance_encode_fields_rooted(worker, r_inst, cur_opts)
                         } {
                             Ok(entries) => entries,
-                            Err(e) => return Err(unwind_encode_path(&frames, e).into()),
+                            Err(e) => break Err(unwind_encode_path(&frames, e).into()),
                         };
                         let cap = field_entries.len();
                         frames.push(FastEncodeFrame::Instance {
-                            raw,
+                            frame_mark,
                             fields: field_entries,
                             idx: 0,
                             child_opts,
@@ -3586,7 +3783,7 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                         });
                     }
                     ObjectLayout::Bytes => {
-                        return Err(unwind_encode_path(
+                        break Err(unwind_encode_path(
                             &frames,
                             SerializeErr::new(
                                 "uint8array",
@@ -3600,21 +3797,21 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                     | ObjectLayout::RawFunction
                     | ObjectLayout::RealizedFunction
                     | ObjectLayout::HostClosure => {
-                        return Err(unwind_encode_path(
+                        break Err(unwind_encode_path(
                             &frames,
                             SerializeErr::new("function", "cannot serialize function to JSON"),
                         )
                         .into());
                     }
                     ObjectLayout::Future => {
-                        return Err(unwind_encode_path(
+                        break Err(unwind_encode_path(
                             &frames,
                             SerializeErr::new("future", "cannot serialize `future` to JSON"),
                         )
                         .into());
                     }
                     other => {
-                        return Err(unwind_encode_path(
+                        break Err(unwind_encode_path(
                             &frames,
                             SerializeErr::new(
                                 "unserializable",
@@ -3629,8 +3826,10 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
 
         if let Some(node) = cur_node.take() {
             match frames.last_mut() {
-                None => return Ok(node),
-                Some(FastEncodeFrame::Array { out, .. }) => out.push(node),
+                None => break Ok(node),
+                Some(FastEncodeFrame::Array { out, .. } | FastEncodeFrame::Tuple { out, .. }) => {
+                    out.push(node);
+                }
                 Some(FastEncodeFrame::Map {
                     entries, idx, out, ..
                 }) => {
@@ -3651,64 +3850,94 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
         };
         match top {
             FastEncodeFrame::Array {
-                raw,
-                items,
+                frame_mark,
+                r_arr,
                 idx,
                 child_opts,
                 out,
             } => {
-                if *idx < items.len() {
-                    let next = items[*idx];
+                let arr_ptr = value_as_raw_ptr(worker.get_root(*r_arr)).cast::<ArrayObject>();
+                let (len, st) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
+                if *idx < len {
+                    let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+                    let next = unsafe { (*data.add(*idx)).get_relaxed() };
                     *idx += 1;
                     cur_val = Some((next, *child_opts));
                 } else {
-                    let raw_addr = *raw;
+                    let pop_mark = *frame_mark;
                     let completed = JsonNode::Array(std::mem::take(out));
                     frames.pop();
-                    active.remove(&raw_addr);
+                    active.pop(worker);
+                    worker.pop_roots_to(pop_mark);
+                    cur_node = Some(completed);
+                }
+            }
+            FastEncodeFrame::Tuple {
+                frame_mark,
+                r_tup,
+                len,
+                idx,
+                child_opts,
+                out,
+            } => {
+                if *idx < *len {
+                    let raw_ptr = value_as_raw_ptr(worker.get_root(*r_tup));
+                    let next = unsafe { (*tuple_data_ptr(raw_ptr).add(*idx)).value };
+                    *idx += 1;
+                    cur_val = Some((next, *child_opts));
+                } else {
+                    let pop_mark = *frame_mark;
+                    let completed = JsonNode::Array(std::mem::take(out));
+                    frames.pop();
+                    active.pop(worker);
+                    worker.pop_roots_to(pop_mark);
                     cur_node = Some(completed);
                 }
             }
             FastEncodeFrame::Map {
-                raw,
+                frame_mark,
                 entries,
                 idx,
                 child_opts,
                 out,
             } => {
                 if *idx < entries.len() {
-                    let next = entries[*idx].1;
+                    let next = worker.get_root(entries[*idx].1);
                     *idx += 1;
                     cur_val = Some((next, *child_opts));
                 } else {
-                    let raw_addr = *raw;
+                    let pop_mark = *frame_mark;
                     let completed = JsonNode::Object(std::mem::take(out));
                     frames.pop();
-                    active.remove(&raw_addr);
+                    active.pop(worker);
+                    worker.pop_roots_to(pop_mark);
                     cur_node = Some(completed);
                 }
             }
             FastEncodeFrame::Instance {
-                raw,
+                frame_mark,
                 fields,
                 idx,
                 child_opts,
                 out,
             } => {
                 if *idx < fields.len() {
-                    let next = fields[*idx].1;
+                    let next = worker.get_root(fields[*idx].1);
                     *idx += 1;
                     cur_val = Some((next, *child_opts));
                 } else {
-                    let raw_addr = *raw;
+                    let pop_mark = *frame_mark;
                     let completed = JsonNode::Object(std::mem::take(out));
                     frames.pop();
-                    active.remove(&raw_addr);
+                    active.pop(worker);
+                    worker.pop_roots_to(pop_mark);
                     cur_node = Some(completed);
                 }
             }
         }
-    }
+    };
+    worker.pop_roots_to(outer_mark);
+    res
 }
 
 // ============================================================================

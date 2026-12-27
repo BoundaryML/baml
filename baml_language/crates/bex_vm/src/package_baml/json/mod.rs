@@ -222,6 +222,24 @@ fn is_json_map_key_decodable(ty: &RealizedTy, vm: &BexVm) -> bool {
     is_json_map_key_decodable_inner(ty, vm, &mut within)
 }
 
+fn enum_has_custom_equals(vm: &BexVm, head: bex_vm_types::TypeHead) -> bool {
+    let Some(equals_head) = vm.lang_head(crate::lang_items::BAML_OPS_EQUALS) else {
+        return false;
+    };
+    let resolver =
+        crate::package_baml::resolve::ImplResolver::for_value(vm, Value::object(head.ptr()));
+    let ty = RealizedTy::Enum(head);
+    let Some((rule, _)) = resolver.resolve_implements_rule(&ty, equals_head, &[]) else {
+        return false;
+    };
+    resolver
+        .rule_method_impl(&rule, "eq")
+        .is_ok_and(|resolved| !resolved.is_default)
+        || resolver
+            .rule_method_impl(&rule, "hash")
+            .is_ok_and(|resolved| !resolved.is_default)
+}
+
 fn is_json_map_key_decodable_inner(ty: &RealizedTy, vm: &BexVm, within: &mut Vec<HeapPtr>) -> bool {
     match ty {
         RealizedTy::String
@@ -230,8 +248,6 @@ fn is_json_map_key_decodable_inner(ty: &RealizedTy, vm: &BexVm, within: &mut Vec
         | RealizedTy::Int
         | RealizedTy::Bigint
         | RealizedTy::Bool
-        | RealizedTy::Enum(_)
-        | RealizedTy::EnumVariant(..)
         | RealizedTy::Literal(
             baml_type::Literal::String(_)
             | baml_type::Literal::Int(_)
@@ -239,6 +255,9 @@ fn is_json_map_key_decodable_inner(ty: &RealizedTy, vm: &BexVm, within: &mut Vec
             | baml_type::Literal::Bool(_),
             _,
         ) => true,
+        RealizedTy::Enum(head) | RealizedTy::EnumVariant(head, _) => {
+            !enum_has_custom_equals(vm, *head)
+        }
         RealizedTy::TypeAlias(head) => {
             let ptr = head.ptr();
             if within.contains(&ptr) {

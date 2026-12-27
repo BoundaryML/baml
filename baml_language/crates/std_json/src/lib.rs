@@ -86,48 +86,63 @@ fn is_valid_rfc8259_number(raw: &str) -> bool {
 
 /// Scans valid JSON text for the first floating-point number token whose value
 /// overflows `f64` and formats its 1-based `(line, column)` matching `bex_vm`.
-fn find_overflow_number_location(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => {
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i += 2;
-                    } else if bytes[i] == b'"' {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
+struct OverflowCursor {
+    locations: Vec<(usize, usize)>,
+    next: usize,
+}
+
+impl OverflowCursor {
+    fn scan(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        let mut locations = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i += 2;
+                        } else if bytes[i] == b'"' {
+                            i += 1;
+                            break;
+                        } else {
+                            i += 1;
+                        }
                     }
                 }
-            }
-            b'-' | b'0'..=b'9' => {
-                let start = i;
-                i += 1;
-                while i < bytes.len()
-                    && matches!(bytes[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
-                {
+                b'-' | b'0'..=b'9' => {
+                    let start = i;
                     i += 1;
+                    while i < bytes.len()
+                        && matches!(bytes[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+                    {
+                        i += 1;
+                    }
+                    let token = &text[start..i];
+                    if token.contains(['.', 'e', 'E'])
+                        && !token.parse::<f64>().is_ok_and(f64::is_finite)
+                    {
+                        let line_start = text[..i].rfind('\n').map_or(0, |nl| nl + 1);
+                        let line = text[..i].matches('\n').count() + 1;
+                        let column = text[line_start..i].chars().count();
+                        locations.push((line, column));
+                    }
                 }
-                let token = &text[start..i];
-                if token.contains(['.', 'e', 'E'])
-                    && !token.parse::<f64>().is_ok_and(f64::is_finite)
-                {
-                    let line_start = text[..i].rfind('\n').map_or(0, |nl| nl + 1);
-                    let line = text[..i].matches('\n').count() + 1;
-                    let column = text[line_start..i].chars().count();
-                    return Some(format!(
-                        "number out of range at line {line} column {column}"
-                    ));
-                }
+                _ => i += 1,
             }
-            _ => i += 1,
+        }
+        Self { locations, next: 0 }
+    }
+
+    fn next_message(&mut self) -> String {
+        if let Some(&(line, column)) = self.locations.get(self.next) {
+            self.next += 1;
+            format!("number out of range at line {line} column {column}")
+        } else {
+            "number out of range".to_owned()
         }
     }
-    None
 }
 
 fn classify_json_number(raw: &str) -> Result<JsonNumber, NumberParseError> {
@@ -530,9 +545,11 @@ enum DeferredJson {
     NumberError(NumberParseError),
 }
 
-struct DeferredJsonSeed;
+struct DeferredJsonSeed<'a> {
+    overflows: &'a mut OverflowCursor,
+}
 
-impl<'de> DeserializeSeed<'de> for DeferredJsonSeed {
+impl<'de> DeserializeSeed<'de> for DeferredJsonSeed<'_> {
     type Value = DeferredJson;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
@@ -543,9 +560,11 @@ impl<'de> DeserializeSeed<'de> for DeferredJsonSeed {
     }
 }
 
-struct NumberTokenOrDeferredSeed;
+struct NumberTokenOrDeferredSeed<'a> {
+    overflows: &'a mut OverflowCursor,
+}
 
-impl<'de> DeserializeSeed<'de> for NumberTokenOrDeferredSeed {
+impl<'de> DeserializeSeed<'de> for NumberTokenOrDeferredSeed<'_> {
     type Value = FirstTokenOrValue<DeferredJson>;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
@@ -556,7 +575,7 @@ impl<'de> DeserializeSeed<'de> for NumberTokenOrDeferredSeed {
     }
 }
 
-impl<'de> Visitor<'de> for NumberTokenOrDeferredSeed {
+impl<'de> Visitor<'de> for NumberTokenOrDeferredSeed<'_> {
     type Value = FirstTokenOrValue<DeferredJson>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -597,39 +616,54 @@ impl<'de> Visitor<'de> for NumberTokenOrDeferredSeed {
 
     fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
         Ok(FirstTokenOrValue::ObjectValue(
-            DeferredJsonSeed.visit_u64::<E>(v)?,
+            DeferredJsonSeed {
+                overflows: self.overflows,
+            }
+            .visit_u64::<E>(v)?,
         ))
     }
 
     fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
         Ok(FirstTokenOrValue::ObjectValue(
-            DeferredJsonSeed.visit_f64::<E>(v)?,
+            DeferredJsonSeed {
+                overflows: self.overflows,
+            }
+            .visit_f64::<E>(v)?,
         ))
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
         Ok(FirstTokenOrValue::ObjectValue(
-            DeferredJsonSeed.visit_seq(seq)?,
+            DeferredJsonSeed {
+                overflows: self.overflows,
+            }
+            .visit_seq(seq)?,
         ))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         Ok(FirstTokenOrValue::ObjectValue(
-            DeferredJsonSeed.visit_map(map)?,
+            DeferredJsonSeed {
+                overflows: self.overflows,
+            }
+            .visit_map(map)?,
         ))
     }
 }
 
-fn deferred_from_number_str(raw: &str) -> DeferredJson {
+fn deferred_from_number_str(raw: &str, overflows: &mut OverflowCursor) -> DeferredJson {
     match classify_json_number(raw) {
         Ok(JsonNumber::Int(i)) => DeferredJson::Int(i),
         Ok(JsonNumber::BigInt(bi)) => DeferredJson::BigInt(bi),
         Ok(JsonNumber::Float(f)) => DeferredJson::Float(f),
+        Err(NumberParseError::Parse(msg)) if msg == "number out of range" => {
+            DeferredJson::NumberError(NumberParseError::Parse(overflows.next_message()))
+        }
         Err(err) => DeferredJson::NumberError(err),
     }
 }
 
-impl<'de> Visitor<'de> for DeferredJsonSeed {
+impl<'de> Visitor<'de> for DeferredJsonSeed<'_> {
     type Value = DeferredJson;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -665,7 +699,7 @@ impl<'de> Visitor<'de> for DeferredJsonSeed {
             Ok(DeferredJson::Float(v))
         } else {
             Ok(DeferredJson::NumberError(NumberParseError::Parse(
-                "number out of range".to_owned(),
+                self.overflows.next_message(),
             )))
         }
     }
@@ -680,7 +714,9 @@ impl<'de> Visitor<'de> for DeferredJsonSeed {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-        while let Some(elem) = seq.next_element_seed(DeferredJsonSeed)? {
+        while let Some(elem) = seq.next_element_seed(DeferredJsonSeed {
+            overflows: self.overflows,
+        })? {
             items.push(elem);
         }
         Ok(DeferredJson::Array(items))
@@ -691,11 +727,20 @@ impl<'de> Visitor<'de> for DeferredJsonSeed {
             return Ok(DeferredJson::Object(Vec::new()));
         };
         let (first_key, first_val) = match first_key {
-            KeyClass::MaybeNumberToken => match map.next_value_seed(NumberTokenOrDeferredSeed)? {
-                FirstTokenOrValue::NumberToken(raw) => return Ok(deferred_from_number_str(&raw)),
+            KeyClass::MaybeNumberToken => match map.next_value_seed(NumberTokenOrDeferredSeed {
+                overflows: self.overflows,
+            })? {
+                FirstTokenOrValue::NumberToken(raw) => {
+                    return Ok(deferred_from_number_str(&raw, self.overflows));
+                }
                 FirstTokenOrValue::ObjectValue(val) => (SERDE_JSON_NUMBER_TOKEN.to_owned(), val),
             },
-            KeyClass::Key(k) => (k.into_owned(), map.next_value_seed(DeferredJsonSeed)?),
+            KeyClass::Key(k) => (
+                k.into_owned(),
+                map.next_value_seed(DeferredJsonSeed {
+                    overflows: self.overflows,
+                })?,
+            ),
         };
 
         let mut entries: Vec<(String, DeferredJson)> =
@@ -704,7 +749,9 @@ impl<'de> Visitor<'de> for DeferredJsonSeed {
         let mut index: Option<HashMap<String, usize>> = None;
 
         while let Some(k) = map.next_key_seed(BorrowedStrSeed)? {
-            let v = map.next_value_seed(DeferredJsonSeed)?;
+            let v = map.next_value_seed(DeferredJsonSeed {
+                overflows: self.overflows,
+            })?;
             if let Some(ref mut idx_map) = index {
                 if let Some(&pos) = idx_map.get(k.as_ref()) {
                     entries[pos].1 = v;
@@ -777,7 +824,12 @@ fn parse_deferred_into_gc<'s>(
     crate::bindings::GcThrow<'s, Root<'s, crate::bindings::json::ParseError::Instance>>,
 > {
     let mut de = serde_json::Deserializer::from_str(text);
-    let node = match DeferredJsonSeed.deserialize(&mut de) {
+    let mut overflows = OverflowCursor::scan(text);
+    let node = match (DeferredJsonSeed {
+        overflows: &mut overflows,
+    })
+    .deserialize(&mut de)
+    {
         Ok(n) => n,
         Err(e) => {
             return Err(gc
@@ -796,16 +848,9 @@ fn parse_deferred_into_gc<'s>(
     }
     match materialize_deferred(gc, node) {
         Ok(root) => Ok(root),
-        Err(NumberParseError::Parse(message)) => {
-            let message = if message == "number out of range" {
-                find_overflow_number_location(text).unwrap_or(message)
-            } else {
-                message
-            };
-            Err(gc
-                .alloc_owned(crate::bindings::json::ParseError::Owned { message })
-                .into())
-        }
+        Err(NumberParseError::Parse(message)) => Err(gc
+            .alloc_owned(crate::bindings::json::ParseError::Owned { message })
+            .into()),
         Err(NumberParseError::AllocFailure(message)) => Err(crate::bindings::GcThrow::Panic(
             crate::bindings::Panic::AllocFailure(
                 gc.alloc_owned(crate::bindings::panics::AllocFailure::Owned { message }),

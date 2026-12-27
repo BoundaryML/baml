@@ -263,48 +263,63 @@ enum ParsedNumber {
 
 /// Scans valid JSON text for the first floating-point number token whose value
 /// overflows `f64` and formats its 1-based `(line, column)` matching `bex_vm`.
-fn find_overflow_number_location(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => {
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i += 2;
-                    } else if bytes[i] == b'"' {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
+struct OverflowCursor {
+    locations: Vec<(usize, usize)>,
+    next: usize,
+}
+
+impl OverflowCursor {
+    fn scan(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        let mut locations = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i += 2;
+                        } else if bytes[i] == b'"' {
+                            i += 1;
+                            break;
+                        } else {
+                            i += 1;
+                        }
                     }
                 }
-            }
-            b'-' | b'0'..=b'9' => {
-                let start = i;
-                i += 1;
-                while i < bytes.len()
-                    && matches!(bytes[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
-                {
+                b'-' | b'0'..=b'9' => {
+                    let start = i;
                     i += 1;
+                    while i < bytes.len()
+                        && matches!(bytes[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+                    {
+                        i += 1;
+                    }
+                    let token = &text[start..i];
+                    if token.contains(['.', 'e', 'E'])
+                        && !token.parse::<f64>().is_ok_and(f64::is_finite)
+                    {
+                        let line_start = text[..i].rfind('\n').map_or(0, |nl| nl + 1);
+                        let line = text[..i].matches('\n').count() + 1;
+                        let column = text[line_start..i].chars().count();
+                        locations.push((line, column));
+                    }
                 }
-                let token = &text[start..i];
-                if token.contains(['.', 'e', 'E'])
-                    && !token.parse::<f64>().is_ok_and(f64::is_finite)
-                {
-                    let line_start = text[..i].rfind('\n').map_or(0, |nl| nl + 1);
-                    let line = text[..i].matches('\n').count() + 1;
-                    let column = text[line_start..i].chars().count();
-                    return Some(format!(
-                        "number out of range at line {line} column {column}"
-                    ));
-                }
+                _ => i += 1,
             }
-            _ => i += 1,
+        }
+        Self { locations, next: 0 }
+    }
+
+    fn next_message(&mut self) -> String {
+        if let Some(&(line, column)) = self.locations.get(self.next) {
+            self.next += 1;
+            format!("number out of range at line {line} column {column}")
+        } else {
+            "number out of range".to_owned()
         }
     }
-    None
 }
 
 fn classify_number_str(raw: &str) -> Result<ParsedNumber, String> {
@@ -431,9 +446,11 @@ enum DeferredNode {
     Object(Vec<(String, DeferredNode)>),
 }
 
-struct DeferredNodeSeed;
+struct DeferredNodeSeed<'a> {
+    overflows: &'a mut OverflowCursor,
+}
 
-impl<'de> DeserializeSeed<'de> for DeferredNodeSeed {
+impl<'de> DeserializeSeed<'de> for DeferredNodeSeed<'_> {
     type Value = DeferredNode;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
@@ -444,9 +461,11 @@ impl<'de> DeserializeSeed<'de> for DeferredNodeSeed {
     }
 }
 
-struct NumberTokenOrDeferredNodeSeed;
+struct NumberTokenOrDeferredNodeSeed<'a> {
+    overflows: &'a mut OverflowCursor,
+}
 
-impl<'de> DeserializeSeed<'de> for NumberTokenOrDeferredNodeSeed {
+impl<'de> DeserializeSeed<'de> for NumberTokenOrDeferredNodeSeed<'_> {
     type Value = FirstTokenOrValue<DeferredNode>;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
@@ -457,7 +476,7 @@ impl<'de> DeserializeSeed<'de> for NumberTokenOrDeferredNodeSeed {
     }
 }
 
-impl<'de> Visitor<'de> for NumberTokenOrDeferredNodeSeed {
+impl<'de> Visitor<'de> for NumberTokenOrDeferredNodeSeed<'_> {
     type Value = FirstTokenOrValue<DeferredNode>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -506,30 +525,42 @@ impl<'de> Visitor<'de> for NumberTokenOrDeferredNodeSeed {
 
     fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
         Ok(FirstTokenOrValue::ObjectValue(
-            DeferredNodeSeed.visit_u64::<E>(v)?,
+            DeferredNodeSeed {
+                overflows: self.overflows,
+            }
+            .visit_u64::<E>(v)?,
         ))
     }
 
     fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
         Ok(FirstTokenOrValue::ObjectValue(
-            DeferredNodeSeed.visit_f64::<E>(v)?,
+            DeferredNodeSeed {
+                overflows: self.overflows,
+            }
+            .visit_f64::<E>(v)?,
         ))
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
         Ok(FirstTokenOrValue::ObjectValue(
-            DeferredNodeSeed.visit_seq(seq)?,
+            DeferredNodeSeed {
+                overflows: self.overflows,
+            }
+            .visit_seq(seq)?,
         ))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         Ok(FirstTokenOrValue::ObjectValue(
-            DeferredNodeSeed.visit_map(map)?,
+            DeferredNodeSeed {
+                overflows: self.overflows,
+            }
+            .visit_map(map)?,
         ))
     }
 }
 
-impl<'de> Visitor<'de> for DeferredNodeSeed {
+impl<'de> Visitor<'de> for DeferredNodeSeed<'_> {
     type Value = DeferredNode;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -564,7 +595,7 @@ impl<'de> Visitor<'de> for DeferredNodeSeed {
         if v.is_finite() {
             Ok(DeferredNode::Valid(JsonNode::Float(v)))
         } else {
-            Ok(DeferredNode::NumberErr("number out of range".to_owned()))
+            Ok(DeferredNode::NumberErr(self.overflows.next_message()))
         }
     }
 
@@ -578,7 +609,9 @@ impl<'de> Visitor<'de> for DeferredNodeSeed {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-        while let Some(elem) = seq.next_element_seed(DeferredNodeSeed)? {
+        while let Some(elem) = seq.next_element_seed(DeferredNodeSeed {
+            overflows: self.overflows,
+        })? {
             items.push(elem);
         }
         Ok(DeferredNode::Array(items))
@@ -589,20 +622,34 @@ impl<'de> Visitor<'de> for DeferredNodeSeed {
             return Ok(DeferredNode::Object(Vec::new()));
         };
         let (first_key, first_val) = match first_key {
-            KeyClass::MaybeNumberToken => match map
-                .next_value_seed(NumberTokenOrDeferredNodeSeed)?
-            {
-                FirstTokenOrValue::NumberToken(raw) => {
-                    return Ok(match classify_number_str(&raw) {
-                        Ok(ParsedNumber::Int(i)) => DeferredNode::Valid(JsonNode::Int(i)),
-                        Ok(ParsedNumber::BigInt(bi)) => DeferredNode::Valid(JsonNode::BigInt(bi)),
-                        Ok(ParsedNumber::Float(f)) => DeferredNode::Valid(JsonNode::Float(f)),
-                        Err(msg) => DeferredNode::NumberErr(msg),
-                    });
+            KeyClass::MaybeNumberToken => {
+                match map.next_value_seed(NumberTokenOrDeferredNodeSeed {
+                    overflows: self.overflows,
+                })? {
+                    FirstTokenOrValue::NumberToken(raw) => {
+                        return Ok(match classify_number_str(&raw) {
+                            Ok(ParsedNumber::Int(i)) => DeferredNode::Valid(JsonNode::Int(i)),
+                            Ok(ParsedNumber::BigInt(bi)) => {
+                                DeferredNode::Valid(JsonNode::BigInt(bi))
+                            }
+                            Ok(ParsedNumber::Float(f)) => DeferredNode::Valid(JsonNode::Float(f)),
+                            Err(msg) if msg == "number out of range" => {
+                                DeferredNode::NumberErr(self.overflows.next_message())
+                            }
+                            Err(msg) => DeferredNode::NumberErr(msg),
+                        });
+                    }
+                    FirstTokenOrValue::ObjectValue(val) => {
+                        (SERDE_JSON_NUMBER_TOKEN.to_owned(), val)
+                    }
                 }
-                FirstTokenOrValue::ObjectValue(val) => (SERDE_JSON_NUMBER_TOKEN.to_owned(), val),
-            },
-            KeyClass::Key(k) => (k.into_owned(), map.next_value_seed(DeferredNodeSeed)?),
+            }
+            KeyClass::Key(k) => (
+                k.into_owned(),
+                map.next_value_seed(DeferredNodeSeed {
+                    overflows: self.overflows,
+                })?,
+            ),
         };
 
         let mut entries: Vec<(String, DeferredNode)> =
@@ -610,7 +657,9 @@ impl<'de> Visitor<'de> for DeferredNodeSeed {
         entries.push((first_key, first_val));
         let mut index: Option<HashMap<String, usize>> = None;
         while let Some(k) = map.next_key_seed(BorrowedStrSeed)? {
-            let v = map.next_value_seed(DeferredNodeSeed)?;
+            let v = map.next_value_seed(DeferredNodeSeed {
+                overflows: self.overflows,
+            })?;
             if let Some(ref mut idx_map) = index {
                 if let Some(&pos) = idx_map.get(k.as_ref()) {
                     entries[pos].1 = v;
@@ -826,17 +875,14 @@ pub(crate) fn parse_json_str_to_node(raw: &str) -> Result<JsonNode, String> {
                 // (e.g. `{"x":1e400,"x":0}`) resolve last-value-wins before
                 // reporting conversion errors on surviving values.
                 let mut de2 = serde_json::Deserializer::from_str(raw);
-                let deferred = DeferredNodeSeed
-                    .deserialize(&mut de2)
-                    .map_err(|e2| e2.to_string())?;
+                let mut overflows = OverflowCursor::scan(raw);
+                let deferred = (DeferredNodeSeed {
+                    overflows: &mut overflows,
+                })
+                .deserialize(&mut de2)
+                .map_err(|e2| e2.to_string())?;
                 de2.end().map_err(|e2| e2.to_string())?;
-                return resolve_deferred_node(deferred).map_err(|msg| {
-                    if msg == "number out of range" {
-                        find_overflow_number_location(raw).unwrap_or(msg)
-                    } else {
-                        msg
-                    }
-                });
+                return resolve_deferred_node(deferred);
             }
             Err(e.to_string())
         }
@@ -2414,13 +2460,13 @@ unsafe fn copy_baml_json_val(
 ) -> Result<Value, DirectToOutcome> {
     enum CheckFrame {
         Array {
-            raw: usize,
-            items: Vec<Value>,
+            frame_mark: usize,
+            r_arr: usize,
             idx: usize,
         },
         Map {
-            raw: usize,
-            entries: Vec<(String, Value)>,
+            frame_mark: usize,
+            entries: Vec<(String, usize)>,
             idx: usize,
         },
     }
@@ -2453,14 +2499,13 @@ unsafe fn copy_baml_json_val(
         err
     }
 
-    // Pass 1: Zero-allocation iterative cycle & validity check (handles 100k+ depth).
-    let mut active: HashSet<usize> = outer_active
-        .iter()
-        .map(|&r| value_as_raw_ptr(w.get_root(r)) as usize)
-        .collect();
+    // Pass 1: GC-rooted iterative cycle & validity check (handles 100k+ depth).
+    let check_mark = w.root_mark();
+    let r_root_val = w.push_root(val);
+    let mut active = crate::json::RootedActiveSet::new(w, outer_active);
     let mut check_frames: Vec<CheckFrame> = Vec::new();
-    let mut cur_val: Option<Value> = Some(val);
-    loop {
+    let mut cur_val: Option<Value> = Some(w.get_root(r_root_val));
+    let check_res: Result<(), DirectToOutcome> = loop {
         if let Some(v) = cur_val.take() {
             let v = unwrap_cells(v).unwrap_or(v);
             if v.is_null()
@@ -2478,93 +2523,113 @@ unsafe fn copy_baml_json_val(
                         | ObjectLayout::StringSlice,
                     ) => {}
                     Some(ObjectLayout::Array) => {
-                        let raw_ptr = value_as_raw_ptr(v);
-                        let raw = raw_ptr as usize;
-                        if !active.insert(raw) {
-                            return Err(DirectToOutcome::Fatal(unwind_cycle(
+                        let frame_mark = w.root_mark();
+                        let r_arr = w.push_root(v);
+                        if !active.push(w, r_arr) {
+                            break Err(DirectToOutcome::Fatal(unwind_cycle(
                                 &check_frames,
                                 DecodeErr::fatal(CYCLIC_JSON_MSG),
                             )));
                         }
-                        let (len, st) = unsafe {
-                            snapshot_array_len_and_storage(raw_ptr.cast::<ArrayObject>())
-                        };
-                        let data =
-                            unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let mut items = Vec::with_capacity(len);
-                        for i in 0..len {
-                            items.push(unsafe { (*data.add(i)).get_relaxed() });
-                        }
-                        check_frames.push(CheckFrame::Array { raw, items, idx: 0 });
+                        check_frames.push(CheckFrame::Array {
+                            frame_mark,
+                            r_arr,
+                            idx: 0,
+                        });
                     }
                     Some(ObjectLayout::Map) => {
-                        let raw_ptr = value_as_raw_ptr(v);
-                        let raw = raw_ptr as usize;
-                        if !active.insert(raw) {
-                            return Err(DirectToOutcome::Fatal(unwind_cycle(
+                        let frame_mark = w.root_mark();
+                        let r_m = w.push_root(v);
+                        if !active.push(w, r_m) {
+                            break Err(DirectToOutcome::Fatal(unwind_cycle(
                                 &check_frames,
                                 DecodeErr::fatal(CYCLIC_JSON_MSG),
                             )));
                         }
+                        let raw_ptr = value_as_raw_ptr(w.get_root(r_m));
                         if crate::json::check_map_key_type_serializable(
                             w,
                             raw_ptr.cast::<bex2_heap_types::MapObject>(),
                         )
                         .is_err()
                         {
-                            return Err(DirectToOutcome::Fallback);
+                            break Err(DirectToOutcome::Fallback);
                         }
-                        let mark = w.root_mark();
-                        let r_m = w.push_root(v);
                         let snapshot = unsafe { snapshot_map_entries_rooted(w, r_m) };
-                        w.pop_roots_to(mark);
+                        let mut seen_keys = HashSet::with_capacity(snapshot.len());
                         let mut entries = Vec::with_capacity(snapshot.len());
+                        let mut bad_key = false;
                         for (ek, ev, _) in snapshot {
                             let Ok(k_str) = (unsafe { crate::json::encode_map_key_str(ek, false) })
                             else {
-                                return Err(DirectToOutcome::Fallback);
+                                bad_key = true;
+                                break;
                             };
-                            entries.push((k_str, ev));
+                            if !seen_keys.insert(k_str.clone()) {
+                                bad_key = true;
+                                break;
+                            }
+                            let r_ev = w.push_root(ev);
+                            entries.push((k_str, r_ev));
+                        }
+                        if bad_key {
+                            break Err(DirectToOutcome::Fallback);
                         }
                         check_frames.push(CheckFrame::Map {
-                            raw,
+                            frame_mark,
                             entries,
                             idx: 0,
                         });
                     }
-                    _ => return Err(DirectToOutcome::Fallback),
+                    _ => break Err(DirectToOutcome::Fallback),
                 }
             }
         }
 
         let Some(top) = check_frames.last_mut() else {
-            break;
+            break Ok(());
         };
         match top {
-            CheckFrame::Array { raw, items, idx } => {
-                if *idx < items.len() {
-                    let next = items[*idx];
+            CheckFrame::Array {
+                frame_mark,
+                r_arr,
+                idx,
+            } => {
+                let arr_ptr = value_as_raw_ptr(w.get_root(*r_arr)).cast::<ArrayObject>();
+                let (len, st) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
+                if *idx < len {
+                    let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+                    let next = unsafe { (*data.add(*idx)).get_relaxed() };
                     *idx += 1;
                     cur_val = Some(next);
                 } else {
-                    let raw_addr = *raw;
+                    let pop_mark = *frame_mark;
                     check_frames.pop();
-                    active.remove(&raw_addr);
+                    active.pop(w);
+                    w.pop_roots_to(pop_mark);
                 }
             }
-            CheckFrame::Map { raw, entries, idx } => {
+            CheckFrame::Map {
+                frame_mark,
+                entries,
+                idx,
+            } => {
                 if *idx < entries.len() {
-                    let next = entries[*idx].1;
+                    let next = w.get_root(entries[*idx].1);
                     *idx += 1;
                     cur_val = Some(next);
                 } else {
-                    let raw_addr = *raw;
+                    let pop_mark = *frame_mark;
                     check_frames.pop();
-                    active.remove(&raw_addr);
+                    active.pop(w);
+                    w.pop_roots_to(pop_mark);
                 }
             }
         }
-    }
+    };
+    let val = w.get_root(r_root_val);
+    w.pop_roots_to(check_mark);
+    check_res?;
 
     // Pass 2: Iterative deep clone into fresh `json[]` / `map<string, json>` containers.
     let json_ty = dynamic_json_elem_type(w);
@@ -2611,14 +2676,18 @@ unsafe fn copy_baml_json_val(
                     Some(ObjectLayout::Map) => {
                         let r_src = w.push_root(src);
                         let snapshot = unsafe { snapshot_map_entries_rooted(w, r_src) };
-                        let mut r_entries = Vec::with_capacity(snapshot.len());
-                        for (ek, ev, _) in snapshot {
-                            let k_str = unsafe { crate::json::encode_map_key_str(ek, false) }
-                                .unwrap_or_default();
-                            let r_v = w.push_root(ev);
+                        let raw_roots: Vec<(usize, usize)> = snapshot
+                            .into_iter()
+                            .map(|(ek, ev, _)| (w.push_root(ek), w.push_root(ev)))
+                            .collect();
+                        let mut r_entries = Vec::with_capacity(raw_roots.len());
+                        for (r_ek, r_ev) in raw_roots {
+                            let k_str =
+                                unsafe { crate::json::encode_map_key_str(w.get_root(r_ek), false) }
+                                    .unwrap_or_default();
                             let k_val = w.alloc_string_val(&k_str);
                             let r_k = w.push_root(k_val);
-                            r_entries.push((r_k, r_v));
+                            r_entries.push((r_k, r_ev));
                         }
                         let dst = w.alloc_map_val(r_entries.len(), str_ty, json_ty);
                         let r_dst = w.push_root(dst);
@@ -2710,7 +2779,7 @@ unsafe fn decode_baml_val_depth(
     opts: JsonReadOpts,
     active: &mut Vec<usize>,
 ) -> DirectToOutcome {
-    if depth >= MAX_RECURSION_DEPTH {
+    if depth > MAX_RECURSION_DEPTH {
         return DirectToOutcome::Fallback;
     }
     let val = unwrap_cells(val).unwrap_or(val);

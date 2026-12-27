@@ -858,16 +858,27 @@ impl Walker<'_, '_> {
             return Err(self.refuse(vm, STRING_MAP_REQUIRED, "map_key"));
         }
         let entries = map.snapshot_entries();
+        let mut seen_keys = std::collections::HashSet::with_capacity(entries.len());
         let mut children = Vec::with_capacity(entries.len());
         for (key, value) in entries {
-            let key_val = if vm.as_string(&key).is_ok() {
-                key
+            let (k_str, key_val) = if let Ok(s) = vm.as_string(&key) {
+                (s.as_str().to_owned(), key)
             } else {
                 match super::encode_json_map_key(vm, key, self.options.naming) {
-                    Ok(k_str) => Value::object(vm.alloc_string(k_str)),
+                    Ok(k_str) => {
+                        let kv = Value::object(vm.alloc_string(k_str.clone()));
+                        (k_str, kv)
+                    }
                     Err((reason, msg)) => return Err(self.refuse(vm, msg, reason)),
                 }
             };
+            if !seen_keys.insert(k_str.clone()) {
+                return Err(self.refuse(
+                    vm,
+                    format!("duplicate JSON object key `{k_str}` after key conversion"),
+                    "map_key",
+                ));
+            }
             children.push((Some(Slot::Key(key_val)), value));
         }
         self.push(vm, ptr, FrameKind::Object, children, spliced)?;

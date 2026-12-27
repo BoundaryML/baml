@@ -45,7 +45,7 @@ use crate::{
     json::{
         DecodeErr, FastDecodeErr, FastSerializeErr, JsonNode, JsonReadOpts, JsonTy, JsonWriteOpts,
         SerializeErr, alloc_typed_map, alloc_typed_tuple_from_roots, check_map_key_type_decodable,
-        check_map_key_type_serializable, collect_instance_encode_fields, empty_value_for_ty,
+        check_map_key_type_serializable, collect_instance_encode_fields_rooted, empty_value_for_ty,
         encode_map_key_str, extract_decode_error_instance, field_json_key, json_alias_head,
         parse_json_map_key, parse_json_node_depth_fast, parse_json_node_fast, realize_json_ty,
         realize_json_ty_to_type_ptr, select_tagged_union_member, select_union_member_structurally,
@@ -298,6 +298,15 @@ impl RootPool {
         let (_, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
         let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
         unsafe { (*data.add(idx)).get_relaxed() }
+    }
+
+    #[inline]
+    fn set(&self, w: &OSWorker, idx: usize, val: Value) {
+        let cur_arr = value_as_raw_ptr(w.get_root(self.r_arr)).cast::<ArrayObject>();
+        let (_, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
+        let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+        w.heap()
+            .store_slot(w.no_gc(), unsafe { &*data.add(idx) }, val);
     }
 }
 
@@ -2287,33 +2296,37 @@ impl MapOpDriver {
                             let tr_map = w.push_root(v_map);
                             let obj = unsafe { lock_container_rooted::<MapObject>(w, tr_map) };
                             let fresh_epoch = unsafe { (*obj).epoch.load(Ordering::Relaxed) };
-                            let structure_intact = unsafe { (*obj).len } == *snapshot_len
-                                && unsafe { (*obj).used } == *snapshot_used
-                                && candidates.iter().all(|&(ei, rk, _)| {
-                                    unsafe {
-                                        map_entry_value_if_key_unchanged(
-                                            obj,
-                                            ei,
-                                            *hash,
-                                            pool.get(w, rk),
-                                        )
-                                    }
-                                    .is_some()
-                                });
+                            let mut refreshed_vals: Vec<Value> =
+                                Vec::with_capacity(candidates.len());
+                            let mut structure_intact = unsafe { (*obj).len } == *snapshot_len
+                                && unsafe { (*obj).used } == *snapshot_used;
                             if structure_intact {
-                                let fresh_matched = if matched {
-                                    let (ei, rk, _) = candidates[*cand_idx];
-                                    unsafe {
+                                for &(ei, rk, _) in candidates.iter() {
+                                    if let Some(cur_val) = unsafe {
                                         map_entry_value_if_key_unchanged(
                                             obj,
                                             ei,
                                             *hash,
                                             pool.get(w, rk),
                                         )
+                                    } {
+                                        refreshed_vals.push(cur_val);
+                                    } else {
+                                        structure_intact = false;
+                                        break;
                                     }
-                                } else {
-                                    None
-                                };
+                                }
+                            }
+                            if structure_intact {
+                                // Refresh every candidate's cached value from the locked map so
+                                // in-place value updates to other candidates during `eq` are
+                                // observed instead of returning stale snapshotted values.
+                                for ((_, _, rv), fresh_val) in
+                                    candidates.iter().zip(refreshed_vals.iter().copied())
+                                {
+                                    pool.set(w, *rv, fresh_val);
+                                }
+                                let fresh_matched = matched.then(|| refreshed_vals[*cand_idx]);
                                 unsafe { unlock_container(obj) };
                                 w.pop_roots_to(tmark);
                                 *snapshot_epoch = fresh_epoch;
@@ -2373,7 +2386,7 @@ impl MapOpDriver {
                         if w.has_exception() {
                             return DriverStep::Done(Value::NULL);
                         }
-                        let probe_res = if matched {
+                        let mut probe_res = if matched {
                             let (ei, bi, _) = candidates[*cand_idx];
                             Some(Ok((ei, bi)))
                         } else {
@@ -2386,30 +2399,46 @@ impl MapOpDriver {
                                 Some(Err(*first_insert_bucket))
                             }
                         };
-                        let Some(probe_res) = probe_res else {
+                        let Some(mut probe_res) = probe_res.take() else {
                             continue;
                         };
+                        let matched_cand_idx = matched.then_some(*cand_idx);
                         let (hash, retries, saved_epoch, saved_len, saved_used) =
                             (*hash, *retries, *saved_epoch, *saved_len, *saved_used);
                         let tmark = w.root_mark();
                         let v_map = pool.get(w, self.r_map);
                         let tr_map = w.push_root(v_map);
                         let obj = unsafe { lock_container_rooted::<MapObject>(w, tr_map) };
-                        let structure_intact = unsafe { (*obj).epoch.load(Ordering::Relaxed) }
+                        let structure_intact = if unsafe { (*obj).epoch.load(Ordering::Relaxed) }
                             == saved_epoch
-                            || (unsafe { (*obj).len } == saved_len
-                                && unsafe { (*obj).used } == saved_used
-                                && candidates.iter().all(|&(ei, _, rk)| {
-                                    unsafe {
-                                        map_entry_value_if_key_unchanged(
-                                            obj,
-                                            ei,
-                                            hash,
-                                            pool.get(w, rk),
-                                        )
-                                    }
-                                    .is_some()
-                                }));
+                        {
+                            true
+                        } else {
+                            // Epoch bumped during `eq`: re-probe under the lock and accept ONLY
+                            // if the map's key structure and candidate chain are unchanged, using
+                            // the freshly probed bucket / insert slot so a concurrent rehash or
+                            // index build can never leave a stale bucket index.
+                            let (fresh_cands, fresh_fib, _, fresh_len, fresh_used) =
+                                unsafe { map_collect_locked_candidates(obj, hash) };
+                            let same_chain = fresh_len == saved_len
+                                && fresh_used == saved_used
+                                && fresh_cands.len() == candidates.len()
+                                && fresh_cands.iter().zip(candidates.iter()).all(
+                                    |(&(f_ei, _, f_key), &(s_ei, _, s_rk))| {
+                                        let s_key = pool.get(w, s_rk);
+                                        f_ei == s_ei
+                                            && f_key.header() == s_key.header()
+                                            && value_raw_payload(f_key) == value_raw_payload(s_key)
+                                    },
+                                );
+                            if same_chain {
+                                probe_res = match matched_cand_idx {
+                                    Some(mi) => Ok((fresh_cands[mi].0, fresh_cands[mi].1)),
+                                    None => Err(fresh_fib),
+                                };
+                            }
+                            same_chain
+                        };
                         if !structure_intact {
                             unsafe { unlock_container(obj) };
                             w.pop_roots_to(tmark);
@@ -4024,6 +4053,7 @@ enum EncodeFrame {
         entries: Vec<(usize, usize)>,
         idx: usize,
         cur_key: String,
+        seen_keys: HashSet<String>,
         child_opts: JsonWriteOpts,
         out: Vec<(String, JsonNode)>,
     },
@@ -4108,12 +4138,11 @@ impl JsonEncodeDriver {
         val: Value,
         opts: JsonWriteOpts,
     ) -> Result<JsonNode, FastSerializeErr> {
-        let active_addrs: Vec<usize> = self
-            .active
-            .iter()
-            .map(|&r| value_as_raw_ptr(pool.get(w, r)) as usize)
-            .collect();
-        unsafe { value_to_json_node_with_active_fast(w, val, &active_addrs, opts) }
+        let tmark = w.root_mark();
+        let active_roots = pool.push_active_roots(w, &self.active);
+        let res = unsafe { value_to_json_node_with_active_fast(w, val, &active_roots, opts) };
+        w.pop_roots_to(tmark);
+        res
     }
 
     fn start_task(
@@ -4208,13 +4237,15 @@ impl JsonEncodeDriver {
                     return None;
                 }
                 let entries = pool.push_map_entries_snapshot(w, val);
+                let cap = entries.len();
                 self.active.push(task.r_val);
                 self.frames.push(EncodeFrame::Map {
                     entries,
                     idx: 0,
                     cur_key: String::new(),
+                    seen_keys: HashSet::with_capacity(cap),
                     child_opts,
-                    out: Vec::new(),
+                    out: Vec::with_capacity(cap),
                 });
             }
             Some(ObjectLayout::Instance) => {
@@ -4258,19 +4289,24 @@ impl JsonEncodeDriver {
                     });
                     return None;
                 }
-                let raw_entries = match unsafe {
-                    collect_instance_encode_fields(w, raw, type_args, fields_meta, task.opts)
-                } {
-                    Ok(e) => e,
-                    Err(err) => {
-                        self.pending_res = Some(Err(err));
-                        return None;
-                    }
-                };
-                let rooted_entries: Vec<(String, usize, bool)> = raw_entries
-                    .into_iter()
-                    .map(|(k, v, is_flat)| (k, pool.push(w, v), is_flat))
-                    .collect();
+                let tmark = w.root_mark();
+                let inst_val = pool.get(w, task.r_val);
+                let r_inst = w.push_root(inst_val);
+                let rooted_field_slots =
+                    match unsafe { collect_instance_encode_fields_rooted(w, r_inst, task.opts) } {
+                        Ok(e) => e,
+                        Err(err) => {
+                            w.pop_roots_to(tmark);
+                            self.pending_res = Some(Err(err));
+                            return None;
+                        }
+                    };
+                let mut rooted_entries = Vec::with_capacity(rooted_field_slots.len());
+                for (k, r_v, is_flat) in rooted_field_slots {
+                    let pool_slot = pool.push(w, w.get_root(r_v));
+                    rooted_entries.push((k, pool_slot, is_flat));
+                }
+                w.pop_roots_to(tmark);
                 self.active.push(task.r_val);
                 self.frames.push(EncodeFrame::Instance {
                     entries: rooted_entries,
@@ -4479,6 +4515,7 @@ impl JsonEncodeDriver {
                     entries,
                     idx,
                     cur_key,
+                    seen_keys,
                     child_opts,
                     out,
                 } => {
@@ -4492,6 +4529,16 @@ impl JsonEncodeDriver {
                         let ek_now = pool.get(w, r_ek);
                         match unsafe { encode_map_key_str(ek_now, child_opts.aliased) } {
                             Ok(k_str) => {
+                                if !seen_keys.insert(k_str.clone()) {
+                                    self.pop_frame();
+                                    self.pending_res = Some(Err(SerializeErr::new(
+                                        "map_key",
+                                        format!(
+                                            "duplicate JSON object key `{k_str}` after key conversion"
+                                        ),
+                                    )));
+                                    continue;
+                                }
                                 *cur_key = k_str;
                                 self.pending_task = Some(EncodeTask {
                                     r_val: r_ev,

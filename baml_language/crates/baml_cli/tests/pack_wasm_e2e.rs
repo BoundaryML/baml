@@ -3590,20 +3590,26 @@ function check_all() -> string {
   };
 
   // 8. Recursive type alias depth parity (`type Chain = Chain[] | null`):
-  //    42 nested arrays around null succeed; 43 hit MAX_RECURSION_DEPTH -> DecodeError.
-  let chain42 = "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[null]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]";
-  let chain43 = "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[null]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]";
-  let chain42_ok = {
-    let _ = baml.json.decode<Chain>(chain42);
+  //    container-only depth counting lets 128 nested containers around null succeed
+  //    in `baml.json.to<Chain>` while 129 hit MAX_RECURSION_DEPTH -> DecodeError.
+  let nested128: baml.json.json = null;
+  let depth_i = 0;
+  while (depth_i < 128) {
+    let arr: baml.json.json[] = [nested128];
+    nested128 = arr;
+    depth_i += 1;
+  }
+  let nested129: baml.json.json[] = [nested128];
+  let chain128_ok = {
+    let _ = baml.json.to<Chain>(nested128);
     "ok"
   } catch (_) {
     _ => "err",
   };
-  let chain43_res = {
-    let _ = baml.json.decode<Chain>(chain43);
+  let chain129_res = {
+    let _ = baml.json.to<Chain>(nested129);
     "ok"
   } catch (e) {
-    let err: baml.json.ParseError => "parse_err",
     let err: baml.json.DecodeError => "decode_err",
   };
 
@@ -3626,7 +3632,7 @@ function check_all() -> string {
     _ => "bad_map",
   };
 
-  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}|${nested_marker_dup.x}|${nested_marker_single.x}|${chain42_ok}|${chain43_res}|${json_ty_info}`;
+  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}|${nested_marker_dup.x}|${nested_marker_single.x}|${chain128_ok}|${chain129_res}|${json_ty_info}`;
 }
 "#,
     )
