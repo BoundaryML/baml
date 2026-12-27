@@ -78,7 +78,7 @@ pub(crate) struct ArtifactConfig {
     #[serde(default)]
     pub gate: GateMetric,
 
-    /// Cargo package name (e.g., `bridge_wasm`). Required for `cdylib`
+    /// Cargo package name (e.g., `baml_cli`). Required for `cdylib`
     /// and `bin`; ignored for `pack` (which uses `[artifacts.x.pack]`).
     pub package: Option<String>,
 

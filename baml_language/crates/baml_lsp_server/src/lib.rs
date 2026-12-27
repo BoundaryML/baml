@@ -52,27 +52,19 @@ pub(crate) const MAX_OUTBOUND_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 /// One serialized outbound JSON-RPC frame.
 ///
-/// The body is serialized exactly once — with the `jsonrpc` member included,
-/// so the same bytes are valid for stdio Content-Length framing and for any
-/// other byte transport — into shared `Arc<[u8]>` storage carrying one budget
-/// charge. Clones share the allocation *and* the charge, so the budget
+/// The body is serialized exactly once — with the `jsonrpc` member included for
+/// stdio Content-Length framing — into shared `Arc<[u8]>` storage carrying one
+/// budget charge. Clones share the allocation *and* the charge, so the budget
 /// accounts real memory exactly.
 #[derive(Debug, Clone)]
 pub struct OutboundFrame {
     bytes: Arc<[u8]>,
-    is_response: bool,
     _charge: Arc<OutboundCharge>,
 }
 
 impl OutboundFrame {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
-    }
-
-    /// Whether the frame is a JSON-RPC response. Response routing is owned by
-    /// the per-session runtime path; broadcast consumers must skip these.
-    pub fn is_response(&self) -> bool {
-        self.is_response
     }
 }
 
@@ -117,22 +109,20 @@ impl OutboundBudget {
         self: &Arc<Self>,
         message: &lsp_server::Message,
     ) -> Result<OutboundFrame, OutboundReserveError> {
-        let is_response = matches!(message, lsp_server::Message::Response(_));
         let bytes =
             serialize_jsonrpc_message(message).map_err(|_| OutboundReserveError::Serialization)?;
-        self.try_reserve(bytes, is_response)
+        self.try_reserve(bytes)
     }
 
     /// Raw pre-built JSON (transport-level null-ID protocol errors).
     fn try_raw(self: &Arc<Self>, value: &serde_json::Value) -> Option<OutboundFrame> {
         let bytes = serde_json::to_vec(value).ok()?;
-        self.try_reserve(bytes, true).ok()
+        self.try_reserve(bytes).ok()
     }
 
     fn try_reserve(
         self: &Arc<Self>,
         bytes: Vec<u8>,
-        is_response: bool,
     ) -> Result<OutboundFrame, OutboundReserveError> {
         let len = bytes.len();
         if len > self.max_frame {
@@ -155,7 +145,6 @@ impl OutboundBudget {
         }
         Ok(OutboundFrame {
             bytes: bytes.into(),
-            is_response,
             _charge: Arc::new(OutboundCharge {
                 budget: self.clone(),
                 bytes: len,
@@ -438,12 +427,7 @@ fn run_stdio_loop(
         stdio_closed_for_endpoint.store(true, std::sync::atomic::Ordering::Release);
     });
     let stdio_session = runtime
-        .open_session(
-            lsp_ingress::TransportKind::Stdio,
-            stdio_sink,
-            stdio_close,
-            None,
-        )
+        .open_session(stdio_sink, stdio_close, None)
         .session_id;
 
     // Spawn the stdout writer thread.
@@ -651,8 +635,7 @@ mod tests {
             .unwrap();
         let used_with_one = budget.used.load(std::sync::atomic::Ordering::Acquire);
         assert_eq!(used_with_one, frame.bytes().len());
-        assert!(!frame.is_response());
-        // Serialized once, with the jsonrpc member for both transports.
+        // Serialized once, with the jsonrpc member included.
         let value: serde_json::Value = serde_json::from_slice(frame.bytes()).unwrap();
         assert_eq!(value["jsonrpc"], "2.0");
 

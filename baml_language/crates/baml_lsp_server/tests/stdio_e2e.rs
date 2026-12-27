@@ -13,10 +13,7 @@ use baml_lsp::{
     discovery::NativeFs,
     executor::{Executors, ThreadPool},
 };
-use baml_lsp_server::{
-    lsp_ingress::TransportKind,
-    lsp_runtime::{LspRuntime, Sink, SinkDelivery, SubmitResult},
-};
+use baml_lsp_server::lsp_runtime::{LspRuntime, Sink, SinkDelivery, SubmitResult};
 use lsp_server::{Message, Notification, Request, RequestId};
 use lsp_types::Url;
 use parking_lot::Mutex;
@@ -158,7 +155,7 @@ fn stdio_transcript_end_to_end() {
 
     let wire = Wire::default();
     let session = runtime
-        .open_session(TransportKind::Stdio, wire.sink(), Arc::new(|| {}), None)
+        .open_session(wire.sink(), Arc::new(|| {}), None)
         .session_id;
     let submit = |message: Message| {
         let started = Instant::now();

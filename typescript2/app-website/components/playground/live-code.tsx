@@ -6,7 +6,6 @@ export interface LiveCodeProps {
   code: string;
   filename: string;
   maxHeight?: number;
-  runnable?: boolean;
 }
 
 /** Static highlighted BAML code block. */

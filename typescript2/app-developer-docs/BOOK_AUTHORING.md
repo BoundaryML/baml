@@ -412,9 +412,6 @@ inputs, and successful values that happen to be error objects.
 - Browser scheduling: `bex_engine/src/lib.rs` dispatches logical threads through
   `spawn_local` on wasm and `tokio::spawn` natively. `sys_wasm` delegates file
   reads to a host callback; this is not unrestricted host filesystem access.
-- Browser telemetry: `app-promptfiddle/src/playground/baml-lsp-worker.ts` returns
-  `telemetryUnavailable` for local profile-store requests. The book's guidance
-  to use the CLI/extension for telemetry matches that implementation.
 - The browser-runtime claims were checked against those source paths; a rebuilt
   browser WASM runtime was not executed as part of this documentation check.
 - The app suite passes 44 tests; its PostgreSQL integration test is skipped

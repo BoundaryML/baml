@@ -158,8 +158,8 @@ const ENV_OPTS: Opt[] = [
     label: 'No IDE',
     lines: [
       {
-        cmd: 'baml playground',
-        note: '# opens in your browser, no editor needed',
+        cmd: 'baml test',
+        note: '# run tests from the CLI, no editor needed',
       },
     ],
   },
@@ -178,7 +178,6 @@ const ENV_OPTS: Opt[] = [
         cmd: 'baml lsp',
         note: "# run this as your editor's language server (Zed, JetBrains, Neovim)",
       },
-      { cmd: 'baml playground', note: '# or open the browser playground' },
     ],
   },
 ];
@@ -622,11 +621,11 @@ export function TryBaml({ compact = false }: { compact?: boolean } = {}) {
             <Section label="Copy project commands" lines={project} />
           </div>
         )}
-        {/* The compact unit stops at "it runs". Editor and playground setup,
+        {/* The compact unit stops at "it runs". Editor setup,
             and generating the bridge into your own codebase, are the next
             step wherever this appears. */}
         <p className={styles.next}>
-          Next: <a href="/quickstart">editor and playground setup</a>, and{' '}
+          Next: <a href="/quickstart">editor setup</a>, and{' '}
           <a href="/quickstart">calling BAML from your language</a>
         </p>
       </div>

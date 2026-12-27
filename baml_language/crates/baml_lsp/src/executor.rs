@@ -9,7 +9,7 @@
 //! Two implementations: a fixed [`ThreadPool`] for native hosts (bounded
 //! concurrency bounds the number of live snapshots, which bounds how long a
 //! mutation can wait; rayon stays free for data-parallel fan-out *inside*
-//! jobs), and [`Inline`] for single-threaded hosts (wasm), which runs the job
+//! jobs), and [`Inline`] for single-threaded hosts (unit tests), which runs the job
 //! synchronously inside `spawn` — the snapshot is dropped before `spawn`
 //! returns, so `set_*` never observes a live clone there either.
 
@@ -138,14 +138,13 @@ impl Executors {
         }
     }
 
-    /// Every lane inline (single-threaded hosts: wasm, unit tests).
+    /// Every lane inline (single-threaded hosts, unit tests).
     pub fn inline() -> Self {
         Self::single(Arc::new(Inline))
     }
 
     /// The native default: a request pool sized to the machine, one
     /// diagnostics worker, and two filesystem workers.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn native_default() -> Self {
         Self {
             requests: Arc::new(ThreadPool::new(ThreadPool::default_size())),

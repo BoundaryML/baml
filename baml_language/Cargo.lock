@@ -785,7 +785,6 @@ dependencies = [
  "baml_ide",
  "baml_version",
  "crossbeam-channel",
- "ignore",
  "lsp-server",
  "lsp-types",
  "percent-encoding",
@@ -796,7 +795,6 @@ dependencies = [
  "text-size",
  "thiserror 2.0.18",
  "tracing",
- "web-time",
 ]
 
 [[package]]

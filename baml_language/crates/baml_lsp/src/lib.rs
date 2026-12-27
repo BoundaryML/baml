@@ -6,9 +6,9 @@
 //! [`snapshot::Snapshot`]s inside a panic/cancellation guard. A mutation that
 //! lands while a read is in flight cancels it (Salsa unwinding →
 //! `ContentModified`); a query panic becomes `InternalError` and the server
-//! keeps running. Hosts (`baml_lsp_server` natively, the wasm bridge in the
-//! browser) supply the transport, the [`executor::Executors`] lanes, a
-//! [`discovery::ProjectFs`], and drain [`state::OwnerEvent`]s.
+//! keeps running. Hosts (`baml_lsp_server`) supply the transport, the
+//! [`executor::Executors`] lanes, a [`discovery::ProjectFs`], and drain
+//! [`state::OwnerEvent`]s.
 //!
 //! The host's loop, in order of what it calls here:
 //!
@@ -20,8 +20,8 @@
 //!    [`GlobalState::next_deadline`] passes.
 //! 4. [`GlobalState::close_session`] when a client goes away.
 //!
-//! This crate is wasm-clean: no threads, no transport, and the filesystem
-//! only behind [`discovery::NativeFs`] on native targets.
+//! This crate has no transport; filesystem access goes through
+//! [`discovery::ProjectFs`] (backed by [`discovery::NativeFs`] in production).
 
 pub mod diagnostics;
 pub mod discovery;
@@ -35,14 +35,12 @@ pub mod roots;
 pub mod snapshot;
 pub mod state;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use discovery::NativeFs;
-pub use discovery::{DiscoveredRoot, Discovery, LoadedRoot, NoFs, ProjectFs};
+pub use discovery::{DiscoveredRoot, Discovery, LoadedRoot, NativeFs, NoFs, ProjectFs};
 pub use dispatch::{initialize_result, server_capabilities};
 pub use error::LspError;
 pub use mutation::SourceMutation;
 pub use snapshot::{RequestCx, Snapshot};
 pub use state::{
     Applied, ClientSender, GlobalState, OwnerEvent, OwnerHandle, Responder, SessionKey,
-    SourceObserver, SourceRevision,
+    SourceRevision,
 };
