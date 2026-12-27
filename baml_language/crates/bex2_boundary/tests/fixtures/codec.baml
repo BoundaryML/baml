@@ -301,7 +301,7 @@ function kind_of(x: unknown) -> bool throws never {
 
 // Reaches a builtin the native runtime does not implement: not exported.
 function span_now() -> bool throws never {
-    let s = trace.current_span_id();
+    let _ = reflect.Class.builder("Probe");
     true
 }
 

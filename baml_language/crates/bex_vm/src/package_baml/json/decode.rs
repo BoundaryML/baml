@@ -36,7 +36,6 @@ use bex_vm_types::{
     BexStr, HeapPtr, Object, RealizedTy, RootHaver, RootVisitor, TypeHead, Value, ValueKind,
     types::Array,
 };
-use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 use sys_types::JsonNaming;
 
@@ -113,10 +112,10 @@ enum Container {
     },
     Map {
         source: HeapPtr,
-        entries: Vec<(BexStr, Value)>,
+        entries: Vec<(BexStr, Value, Value)>,
         key: RealizedTy,
         value: RealizedTy,
-        decoded: IndexMap<BexStr, Value>,
+        decoded: Vec<Value>,
     },
 }
 
@@ -184,7 +183,7 @@ impl Container {
                 ..
             } => entries
                 .get(decoded.len())
-                .map(|(_, json)| Child::Read(*json, value)),
+                .map(|(_, _, json)| Child::Read(*json, value)),
         }
     }
 
@@ -212,7 +211,7 @@ impl Container {
             Self::Map {
                 entries, decoded, ..
             } => {
-                if let Some((key, _)) = entries.get(decoded.len()) {
+                if let Some((key, _, _)) = entries.get(decoded.len()) {
                     let _ = write!(path, "[{:?}]", key.as_str());
                 }
             }
@@ -224,15 +223,8 @@ impl Container {
         match self {
             Self::Class { decoded, .. }
             | Self::List { decoded, .. }
-            | Self::Tuple { decoded, .. } => decoded.push(child),
-            Self::Map {
-                entries, decoded, ..
-            } => {
-                // A JSON object's keys are distinct, so the next entry is the
-                // one after the last result.
-                let key = entries[decoded.len()].0.clone();
-                decoded.insert(key, child);
-            }
+            | Self::Tuple { decoded, .. }
+            | Self::Map { decoded, .. } => decoded.push(child),
         }
     }
 
@@ -251,14 +243,21 @@ impl Container {
                 bex_vm_types::Tuple::new(slots, decoded)
                     .unwrap_or_else(|_| unreachable!("a tuple decodes one element per slot")),
             ),
-            // Type-directed: the declared key type (string-keyed, checked at
-            // opening) and the value type it decoded.
+            // Type-directed: the declared key type (checked at opening) and the
+            // value type it decoded.
             Self::Map {
+                entries,
                 key,
                 value,
                 decoded,
                 ..
-            } => vm.alloc_map(key, value, decoded),
+            } => {
+                let mut data = bex_vm_types::MapData::new();
+                for ((_, parsed_key, _), decoded_val) in entries.into_iter().zip(decoded) {
+                    super::map_data_set_json_key(vm, &mut data, parsed_key, decoded_val);
+                }
+                vm.alloc(Object::Map(bex_vm_types::types::Map::new(key, value, data)))
+            }
         })
     }
 }
@@ -849,14 +848,13 @@ impl RootHaver for Container {
                 decoded,
             } => {
                 source.visit_roots(visitor);
-                for (_, json) in entries {
+                for (_, parsed_key, json) in entries {
+                    parsed_key.visit_roots(visitor);
                     json.visit_roots(visitor);
                 }
                 key.visit_roots(visitor);
                 value.visit_roots(visitor);
-                for decoded in decoded.values_mut() {
-                    decoded.visit_roots(visitor);
-                }
+                decoded.visit_roots(visitor);
             }
         }
     }
@@ -951,7 +949,9 @@ fn decode_one(
         }
         RealizedTy::List(element) => open_list(vm, json, element, path).map(Decoded::Open),
         RealizedTy::Tuple(slots) => open_tuple(vm, json, slots, path).map(Decoded::Open),
-        RealizedTy::Map { key, value } => open_map(vm, json, key, value, path).map(Decoded::Open),
+        RealizedTy::Map { key, value } => {
+            open_map(vm, json, key, value, lookups.plans.naming, path).map(Decoded::Open)
+        }
         RealizedTy::Class(head, _) | RealizedTy::Interface(head, _, _)
             if super::json_media(vm, *head).is_some() =>
         {
@@ -1174,35 +1174,30 @@ pub(super) fn tuple_arity_message(arity: usize, found: usize) -> String {
     format!("expected an array of {arity} elements, got {found}")
 }
 
-/// A map from `key` to `value`, opened over the JSON object `json`. JSON
-/// objects have string keys, so `key` must be a string type and every key
-/// written must be one of it.
+/// A map from `key` to `value`, opened over the JSON object `json`.
 fn open_map(
     vm: &mut BexVm,
     json: Value,
     key: &RealizedTy,
     value: &RealizedTy,
+    naming: JsonNaming,
     path: &dyn Fn() -> String,
 ) -> Result<Container, VmRustFnError> {
-    if !baml_type::normalize::is_string_key(key.as_ty(), vm) {
+    if !super::is_json_map_key_decodable(key, vm) {
         return Err(raise_decode(vm, STRING_MAP_REQUIRED, &path()));
     }
     let source = json_object(vm, json, || "expected JSON object".to_string(), path)?;
-    let entries = super::string_entries(vm, source);
-    if !matches!(key, RealizedTy::String)
-        && entries
-            .iter()
-            .any(|(written, _)| !super::key_fits(vm, written, key))
-    {
-        return Err(raise_decode(
-            vm,
-            "map key does not match declared key type",
-            &path(),
-        ));
+    let raw_entries = super::string_entries(vm, source);
+    let mut entries = Vec::with_capacity(raw_entries.len());
+    for (written, val) in raw_entries {
+        let parsed_key = super::parse_json_map_key(vm, written.as_str(), key, naming)
+            .map_err(|msg| raise_decode(vm, msg, &path()))?;
+        entries.push((written, parsed_key, val));
     }
+    let cap = entries.len();
     Ok(Container::Map {
         source,
-        decoded: IndexMap::with_capacity(entries.len()),
+        decoded: Vec::with_capacity(cap),
         entries,
         key: key.clone(),
         value: value.clone(),
@@ -1733,7 +1728,7 @@ impl<'p> Structural<'p> {
         key: &RealizedTy,
         value: &RealizedTy,
     ) -> Result<Value, Failed> {
-        if !baml_type::normalize::is_string_key(key.as_ty(), vm) {
+        if !super::is_json_map_key_decodable(key, vm) {
             return Err(self.fail(vm, || STRING_MAP_REQUIRED.into()));
         }
         let Node::Object(ptr) = *node else {
@@ -1742,12 +1737,11 @@ impl<'p> Structural<'p> {
         if !object_string_keyed(vm, ptr) {
             return Err(self.fail(vm, || STRING_MAP_REQUIRED.into()));
         }
-        let any_key = matches!(key, RealizedTy::String);
-        let mut entries = IndexMap::new();
+        let naming = self.naming();
+        let mut data = bex_vm_types::MapData::new();
         for (written, item) in super::string_entries(vm, ptr) {
-            if !any_key && !super::key_fits(vm, &written, key) {
-                return Err(self.fail(vm, || "map key does not match declared key type".into()));
-            }
+            let parsed_key = super::parse_json_map_key(vm, written.as_str(), key, naming)
+                .map_err(|msg| self.fail(vm, || msg))?;
             let item = self.within(
                 |path| {
                     use std::fmt::Write;
@@ -1755,13 +1749,11 @@ impl<'p> Structural<'p> {
                 },
                 |this| this.decode(vm, item, value),
             )?;
-            entries.insert(written, item);
+            super::map_data_set_json_key(vm, &mut data, parsed_key, item);
         }
-        Ok(Value::object(vm.alloc_map(
-            key.clone(),
-            value.clone(),
-            entries,
-        )))
+        Ok(Value::object(vm.alloc(Object::Map(
+            bex_vm_types::types::Map::new(key.clone(), value.clone(), data),
+        ))))
     }
 
     /// A recursive alias decodes as its definition. Unfolding it takes no

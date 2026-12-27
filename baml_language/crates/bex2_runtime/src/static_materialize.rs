@@ -311,6 +311,40 @@ impl MaterializedProgram {
             .find(|&pkg| unsafe { pkg.as_ref().kind } == PackageKind::Language(lang))
     }
 
+    /// Looks up a class declared in built-in language package `lang` by `(namespace, name)`.
+    pub fn find_lang_class(
+        &self,
+        lang: LangPackage,
+        namespace: &str,
+        name: &str,
+    ) -> Option<ThinPtr<ClassObject>> {
+        let pkg = unsafe { self.lang_package(lang)?.as_ref() };
+        let entries = unsafe { pkg.classes.as_slice_unchecked() };
+        entries
+            .iter()
+            .find(|MapEntry { key: local, .. }| {
+                &*local.namespace == namespace && &*local.name == name
+            })
+            .map(|MapEntry { value: cls, .. }| *cls)
+    }
+
+    /// Looks up an enum declared in built-in language package `lang` by `(namespace, name)`.
+    pub fn find_lang_enum(
+        &self,
+        lang: LangPackage,
+        namespace: &str,
+        name: &str,
+    ) -> Option<ThinPtr<EnumObject>> {
+        let pkg = unsafe { self.lang_package(lang)?.as_ref() };
+        let entries = unsafe { pkg.enums.as_slice_unchecked() };
+        entries
+            .iter()
+            .find(|MapEntry { key: local, .. }| {
+                &*local.namespace == namespace && &*local.name == name
+            })
+            .map(|MapEntry { value: enm, .. }| *enm)
+    }
+
     /// Looks up a class declared in the `reflect` language package by `(namespace, name)`.
     pub fn find_reflect_class(&self, namespace: &str, name: &str) -> Option<ThinPtr<ClassObject>> {
         let pkg = unsafe { self.reflect_package?.as_ref() };

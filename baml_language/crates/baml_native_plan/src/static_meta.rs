@@ -382,13 +382,17 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                     }
                 }
                 if Some(tid) == reach.lang.well_known(WellKnownType::DefaultHasher) {
+                    // Store the raw 3-arg BEP-092 C-ABI handles under internal
+                    // `$hasher.*` names so step 3b can attach the uniform 6-arg
+                    // `TrampolineFn` entries under `"new"`, `"_write"`, `"_finish"`
+                    // for reflection and grafted scion calls.
                     for (method_name, fid_opt) in
                         HASHER_FNS.into_iter().zip(reach.lang.hasher_fns())
                     {
                         if let Some(fid) = fid_opt
                             && let Some(&handle) = bep092_rust_fn_handles.get(&fid)
                         {
-                            push_method(method_name, handle);
+                            push_method(&format!("$hasher.{method_name}"), handle);
                         }
                     }
                 }

@@ -188,13 +188,19 @@ pub mod http {
     pub struct _ResponseBody {
         pub(crate) state: Arc<Mutex<ResponseBodyState>>,
         pub(crate) deadline: Option<Instant>,
+        pub(crate) total_timeout: Option<std::time::Duration>,
     }
 
     impl _ResponseBody {
-        pub(crate) fn from_live(body: Incoming, deadline: Option<Instant>) -> Self {
+        pub(crate) fn from_live(
+            body: Incoming,
+            deadline: Option<Instant>,
+            total_timeout: Option<std::time::Duration>,
+        ) -> Self {
             Self {
                 state: Arc::new(Mutex::new(ResponseBodyState::Live(body))),
                 deadline,
+                total_timeout,
             }
         }
 
@@ -202,6 +208,7 @@ pub mod http {
             Self {
                 state: Arc::new(Mutex::new(ResponseBodyState::Host(body))),
                 deadline: None,
+                total_timeout: None,
             }
         }
 
@@ -209,6 +216,7 @@ pub mod http {
             Self {
                 state: Arc::new(Mutex::new(ResponseBodyState::Buffered(bytes))),
                 deadline: None,
+                total_timeout: None,
             }
         }
     }
@@ -240,6 +248,7 @@ pub mod http {
                     },
                 ))),
                 deadline: None,
+                total_timeout: None,
             }
         }
     }
@@ -1142,7 +1151,8 @@ async fn execute_http_request_with_options(
                     .iter()
                     .map(|(n, v)| (n.as_str(), v.to_str().unwrap_or(""))),
             );
-            let body_handle = crate::http::_ResponseBody::from_live(resp.into_body(), deadline);
+            let body_handle =
+                crate::http::_ResponseBody::from_live(resp.into_body(), deadline, total_timeout);
 
             return Ok(CompletedHttpResponse {
                 status_code,
@@ -1187,6 +1197,7 @@ fn alloc_http_response<'s>(
 async fn consume_response_bytes(
     state_arc: Arc<Mutex<ResponseBodyState>>,
     deadline: Option<Instant>,
+    total_timeout: Option<Duration>,
 ) -> Result<(Vec<u8>, bool), HttpRequestError> {
     let state = {
         let mut guard = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1219,7 +1230,7 @@ async fn consume_response_bytes(
                 if remaining.is_zero() {
                     return Err(HttpRequestError::Timeout {
                         message: "HTTP response body read timed out".to_string(),
-                        duration: None,
+                        duration: total_timeout,
                         timeout_type: "timeout",
                     });
                 }
@@ -1233,7 +1244,7 @@ async fn consume_response_bytes(
                     Err(_) => {
                         return Err(HttpRequestError::Timeout {
                             message: "HTTP response body read timed out".to_string(),
-                            duration: None,
+                            duration: total_timeout,
                             timeout_type: "timeout",
                         });
                     }
@@ -1500,21 +1511,21 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
     async fn text(&self) -> Result<String, TextError> {
         let state_arc = Arc::clone(&self.state);
         let deadline = self.deadline;
-        let (bytes, is_buffered) =
-            consume_response_bytes(state_arc, deadline)
-                .await
-                .map_err(|err| match err {
-                    HttpRequestError::Io(message) => TextError::Io(Io::Owned { message }),
-                    HttpRequestError::Timeout {
-                        message,
-                        duration,
-                        timeout_type,
-                    } => TextError::Timeout(Timeout::Owned {
-                        message,
-                        duration: duration.map(duration_to_owned),
-                        timeout_type: timeout_type.to_string(),
-                    }),
-                })?;
+        let total_timeout = self.total_timeout;
+        let (bytes, is_buffered) = consume_response_bytes(state_arc, deadline, total_timeout)
+            .await
+            .map_err(|err| match err {
+                HttpRequestError::Io(message) => TextError::Io(Io::Owned { message }),
+                HttpRequestError::Timeout {
+                    message,
+                    duration,
+                    timeout_type,
+                } => TextError::Timeout(Timeout::Owned {
+                    message,
+                    duration: duration.map(duration_to_owned),
+                    timeout_type: timeout_type.to_string(),
+                }),
+            })?;
 
         if is_buffered {
             String::from_utf8(bytes).map_err(|e| {
@@ -1531,21 +1542,21 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
     async fn bytes(&self) -> Result<Vec<u8>, BytesError> {
         let state_arc = Arc::clone(&self.state);
         let deadline = self.deadline;
-        let (bytes, _) =
-            consume_response_bytes(state_arc, deadline)
-                .await
-                .map_err(|err| match err {
-                    HttpRequestError::Io(message) => BytesError::Io(Io::Owned { message }),
-                    HttpRequestError::Timeout {
-                        message,
-                        duration,
-                        timeout_type,
-                    } => BytesError::Timeout(Timeout::Owned {
-                        message,
-                        duration: duration.map(duration_to_owned),
-                        timeout_type: timeout_type.to_string(),
-                    }),
-                })?;
+        let total_timeout = self.total_timeout;
+        let (bytes, _) = consume_response_bytes(state_arc, deadline, total_timeout)
+            .await
+            .map_err(|err| match err {
+                HttpRequestError::Io(message) => BytesError::Io(Io::Owned { message }),
+                HttpRequestError::Timeout {
+                    message,
+                    duration,
+                    timeout_type,
+                } => BytesError::Timeout(Timeout::Owned {
+                    message,
+                    duration: duration.map(duration_to_owned),
+                    timeout_type: timeout_type.to_string(),
+                }),
+            })?;
         Ok(bytes)
     }
 
@@ -1914,7 +1925,7 @@ async fn read_body_preview(
             timeout(remaining, read).await.unwrap_or_else(|_| {
                 Err(HttpRequestError::Timeout {
                     message: "HTTP response body read timed out".to_string(),
-                    duration: None,
+                    duration: body.total_timeout,
                     timeout_type: "timeout",
                 })
             })

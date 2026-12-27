@@ -43,6 +43,16 @@ pub mod hash {
     use std::{collections::hash_map::DefaultHasher as StdDefaultHasher, sync::Mutex};
 
     pub struct DefaultHasher(pub(crate) Mutex<StdDefaultHasher>);
+    impl Clone for DefaultHasher {
+        fn clone(&self) -> Self {
+            Self(Mutex::new(
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            ))
+        }
+    }
 }
 
 fn from_rt_bigint(v: &crate::bindings::__rt::BigInt) -> NumBigInt {
@@ -955,7 +965,7 @@ impl crate::bindings::hash::DefaultHasher::Rust for crate::hash::DefaultHasher {
         crate::bindings::__rt::Root<'s, crate::bindings::hash::DefaultHasher::Instance>,
         crate::bindings::Panic<'s>,
     > {
-        Ok(crate::bindings::hash::DefaultHasher::instance(
+        Ok(crate::bindings::hash::DefaultHasher::instance_cloneable(
             gc,
             Self(Mutex::new(std::collections::hash_map::DefaultHasher::new())),
         ))

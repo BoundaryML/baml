@@ -1290,6 +1290,7 @@ fn spawn_subprocess_native(
             let write_pipe = crate::sys::WritePipe::new(Arc::clone(&pipe));
             let _bg = spawn_native(async move {
                 let _ = pipe.write_all(&data).await;
+                pipe.close();
             });
             Some(write_pipe)
         }

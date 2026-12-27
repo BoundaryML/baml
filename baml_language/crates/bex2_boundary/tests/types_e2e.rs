@@ -813,7 +813,7 @@ fn standard_library_coverage() {
         .map(|n| n.as_str().unwrap())
         .collect();
     assert_eq!(names.len() as u64, unimplemented);
-    assert!(names.contains(&"trace._passthrough"), "{names:?}");
+    assert!(names.contains(&"reflect.Class.builder"), "{names:?}");
 }
 
 /// A type as `union_order.json` writes it: named types by qualified name.

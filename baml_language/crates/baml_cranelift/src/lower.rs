@@ -2327,6 +2327,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 let recv = self.lower_operand(receiver, unwind)?;
                 let val = self.lower_operand(value, unwind)?;
                 let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
+                let iface_args =
+                    self.eval_ty_templates(&iface.generics, "StatementKind::VirtualFieldStore")?;
                 let fidx = self
                     .builder
                     .ins()
@@ -2337,6 +2339,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Mutator,
                         RtArg::Val(recv),
                         RtArg::Raw(iface_ptr),
+                        RtArg::ValSliceWithLen(&iface_args),
                         RtArg::Raw(fidx),
                         RtArg::Val(val),
                     ],
@@ -3295,16 +3298,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 frame,
             } => {
                 const CONSTRUCT: &str = "Rvalue::MakeBoundMethod";
-                let cfid = self.reach.compiled_func_id(*func).ok_or_else(|| {
-                    self.unsupported(
-                        CONSTRUCT,
-                        format!(
-                            "target method FuncId({}) is not a compiled bytecode function",
-                            func.raw()
-                        ),
-                    )
-                })?;
-                let target_type_arity = self.reach.funcs[cfid.0 as usize].type_arity;
+                let cfid_opt = self.reach.compiled_func_id(*func);
+                let target_has_type_args =
+                    cfid_opt.is_none_or(|cfid| self.reach.funcs[cfid.0 as usize].type_arity > 0);
                 let raw_fn_ptr = self.raw_func_ptr(*func, CONSTRUCT)?;
                 let recv = self.lower_operand(receiver, unwind)?;
                 match frame {
@@ -3322,7 +3318,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             ],
                         )
                     }
-                    baml_bcu::mir::BoundFrame::Receiver if target_type_arity > 0 => {
+                    baml_bcu::mir::BoundFrame::Receiver if target_has_type_args => {
                         let zero = self.builder.ins().iconst(types::I64, 0);
                         let use_recv = self.builder.ins().iconst(types::I8, 1);
                         self.call_rt(
@@ -3338,19 +3334,39 @@ impl<'a> FuncLowerer<'a, '_> {
                         )
                     }
                     _ => {
-                        let tramp_fref = self.func_ref(self.symbols.trampolines[&cfid]);
-                        let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
-                        let layout_id = self.builder.ins().iconst(types::I64, 0);
-                        self.call_rt(
-                            |r| &r.alloc_bound_method,
-                            &[
-                                RtArg::Mutator,
-                                RtArg::Raw(fn_ptr),
-                                RtArg::Raw(raw_fn_ptr),
-                                RtArg::Raw(layout_id),
-                                RtArg::Val(recv),
-                            ],
-                        )
+                        if let Some(cfid) = cfid_opt
+                            && let Some(&tramp_id) = self.symbols.trampolines.get(&cfid)
+                        {
+                            let tramp_fref = self.func_ref(tramp_id);
+                            let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
+                            let layout_id = self.builder.ins().iconst(types::I64, 0);
+                            self.call_rt(
+                                |r| &r.alloc_bound_method,
+                                &[
+                                    RtArg::Mutator,
+                                    RtArg::Raw(fn_ptr),
+                                    RtArg::Raw(raw_fn_ptr),
+                                    RtArg::Raw(layout_id),
+                                    RtArg::Val(recv),
+                                ],
+                            )
+                        } else {
+                            // Imported host/dependency method in a grafted scion: read `entry`
+                            // directly from `raw_fn_ptr`.
+                            let zero = self.builder.ins().iconst(types::I64, 0);
+                            let use_recv = self.builder.ins().iconst(types::I8, 0);
+                            self.call_rt(
+                                |r| &r.alloc_bound_method_typed,
+                                &[
+                                    RtArg::Mutator,
+                                    RtArg::Raw(raw_fn_ptr),
+                                    RtArg::Val(recv),
+                                    RtArg::Raw(zero),
+                                    RtArg::Raw(zero),
+                                    RtArg::Raw(use_recv),
+                                ],
+                            )
+                        }
                     }
                 }
             }
@@ -3362,6 +3378,8 @@ impl<'a> FuncLowerer<'a, '_> {
             } => {
                 let recv = self.lower_operand(receiver, unwind)?;
                 let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
+                let iface_args =
+                    self.eval_ty_templates(&iface.generics, "Rvalue::VirtualFieldAccess")?;
                 let fidx = self
                     .builder
                     .ins()
@@ -3372,6 +3390,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Mutator,
                         RtArg::Val(recv),
                         RtArg::Raw(iface_ptr),
+                        RtArg::ValSliceWithLen(&iface_args),
                         RtArg::Raw(fidx),
                     ],
                     unwind,

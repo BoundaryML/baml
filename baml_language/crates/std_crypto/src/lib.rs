@@ -52,6 +52,16 @@ pub mod crypto {
     pub struct ChaCha20Poly1305(pub(crate) chacha20poly1305::ChaCha20Poly1305);
     pub struct XChaCha20Poly1305(pub(crate) chacha20poly1305::XChaCha20Poly1305);
     pub struct Sha256(pub(crate) Mutex<sha2::Sha256>);
+    impl Clone for Sha256 {
+        fn clone(&self) -> Self {
+            Self(Mutex::new(
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            ))
+        }
+    }
     pub struct HmacSha256(pub(crate) Mutex<hmac::Hmac<sha2::Sha256>>);
     pub struct RsaSha256(pub(crate) rsa::pkcs1v15::SigningKey<sha2::Sha256>);
 }
@@ -285,7 +295,7 @@ impl crate::bindings::crypto::Sha256::Rust for crate::crypto::Sha256 {
     fn new<'s>(
         gc: &mut Gc<'s>,
     ) -> Result<Root<'s, crate::bindings::crypto::Sha256::Instance>, Panic<'s>> {
-        Ok(crate::bindings::crypto::Sha256::instance(
+        Ok(crate::bindings::crypto::Sha256::instance_cloneable(
             gc,
             crate::crypto::Sha256(std::sync::Mutex::new(sha2::Sha256::new())),
         ))

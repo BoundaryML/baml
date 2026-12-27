@@ -589,6 +589,12 @@ fn classify_builtin(
     let (pkg_idx, lf) = program.func(fid);
     let kind = program.package(*pkg_idx).kind;
     let is_reflect = kind == PackageKind::Language(LangPackage::Reflect);
+    let is_trace = kind == PackageKind::Language(LangPackage::Trace);
+    let is_ai_internal_sanitize = kind == PackageKind::Language(LangPackage::Ai)
+        && matches!(&lf.key, FuncKey::Free(ln)
+            if ln.namespace().len() == 1
+                && ln.namespace()[0].as_str() == "internal"
+                && matches!(ln.name().as_str(), "_sanitize_text" | "_sanitize_request_header"));
     let reflect_free = |names: &[&str]| {
         is_reflect
             && matches!(&lf.key, FuncKey::Free(ln)
@@ -611,11 +617,19 @@ fn classify_builtin(
             Bep092Dispatch::NotBep092
         }
         (_, Some(Some(name))) => Bep092Dispatch::ExternalCrate(name),
+        _ if is_trace || is_ai_internal_sanitize => Bep092Dispatch::RuntimeBuiltin,
         _ if reflect_free(&["signature"]) => Bep092Dispatch::RuntimeBuiltin,
         _ if is_reflect
             && matches!(&lf.key, FuncKey::Method { class, name } if {
                 let td = &program.type_def(*class).1;
                 (td.namespace.is_empty()
+                    && !matches!(
+                        (td.name.as_str(), name.as_str()),
+                        ("Class", "_new" | "_extends" | "builder")
+                            | ("Enum", "new")
+                            | ("Interface", "implementation")
+                            | ("Package", "_with_types")
+                    )
                     && (REFLECT_NATIVE_CLASSES.contains(&td.name.as_str())
                         || (td.name.as_str() == "Package"
                             && (options.runtime_compile_natives
@@ -1385,6 +1399,7 @@ impl ImplRuleIndex {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct ReachState<'a> {
     program: &'a LinkedMirProgram,
     options: ReachOptions,
@@ -1397,6 +1412,7 @@ struct ReachState<'a> {
     needs_native_async: bool,
     seeded_panics: bool,
     seeded_reflect_types: bool,
+    seeded_trace_types: bool,
     seeded_packages: FxHashSet<PackageIdx>,
     needed_rust_crates: BTreeSet<String>,
     needed_rust_crate_targets: BTreeSet<crate::NeededRustCrate>,
@@ -1429,6 +1445,7 @@ impl<'a> ReachState<'a> {
             needs_native_async: false,
             seeded_panics: false,
             seeded_reflect_types: false,
+            seeded_trace_types: false,
             seeded_packages: FxHashSet::default(),
             needed_rust_crates: BTreeSet::new(),
             needed_rust_crate_targets: BTreeSet::new(),
@@ -1525,6 +1542,8 @@ impl<'a> ReachState<'a> {
                     self.seed_package_exports(program.root_package);
                 }
             }
+        } else if program.package(*pkg_idx).kind == PackageKind::Language(LangPackage::Trace) {
+            self.seed_trace_types();
         }
     }
 
@@ -1572,6 +1591,15 @@ impl<'a> ReachState<'a> {
             {
                 self.types.push(tid);
             }
+        }
+    }
+
+    fn seed_trace_types(&mut self) {
+        if std::mem::replace(&mut self.seeded_trace_types, true) {
+            return;
+        }
+        for (tid, _, _) in lang_type_defs(self.program, LangPackage::Trace) {
+            self.types.push(tid);
         }
     }
 
@@ -3553,7 +3581,7 @@ mod tests {
                         FunctionOrigin::Builtin,
                     ),
                 ),
-                // FuncId(5): bare `rust function` in `trace` stays NotBep092.
+                // FuncId(5): bare `rust function` in `trace` dispatches to no-op RuntimeBuiltin.
                 (
                     PackageIdx::new(3),
                     test_builtin_func(
@@ -3586,7 +3614,7 @@ mod tests {
         );
         assert_eq!(
             classify_builtin(&program, FuncId::new(5), ReachOptions::default()),
-            Bep092Dispatch::NotBep092
+            Bep092Dispatch::RuntimeBuiltin
         );
 
         let roots = CompileRoots {

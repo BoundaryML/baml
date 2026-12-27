@@ -1094,7 +1094,7 @@ async fn handle_request(
         ReplyBody::Ready(body) => body,
         // A body that cannot be read in time, or was read already, is a 500.
         ReplyBody::Fetched { state, deadline } => {
-            match super::consume_response_bytes(state, deadline).await {
+            match super::consume_response_bytes(state, deadline, None).await {
                 Ok((bytes, _)) => full_body(bytes),
                 Err(_) => return internal_error(),
             }

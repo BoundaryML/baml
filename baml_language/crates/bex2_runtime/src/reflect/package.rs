@@ -475,24 +475,27 @@ pub unsafe extern "C" fn reflect_package_classes(
         return;
     };
     let pkg = unsafe { pkg_ptr.as_ref() };
-    let entries: Vec<(String, TypeHead, TypeKind)> = unsafe { pkg.classes.as_slice_unchecked() }
-        .iter()
-        .map(
-            |MapEntry {
-                 key: local,
-                 value: cls_ptr,
-             }| {
-                let cls_ref = unsafe { cls_ptr.as_ref() };
-                let kind = if *cls_ref.type_args() > 0 {
-                    TypeKind::GenericClass
-                } else {
-                    TypeKind::Class
-                };
-                let head = unsafe { TypeHead::new(*cls_ref.type_tag(), cls_ptr.cast::<Object>()) };
-                (format_local_name(local), head, kind)
-            },
-        )
-        .collect();
+    let mut entries: Vec<(String, TypeHead, TypeKind)> =
+        unsafe { pkg.classes.as_slice_unchecked() }
+            .iter()
+            .map(
+                |MapEntry {
+                     key: local,
+                     value: cls_ptr,
+                 }| {
+                    let cls_ref = unsafe { cls_ptr.as_ref() };
+                    let kind = if *cls_ref.type_args() > 0 {
+                        TypeKind::GenericClass
+                    } else {
+                        TypeKind::Class
+                    };
+                    let head =
+                        unsafe { TypeHead::new(*cls_ref.type_tag(), cls_ptr.cast::<Object>()) };
+                    (format_local_name(local), head, kind)
+                },
+            )
+            .collect();
+    entries.sort_by_key(|(_, head, _)| head.type_tag().raw());
 
     let mark = w.root_mark();
     let val_ty = reflect_class_union_type_obj(w, "Class", "GenericClass")
@@ -534,7 +537,7 @@ pub unsafe extern "C" fn reflect_package_enums(
         return;
     };
     let pkg = unsafe { pkg_ptr.as_ref() };
-    let entries: Vec<(String, TypeHead)> = unsafe { pkg.enums.as_slice_unchecked() }
+    let mut entries: Vec<(String, TypeHead)> = unsafe { pkg.enums.as_slice_unchecked() }
         .iter()
         .map(
             |MapEntry {
@@ -547,6 +550,7 @@ pub unsafe extern "C" fn reflect_package_enums(
             },
         )
         .collect();
+    entries.sort_by_key(|(_, head)| head.type_tag().raw());
 
     let mark = w.root_mark();
     let val_ty =
@@ -588,24 +592,27 @@ pub unsafe extern "C" fn reflect_package_interfaces(
         return;
     };
     let pkg = unsafe { pkg_ptr.as_ref() };
-    let entries: Vec<(String, TypeHead, TypeKind)> = unsafe { pkg.interfaces.as_slice_unchecked() }
-        .iter()
-        .map(
-            |MapEntry {
-                 key: local,
-                 value: if_ptr,
-             }| {
-                let if_ref = unsafe { if_ptr.as_ref() };
-                let kind = if *if_ref.type_args() > 0 || *if_ref.associated_types() > 0 {
-                    TypeKind::GenericInterface
-                } else {
-                    TypeKind::Interface
-                };
-                let head = unsafe { TypeHead::new(*if_ref.type_tag(), if_ptr.cast::<Object>()) };
-                (format_local_name(local), head, kind)
-            },
-        )
-        .collect();
+    let mut entries: Vec<(String, TypeHead, TypeKind)> =
+        unsafe { pkg.interfaces.as_slice_unchecked() }
+            .iter()
+            .map(
+                |MapEntry {
+                     key: local,
+                     value: if_ptr,
+                 }| {
+                    let if_ref = unsafe { if_ptr.as_ref() };
+                    let kind = if *if_ref.type_args() > 0 || *if_ref.associated_types() > 0 {
+                        TypeKind::GenericInterface
+                    } else {
+                        TypeKind::Interface
+                    };
+                    let head =
+                        unsafe { TypeHead::new(*if_ref.type_tag(), if_ptr.cast::<Object>()) };
+                    (format_local_name(local), head, kind)
+                },
+            )
+            .collect();
+    entries.sort_by_key(|(_, head, _)| head.type_tag().raw());
 
     let mark = w.root_mark();
     let val_ty = reflect_class_union_type_obj(w, "Interface", "GenericInterface")

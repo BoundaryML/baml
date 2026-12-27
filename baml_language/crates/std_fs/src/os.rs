@@ -127,7 +127,16 @@ impl crate::bindings::fs::Rust for Natives {
             }
         }
 
+        let creates = matches!(mode, Mode::W | Mode::WPlus | Mode::A | Mode::APlus);
         let res = spawn_blocking(move || {
+            if creates
+                && let Some(parent) = Path::new(&path).parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    format!("Failed to create parent directories for '{path}': {e}")
+                })?;
+            }
             opts.open(&path)
                 .map_err(|e| format!("Failed to open '{path}': {e}"))
         })
@@ -166,8 +175,15 @@ impl crate::bindings::fs::Rust for Natives {
             }
         }
         spawn_blocking(move || {
-            std::fs::remove_file(&path)
-                .map_err(|e| io_owned(format!("Failed to remove '{path}': {e}")))
+            std::fs::remove_file(&path).map_err(|e| {
+                if std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+                    io_owned(format!(
+                        "Failed to remove '{path}': it is a directory; use baml.fs.remove_dir or baml.fs.remove_dir_all to delete directories"
+                    ))
+                } else {
+                    io_owned(format!("Failed to remove '{path}': {e}"))
+                }
+            })
         })
         .await
     }
@@ -228,6 +244,15 @@ impl crate::bindings::fs::Rust for Natives {
             }
         }
         spawn_blocking(move || {
+            if let Some(parent) = Path::new(&path).parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    io_owned(format!(
+                        "Failed to create parent directories for '{path}': {e}"
+                    ))
+                })?;
+            }
             let n = i64::try_from(content.len()).unwrap_or(i64::MAX);
             std::fs::write(&path, &content)
                 .map_err(|e| io_owned(format!("Failed to write '{path}': {e}")))?;
@@ -772,7 +797,7 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
                     };
                     let n = file
                         .write(&data)
-                        .map_err(|e| io_owned(format!("Failed to write file: {e}")))?;
+                        .map_err(|e| io_owned(format!("Failed to write: {e}")))?;
                     Ok(i64::try_from(n).unwrap_or(i64::MAX))
                 })
                 .await

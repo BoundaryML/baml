@@ -1832,33 +1832,63 @@ fn runs_natively(
             Some("baml_runtime") => (false, "rust \"baml_runtime\" (not in the native runtime)"),
             Some(_) => (true, "external crate"),
             None => {
-                let runtime_builtin = lang == baml_db::LangPackage::Reflect
-                    && match &lf.key {
+                let runtime_builtin = match lang {
+                    baml_db::LangPackage::Reflect => match &lf.key {
                         FuncKey::Method { class, name } => {
                             let td = &linked.type_def(*class).1;
-                            td.namespace.is_empty()
-                                && (matches!(
+                            (td.namespace.is_empty()
+                                && !matches!(
+                                    (td.name.as_str(), name.as_str()),
+                                    ("Class", "_new" | "_extends" | "builder")
+                                        | ("Enum", "new")
+                                        | ("Interface", "implementation")
+                                        | ("Package", "_with_types")
+                                )
+                                && matches!(
                                     td.name.as_str(),
                                     "Type"
                                         | "Class"
+                                        | "GenericClass"
                                         | "Enum"
+                                        | "EnumVariant"
                                         | "Union"
                                         | "Literal"
                                         | "Array"
                                         | "Map"
                                         | "Interface"
+                                        | "GenericInterface"
                                         | "Primitive"
                                         | "Function"
                                         | "Tuple"
-                                ) || (td.name.as_str() == "Package"
-                                    && !matches!(name.as_str(), "_compile" | "_finish")))
+                                        | "TypeAlias"
+                                        | "Package"
+                                ))
+                                || (td.namespace.len() == 1
+                                    && ((td.namespace[0].as_str() == "class"
+                                        && td.name.as_str() == "Field")
+                                        || (td.namespace[0].as_str() == "enum"
+                                            && td.name.as_str() == "Value")))
                         }
                         FuncKey::Free(ln) => {
                             ln.namespace().is_empty()
                                 && matches!(ln.name().as_str(), "signature" | "_render_cause")
                         }
                         _ => false,
-                    };
+                    },
+                    baml_db::LangPackage::Trace => true,
+                    baml_db::LangPackage::Ai => match &lf.key {
+                        FuncKey::Free(ln) => {
+                            ln.namespace().len() == 1
+                                && ln.namespace()[0].as_str() == "internal"
+                                && matches!(
+                                    ln.name().as_str(),
+                                    "_sanitize_text" | "_sanitize_request_header"
+                                )
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
                 if runtime_builtin {
                     (true, "runtime builtin")
                 } else {
