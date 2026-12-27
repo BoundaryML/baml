@@ -1986,16 +1986,9 @@ impl FnCx<'_, '_> {
         frame: &BoundFrame,
     ) -> R<ValueLocal> {
         let reach = self.m.reach;
-        let Some(cfid) = reach.compiled_func_id(func) else {
-            return Err(self.unsupported(
-                "Rvalue::MakeBoundMethod",
-                format!(
-                    "target method FuncId({}) is not a compiled bytecode function",
-                    func.raw()
-                ),
-            ));
-        };
-        let target = &reach.funcs[cfid.as_usize()];
+        let cfid_opt = reach.compiled_func_id(func);
+        let target_has_type_args =
+            cfid_opt.is_none_or(|cfid| reach.funcs[cfid.as_usize()].type_arity > 0);
         let Some(raw) = self.raw_func_ptr(func) else {
             return Err(self.unsupported(
                 "Rvalue::MakeBoundMethod",
@@ -2022,7 +2015,7 @@ impl FnCx<'_, '_> {
                     ],
                 )
             }
-            BoundFrame::Receiver if target.type_arity > 0 => self.rt_out(
+            BoundFrame::Receiver if target_has_type_args => self.rt_out(
                 RtImport::AllocBoundMethodTyped,
                 &[
                     A::W,
@@ -2034,23 +2027,34 @@ impl FnCx<'_, '_> {
                 ],
             ),
             _ => {
-                let Some(&tramp) = self.m.trampolines.get(&cfid) else {
-                    return Err(
-                        self.unsupported("Rvalue::MakeBoundMethod", "method has no trampoline")
-                    );
-                };
-                self.inst(crate::ir::Inst::FuncTableIndex(tramp));
-                let tidx = self.pop_i32();
-                self.rt_out(
-                    RtImport::AllocBoundMethod,
-                    &[
-                        A::W,
-                        A::P(Operand::Local(tidx)),
-                        A::P(Operand::Local(raw)),
-                        A::I64(Operand::I64(0)),
-                        A::V(recv),
-                    ],
-                )
+                if let Some(cfid) = cfid_opt
+                    && let Some(&tramp) = self.m.trampolines.get(&cfid)
+                {
+                    self.inst(crate::ir::Inst::FuncTableIndex(tramp));
+                    let tidx = self.pop_i32();
+                    self.rt_out(
+                        RtImport::AllocBoundMethod,
+                        &[
+                            A::W,
+                            A::P(Operand::Local(tidx)),
+                            A::P(Operand::Local(raw)),
+                            A::I64(Operand::I64(0)),
+                            A::V(recv),
+                        ],
+                    )
+                } else {
+                    self.rt_out(
+                        RtImport::AllocBoundMethodTyped,
+                        &[
+                            A::W,
+                            A::P(Operand::Local(raw)),
+                            A::V(recv),
+                            A::P(Operand::I32(0)),
+                            A::P(Operand::I32(0)),
+                            A::I32(Operand::I32(0)),
+                        ],
+                    )
+                }
             }
         }
     }

@@ -154,6 +154,36 @@ pub(crate) unsafe fn resolve_custom_from_json_hook(
     Some((rule_fn.cast::<c_void>(), realized_frame))
 }
 
+/// Resolves a custom `baml.FromJson.from_json` hook for an enum declaration,
+/// returning `None` when the enum only inherits the structural default.
+pub(crate) unsafe fn resolve_custom_enum_from_json_hook(
+    w: &OSWorker,
+    en: ThinPtr<EnumObject>,
+) -> Option<*const c_void> {
+    let (iface_ptr, method_idx) = lookup_structural_iface(w, HookKind::FromJson)?;
+    let en_ref = unsafe { en.as_ref() };
+    let self_ty =
+        RealizedTy::Enum(unsafe { TypeHead::new(*en_ref.type_tag(), en.cast::<Object>()) });
+    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+    let iface_ref = unsafe { iface_ptr.as_ref() };
+    let iface_head = unsafe { TypeHead::new(*iface_ref.type_tag(), iface_ptr.cast::<Object>()) };
+    let (rule, _) = ctx.resolve_implements_rule(&self_ty, iface_head, &[])?;
+    let rule_methods = unsafe { rule.methods.as_slice_unchecked() };
+    let m = rule_methods
+        .get(method_idx)
+        .and_then(ArenaOption::as_option)?;
+    let rule_fn = unsafe { m.function.as_ref().entry.as_ptr().as_ptr().cast_const() };
+    let default_fn = iface_ref
+        .methods()
+        .get(method_idx)
+        .and_then(|im| im.default_fn)
+        .map(|f| unsafe { f.as_ref().entry.as_ptr().as_ptr().cast_const() });
+    if default_fn == Some(rule_fn) {
+        return None;
+    }
+    Some(rule_fn.cast::<c_void>())
+}
+
 /// Returns the class descriptor for either a BAML `Instance` or a native
 /// `RustInstance`, or `None` for any other value layout.
 #[inline]
@@ -3157,14 +3187,54 @@ pub(crate) unsafe fn map_get_str(map: *mut MapObject, key: &str) -> Option<Value
     }
 }
 
+/// Returns `Some(fresh_value)` if `obj` (held under `LOCKED`) still stores the exact
+/// same key value (`expected_key`) with `hash` at `entry_idx` (no rehash, delete, or
+/// replacement of that slot — at most an in-place value update).
+pub(crate) unsafe fn map_entry_value_if_key_unchanged(
+    obj: *const MapObject,
+    entry_idx: usize,
+    hash: u32,
+    expected_key: Value,
+) -> Option<Value> {
+    let entries_ptr = unsafe { (*obj).entries };
+    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
+    #[allow(clippy::cast_possible_truncation)]
+    let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
+    let used = unsafe { (*obj).used } as usize;
+    if entry_idx >= used || entry_idx >= cap {
+        return None;
+    }
+    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
+    let entry_hash =
+        unsafe { (&*hashes.add(entry_idx).cast::<AtomicU32>()).load(Ordering::Relaxed) };
+    if entry_hash != hash {
+        return None;
+    }
+    let rec = unsafe { &*map_entries_records_ptr(entries_raw).add(entry_idx) };
+    let cur_key = rec.key.get_relaxed();
+    if cur_key.header() == expected_key.header()
+        && value_raw_payload(cur_key) == value_raw_payload(expected_key)
+    {
+        Some(rec.value.get_relaxed())
+    } else {
+        None
+    }
+}
+
 /// Collects hash-matching `(entry_idx, bucket_opt, key_val)` candidates and the
 /// first available insert bucket while the caller holds `LOCKED` on `obj`.
-/// Returns `(candidates, first_insert_bucket, saved_epoch)`.
+/// Returns `(candidates, first_insert_bucket, saved_epoch, saved_len, saved_used)`.
 #[allow(clippy::type_complexity)]
 pub(crate) unsafe fn map_collect_locked_candidates(
     obj: *mut MapObject,
     hash: u32,
-) -> (Vec<(usize, Option<usize>, Value)>, Option<usize>, u32) {
+) -> (
+    Vec<(usize, Option<usize>, Value)>,
+    Option<usize>,
+    u32,
+    u32,
+    u32,
+) {
     let entries_ptr = unsafe { (*obj).entries };
     let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
     #[allow(clippy::cast_possible_truncation)]
@@ -3222,23 +3292,32 @@ pub(crate) unsafe fn map_collect_locked_candidates(
         }
     };
     let saved_epoch = unsafe { (*obj).epoch.load(Ordering::Relaxed) };
-    (candidates, first_insert_bucket, saved_epoch)
+    let saved_len = unsafe { (*obj).len };
+    let saved_used = unsafe { (*obj).used };
+    (
+        candidates,
+        first_insert_bucket,
+        saved_epoch,
+        saved_len,
+        saved_used,
+    )
 }
 
-/// Speculatively collects hash-matching `(entry_key, entry_val)` candidates inside a
+/// Speculatively collects hash-matching `(entry_idx, entry_key, entry_val)` candidates inside a
 /// seqlock reader window for keys with custom `baml.ops.Equals` hooks.
 unsafe fn map_collect_seqlock_candidates(
     map: *const MapObject,
     hash: u32,
-    out: &mut Vec<(Value, Value)>,
-) -> bool {
+    out: &mut Vec<(usize, Value, Value)>,
+) -> Option<(u32, u32)> {
     out.clear();
     let len = unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) };
-    let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
-        as usize;
+    let used_u32 =
+        unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) };
+    let used = used_u32 as usize;
     let (entries_ptr, index_opt) = unsafe { snapshot_map_backing(map) };
     if len == 0 {
-        return true;
+        return Some((len, used_u32));
     }
     let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
     #[allow(clippy::cast_possible_truncation)]
@@ -3249,7 +3328,7 @@ unsafe fn map_collect_seqlock_candidates(
             .load(Ordering::Relaxed) as usize
     };
     if entries_cap == 0 {
-        return false;
+        return None;
     }
     let records = unsafe { map_entries_records_ptr(entries_raw) };
     let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, entries_cap) };
@@ -3261,10 +3340,10 @@ unsafe fn map_collect_seqlock_candidates(
                 unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Acquire) };
             if entry_hash == hash {
                 let rec = unsafe { &*records.add(i) };
-                out.push((rec.key.get_relaxed(), rec.value.get_relaxed()));
+                out.push((i, rec.key.get_relaxed(), rec.value.get_relaxed()));
             }
         }
-        return true;
+        return Some((len, used_u32));
     };
 
     let index_raw = index_ptr.addr().as_ptr().cast::<u8>();
@@ -3276,7 +3355,7 @@ unsafe fn map_collect_seqlock_candidates(
             .load(Ordering::Relaxed) as usize
     };
     if slot_count < 2 || !slot_count.is_power_of_two() {
-        return false;
+        return None;
     }
     let mask = slot_count - 1;
     let slots = unsafe { map_index_slots_ptr(index_raw) };
@@ -3284,26 +3363,26 @@ unsafe fn map_collect_seqlock_candidates(
     for _ in 0..slot_count {
         let slot = unsafe { (&*slots.add(bucket).cast::<AtomicU64>()).load(Ordering::Acquire) };
         if slot == MAP_SLOT_EMPTY {
-            return true;
+            return Some((len, used_u32));
         }
         if slot != MAP_SLOT_TOMBSTONE {
             let (slot_hash, entry_idx) = unpack_map_slot(slot);
             if slot_hash == hash {
                 if entry_idx >= entries_cap {
-                    return false;
+                    return None;
                 }
                 let entry_hash = unsafe {
                     (&*hashes.add(entry_idx).cast::<AtomicU32>()).load(Ordering::Relaxed)
                 };
                 if entry_hash == hash {
                     let rec = unsafe { &*records.add(entry_idx) };
-                    out.push((rec.key.get_relaxed(), rec.value.get_relaxed()));
+                    out.push((entry_idx, rec.key.get_relaxed(), rec.value.get_relaxed()));
                 }
             }
         }
         bucket = (bucket + 1) & mask;
     }
-    false
+    None
 }
 
 /// Consistent seqlock snapshot of all live `(key, value, hash)` entries in insertion order.
@@ -3330,14 +3409,15 @@ pub(crate) unsafe fn snapshot_map_entries_rooted(
     }
 }
 
-/// Collects a consistent seqlock snapshot of hash-matching `(key, val)` candidates
-/// for `r_map` without holding `LOCKED`, returning `(candidates, snapshot_epoch)`.
+/// Collects a consistent seqlock snapshot of hash-matching `(entry_idx, key, val)` candidates
+/// for `r_map` without holding `LOCKED`, returning `(candidates, snapshot_epoch, len, used)`.
+#[allow(clippy::type_complexity)]
 pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
     worker: &mut OSWorker,
     r_map: usize,
     hash: u32,
-) -> (Vec<(Value, Value)>, u32) {
-    let mut candidates: Vec<(Value, Value)> = Vec::new();
+) -> (Vec<(usize, Value, Value)>, u32, u32, u32) {
+    let mut candidates: Vec<(usize, Value, Value)> = Vec::new();
     let mut spins: u32 = 0;
     loop {
         let map_ptr = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
@@ -3354,12 +3434,15 @@ pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
             }
             continue;
         }
-        let ok = unsafe { map_collect_seqlock_candidates(map_ptr, hash, &mut candidates) };
+        let dims = unsafe { map_collect_seqlock_candidates(map_ptr, hash, &mut candidates) };
         fence(Ordering::SeqCst);
         let f2 = flags_atom.load(Ordering::Acquire);
         let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
-        if ok && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
-            return (candidates, e1);
+        if let Some((len, used)) = dims
+            && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0
+            && e1 == e2
+        {
+            return (candidates, e1, len, used);
         }
         spins = spins.wrapping_add(1);
         if spins < 16 {
@@ -5125,9 +5208,9 @@ unsafe fn value_eq_maps(
     let rr = w.push_root(rhs);
     active.push((rl, rr));
     let raw_entries = unsafe { snapshot_map_entries_rooted(w, rl) };
-    let entry_roots: Vec<(usize, usize)> = raw_entries
+    let entry_roots: Vec<(usize, usize, u32)> = raw_entries
         .into_iter()
-        .map(|(k, v, _)| (w.push_root(k), w.push_root(v)))
+        .map(|(k, v, h)| (w.push_root(k), w.push_root(v), h))
         .collect();
     let cur_r = value_as_raw_ptr(w.get_root(rr)).cast::<MapObject>();
     let len_r = unsafe { (&*(&raw const (*cur_r).len).cast::<AtomicU32>()).load(Ordering::Acquire) }
@@ -5138,18 +5221,7 @@ unsafe fn value_eq_maps(
         return Ok(false);
     }
     let mut res = Ok(true);
-    for (r_ek, r_ev) in entry_roots {
-        let hash = match unsafe { hash_value_fast(w, w.get_root(r_ek)) } {
-            Ok(h) => h,
-            Err(FastHashErr::NeedsResumable) => {
-                res = Err(NeedsResumable);
-                break;
-            }
-            Err(FastHashErr::Unhashable(_)) => {
-                res = Ok(false);
-                break;
-            }
-        };
+    for (r_ek, r_ev, hash) in entry_roots {
         let other_val = match unsafe { map_lookup_seqlock_fast(w, rr, r_ek, hash) } {
             Ok(Some(v)) => v,
             Ok(None) => {
@@ -10304,27 +10376,44 @@ pub(crate) unsafe fn is_default_hasher(w: &OSWorker, val: Value) -> bool {
     *inst.class() == cls
 }
 
-pub(crate) unsafe fn new_default_hasher_via_class(w: &mut OSWorker) -> Value {
-    let Some(cls) = w.runtime().well_known_class(WellKnownClass::DefaultHasher) else {
-        return Value::NULL;
-    };
+/// Looks up a raw 3-arg BEP-092 C-ABI handle on `DefaultHasher` (`$hasher.<name>`,
+/// falling back to `<name>` for synthetic runtime unit tests).
+#[inline]
+unsafe fn lookup_default_hasher_bep092_fn(
+    w: &OSWorker,
+    internal_name: &str,
+    fallback_name: &str,
+) -> Option<*const u8> {
+    let cls = w
+        .runtime()
+        .well_known_class(WellKnownClass::DefaultHasher)?;
     let cls_ref = unsafe { cls.as_ref() };
     let methods = unsafe { cls_ref.methods().as_slice_unchecked() };
+    let mut fallback = None;
     for MapEntry {
         key: mname,
         value: func,
     } in methods
     {
-        if &**mname == "new" {
-            let fn_ptr = unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() };
-            let new_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
-                unsafe { std::mem::transmute(fn_ptr) };
-            let mut out = Value::NULL;
-            unsafe { new_fn(w, ptr::null(), &raw mut out) };
-            return out;
+        if &**mname == internal_name {
+            return Some(unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() });
+        }
+        if &**mname == fallback_name {
+            fallback = Some(unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() });
         }
     }
-    Value::NULL
+    fallback
+}
+
+pub(crate) unsafe fn new_default_hasher_via_class(w: &mut OSWorker) -> Value {
+    let Some(fn_ptr) = (unsafe { lookup_default_hasher_bep092_fn(w, "$hasher.new", "new") }) else {
+        return Value::NULL;
+    };
+    let new_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
+        unsafe { std::mem::transmute(fn_ptr) };
+    let mut out = Value::NULL;
+    unsafe { new_fn(w, ptr::null(), &raw mut out) };
+    out
 }
 
 pub(crate) unsafe fn write_default_hasher_via_class(
@@ -10332,50 +10421,29 @@ pub(crate) unsafe fn write_default_hasher_via_class(
     hasher: Value,
     bytes_val: Value,
 ) {
-    let Some(cls) = w.runtime().well_known_class(WellKnownClass::DefaultHasher) else {
+    let Some(fn_ptr) = (unsafe { lookup_default_hasher_bep092_fn(w, "$hasher._write", "_write") })
+    else {
         return;
     };
-    let cls_ref = unsafe { cls.as_ref() };
-    let methods = unsafe { cls_ref.methods().as_slice_unchecked() };
-    for MapEntry {
-        key: mname,
-        value: func,
-    } in methods
-    {
-        if &**mname == "_write" {
-            let fn_ptr = unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() };
-            let write_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
-                unsafe { std::mem::transmute(fn_ptr) };
-            let argv = [hasher, bytes_val];
-            let mut out = Value::NULL;
-            unsafe { write_fn(w, argv.as_ptr(), &raw mut out) };
-            return;
-        }
-    }
+    let write_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
+        unsafe { std::mem::transmute(fn_ptr) };
+    let argv = [hasher, bytes_val];
+    let mut out = Value::NULL;
+    unsafe { write_fn(w, argv.as_ptr(), &raw mut out) };
 }
 
 pub(crate) unsafe fn finish_default_hasher_via_class(w: &mut OSWorker, hasher: Value) -> Value {
-    let Some(cls) = w.runtime().well_known_class(WellKnownClass::DefaultHasher) else {
+    let Some(fn_ptr) =
+        (unsafe { lookup_default_hasher_bep092_fn(w, "$hasher._finish", "_finish") })
+    else {
         return Value::int(0);
     };
-    let cls_ref = unsafe { cls.as_ref() };
-    let methods = unsafe { cls_ref.methods().as_slice_unchecked() };
-    for MapEntry {
-        key: mname,
-        value: func,
-    } in methods
-    {
-        if &**mname == "_finish" {
-            let fn_ptr = unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() };
-            let finish_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
-                unsafe { std::mem::transmute(fn_ptr) };
-            let argv = [hasher];
-            let mut out = Value::NULL;
-            unsafe { finish_fn(w, argv.as_ptr(), &raw mut out) };
-            return out;
-        }
-    }
-    Value::int(0)
+    let finish_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
+        unsafe { std::mem::transmute(fn_ptr) };
+    let argv = [hasher];
+    let mut out = Value::NULL;
+    unsafe { finish_fn(w, argv.as_ptr(), &raw mut out) };
+    out
 }
 
 /// Fast-path structural hashing when `state` is `baml.hash.DefaultHasher` and no

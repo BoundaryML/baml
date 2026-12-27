@@ -84,6 +84,52 @@ fn is_valid_rfc8259_number(raw: &str) -> bool {
     i == bytes.len()
 }
 
+/// Scans valid JSON text for the first floating-point number token whose value
+/// overflows `f64` and formats its 1-based `(line, column)` matching `bex_vm`.
+fn find_overflow_number_location(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len()
+                    && matches!(bytes[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+                {
+                    i += 1;
+                }
+                let token = &text[start..i];
+                if token.contains(['.', 'e', 'E'])
+                    && !token.parse::<f64>().is_ok_and(f64::is_finite)
+                {
+                    let line_start = text[..i].rfind('\n').map_or(0, |nl| nl + 1);
+                    let line = text[..i].matches('\n').count() + 1;
+                    let column = text[line_start..i].chars().count();
+                    return Some(format!(
+                        "number out of range at line {line} column {column}"
+                    ));
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 fn classify_json_number(raw: &str) -> Result<JsonNumber, NumberParseError> {
     if !is_valid_rfc8259_number(raw) {
         return Err(NumberParseError::Parse(format!(
@@ -108,9 +154,7 @@ fn classify_json_number(raw: &str) -> Result<JsonNumber, NumberParseError> {
 
     match raw.parse::<f64>() {
         Ok(f) if f.is_finite() => Ok(JsonNumber::Float(f)),
-        _ => Err(NumberParseError::Parse(format!(
-            "invalid JSON: number `{raw}` overflows float"
-        ))),
+        _ => Err(NumberParseError::Parse("number out of range".to_owned())),
     }
 }
 
@@ -356,9 +400,7 @@ impl<'de, 's> Visitor<'de> for BamlJsonSeed<'_, 's> {
         if v.is_finite() {
             Ok(self.gc.alloc_float(v))
         } else {
-            *self.side_err = Some(NumberParseError::Parse(format!(
-                "invalid JSON: number `{v}` overflows float"
-            )));
+            *self.side_err = Some(NumberParseError::Parse("number out of range".to_owned()));
             Err(E::custom("non-finite float"))
         }
     }
@@ -622,9 +664,9 @@ impl<'de> Visitor<'de> for DeferredJsonSeed {
         if v.is_finite() {
             Ok(DeferredJson::Float(v))
         } else {
-            Ok(DeferredJson::NumberError(NumberParseError::Parse(format!(
-                "invalid JSON: number `{v}` overflows float"
-            ))))
+            Ok(DeferredJson::NumberError(NumberParseError::Parse(
+                "number out of range".to_owned(),
+            )))
         }
     }
 
@@ -740,7 +782,7 @@ fn parse_deferred_into_gc<'s>(
         Err(e) => {
             return Err(gc
                 .alloc_owned(crate::bindings::json::ParseError::Owned {
-                    message: format!("invalid JSON: {e}"),
+                    message: e.to_string(),
                 })
                 .into());
         }
@@ -748,15 +790,22 @@ fn parse_deferred_into_gc<'s>(
     if let Err(e) = de.end() {
         return Err(gc
             .alloc_owned(crate::bindings::json::ParseError::Owned {
-                message: format!("invalid JSON: {e}"),
+                message: e.to_string(),
             })
             .into());
     }
     match materialize_deferred(gc, node) {
         Ok(root) => Ok(root),
-        Err(NumberParseError::Parse(message)) => Err(gc
-            .alloc_owned(crate::bindings::json::ParseError::Owned { message })
-            .into()),
+        Err(NumberParseError::Parse(message)) => {
+            let message = if message == "number out of range" {
+                find_overflow_number_location(text).unwrap_or(message)
+            } else {
+                message
+            };
+            Err(gc
+                .alloc_owned(crate::bindings::json::ParseError::Owned { message })
+                .into())
+        }
         Err(NumberParseError::AllocFailure(message)) => Err(crate::bindings::GcThrow::Panic(
             crate::bindings::Panic::AllocFailure(
                 gc.alloc_owned(crate::bindings::panics::AllocFailure::Owned { message }),
@@ -786,7 +835,7 @@ impl crate::bindings::json::Rust for Natives {
                 Ok(()) => Ok(root),
                 Err(e) => Err(gc
                     .alloc_owned(crate::bindings::json::ParseError::Owned {
-                        message: format!("invalid JSON: {e}"),
+                        message: e.to_string(),
                     })
                     .into()),
             },
@@ -799,7 +848,7 @@ impl crate::bindings::json::Rust for Natives {
                 }
                 Err(gc
                     .alloc_owned(crate::bindings::json::ParseError::Owned {
-                        message: format!("invalid JSON: {e}"),
+                        message: e.to_string(),
                     })
                     .into())
             }
