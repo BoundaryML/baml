@@ -235,9 +235,6 @@ impl Object {
                     crate::RustPayload::Glob(glob) => {
                         meter.shared(glob, |meter| glob.measure(meter));
                     }
-                    crate::RustPayload::OutputFormat(schema) => {
-                        meter.shared(schema, |meter| schema.measure(meter));
-                    }
                     crate::RustPayload::Lock(lock) => {
                         meter.shared(lock, |meter| lock.measure(meter));
                     }

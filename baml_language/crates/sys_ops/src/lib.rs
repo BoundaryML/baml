@@ -88,17 +88,6 @@ mod io_adapter {
 pub use io_adapter::build_runtime_io;
 
 // ============================================================================
-// Prompt schema rendering + SAP parsing
-// ============================================================================
-// Relocated verbatim from the (now deleted) `sys_llm` crate, whose provider
-// stack was replaced by native BAML client implementations. `sys_ops` was the
-// only remaining caller of these two pieces.
-// ============================================================================
-
-mod json_defs;
-pub mod output_format;
-
-// ============================================================================
 // `baml.future` — reading a running task's stack
 // ============================================================================
 
@@ -166,143 +155,6 @@ impl<T> io::IoNamespaceSync for T {
             Ok(())
         })
     }
-}
-
-mod schema {
-    use std::collections::HashSet;
-
-    use ::sys_types::SapTy;
-    use baml_type::json_inhabit::{JsonInhabitance, JsonStatus};
-    use sys_types::{JsonNaming, SysOpContext};
-
-    use crate::json_defs::{ContextDefs, Reader, llm_shape};
-
-    /// Whether a value of `ty` can hold media anywhere a model's JSON answer
-    /// fills: in a union member, a list element, a map value, a class field
-    /// that is not `@skip`, or behind a recursive alias. A `@skip` field is not
-    /// in the JSON, so its value never comes from the model, and neither is a
-    /// member with no JSON form, which `baml.json.schema` drops. Backs
-    /// `ai.internal.reaches_media`.
-    pub(super) fn reaches_media(ty: &SapTy, ctx: &SysOpContext) -> Result<bool, String> {
-        fn walk(
-            ty: &SapTy,
-            ctx: &SysOpContext,
-            analysis: &JsonInhabitance<::sys_types::DefKey>,
-            seen: &mut HashSet<DefId>,
-        ) -> bool {
-            if analysis.status(ty) != JsonStatus::Json {
-                return false;
-            }
-            if let Some(shape) = llm_shape(ctx, ty) {
-                return seen.insert(DefId::Shaped(ty.clone())) && walk(shape, ctx, analysis, seen);
-            }
-            match ty {
-                SapTy::Class(head, _) if class_media(ctx, head).is_some() => true,
-                SapTy::Union(members) => members
-                    .iter()
-                    .any(|member| walk(member, ctx, analysis, seen)),
-                SapTy::List(inner) | SapTy::Map { value: inner, .. } => {
-                    walk(inner, ctx, analysis, seen)
-                }
-                SapTy::Tuple(elements) => elements
-                    .iter()
-                    .any(|element| walk(element, ctx, analysis, seen)),
-                SapTy::Class(head, _) => {
-                    if !seen.insert(DefId::Class(head.clone())) {
-                        return false;
-                    }
-                    find_class_definition(ctx, head).is_some_and(|class_def| {
-                        let sys_types::ClassDefinitionBody::Fields(fields) = &class_def.body else {
-                            return false;
-                        };
-                        fields
-                            .iter()
-                            .filter(|field| !field.skip)
-                            .any(|field| walk(&field.field_type, ctx, analysis, seen))
-                    })
-                }
-                SapTy::TypeAlias(head) => {
-                    if !seen.insert(DefId::Alias(head.clone())) {
-                        return false;
-                    }
-                    find_type_alias_definition(ctx, head)
-                        .is_some_and(|target| walk(target, ctx, analysis, seen))
-                }
-                _ => false,
-            }
-        }
-        let defs = ContextDefs {
-            ctx,
-            reader: Reader::Schema,
-        };
-        let analysis = JsonInhabitance::of(ty, &defs, JsonNaming::Aliased).map_err(|e| e.error)?;
-        Ok(walk(ty, ctx, &analysis, &mut HashSet::new()))
-    }
-
-    /// A class or recursive alias, or a type a model writes as its
-    /// `sap.FromLlmOutput` shape, which a walk enters once.
-    #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-    enum DefId {
-        Class(::sys_types::DefKey),
-        Alias(::sys_types::DefKey),
-        Shaped(SapTy),
-    }
-
-    /// Look up a class definition by declaration identity.
-    fn find_class_definition<'a>(
-        ctx: &'a SysOpContext,
-        head: &::sys_types::DefKey,
-    ) -> Option<&'a sys_types::ClassDefinition> {
-        ctx.class_definitions.get(head)
-    }
-
-    /// The media kind of the class `head`, if it implements `baml.media.Media`.
-    fn class_media(ctx: &SysOpContext, head: &::sys_types::DefKey) -> Option<baml_type::MediaKind> {
-        find_class_definition(ctx, head)?.media
-    }
-
-    /// Look up a recursive alias definition by declaration identity.
-    fn find_type_alias_definition<'a>(
-        ctx: &'a SysOpContext,
-        head: &::sys_types::DefKey,
-    ) -> Option<&'a SapTy> {
-        ctx.type_alias_definitions.get(head)
-    }
-}
-
-/// The `ai` package root has no free IO functions — its IO surface is the
-/// `ai.Context` class methods (`IoClassAiContext`) — but the generated package
-/// trait still requires the (method-only) namespace trait.
-impl<T> io::IoNamespaceAi for T {}
-
-// The `ai.internal` prompt-rendering sys-ops are pure (no platform IO), so
-// both `DefaultIoOps` and `NativeSysOps` delegate their `IoNamespaceAiInternal`
-// prompt methods to these shared implementations.
-
-/// BEP-049 section 10 (M5b): the `ctx.output_format()` schema string.
-pub fn render_output_format_op(
-    return_type: &::sys_types::SapTy,
-    ctx: &SysOpContext,
-) -> SysOpOutput<String> {
-    SysOpOutput::ok(crate::output_format::render_output_format(return_type, ctx))
-}
-
-/// `ai.internal.reaches_media`: whether a value of `t` can hold media anywhere.
-pub fn reaches_media_op(t: &::sys_types::SapTy, ctx: &SysOpContext) -> SysOpOutput<bool> {
-    match schema::reaches_media(t, ctx) {
-        Ok(reaches) => SysOpOutput::ok(reaches),
-        Err(message) => SysOpOutput::err(VmBamlError::Unsupported { message }),
-    }
-}
-
-/// BEP-049 section 10 (M5b.2): build the opaque schema handle `Context._output_format`
-/// carries; `output_format(...)` renders it with caller options.
-pub fn build_output_format_op(
-    return_type: &::sys_types::SapTy,
-    ctx: &SysOpContext,
-) -> SysOpOutput<io::owned::ai::OutputFormat> {
-    let content = crate::output_format::build_output_format_content(return_type, ctx);
-    SysOpOutput::ok(std::sync::Arc::new(content))
 }
 
 // ============================================================================
@@ -1092,36 +944,6 @@ impl io::IoClassRandomSystemRandom for DefaultIoOps {
 
 impl io::IoNamespaceRandom for DefaultIoOps {}
 
-impl io::IoNamespaceAiInternal for DefaultIoOps {
-    fn render_output_format(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        return_type: ::sys_types::SapTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        render_output_format_op(&return_type, ctx)
-    }
-    fn build_output_format(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        return_type: ::sys_types::SapTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::ai::OutputFormat> {
-        build_output_format_op(&return_type, ctx)
-    }
-    fn reaches_media(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        t: ::sys_types::SapTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<bool> {
-        reaches_media_op(&t, ctx)
-    }
-}
-
 impl io::IoPackageBaml for DefaultIoOps {}
 
 /// Builder for composing an [`io::SysOps`] table by overriding namespaces.
@@ -1588,7 +1410,7 @@ impl Default for IoSysOpsBuilder {
 use ::bex_heap::{BexExternalValue, BexHeap};
 use ::std::sync::Arc;
 // Re-export io::SysOps as the primary SysOps type.
-use ::sys_types::{CallId, SysOpContext, SysOpOutput, VmBamlError, VmPanic};
+use ::sys_types::{CallId, SysOpContext, SysOpOutput, VmPanic};
 pub use io::SysOps;
 
 /// Builder for composing a [`SysOps`] table by overriding namespaces.
