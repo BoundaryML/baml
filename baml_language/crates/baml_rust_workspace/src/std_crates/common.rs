@@ -531,7 +531,8 @@ fn alloc_fn(symbol: &Ident, fields: &[(String, StdTy)]) -> TokenStream {
     }
 }
 
-/// `instance`, which makes a BAML object of a `rust class`.
+/// `instance` (shared handle) and `instance_cloneable` (`baml.deep_copy`-forking handle),
+/// which make a BAML object of a `rust class`.
 fn instance_fn(symbol: &Ident) -> TokenStream {
     quote! {
         #[inline]
@@ -548,6 +549,48 @@ fn instance_fn(symbol: &Ident) -> TokenStream {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    #symbol,
+                    value,
+                )
+            }
+        }
+
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static #symbol: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    #symbol,
+                    value,
+                )
+            }
+        }
+
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static #symbol: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     #symbol,
                     value,

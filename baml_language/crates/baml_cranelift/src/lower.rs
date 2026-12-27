@@ -2327,6 +2327,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 let recv = self.lower_operand(receiver, unwind)?;
                 let val = self.lower_operand(value, unwind)?;
                 let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
+                let iface_args =
+                    self.eval_ty_templates(&iface.generics, "StatementKind::VirtualFieldStore")?;
                 let fidx = self
                     .builder
                     .ins()
@@ -2337,6 +2339,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Mutator,
                         RtArg::Val(recv),
                         RtArg::Raw(iface_ptr),
+                        RtArg::ValSliceWithLen(&iface_args),
                         RtArg::Raw(fidx),
                         RtArg::Val(val),
                     ],
@@ -3362,6 +3365,8 @@ impl<'a> FuncLowerer<'a, '_> {
             } => {
                 let recv = self.lower_operand(receiver, unwind)?;
                 let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
+                let iface_args =
+                    self.eval_ty_templates(&iface.generics, "Rvalue::VirtualFieldAccess")?;
                 let fidx = self
                     .builder
                     .ins()
@@ -3372,6 +3377,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Mutator,
                         RtArg::Val(recv),
                         RtArg::Raw(iface_ptr),
+                        RtArg::ValSliceWithLen(&iface_args),
                         RtArg::Raw(fidx),
                     ],
                     unwind,

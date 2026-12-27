@@ -419,9 +419,15 @@ impl<'a> RuntimeTypeContext<'a> {
         if rule_iface_args.len() != requested_args.len() {
             return None;
         }
-        for (pat, arg) in rule_iface_args.iter().zip(requested_args.iter()) {
-            if !self.match_template(pat, arg, &mut bindings) {
-                return None;
+        // Only unify `rule.interface_args` when `for_ty_pattern` left type parameters
+        // unbound (`implements<T, E> Modifier<T, E> for Limit`). When every slot is
+        // already bound, `interface_request_matches` checks semantic equivalence after
+        // substituting (handling collapsed unions like `never | never == never`).
+        if bindings.slots.iter().any(Option::is_none) && !requested_args.is_empty() {
+            for (pat, arg) in rule_iface_args.iter().zip(requested_args.iter()) {
+                if !self.match_template(pat, arg, &mut bindings) {
+                    return None;
+                }
             }
         }
 

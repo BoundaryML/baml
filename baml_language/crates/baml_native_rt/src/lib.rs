@@ -2413,7 +2413,7 @@ pub mod __glue {
         ObjectHeader, PackageKind, RustInstanceObject, RustPayloadVTable, SharedValue,
         SmallStringObject, StringObject, StringSliceObject, TAG_TRUNC_ENUM, ThinPtr,
         TombstoneObject, TruncatedTypeTag, TupleObject, TupleSlot, TypeObject, arc_payload_vtable,
-        atomic_load_u128_relaxed,
+        arc_payload_vtable_cloneable, arc_payload_vtable_eq, atomic_load_u128_relaxed,
     };
 
     use super::{
@@ -4218,12 +4218,82 @@ pub mod __glue {
     }
 
     #[inline]
+    pub unsafe fn box_cloneable_rust_class_by_class<T: Clone + Send + Sync + 'static>(
+        ctx: *mut BamlCtx,
+        class_ptr: *const u8,
+        value: T,
+    ) -> RawVal {
+        let raw_ptr = Arc::into_raw(Arc::new(value)).cast_mut().cast::<c_void>();
+        let vtable = arc_payload_vtable_cloneable::<T>();
+        let mut out = RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_alloc_rust_class_by_class(
+                ctx,
+                class_ptr,
+                raw_ptr,
+                vtable,
+                &raw mut out,
+            );
+        }
+        out
+    }
+
+    #[inline]
     pub unsafe fn alloc_rust_instance_by_class<'s, M, T: RustClassBacking<Marker = M>>(
         gc: &mut super::Gc<'s>,
         class_ptr: *const u8,
         value: T,
     ) -> Root<'s, M> {
         let raw = unsafe { box_rust_class_by_class(gc.ctx, class_ptr, value) };
+        gc.push_raw(raw)
+    }
+
+    #[inline]
+    pub unsafe fn box_eq_rust_class_by_class<T: PartialEq + Send + Sync + 'static>(
+        ctx: *mut BamlCtx,
+        class_ptr: *const u8,
+        value: T,
+    ) -> RawVal {
+        let raw_ptr = Arc::into_raw(Arc::new(value)).cast_mut().cast::<c_void>();
+        let vtable = arc_payload_vtable_eq::<T>();
+        let mut out = RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_alloc_rust_class_by_class(
+                ctx,
+                class_ptr,
+                raw_ptr,
+                vtable,
+                &raw mut out,
+            );
+        }
+        out
+    }
+
+    #[inline]
+    pub unsafe fn alloc_cloneable_rust_instance_by_class<
+        's,
+        M,
+        T: RustClassBacking<Marker = M> + Clone,
+    >(
+        gc: &mut super::Gc<'s>,
+        class_ptr: *const u8,
+        value: T,
+    ) -> Root<'s, M> {
+        let raw = unsafe { box_cloneable_rust_class_by_class(gc.ctx, class_ptr, value) };
+        gc.push_raw(raw)
+    }
+
+    #[inline]
+    pub unsafe fn alloc_eq_rust_instance_by_class<
+        's,
+        M,
+        T: RustClassBacking<Marker = M> + PartialEq,
+    >(
+        gc: &mut super::Gc<'s>,
+        class_ptr: *const u8,
+        value: T,
+    ) -> Root<'s, M> {
+        let raw = unsafe { box_eq_rust_class_by_class(gc.ctx, class_ptr, value) };
         gc.push_raw(raw)
     }
 

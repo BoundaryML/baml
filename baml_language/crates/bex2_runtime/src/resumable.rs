@@ -44,7 +44,7 @@ use bex2_heap_types::{
 use crate::{
     json::{
         DecodeErr, FastDecodeErr, FastSerializeErr, JsonNode, JsonReadOpts, JsonTy, JsonWriteOpts,
-        SerializeErr, alloc_typed_map, alloc_typed_tuple_from_roots,
+        SerializeErr, alloc_typed_map, alloc_typed_tuple_from_roots, check_map_key_type_decodable,
         check_map_key_type_serializable, empty_value_for_ty, encode_map_key_str,
         extract_decode_error_instance, field_json_key, json_alias_head, parse_json_map_key,
         parse_json_node_depth_fast, parse_json_node_fast, rank_union_candidates, realize_json_ty,
@@ -56,10 +56,11 @@ use crate::{
         DispatchBinaryFast, FastHashErr, FormatBudget, HookKind, MAX_RECURSION_DEPTH,
         NeedsResumable, array_join_fast, array_push, compare_structural_depth_fast,
         compare_structural_fast, dispatch_binary_op_fast, find_equals_hash_method_idx,
-        finish_default_hasher_via_class, fold_hash_u32, format_stack_trace_value,
-        format_value_depth, format_value_fast, hash_structural_depth_fast, hash_structural_fast,
-        hash_value_depth_fast, hash_value_fast, instance_class_ref, is_default_hasher,
-        lock_container_rooted, lookup_class_hook, lookup_structural_iface, map_capacity_locked,
+        finish_default_hasher_via_class, fold_hash_u32, format_error_value_structural,
+        format_stack_trace_value, format_value_depth, format_value_fast,
+        hash_structural_depth_fast, hash_structural_fast, hash_value_depth_fast, hash_value_fast,
+        instance_class_ref, is_concrete_media_class, is_default_hasher, lock_container_rooted,
+        lookup_class_hook, lookup_structural_iface, map_capacity_locked,
         map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
         map_finish_get_or_insert_locked, map_finish_remove_locked, map_finish_set_locked,
         map_get_fast, map_get_or_insert_fast, map_get_or_null_fast, map_has_fast,
@@ -95,6 +96,7 @@ impl<T: Send + 'static> BoxPayloadVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: Self::drop_box,
         clone_fn: None,
+        eq_fn: None,
         share_fn: None,
         traced: None,
         drops_user_code: false,
@@ -1025,7 +1027,7 @@ impl FormatDriver {
                         }
                         self.buf.push_str(cls_ref.name());
                         self.budget.bytes = self.budget.bytes.saturating_sub(cls_ref.name().len());
-                        if cls_ref.fields().is_empty() {
+                        if cls_ref.fields().is_empty() || is_concrete_media_class(cls_ref) {
                             self.active.pop();
                         } else {
                             self.buf.push_str(" { ");
@@ -1210,11 +1212,6 @@ enum FormatOpDriverMode {
         idx: usize,
         acc: String,
     },
-    ErrorContext {
-        links: Vec<(usize, String)>,
-        first: bool,
-        acc: String,
-    },
 }
 
 struct FormatOpDriver {
@@ -1229,8 +1226,6 @@ impl FormatOpDriver {
         pool: &RootPool,
         mut hook_ret: Option<Value>,
     ) -> DriverStep<Value> {
-        const CHAIN_SEP: &str =
-            "\n\nDuring handling of the above error, another error occurred:\n\n";
         loop {
             if let Some(sub) = self.sub.as_mut() {
                 match sub.step(w, pool, hook_ret.take()) {
@@ -1251,10 +1246,6 @@ impl FormatOpDriver {
                                 return DriverStep::Done(Value::NULL);
                             }
                             FormatOpDriverMode::ArrayJoin { acc, .. } => {
-                                acc.push_str(&rendered);
-                            }
-                            FormatOpDriverMode::ErrorContext { acc, .. } => {
-                                acc.push('\n');
                                 acc.push_str(&rendered);
                             }
                         }
@@ -1286,24 +1277,6 @@ impl FormatOpDriver {
                     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
                     let elem = unsafe { (*data.add(i)).get_relaxed() };
                     self.sub = Some(FormatDriver::new(pool.push(w, elem), false));
-                }
-                FormatOpDriverMode::ErrorContext { links, first, acc } => {
-                    let Some((r_err, trace_str)) = links.pop() else {
-                        let s = std::mem::take(acc);
-                        return DriverStep::Done(w.alloc_string_val(s.trim_end()));
-                    };
-                    if !*first {
-                        acc.push_str(CHAIN_SEP);
-                    }
-                    *first = false;
-                    acc.push_str(&trace_str);
-                    let err_val = pool.get(w, r_err);
-                    if let Some(s) = unsafe { read_str(err_val) } {
-                        acc.push('\n');
-                        acc.push_str(s);
-                    } else {
-                        self.sub = Some(FormatDriver::new(r_err, true));
-                    }
                 }
             }
         }
@@ -1725,6 +1698,28 @@ impl EqDriver {
                             return DriverStep::Call(call);
                         }
                         unreachable!("value_eq_depth_fast handles non-hooked RustInstance");
+                    }
+                    Some(ObjectLayout::EnumVariant) => {
+                        if let Some((iface, method_idx)) = lookup_structural_iface(w, HookKind::Eq)
+                            && let Some(call) = unsafe {
+                                resolve_virtual_hook_call(
+                                    w,
+                                    pool,
+                                    r_l,
+                                    Some(iface),
+                                    u32::try_from(method_idx)
+                                        .expect("Equals.eq method index fits u32"),
+                                    Some(r_r),
+                                )
+                            }
+                        {
+                            self.frames.push(EqFrame::AfterEqHook);
+                            return DriverStep::Call(call);
+                        }
+                        let a = value_as_raw_ptr(vl).cast::<bex2_heap_types::EnumVariantObject>();
+                        let b = value_as_raw_ptr(vr).cast::<bex2_heap_types::EnumVariantObject>();
+                        self.pending_res =
+                            Some(unsafe { (*a).owner == (*b).owner && (*a).index == (*b).index });
                     }
                     Some(ObjectLayout::Array) => {
                         self.push_active(r_l, r_r);
@@ -3338,9 +3333,9 @@ impl JsonDecodeDriver {
                             else {
                                 missing_err = Some(
                                     DecodeErr::new(format!(
-                                        "@skip field `{}` on class `{}` has no empty value",
-                                        &*field.name,
-                                        &**cls_ref.name()
+                                        "field `{}.{}` is `@sap.Skip`, so JSON leaves it out, and its type has no empty value to hold",
+                                        &**cls_ref.name(),
+                                        &*field.name
                                     ))
                                     .prepend_field(&field.name),
                                 );
@@ -3374,13 +3369,9 @@ impl JsonDecodeDriver {
                                 Value::NULL,
                             );
                         } else {
-                            missing_err = Some(
-                                DecodeErr::new(format!(
-                                    "missing required field `{lookup_name}` on class `{}`",
-                                    &**cls_ref.name()
-                                ))
-                                .prepend_field(lookup_name),
-                            );
+                            missing_err = Some(DecodeErr::new(format!(
+                                "missing required field `{lookup_name}`"
+                            )));
                             break;
                         }
                     }
@@ -3762,6 +3753,10 @@ impl JsonDecodeDriver {
         val_ty: OwnedJsonTy,
         type_args: Vec<RealizedTy<TypeHead>>,
     ) {
+        if let Err(err) = check_map_key_type_decodable(w, key_ty.as_borrowed(), &type_args) {
+            self.pending_res = Some(Err(err));
+            return;
+        }
         let JsonNode::Object(entries) = node else {
             unreachable!("parse_json_node_depth_fast validated JSON object for map");
         };
@@ -4805,7 +4800,6 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
     }
 
     let mut text = String::new();
-    let mut needs_resumable = false;
     for (i, &(r_err, r_trace)) in links.iter().rev().enumerate() {
         if i > 0 {
             text.push_str(CHAIN_SEP);
@@ -4816,37 +4810,13 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
         let err_str = if let Some(s) = unsafe { read_str(err_val) } {
             s.to_string()
         } else {
-            match unsafe { format_value_fast(w, err_val, true) } {
-                Ok(s) => s,
-                Err(NeedsResumable) => {
-                    needs_resumable = true;
-                    break;
-                }
-            }
+            unsafe { format_error_value_structural(w, err_val) }
         };
         let _ = write!(text, "\n{err_str}");
     }
-    if !needs_resumable {
-        w.pop_roots_to(mark);
-        let res = w.alloc_string_val(text.trim_end());
-        return step.write_done(res);
-    }
-
-    let pool = RootPool::new(w);
-    let mut driver_links = Vec::with_capacity(links.len());
-    for (r_err, r_trace) in links {
-        let trace_str = unsafe { format_stack_trace_value(w.get_root(r_trace)) };
-        driver_links.push((pool.push(w, w.get_root(r_err)), trace_str));
-    }
-    let driver = DriverState::format(FormatOpDriver {
-        sub: None,
-        mode: FormatOpDriverMode::ErrorContext {
-            links: driver_links,
-            first: true,
-            acc: String::new(),
-        },
-    });
-    start_driver(w, &pool, mark, driver, step)
+    w.pop_roots_to(mark);
+    let res = w.alloc_string_val(text.trim_end());
+    step.write_done(res)
 }
 
 #[unsafe(no_mangle)]

@@ -747,12 +747,19 @@ impl FnCx<'_, '_> {
             } => {
                 let recv = self.lower_operand(receiver)?;
                 let ip = self.interface_ptr_operand(iface.name)?;
+                let mut ia = Vec::new();
+                for t in &iface.generics {
+                    ia.push(self.eval_ty_template_val(t, "Rvalue::VirtualFieldAccess")?);
+                }
+                let s1 = self.val_slice(&ia);
                 Val::Boxed(self.rt_out_check(
                     RtImport::VirtualFieldGet,
                     &[
                         A::W,
                         A::V(recv),
                         A::P(ip),
+                        A::P(s1),
+                        A::P(Operand::I32(len32(ia.len()))),
                         A::I32(Operand::I32(
                             i32::try_from(*field_index).unwrap_or(i32::MAX),
                         )),

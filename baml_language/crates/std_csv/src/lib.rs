@@ -75,6 +75,11 @@ pub mod csv {
     use super::{CsvRecord, ReaderState, WriterState};
 
     pub struct Record(pub(crate) CsvRecord);
+    impl PartialEq for Record {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
     pub struct _ReaderState(pub(crate) Mutex<ReaderState>);
     pub struct _WriterState(pub(crate) Mutex<WriterState>);
 }
@@ -174,6 +179,16 @@ pub(crate) struct CsvRecord {
     byte: i64,
     line: i64,
     record: i64,
+}
+
+impl PartialEq for CsvRecord {
+    fn eq(&self, other: &Self) -> bool {
+        self.cells == other.cells
+            && self.header.as_ref().map(|h| &h.names) == other.header.as_ref().map(|h| &h.names)
+            && self.byte == other.byte
+            && self.line == other.line
+            && self.record == other.record
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3002,7 +3017,9 @@ impl crate::bindings::csv::Reader::Rust for Natives {
                     error: info.to_owned_error(),
                 })
                 .into_any()),
-            Ok(Polled::Rec(rd)) => Ok(RecordMod::instance(gc, crate::csv::Record(rd)).into_any()),
+            Ok(Polled::Rec(rd)) => {
+                Ok(RecordMod::instance_eq(gc, crate::csv::Record(rd)).into_any())
+            }
             Err(info) => Err(throw_info(gc, &info)),
         }
     }

@@ -3320,6 +3320,46 @@ pub mod crypto {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv,
+                    value,
+                )
+            }
+        }
     }
     pub mod Aes256GcmSiv {
         pub struct Instance;
@@ -3376,6 +3416,46 @@ pub mod crypto {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv,
+                    value,
+                )
+            }
+        }
     }
     pub mod ChaCha20Poly1305 {
         pub struct Instance;
@@ -3426,6 +3506,46 @@ pub mod crypto {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305,
                     value,
@@ -3643,6 +3763,46 @@ pub mod crypto {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_10_HmacSha256,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_10_HmacSha256,
+                    value,
+                )
+            }
+        }
     }
     pub mod InvalidKey {
         pub struct Instance;
@@ -3837,6 +3997,46 @@ pub mod crypto {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_9_RsaSha256,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_9_RsaSha256,
+                    value,
+                )
+            }
+        }
     }
     pub mod Sha256 {
         pub struct Instance;
@@ -3893,6 +4093,46 @@ pub mod crypto {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_6_Sha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_6_Sha256,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_6_Sha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_6_Sha256,
+                    value,
+                )
+            }
+        }
     }
     pub mod XChaCha20Poly1305 {
         pub struct Instance;
@@ -3943,6 +4183,46 @@ pub mod crypto {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305,
                     value,
@@ -5208,6 +5488,46 @@ pub mod csv {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_csv_6_Record: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_csv_6_Record,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_csv_6_Record: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_csv_6_Record,
+                    value,
+                )
+            }
+        }
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Terminator {
@@ -6059,6 +6379,46 @@ pub mod csv {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_csv_13__uReaderState: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_csv_13__uReaderState,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_csv_13__uReaderState: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_csv_13__uReaderState,
+                    value,
+                )
+            }
+        }
     }
     pub mod _Skip {
         pub struct Instance;
@@ -6240,6 +6600,46 @@ pub mod csv {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_csv_13__uWriterState,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_csv_13__uWriterState: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_csv_13__uWriterState,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_csv_13__uWriterState: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_3_csv_13__uWriterState,
                     value,
@@ -7061,6 +7461,46 @@ pub mod fs {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_2_fs_4_File: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_2_fs_4_File,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_2_fs_4_File: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_2_fs_4_File,
+                    value,
+                )
+            }
+        }
     }
     pub mod Lock {
         pub struct Instance;
@@ -7108,6 +7548,46 @@ pub mod fs {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_2_fs_4_Lock,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_2_fs_4_Lock: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_2_fs_4_Lock,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_2_fs_4_Lock: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_2_fs_4_Lock,
                     value,
@@ -7701,6 +8181,46 @@ pub mod glob {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_glob_4_Glob: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_glob_4_Glob,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_glob_4_Glob: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_glob_4_Glob,
+                    value,
+                )
+            }
+        }
     }
     pub mod ScanOptions {
         pub struct Instance;
@@ -7975,6 +8495,46 @@ pub mod hash {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_hash_13_DefaultHasher,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_hash_13_DefaultHasher: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_hash_13_DefaultHasher,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_hash_13_DefaultHasher: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_4_hash_13_DefaultHasher,
                     value,
@@ -8805,6 +9365,46 @@ pub mod http {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_14__uResponseBody: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_http_14__uResponseBody,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_14__uResponseBody: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_http_14__uResponseBody,
+                    value,
+                )
+            }
+        }
     }
     pub mod _ServerState {
         pub struct Instance;
@@ -8855,6 +9455,46 @@ pub mod http {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_http_13__uServerState,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_13__uServerState: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_http_13__uServerState,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_13__uServerState: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_4_http_13__uServerState,
                     value,
@@ -8917,6 +9557,46 @@ pub mod http {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_10__uSseState: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_http_10__uSseState,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_10__uSseState: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_http_10__uSseState,
+                    value,
+                )
+            }
+        }
     }
     pub mod _TlsKeys {
         pub struct Instance;
@@ -8973,6 +9653,46 @@ pub mod http {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_9__uTlsKeys: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_http_9__uTlsKeys,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_9__uTlsKeys: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_http_9__uTlsKeys,
+                    value,
+                )
+            }
+        }
     }
     pub mod _Upgraded {
         pub struct Instance;
@@ -9023,6 +9743,46 @@ pub mod http {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_http_10__uUpgraded,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_10__uUpgraded: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_http_10__uUpgraded,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_10__uUpgraded: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_4_http_10__uUpgraded,
                     value,
@@ -9492,6 +10252,46 @@ pub mod net {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_net_11_TcpListener: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_net_11_TcpListener,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_net_11_TcpListener: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_net_11_TcpListener,
+                    value,
+                )
+            }
+        }
     }
     pub mod TcpStream {
         pub struct Instance;
@@ -9548,6 +10348,46 @@ pub mod net {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_net_9_TcpStream: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_net_9_TcpStream,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_net_9_TcpStream: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_net_9_TcpStream,
+                    value,
+                )
+            }
+        }
     }
     pub mod UdpSocket {
         pub struct Instance;
@@ -9598,6 +10438,46 @@ pub mod net {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_net_9_UdpSocket,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_net_9_UdpSocket: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_net_9_UdpSocket,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_net_9_UdpSocket: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_3_net_9_UdpSocket,
                     value,
@@ -11868,6 +12748,46 @@ pub mod random {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_random_8_ChaCha20: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_random_8_ChaCha20,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_random_8_ChaCha20: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_random_8_ChaCha20,
+                    value,
+                )
+            }
+        }
     }
     pub mod SystemRandom {
         pub struct Instance;
@@ -12033,6 +12953,46 @@ pub mod random {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus,
                     value,
@@ -12797,6 +13757,46 @@ pub mod regex {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_5_regex_5_Regex,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_5_regex_5_Regex: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_5_regex_5_Regex,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_5_regex_5_Regex: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_5_regex_5_Regex,
                     value,
@@ -13598,6 +14598,46 @@ pub mod sys {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_sys_8_ReadPipe: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_sys_8_ReadPipe,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_sys_8_ReadPipe: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_sys_8_ReadPipe,
+                    value,
+                )
+            }
+        }
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Stdin {
@@ -13831,6 +14871,46 @@ pub mod sys {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_sys_9_WritePipe: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_sys_9_WritePipe,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_sys_9_WritePipe: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_sys_9_WritePipe,
+                    value,
+                )
+            }
+        }
     }
     pub mod _ProcessOptions {
         pub struct Instance;
@@ -13987,6 +15067,46 @@ pub mod sys {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_sys_17__uSubprocessState,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_sys_17__uSubprocessState: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_sys_17__uSubprocessState,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_sys_17__uSubprocessState: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_3_sys_17__uSubprocessState,
                     value,
@@ -16037,6 +17157,46 @@ pub mod url {
                 )
             }
         }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_url_6_Origin: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_url_6_Origin,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_url_6_Origin: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_url_6_Origin,
+                    value,
+                )
+            }
+        }
     }
     pub mod Url {
         pub struct Instance;
@@ -16084,6 +17244,46 @@ pub mod url {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_url_3_Url,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_url_3_Url: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_url_3_Url,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_url_3_Url: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_3_url_3_Url,
                     value,
@@ -16296,6 +17496,46 @@ pub mod ws {
             }
             unsafe {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_2_ws_9_WebSocket,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_cloneable<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_2_ws_9_WebSocket: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_2_ws_9_WebSocket,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance_eq<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::cmp::PartialEq,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_2_ws_9_WebSocket: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_2_ws_9_WebSocket,
                     value,

@@ -631,6 +631,7 @@ static COUNT_OWNED_DROP_VTABLE: RustPayloadVTable = RustPayloadVTable {
     type_id: std::any::TypeId::of::<()>,
     drop_fn: count_owned_drop,
     clone_fn: None,
+    eq_fn: None,
     share_fn: None,
     traced: None,
     drops_user_code: false,
@@ -1989,13 +1990,31 @@ fn ops_strings_arrays_eq_type_tests_and_virtual_dispatch() {
     let cur1 = w.get_root(rn1);
     let cur2 = w.get_root(rn2);
     unsafe {
-        virtual_field_set(&mut w, cur1, Some(m.scorable_iface), 0, Value::int(30));
-        virtual_field_set(&mut w, cur2, Some(m.scorable_iface), 0, Value::int(30));
+        virtual_field_set(
+            &mut w,
+            cur1,
+            Some(m.scorable_iface),
+            std::ptr::null(),
+            0,
+            0,
+            Value::int(30),
+        );
+        virtual_field_set(
+            &mut w,
+            cur2,
+            Some(m.scorable_iface),
+            std::ptr::null(),
+            0,
+            0,
+            Value::int(30),
+        );
     }
     let cur1 = w.get_root(rn1);
     let cur2 = w.get_root(rn2);
     assert_eq!(
-        unsafe { virtual_field_get(&mut w, cur1, Some(m.scorable_iface), 0).as_int() },
+        unsafe {
+            virtual_field_get(&mut w, cur1, Some(m.scorable_iface), std::ptr::null(), 0, 0).as_int()
+        },
         Some(30)
     );
     assert!(unsafe { is_type(&mut w, cur1, m.ty_iface) });
@@ -2572,6 +2591,7 @@ fn array_pop_does_not_keep_popped_element_alive_past_gc() {
         type_id: std::any::TypeId::of::<()>,
         drop_fn: drop_elem,
         clone_fn: None,
+        eq_fn: None,
         share_fn: None,
         traced: None,
         drops_user_code: false,
@@ -2763,6 +2783,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
         type_id: std::any::TypeId::of::<u64>,
         drop_fn: drop_u64,
         clone_fn: None,
+        eq_fn: None,
         share_fn: None,
         traced: None,
         drops_user_code: false,
@@ -3308,12 +3329,21 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
     );
     w.ext.handling_ctx = Value::NULL;
 
-    // 4. `baml_rt_rethrow` preserves an existing context verbatim.
-    let (wh3, wp3) = value_to_parts(w.get_root(r_wrapped));
+    // 4. `baml_rt_rethrow` preserves an existing context verbatim when `value == ctx.error`,
+    //    and starts a fresh context when the binding was reassigned to a different value.
+    let ctx1_err =
+        unsafe { (*instance_slots_ptr(value_as_raw_ptr(w.get_root(r_ctx1))).add(0)).get_relaxed() };
+    let (eh3, ep3) = value_to_parts(ctx1_err);
     let (ch3, cp3) = value_to_parts(w.get_root(r_ctx1));
-    unsafe { baml_rt_rethrow(w.as_mut(), wh3, wp3, ch3, cp3) };
+    unsafe { baml_rt_rethrow(w.as_mut(), eh3, ep3, ch3, cp3) };
     let (_rexc, rctx) = w.take_exception().expect("rethrow");
     assert_eq!(value_to_parts(rctx), value_to_parts(w.get_root(r_ctx1)));
+
+    let (wh3, wp3) = value_to_parts(w.get_root(r_wrapped));
+    let (ch4, cp4) = value_to_parts(w.get_root(r_ctx1));
+    unsafe { baml_rt_rethrow(w.as_mut(), wh3, wp3, ch4, cp4) };
+    let (_rexc2, rctx2) = w.take_exception().expect("reassigned rethrow");
+    assert_ne!(value_to_parts(rctx2), value_to_parts(w.get_root(r_ctx1)));
 
     // 5. `StackTrace._to_string_impl` and `ErrorContext._to_string_impl` format cleanly.
     let trace_val =

@@ -1371,13 +1371,21 @@ fn resolve_direct_target<'a>(
             RealizedTy::Float => (DirectTarget::Float, depth),
             RealizedTy::String => (DirectTarget::String, depth),
             RealizedTy::List(elem) => (DirectTarget::List(JsonTy::Realized(elem)), depth),
-            RealizedTy::Map { key, value } => (
-                DirectTarget::Map {
-                    key: JsonTy::Realized(key),
-                    value: JsonTy::Realized(value),
-                },
-                depth,
-            ),
+            RealizedTy::Map { key, value } => {
+                if crate::json::check_map_key_type_decodable(w, JsonTy::Realized(key), type_args)
+                    .is_err()
+                {
+                    (DirectTarget::Fallback, depth)
+                } else {
+                    (
+                        DirectTarget::Map {
+                            key: JsonTy::Realized(key),
+                            value: JsonTy::Realized(value),
+                        },
+                        depth,
+                    )
+                }
+            }
             RealizedTy::Enum(head) => (
                 DirectTarget::Enum(unsafe { head.declaration().cast::<EnumObject>() }),
                 depth,
@@ -1430,13 +1438,21 @@ fn resolve_direct_target<'a>(
                 None => (DirectTarget::Fallback, depth),
             },
             TyTemplate::List(elem) => (DirectTarget::List(JsonTy::Template(elem)), depth),
-            TyTemplate::Map { key, value } => (
-                DirectTarget::Map {
-                    key: JsonTy::Template(key),
-                    value: JsonTy::Template(value),
-                },
-                depth,
-            ),
+            TyTemplate::Map { key, value } => {
+                if crate::json::check_map_key_type_decodable(w, JsonTy::Template(key), type_args)
+                    .is_err()
+                {
+                    (DirectTarget::Fallback, depth)
+                } else {
+                    (
+                        DirectTarget::Map {
+                            key: JsonTy::Template(key),
+                            value: JsonTy::Template(value),
+                        },
+                        depth,
+                    )
+                }
+            }
             TyTemplate::Enum(head) => (
                 DirectTarget::Enum(unsafe { head.declaration().cast::<EnumObject>() }),
                 depth,

@@ -1312,9 +1312,9 @@ unsafe fn decode_class_fast(
             let Some(empty_val) = empty_value_for_ty(worker, &realized_fty, &mut within) else {
                 worker.pop_roots_to(mark);
                 return Err(DecodeErr::new(format!(
-                    "@skip field `{}` on class `{}` has no empty value",
-                    &*field.name,
-                    &**cls_ref.name()
+                    "field `{}.{}` is `@sap.Skip`, so JSON leaves it out, and its type has no empty value to hold",
+                    &**cls_ref.name(),
+                    &*field.name
                 ))
                 .prepend_field(&field.name)
                 .into());
@@ -1354,12 +1354,7 @@ unsafe fn decode_class_fast(
             Value::NULL
         } else {
             worker.pop_roots_to(mark);
-            return Err(DecodeErr::new(format!(
-                "missing required field `{lookup_name}` on class `{}`",
-                &**cls_ref.name()
-            ))
-            .prepend_field(lookup_name)
-            .into());
+            return Err(DecodeErr::new(format!("missing required field `{lookup_name}`")).into());
         };
 
         let cur_raw = value_as_raw_ptr(worker.get_root(r_inst));
@@ -1428,6 +1423,7 @@ unsafe fn decode_map_fast(
     depth: usize,
     opts: JsonReadOpts,
 ) -> Result<Value, FastDecodeErr> {
+    check_map_key_type_decodable(worker, key_ty, type_args)?;
     let JsonNode::Object(entries) = node else {
         return Err(DecodeErr::new(format!(
             "expected JSON object for map, got {}",
@@ -1852,7 +1848,7 @@ fn parse_literal_map_key(worker: &mut OSWorker, key: &str, lit: &Literal) -> Res
                 Ok(worker.alloc_string_val(key))
             } else {
                 Err(format!(
-                    "expected literal string key \"{expected}\", got \"{key}\""
+                    "map key does not match declared key type: expected literal string key \"{expected}\", got \"{key}\""
                 ))
             }
         }
@@ -2139,6 +2135,47 @@ pub unsafe fn stringify_json_value_structural(
     }
 }
 
+fn key_ty_is_decodable(ty: &RealizedTy<TypeHead>, within: &mut Vec<usize>) -> bool {
+    match ty {
+        RealizedTy::String
+        | RealizedTy::Unknown
+        | RealizedTy::Never
+        | RealizedTy::Enum(_)
+        | RealizedTy::EnumVariant(..)
+        | RealizedTy::Literal(Literal::String(_), _) => true,
+        RealizedTy::TypeAlias(head) => {
+            let addr = head.declaration().addr().as_ptr() as usize;
+            if within.contains(&addr) {
+                return false;
+            }
+            let alias = unsafe { head.declaration().cast::<TypeAliasObject>().as_ref() };
+            within.push(addr);
+            let ok = key_ty_is_decodable(&alias.definition, within);
+            within.pop();
+            ok
+        }
+        RealizedTy::Union(members) => {
+            !members.is_empty() && members.iter().all(|m| key_ty_is_decodable(m, within))
+        }
+        _ => false,
+    }
+}
+
+/// Returns `Err(DecodeErr)` if a map target's key type cannot hold JSON string/enum keys
+/// (e.g. `map<int, string>`), even when decoding `{}`.
+pub(crate) fn check_map_key_type_decodable(
+    worker: &OSWorker,
+    key_ty: JsonTy<'_>,
+    type_args: &[RealizedTy<TypeHead>],
+) -> Result<(), DecodeErr> {
+    let realized = realize_json_ty(worker, key_ty, type_args);
+    let mut within = Vec::new();
+    if !key_ty_is_decodable(&realized, &mut within) {
+        return Err(DecodeErr::new("JSON objects only support string keys"));
+    }
+    Ok(())
+}
+
 fn key_ty_is_serializable(ty: &RealizedTy<TypeHead>, within: &mut Vec<usize>) -> bool {
     match ty {
         RealizedTy::String
@@ -2198,7 +2235,7 @@ pub(crate) unsafe fn encode_map_key_str(key: Value, aliased: bool) -> Result<Str
             return Err(SerializeErr::new(
                 "enum",
                 format!(
-                    "cannot serialize @skip enum variant `{}` under Naming.Aliased",
+                    "enum variant `{}` is `@sap.Skip`, so JSON has no name for it",
                     &*ev.name
                 ),
             ));
@@ -2268,7 +2305,7 @@ pub(crate) unsafe fn value_to_json_node_depth_fast(
                 return Err(SerializeErr::new(
                     "enum",
                     format!(
-                        "cannot serialize @skip enum variant `{}` under Naming.Aliased",
+                        "enum variant `{}` is `@sap.Skip`, so JSON has no name for it",
                         &*ev.name
                     ),
                 )

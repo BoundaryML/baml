@@ -114,8 +114,7 @@ macro_rules! for_each_corpus_suite {
                     "tuples/recursive_aliases.baml",
                     "tuples/element_tests.baml",
                 ],
-                // `sap` is not supported in native/wasm AOT builds yet.
-                excludes = ["*tuple_sap_parse*"],
+                excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
@@ -198,11 +197,7 @@ macro_rules! for_each_corpus_suite {
                     "reflect_call_any_phase1/signature_object_literal_construction/signature_object_literal_construction.baml",
                     "reflect_call_any_phase1/signature_reports_types_and_param_split/signature_reports_types_and_param_split.baml",
                 ],
-                // These 2 tests invoke `@render_prompt` (LLM `ai` package prompt renderer, not `reflect.*`).
-                excludes = [
-                    "*call_any_still_invokes_a_non_generic_companion*",
-                    "*get_function_still_extracts_a_non_generic_companion*",
-                ],
+                excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
@@ -499,8 +494,7 @@ macro_rules! for_each_corpus_suite {
                     "crypto/hmac.baml",
                     "crypto/rsa.baml",
                 ],
-                // `std_crypto`'s `Sha256` handle has no `clone_fn` in `bex2_runtime` yet.
-                excludes = ["*sha256_deep_copy_is_independent*"],
+                excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
@@ -797,9 +791,6 @@ macro_rules! for_each_corpus_suite {
                     // Uses `Package.with_types` / `Class.new` (deferred dynamic-type reflection).
                     "*finish refuses the base of the view*",
                     "*mounted runtime types do not leak into phantom stub diagnostics*",
-                    // Uses LLM `rpc_extract@parse` / `rpc_extract@render_prompt`.
-                    "*runtime schema compiles parses and encodes*",
-                    "*render prompt uses the runtime package schema*",
                 ],
                 cranelift_excludes = [],
                 wasm_excludes = [],

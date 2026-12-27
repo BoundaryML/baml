@@ -10,6 +10,7 @@
 
 use std::{
     ffi::c_void,
+    fmt::Write as _,
     ptr::{self, NonNull},
     sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence},
 };
@@ -71,6 +72,17 @@ pub(crate) fn lookup_structural_iface(
     kind: HookKind,
 ) -> Option<(ThinPtr<InterfaceObject>, usize)> {
     crate::reflect::program_of(w)?.structural_iface(kind)
+}
+
+/// `true` if `cls_ref` is one of the 4 concrete `baml.media` classes
+/// (`Image`, `Audio`, `Pdf`, `Video`), whose default `to_string` renders only
+/// the class name without exposing internal media fields.
+pub(crate) fn is_concrete_media_class(cls_ref: Ref<'_, ClassObject>) -> bool {
+    cls_ref.package().is_some_and(|p| unsafe {
+        p.as_ref().kind
+            == bex2_heap_types::PackageKind::Language(bex2_heap_types::LangPackage::Baml)
+    }) && cls_ref.namespace_path().as_deref() == Some("media")
+        && matches!(&**cls_ref.name(), "Image" | "Audio" | "Pdf" | "Video")
 }
 
 /// True if `val` (an instance of `cls`) has either an unconditional `$hook.*`
@@ -1492,6 +1504,298 @@ fn elide_format(depth: usize, budget: &mut FormatBudget) -> String {
     "<...>".to_string()
 }
 
+/// Qualified class display name for diagnostic error rendering (`pkg.ns.Name`,
+/// preserving `user.` and `baml.` prefixes identically to `bex_vm`).
+fn qualified_class_name(cls_ref: Ref<'_, ClassObject>) -> String {
+    let pkg: Option<String> = cls_ref.package().and_then(|p| {
+        let pkg_ref = unsafe { p.as_ref() };
+        let name: &str = &pkg_ref.claimed_name;
+        (!name.is_empty()).then(|| name.to_owned())
+    });
+    let ns = cls_ref
+        .namespace_path()
+        .as_deref()
+        .filter(|s| !s.is_empty());
+    let name: &str = &cls_ref.name();
+    match (pkg.as_deref(), ns) {
+        (Some(p), Some(n)) => format!("{p}.{n}.{name}"),
+        (Some(p), None) => format!("{p}.{name}"),
+        (None, Some(n)) => format!("{n}.{name}"),
+        (None, None) => name.to_owned(),
+    }
+}
+
+/// Pure structural diagnostic rendering for `baml.errors.Context.to_string()`.
+///
+/// Never invokes user `baml.ToString` overrides, uses fully-qualified class names
+/// (`user.ns.MyError`, `baml.panics.DivisionByZero`), and truncates cycles, deep
+/// nesting (> 32), or wide graphs (> 256 nodes) with `…`.
+pub(crate) unsafe fn format_error_value_structural(worker: &mut OSWorker, val: Value) -> String {
+    const MAX_DIAG_DEPTH: usize = 32;
+    const MAX_DIAG_NODES: usize = 256;
+
+    fn render(
+        w: &mut OSWorker,
+        val: Value,
+        nested: bool,
+        depth: usize,
+        nodes: &mut usize,
+        active: &mut Vec<usize>,
+        out: &mut String,
+    ) {
+        if depth > MAX_DIAG_DEPTH || *nodes >= MAX_DIAG_NODES {
+            out.push('…');
+            return;
+        }
+        *nodes += 1;
+
+        if val.is_null() {
+            out.push_str("null");
+            return;
+        }
+        if val.is_omitted() {
+            out.push_str("<omitted>");
+            return;
+        }
+        if let Some(b) = val.as_boolean() {
+            out.push_str(if b { "true" } else { "false" });
+            return;
+        }
+        if let Some(i) = val.as_int() {
+            let _ = write!(out, "{i}");
+            return;
+        }
+        if let Some(f) = val.as_float() {
+            out.push_str(&format_float(f));
+            return;
+        }
+        let Some(layout) = (unsafe { value_layout(val) }) else {
+            let _ = write!(out, "<immediate tag={:?}>", val.header().type_tag());
+            return;
+        };
+        match layout {
+            ObjectLayout::Cell => {
+                let inner = unsafe {
+                    (*value_as_raw_ptr(val).cast::<CellObject>())
+                        .value
+                        .get_relaxed()
+                };
+                render(w, inner, nested, depth + 1, nodes, active, out);
+            }
+            ObjectLayout::BigInt => {
+                let _ = write!(out, "{}", unsafe { bigint_to_num(val) });
+            }
+            ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
+                let s = unsafe { read_str(val).unwrap_or("") };
+                if nested {
+                    let _ = write!(out, "{s:?}");
+                } else {
+                    out.push_str(s);
+                }
+            }
+            ObjectLayout::EnumVariant => {
+                let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
+                out.push_str(unsafe { &*(*ev).name });
+            }
+            ObjectLayout::Type => {
+                let ty_obj = unsafe { &*value_as_raw_ptr(val).cast::<TypeObject>() };
+                let _ = write!(out, "{}", ty_obj.ty);
+            }
+            ObjectLayout::RustInstance => {
+                let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
+                out.push_str(&qualified_class_name(cls_ref));
+            }
+            ObjectLayout::Instance => {
+                let cur_payload = value_raw_payload(val);
+                if cur_payload != 0
+                    && active
+                        .iter()
+                        .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
+                {
+                    out.push('…');
+                    return;
+                }
+                let raw = value_as_raw_ptr(val);
+                let inst = unsafe {
+                    ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+                };
+                let class_ptr = unsafe { *inst.as_ref().class() };
+                let cls_ref = unsafe { class_ptr.as_ref() };
+                out.push_str(&qualified_class_name(cls_ref));
+                let fields = cls_ref.fields();
+                if fields.is_empty() || is_concrete_media_class(cls_ref) {
+                    return;
+                }
+                let mark = w.root_mark();
+                let r_inst = w.push_root(val);
+                active.push(r_inst);
+                let type_args = usize::from(*cls_ref.type_args());
+                out.push_str(" { ");
+                for (i, field) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    if *nodes >= MAX_DIAG_NODES {
+                        out.push('…');
+                        break;
+                    }
+                    out.push_str(&field.name);
+                    out.push_str(": ");
+                    let cur_raw = value_as_raw_ptr(w.get_root(r_inst));
+                    let fval =
+                        unsafe { (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed() };
+                    render(w, fval, true, depth + 1, nodes, active, out);
+                }
+                out.push_str(" }");
+                active.pop();
+                w.pop_roots_to(mark);
+            }
+            ObjectLayout::Array => {
+                let cur_payload = value_raw_payload(val);
+                if cur_payload != 0
+                    && active
+                        .iter()
+                        .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
+                {
+                    out.push('…');
+                    return;
+                }
+                let mark = w.root_mark();
+                let r_arr = w.push_root(val);
+                active.push(r_arr);
+                let arr_ptr = value_as_raw_ptr(val).cast::<ArrayObject>();
+                let (len, _) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
+                out.push('[');
+                for i in 0..len {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    if *nodes >= MAX_DIAG_NODES {
+                        out.push('…');
+                        break;
+                    }
+                    let cur_arr = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
+                    let (cur_len, cur_storage) = unsafe { snapshot_array_len_and_storage(cur_arr) };
+                    let elem = if i < cur_len {
+                        let storage_raw = cur_storage.addr().as_ptr().cast::<u8>();
+                        unsafe { (*array_storage_data_ptr(storage_raw).add(i)).get_relaxed() }
+                    } else {
+                        Value::NULL
+                    };
+                    render(w, elem, true, depth + 1, nodes, active, out);
+                }
+                out.push(']');
+                active.pop();
+                w.pop_roots_to(mark);
+            }
+            ObjectLayout::Tuple => {
+                let cur_payload = value_raw_payload(val);
+                if cur_payload != 0
+                    && active
+                        .iter()
+                        .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
+                {
+                    out.push('…');
+                    return;
+                }
+                let mark = w.root_mark();
+                let r_tup = w.push_root(val);
+                active.push(r_tup);
+                let tup = unsafe {
+                    ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(
+                        value_as_raw_ptr(val).cast(),
+                    ))
+                };
+                let len = unsafe { *tup.as_ref().len() } as usize;
+                out.push('(');
+                for i in 0..len {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    if *nodes >= MAX_DIAG_NODES {
+                        out.push('…');
+                        break;
+                    }
+                    let cur_raw = value_as_raw_ptr(w.get_root(r_tup));
+                    let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
+                    render(w, elem, true, depth + 1, nodes, active, out);
+                }
+                if len == 1 {
+                    out.push(',');
+                }
+                out.push(')');
+                active.pop();
+                w.pop_roots_to(mark);
+            }
+            ObjectLayout::Map => {
+                let cur_payload = value_raw_payload(val);
+                if cur_payload != 0
+                    && active
+                        .iter()
+                        .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
+                {
+                    out.push('…');
+                    return;
+                }
+                let mark = w.root_mark();
+                let r_map = w.push_root(val);
+                active.push(r_map);
+                let entries: Vec<(usize, usize)> = unsafe { snapshot_map_entries_rooted(w, r_map) }
+                    .into_iter()
+                    .map(|(k, v, _)| (w.push_root(k), w.push_root(v)))
+                    .collect();
+                out.push('{');
+                for (i, (rk, rv)) in entries.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    if *nodes >= MAX_DIAG_NODES {
+                        out.push('…');
+                        break;
+                    }
+                    let kv = w.get_root(rk);
+                    render(w, kv, true, depth + 1, nodes, active, out);
+                    out.push_str(": ");
+                    let vv = w.get_root(rv);
+                    render(w, vv, true, depth + 1, nodes, active, out);
+                }
+                out.push('}');
+                active.pop();
+                w.pop_roots_to(mark);
+            }
+            ObjectLayout::Bytes => {
+                let bytes = copy_atomic_bytes(unsafe { read_bytes_slice(val).unwrap_or(&[]) });
+                out.push('[');
+                for (i, b) in bytes.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    if *nodes >= MAX_DIAG_NODES {
+                        out.push('…');
+                        break;
+                    }
+                    *nodes += 1;
+                    let _ = write!(out, "{b}");
+                }
+                out.push(']');
+            }
+            ObjectLayout::Closure
+            | ObjectLayout::RawFunction
+            | ObjectLayout::RealizedFunction
+            | ObjectLayout::BoundMethod
+            | ObjectLayout::HostClosure => out.push_str("<function>"),
+            ObjectLayout::Future => out.push_str("<future>"),
+            _ => out.push_str("<object>"),
+        }
+    }
+
+    let mut out = String::new();
+    let mut nodes = 0usize;
+    let mut active = Vec::new();
+    render(worker, val, false, 0, &mut nodes, &mut active, &mut out);
+    out
+}
+
 pub(crate) unsafe fn format_value_depth(
     worker: &mut OSWorker,
     val: Value,
@@ -1618,7 +1922,7 @@ pub(crate) unsafe fn format_value_depth(
 
             let class_name = cls_ref.name().to_string();
             let fields = cls_ref.fields();
-            if fields.is_empty() {
+            if fields.is_empty() || is_concrete_media_class(cls_ref) {
                 return Ok(take_format_leaf(depth, budget, class_name));
             }
 
@@ -4287,7 +4591,18 @@ unsafe fn value_eq_core(
         ObjectLayout::EnumVariant => {
             let a = value_as_raw_ptr(lhs).cast::<EnumVariantObject>();
             let b = value_as_raw_ptr(rhs).cast::<EnumVariantObject>();
-            Ok(unsafe { (*a).owner == (*b).owner && (*a).index == (*b).index })
+            if unsafe { (*a).owner != (*b).owner } {
+                return Ok(false);
+            }
+            if let Some((iface, method_idx)) = lookup_structural_iface(mode.worker(), HookKind::Eq)
+                && unsafe {
+                    resolve_custom_interface_method(mode.worker(), lhs, Some(iface), method_idx)
+                        .is_some()
+                }
+            {
+                return Err(NeedsResumable);
+            }
+            Ok(unsafe { (*a).index == (*b).index })
         }
         ObjectLayout::Type => {
             let ta = unsafe { &*value_as_raw_ptr(lhs).cast::<TypeObject>() };
@@ -4393,6 +4708,14 @@ unsafe fn value_eq_core(
             let ca_ref = unsafe { ca.as_ref() };
             if unsafe { has_custom_structural_hook(mode.worker(), ca_ref, lhs, HookKind::Eq) } {
                 return Err(NeedsResumable);
+            }
+            let pa = la_ref.payload();
+            let pb = rb_ref.payload();
+            if let (Some(va), Some(vb)) = (pa.vtable(), pb.vtable())
+                && (ptr::eq(va, vb) || (va.type_id)() == (vb.type_id)())
+                && let Some(eq_fn) = va.eq_fn
+            {
+                return Ok(unsafe { eq_fn(pa.data().cast_const(), pb.data().cast_const()) });
             }
             Ok(false)
         }
@@ -5741,6 +6064,8 @@ unsafe fn resolve_virtual_field_slot(
     w: &mut OSWorker,
     receiver: Value,
     iface: Option<ThinPtr<InterfaceObject>>,
+    iface_type_args: *const Value,
+    n_iface_args: usize,
     field_idx: u32,
 ) -> Option<(*mut u8, usize)> {
     if unsafe { value_layout(receiver) } != Some(ObjectLayout::Instance) {
@@ -5759,8 +6084,28 @@ unsafe fn resolve_virtual_field_slot(
         ));
         return None;
     };
+    let effective_iface_args = if iface_type_args.is_null() {
+        0
+    } else {
+        n_iface_args
+    };
+    let mut iface_args = Vec::with_capacity(effective_iface_args);
+    for i in 0..effective_iface_args {
+        let tv = unsafe { *iface_type_args.add(i) };
+        iface_args.push(crate::reflect::read_type_ty(tv).unwrap_or(RealizedTy::Unknown));
+    }
     let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-    let Some(rule) = ctx.resolve_rule_for_field(&self_ty, iface_ptr) else {
+    let rule = if iface_args.is_empty() {
+        ctx.resolve_rule_for_field(&self_ty, iface_ptr)
+    } else {
+        let iface_ref = unsafe { iface_ptr.as_ref() };
+        let iface_head =
+            unsafe { TypeHead::new(*iface_ref.type_tag(), iface_ptr.cast::<Object>()) };
+        ctx.resolve_implements_rule(&self_ty, iface_head, &iface_args)
+            .map(|(r, _)| r)
+            .or_else(|| ctx.resolve_rule_for_field(&self_ty, iface_ptr))
+    };
+    let Some(rule) = rule else {
         w.throw_panic(RtPanic::UserPanic(
             "VirtualFieldError: receiver does not implement interface",
         ));
@@ -5793,11 +6138,13 @@ pub unsafe fn virtual_field_get(
     w: &mut OSWorker,
     receiver: Value,
     iface: Option<ThinPtr<InterfaceObject>>,
+    iface_type_args: *const Value,
+    n_iface_args: usize,
     field_idx: u32,
 ) -> Value {
-    let Some((raw, slot_idx)) =
-        (unsafe { resolve_virtual_field_slot(w, receiver, iface, field_idx) })
-    else {
+    let Some((raw, slot_idx)) = (unsafe {
+        resolve_virtual_field_slot(w, receiver, iface, iface_type_args, n_iface_args, field_idx)
+    }) else {
         return Value::NULL;
     };
     unsafe { (*instance_slots_ptr(raw).add(slot_idx)).get_relaxed() }
@@ -5808,12 +6155,14 @@ pub unsafe fn virtual_field_set(
     w: &mut OSWorker,
     receiver: Value,
     iface: Option<ThinPtr<InterfaceObject>>,
+    iface_type_args: *const Value,
+    n_iface_args: usize,
     field_idx: u32,
     val: Value,
 ) {
-    let Some((raw, slot_idx)) =
-        (unsafe { resolve_virtual_field_slot(w, receiver, iface, field_idx) })
-    else {
+    let Some((raw, slot_idx)) = (unsafe {
+        resolve_virtual_field_slot(w, receiver, iface, iface_type_args, n_iface_args, field_idx)
+    }) else {
         return;
     };
     w.heap().store_slot(
@@ -6298,6 +6647,8 @@ pub unsafe extern "C" fn baml_rt_virtual_field_get(
     recv_hdr: u64,
     recv_pay: u64,
     iface: *const u8,
+    iface_type_args: *const Value,
+    n_iface_args: usize,
     field_idx: u32,
     out: *mut Value,
 ) {
@@ -6307,6 +6658,8 @@ pub unsafe extern "C" fn baml_rt_virtual_field_get(
             &mut *worker,
             value_from_parts(recv_hdr, recv_pay),
             iface,
+            iface_type_args,
+            n_iface_args,
             field_idx,
         )
     };
@@ -6322,6 +6675,8 @@ pub unsafe extern "C" fn baml_rt_virtual_field_set(
     recv_hdr: u64,
     recv_pay: u64,
     iface: *const u8,
+    iface_type_args: *const Value,
+    n_iface_args: usize,
     field_idx: u32,
     val_hdr: u64,
     val_pay: u64,
@@ -6332,6 +6687,8 @@ pub unsafe extern "C" fn baml_rt_virtual_field_set(
             &mut *worker,
             value_from_parts(recv_hdr, recv_pay),
             iface,
+            iface_type_args,
+            n_iface_args,
             field_idx,
             value_from_parts(val_hdr, val_pay),
         );
@@ -8062,7 +8419,41 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
             }
             w.get_root(r_dst)
         }
-        // Primitives, immutable strings/bigints/enums/types, closures, futures, and
+        Some(ObjectLayout::Closure) => {
+            let r_src = w.push_root(val);
+            let cl = unsafe {
+                ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(val).cast(),
+                ))
+            };
+            let cl_ref = unsafe { cl.as_ref() };
+            let (raw_fn, entry, clo_layout) =
+                (*cl_ref.function(), *cl_ref.entry(), *cl_ref.layout());
+            let func_ref = unsafe { raw_fn.as_ref() };
+            let total_ta = usize::try_from(func_ref.type_args.len()).unwrap_or(0);
+            let cap_count = func_ref.capture_count as usize;
+            let captures = cl_ref.captures();
+            let ta_ptrs: Vec<ThinPtr<TypeObject>> = captures
+                .iter()
+                .take(total_ta)
+                .map(|c| unsafe { c.generic })
+                .collect();
+            let cell_ptrs: Vec<ThinPtr<CellObject>> = captures
+                .iter()
+                .skip(total_ta)
+                .take(cap_count)
+                .map(|c| unsafe { c.cell })
+                .collect();
+            let dst_clo = unsafe {
+                w.alloc_closure_with_entry(clo_layout, entry, raw_fn, &ta_ptrs, &cell_ptrs)
+            };
+            let dst =
+                unsafe { Value::object(bex2_abi::TAG_OBJ_FUNCTION, dst_clo.cast::<Object>()) };
+            let r_dst = w.push_root(dst);
+            state.visited.insert(w, r_src, r_dst);
+            w.get_root(r_dst)
+        }
+        // Primitives, immutable strings/bigints/enums/types, futures, and
         // non-cloneable native `rust class` handles are shared directly.
         _ => val,
     }
