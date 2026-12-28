@@ -41,7 +41,6 @@ class WrapperReleasePackingTests(unittest.TestCase):
         for target in load_wrapper_targets():
             directory = self.toolchains / f"toolchain-{target.triple}/unpacked/bin"
             directory.mkdir(parents=True)
-            (directory / f"baml-pack-host{target.executable_suffix}").write_text(target.triple)
         cli = self.toolchains / "toolchain-x86_64-unknown-linux-gnu/unpacked/bin/baml-cli"
         # Exercise the real wrapper builder, archive writer, and Linux ELF
         # layout gate, substituting only the compiler so every target can be
@@ -72,12 +71,10 @@ class WrapperReleasePackingTests(unittest.TestCase):
             "    buf[note_off:note_off + len(payload)] = payload\n"
             "    return bytes(buf)\n"
             "args = sys.argv[1:]\n"
-            "assert args[:2] == ['build', '--vm'] and '--embed-telemetry' in args\n"
+            "assert args[:1] == ['build'] and '--vm' not in args and '--embed-telemetry' in args\n"
             "project = pathlib.Path(args[args.index('--project-dir') + 1])\n"
             "manifest = tomllib.loads((project / 'baml.toml').read_text())\n"
             "target = args[args.index('--target') + 1]\n"
-            "host = pathlib.Path(args[args.index('--host-binary') + 1])\n"
-            "assert host.read_text() == target\n"
             "payload = dict(target=target, version=manifest['package']['version'], project=manifest['boundary']['project'],\n"
             "    environment=manifest['telemetry']['build']['embed_telemetry_env'],\n"
             "    key_variable=manifest['telemetry']['build']['embed_telemetry_api_key_from_env_var'],\n"
@@ -165,9 +162,9 @@ class WrapperReleasePackingTests(unittest.TestCase):
         self.assertIn("release version must match wrapper/baml.toml package.version", result.stderr)
         self.assertFalse(self.output.exists())
 
-    def test_missing_host_fails_before_producing_any_archives(self):
-        host = next(self.toolchains.rglob("baml-pack-host.exe"))
-        host.unlink()
+    def test_missing_cli_fails_before_producing_any_archives(self):
+        cli = self.toolchains / "toolchain-x86_64-unknown-linux-gnu/unpacked/bin/baml-cli"
+        cli.unlink()
         result = self.pack(check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Missing release toolchain executable", result.stderr)

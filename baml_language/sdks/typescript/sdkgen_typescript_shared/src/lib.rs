@@ -17,7 +17,6 @@
 //! typed. Re-exports use TS syntax (`export * as child from "./child/index.js"`).
 
 pub mod sdkgen_typescript;
-pub mod sdkgen_typescript_web;
 
 mod emit;
 mod leaf;

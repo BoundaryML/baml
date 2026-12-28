@@ -27,10 +27,9 @@ build() {
     export CARGO_TARGET_DIR=target
     # GitHub source archives have no .git metadata; compiler and host must agree.
     export BAML_GIT_SHA=__SOURCE_COMMIT__
-    cargo build --release --frozen --bin baml-cli --bin baml-pack-host
+    cargo build --release --frozen --bin baml-cli
     python wrapper/build \
         --cli target/release/baml-cli \
-        --pack-host target/release/baml-pack-host \
         --no-self-update \
         --output target/release/baml
 }

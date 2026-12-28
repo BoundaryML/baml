@@ -138,7 +138,7 @@ case "$archive" in
 esac
 sed 's#^\./##' "$raw_entries" > "$entries"
 
-if grep -Eq '(^/|(^|/)\.\.(/|$)|baml-cli|baml-pack-host|baml-vscode\.vsix)' "$entries"; then
+if grep -Eq '(^/|(^|/)\.\.(/|$)|baml-cli|baml-vscode\.vsix)' "$entries"; then
   echo "error: wrapper archive layout is not safe" >&2
   exit 5
 fi
