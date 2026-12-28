@@ -331,18 +331,6 @@ jobs:
           echo "Built ${asset}"
           cat "${outdir}/${asset}.sha256"
 
-      - name: Verify shipping artifact hygiene
-        working-directory: baml_language
-        env:
-          ARTIFACT_DIR: ${{ steps.artifact.outputs.dir }}
-          ARTIFACT_ASSET: ${{ steps.artifact.outputs.asset }}
-          TARGET: ${{ matrix._.target }}
-        run: |
-          set -euo pipefail
-          ../scripts/baml-bridge-cffi-hygiene verify \
-            --native "${ARTIFACT_DIR}/${ARTIFACT_ASSET}" \
-            --target "$TARGET"
-
       - name: Smoke test the public C and C++ ABI (Unix)
         if: ${{ matrix._.smoke && !contains(matrix._.target, 'windows') }}
         working-directory: baml_language

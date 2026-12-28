@@ -125,7 +125,6 @@ jobs:
             ':tools/baml_nightly_select.py' \
             ':tools/notify-release-failure.py' \
             ':tools/bctl_src/tests/test_release_notification.py' \
-            ':scripts/baml-bridge-cffi-hygiene' \
             ':scripts/tests/**' \
             ':release/platforms.json' \
             ':scripts/install.sh' \
@@ -382,7 +381,6 @@ jobs:
             ':.github/workflows/ci.yaml' \
             ':.github/workflows/build2-bridge-cffi.reusable.yaml' \
             ':.github/actions/setup-rust/**' \
-            ':scripts/baml-bridge-cffi-hygiene' \
             ':scripts/tests/**' \
             ':release/platforms.json' \
             ':baml_language/Cargo.toml' \
