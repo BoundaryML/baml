@@ -1094,6 +1094,13 @@ fn emit_entry_tree(
             "{indent}pub mod {child} {{\n{indent}    #[allow(unused_imports)]\n{indent}    use super::*;"
         )
         .unwrap();
+        if child == "Value" {
+            writeln!(
+                out,
+                "{indent}    #[allow(unused_imports)]\n{indent}    use bex_vm_types::types::Value;"
+            )
+            .unwrap();
+        }
         emit_entry_tree(out, modules, &path, depth + 1);
         writeln!(out, "{indent}}}").unwrap();
     }

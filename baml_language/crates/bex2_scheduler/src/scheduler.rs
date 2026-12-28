@@ -47,14 +47,15 @@ use crate::{
         TryRecvOutcome, TrySendOutcome, WaiterPollResult, snapshot_array_len_and_storage,
     },
     task::{
-        ActiveWait, BexTask, BexTaskSlab, CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_OK,
-        CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_CAP, NET_WAIT_CLOSED, NET_WAIT_READY,
-        NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask, PARK_OP_ASYNC_AWAIT,
-        PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT,
-        PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT,
-        PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
-        RunItem, TASK_DEAD, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING,
-        catch_unwind_swallow, pack_state_gen, unpack_task_handle,
+        ActiveWait, BexTask, BexTaskRef, BexTaskSlab, BootSlots, CHANNEL_WAIT_CLOSED,
+        CHANNEL_WAIT_OK, CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_CAP, NET_WAIT_CLOSED,
+        NET_WAIT_READY, NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask,
+        PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
+        PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
+        PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
+        PARK_OP_YIELD, RootCall, RootCallEnd, RunItem, TASK_DEAD, TASK_NOTIFIED, TASK_PARKED,
+        TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, catch_unwind_swallow, pack_state_gen,
+        unpack_task_handle,
     },
 };
 
@@ -248,6 +249,31 @@ static GLOBAL_IO_POLLER_INIT_LOCK: Mutex<()> = Mutex::new(());
 
 static GLOBAL_NET_WAIT_OPS: AtomicPtr<NetWaitOps> = AtomicPtr::new(ptr::null_mut());
 static GLOBAL_NATIVE_ASYNC_OPS: AtomicPtr<NativeAsyncOps> = AtomicPtr::new(ptr::null_mut());
+
+/// Drops a pending `NativeAsyncOp` created by an inline-rejected async closure
+/// (`PARK_FLAG_INLINE_PARKED`) so its boxed `OpState` is not leaked.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+pub(crate) unsafe extern "C" fn cleanup_rejected_inline_async_op(
+    worker: *mut OSWorker,
+    op_ptr: *mut c_void,
+) -> *mut OSWorker {
+    if !worker.is_null() && !op_ptr.is_null() {
+        // SAFETY: `worker` is the running guest worker on this thread.
+        let w = unsafe { &mut *worker };
+        if (w.ext.park_flags & bex2_abi::PARK_FLAG_INLINE_PARKED) != 0 {
+            let ops = GLOBAL_NATIVE_ASYNC_OPS.load(Ordering::Acquire);
+            if !ops.is_null() {
+                // SAFETY: `ops` was registered by `bex2_runtime::native_abi`.
+                // `drop_op` (`baml_native_rt_async_drop_on_worker`) must start
+                // in `SAFEPOINT_RUNNING` while unlinking the worker-owned op
+                // chain and clearing its roots, and enters `IN_NATIVE` itself
+                // before destroying host state.
+                unsafe { ((*ops).drop_op)(worker, op_ptr) };
+            }
+        }
+    }
+    worker
+}
 
 /// Cooperative external runtime pump callback (e.g. `bex2_tokio_compat` on wasm32).
 ///
@@ -479,6 +505,52 @@ thread_local! {
     /// Used by `os_thread::drain_pending()` to avoid registering a nested `OSWorker` while
     /// an outer `OSWorker` on this same OS thread is in `SAFEPOINT_RUNNING` (STW self-deadlock).
     static ACTIVE_PINNED_WORKER: Cell<*const OSWorker> = const { Cell::new(ptr::null()) };
+    /// Active `OSWorker` owned by the current OS thread (pool worker, pinned worker,
+    /// or stackless driver). Used by [`with_worker_in_native_if_running`] so blocking
+    /// coordinator operations on a `RUNNING` worker cannot deadlock STW GC.
+    static ACTIVE_OS_WORKER: Cell<*const OSWorker> = const { Cell::new(ptr::null()) };
+}
+
+/// Runs `f` while temporarily transitioning the current thread's active
+/// [`OSWorker`] into `IN_NATIVE` if it belongs to `safepoint` and is currently
+/// `RUNNING`. On non-worker threads (or workers already in `IN_NATIVE`/`IDLE`),
+/// runs `f` directly.
+pub fn with_worker_in_native_if_running<R>(
+    safepoint: &bex2_heap::SafepointCoordinator,
+    f: impl FnOnce() -> R,
+) -> R {
+    let ptr = ACTIVE_OS_WORKER.with(Cell::get);
+    if ptr.is_null() {
+        return f();
+    }
+    // SAFETY: `WorkerSlotGuard` / `ActiveOsWorkerGuard` keeps `ptr` live on this OS thread.
+    unsafe { safepoint.with_running_mutator_in_native(&*ptr, f) }
+}
+
+/// Runs `f` with `worker` registered as the current OS thread's active
+/// [`OSWorker`] so [`with_worker_in_native_if_running`] transitions it into
+/// `IN_NATIVE` before blocking coordinator operations (such as
+/// `register_roots`, `RootsRegistration::drop`, or `set_task_failed_hook`).
+pub fn with_active_os_worker<R>(worker: &OSWorker, f: impl FnOnce() -> R) -> R {
+    let _guard = ActiveOsWorkerGuard::enter(ptr::from_ref(worker));
+    f()
+}
+
+pub(super) struct ActiveOsWorkerGuard {
+    prev: *const OSWorker,
+}
+
+impl ActiveOsWorkerGuard {
+    pub(super) fn enter(worker: *const OSWorker) -> Self {
+        let prev = ACTIVE_OS_WORKER.with(|c| c.replace(worker));
+        Self { prev }
+    }
+}
+
+impl Drop for ActiveOsWorkerGuard {
+    fn drop(&mut self) {
+        ACTIVE_OS_WORKER.with(|c| c.set(self.prev));
+    }
 }
 
 /// Returns `true` if the calling OS thread currently has a `run_pinned_task_step`
@@ -886,10 +958,20 @@ pub struct BexScheduler {
     local_net_wait_ops: AtomicPtr<NetWaitOps>,
 
     shutdown: AtomicBool,
+    /// Latched by [`Self::request_shutdown`] so an early shutdown signal is
+    /// never cleared when [`Self::serve`] starts after `run_root` init.
+    #[cfg(not(target_family = "wasm"))]
+    serve_shutdown: AtomicBool,
     finalizers: FinalizerState,
     telemetry_hooks: Mutex<TelemetryHooks>,
     has_telemetry_hooks: AtomicBool,
+    task_failed_hook: Mutex<Option<(TaskFailedHook, usize)>>,
+    has_task_failed_hook: AtomicBool,
 }
+
+/// Embedder hook fired when a spawned task under an embedder call (`embedder_data != 0`)
+/// settles its future with an error: `(ctx, worker, call_id, future, error)`.
+pub type TaskFailedHook = unsafe fn(*const c_void, &mut OSWorker, u64, Value, Value);
 
 #[inline]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1061,9 +1143,13 @@ impl BexScheduler {
             local_io_poller_state: AtomicPtr::new(ptr::null_mut()),
             local_net_wait_ops: AtomicPtr::new(ptr::null_mut()),
             shutdown: AtomicBool::new(false),
+            #[cfg(not(target_family = "wasm"))]
+            serve_shutdown: AtomicBool::new(false),
             finalizers: FinalizerState::new(),
             telemetry_hooks: Mutex::new(TelemetryHooks::default()),
             has_telemetry_hooks: AtomicBool::new(false),
+            task_failed_hook: Mutex::new(None),
+            has_task_failed_hook: AtomicBool::new(false),
         });
 
         let raw_ptr = Arc::as_ptr(&sched).cast::<c_void>().cast_mut();
@@ -1196,6 +1282,46 @@ impl BexScheduler {
     }
 
     /// Registers optional Phase 3 (`bex2_telemetry`) lifecycle hooks.
+    /// Sets (or clears) the embedder hook for failed spawned tasks whose
+    /// `embedder_data != 0`.
+    ///
+    /// # Safety
+    /// `ctx` must stay valid until the hook is cleared (or the scheduler dropped).
+    /// Clearing waits for any running hook; the hook must not call this.
+    pub unsafe fn set_task_failed_hook(&self, hook: Option<(TaskFailedHook, *const c_void)>) {
+        with_worker_in_native_if_running(&self.runtime.safepoint, || {
+            *self.task_failed_hook.lock().unwrap() = hook.map(|(f, c)| (f, c as usize));
+            self.has_task_failed_hook
+                .store(hook.is_some(), Ordering::Release);
+        });
+    }
+
+    /// Fires the failed-task hook for `task` when it belongs to an embedder call.
+    fn report_task_failure(&self, worker: &mut OSWorker, task: *mut BexTask, error: Value) {
+        if !self.has_task_failed_hook.load(Ordering::Acquire) {
+            return;
+        }
+        // SAFETY: `task` is non-moving and exclusively owned during completion.
+        let t = unsafe { &*task };
+        let call_id = t.embedder_data();
+        if call_id == 0 {
+            return;
+        }
+        // Root `error` across `in_native` so a moving GC during contended lock
+        // acquisition updates it rather than leaving a stale pointer.
+        let mark = worker.root_mark();
+        let r_error = worker.push_root(error);
+        let hook = worker.in_native(|| self.task_failed_hook.lock().unwrap());
+        let error = worker.get_root(r_error);
+        worker.pop_roots_to(mark);
+        // Reload `t.future` after `in_native` in case GC moved the future object.
+        let future = unsafe { (*task).future };
+        if let Some((f, ctx)) = *hook {
+            // SAFETY: Caller contract of `set_task_failed_hook`; lock held across call.
+            unsafe { f(ctx as *const c_void, worker, call_id, future, error) };
+        }
+    }
+
     pub fn set_telemetry_hooks(&self, hooks: TelemetryHooks) {
         let any = hooks.on_worker_idle.is_some()
             || hooks.on_task_spawn.is_some()
@@ -1755,6 +1881,7 @@ impl BexScheduler {
         };
         let prev_worker = ACTIVE_PINNED_WORKER.with(|c| c.replace(ptr::from_ref(&*worker)));
         let _active_worker_guard = ActivePinnedWorkerGuard(prev_worker);
+        let _active_os_worker = ActiveOsWorkerGuard::enter(ptr::from_ref(&*worker));
 
         self.run_task_step(None, &mut worker, task);
         if !self.runtime.heap.user_drops.is_empty() {
@@ -2121,6 +2248,96 @@ impl BexScheduler {
     /// # Safety
     /// `entry` must be a [`bex2_abi::TrampolineFn`] that accepts `args` and
     /// `type_args`, and `worker` must be in `SAFEPOINT_RUNNING`.
+    /// Spawns a zero-Rust-frame concurrent root call from any thread.
+    ///
+    /// Allocates a detached task (not a root task, no `FutureObject`, no parent
+    /// cancellation link), records `embedder_data`, enqueues it on the scheduler,
+    /// and wakes a worker. [`RootCall::prepare`] and [`RootCall::complete`] run
+    /// on the worker's scheduler stack with zero Rust frames on `BexTaskStack`.
+    pub fn spawn_root_call(
+        self: &Arc<Self>,
+        call: Box<dyn RootCall>,
+        embedder_data: u64,
+    ) -> BexTaskRef {
+        #[cfg(not(stackless))]
+        self.ensure_workers_started();
+        let task = self.tasks.allocate();
+        // SAFETY: `task` was exclusively allocated above and is not yet published.
+        let task_ref = unsafe {
+            (*task).root_call = Some(call);
+            (*task).set_embedder_data(embedder_data);
+            BexTaskRef::from_raw(task)
+        };
+        self.wake_run_item(RunItem::from_bex_task(task));
+        task_ref
+    }
+
+    /// Cancels the task referenced by `task_ref` (generation-checked) and wakes
+    /// every task in its subtree. Returns `true` if the task was still live.
+    ///
+    /// # Safety
+    /// `task_ref` must have been produced by `self` (its raw pointer must point
+    /// into `self.tasks` slab memory that remains alive for this call).
+    pub unsafe fn cancel_task_ref(&self, task_ref: BexTaskRef) -> bool {
+        if task_ref.ptr.is_null() {
+            return false;
+        }
+        // SAFETY: Caller guarantees `task_ref.ptr` belongs to `self`'s live non-moving
+        // slab; `task_ref.generation` validates the current slot occupant.
+        let node = unsafe { &raw mut (*task_ref.ptr).cancel };
+        let mut wakes = Vec::new();
+        let cancelled =
+            unsafe { CancelNode::cancel_subtree(node, task_ref.generation, &mut wakes) };
+        for (w, g) in wakes {
+            self.wake_task(w, g);
+        }
+        cancelled
+    }
+
+    /// Attaches an external `CancelTokenInner` to `task_ref` (generation-checked).
+    /// Returns `true` if the task was still live (if the token was already fired,
+    /// cancels the task immediately).
+    ///
+    /// # Safety
+    /// `task_ref` must have been produced by `self` (its raw pointer must point
+    /// into `self.tasks` slab memory that remains alive for this call).
+    pub unsafe fn attach_cancel_token_to_task_ref(
+        &self,
+        task_ref: BexTaskRef,
+        token: &Arc<CancelTokenInner>,
+    ) -> bool {
+        if task_ref.ptr.is_null() {
+            return false;
+        }
+        // SAFETY: Caller guarantees `task_ref.ptr` belongs to `self`'s live non-moving
+        // slab; `task_ref.generation` validates the current slot occupant.
+        let (_, cur_gen) = unsafe { (*task_ref.ptr).state_and_gen(Ordering::Acquire) };
+        if cur_gen != task_ref.generation {
+            return false;
+        }
+        let node = unsafe { &raw mut (*task_ref.ptr).cancel };
+        let mut wakes = Vec::new();
+        let already_fired =
+            unsafe { CancelNode::attach_ext_token(node, task_ref.generation, token, &mut wakes) };
+        for (w, g) in wakes {
+            self.wake_task(w, g);
+        }
+        if already_fired {
+            // SAFETY: Forwarded from this method's safety contract.
+            let _ = unsafe { self.cancel_task_ref(task_ref) };
+        }
+        true
+    }
+
+    /// Drops any unfinished [`RootCall`] boxes still stored in task slots after
+    /// all workers have stopped (e.g. during embedder shutdown).
+    ///
+    /// # Safety
+    /// No scheduler worker may be executing tasks concurrently.
+    pub unsafe fn drop_pending_root_calls(&self) {
+        unsafe { self.tasks.drop_pending_root_calls() };
+    }
+
     pub unsafe fn spawn_call(
         &self,
         worker: &mut OSWorker,
@@ -2132,16 +2349,27 @@ impl BexScheduler {
         for &arg in args.iter().chain(type_args) {
             worker.push_root(arg);
         }
-        let (argc, total) = (args.len(), args.len() + type_args.len());
+        let (argc, ntypeargs) = (args.len(), type_args.len());
         // SAFETY: Forwarded from this function's contract.
         let future = unsafe {
             self.spawn_child(worker, Value::NULL, |worker, child| {
-                child.boot_args = (0..total).map(|i| worker.get_root(mark + i)).collect();
+                child.boot_args = (0..argc).map(|i| worker.get_root(mark + i)).collect();
+                child.boot_type_args = (argc..argc + ntypeargs)
+                    .map(|i| worker.get_root(mark + i))
+                    .collect();
                 child.boot_fn = entry as usize;
-                child.boot_args_ptr = child.boot_args.as_ptr() as usize;
+                child.boot_args_ptr = if child.boot_args.is_empty() {
+                    0
+                } else {
+                    child.boot_args.as_ptr() as usize
+                };
                 child.boot_arg_count = argc;
-                child.boot_type_args_ptr = child.boot_args[argc..].as_ptr() as usize;
-                child.boot_type_arg_count = total - argc;
+                child.boot_type_args_ptr = if child.boot_type_args.is_empty() {
+                    0
+                } else {
+                    child.boot_type_args.as_ptr() as usize
+                };
+                child.boot_type_arg_count = ntypeargs;
             })
         };
         worker.pop_roots_to(mark);
@@ -2223,6 +2451,7 @@ impl BexScheduler {
             (*child).future = future_val;
             (*child).spawn_name = None;
             (*child).spawn_pc = spawn_pc;
+            (*child).inherit_embedder_data(parent);
             install(worker, &mut *child);
             if !parent.is_null() && (*parent).in_finalizer_scope {
                 (*child).in_finalizer_scope = true;
@@ -2383,6 +2612,7 @@ impl BexScheduler {
         child_ref.os_thread = os_thread;
         child_ref.spawn_name = spawn_name;
         child_ref.spawn_pc = spawn_pc;
+        unsafe { child_ref.inherit_embedder_data(parent) };
         if !parent.is_null() && unsafe { (*parent).in_finalizer_scope } {
             child_ref.in_finalizer_scope = true;
         }
@@ -2480,7 +2710,15 @@ impl BexScheduler {
                                 .alloc_string_val(&format!("failed to allocate task stack: {err}"));
                             // SAFETY: `task` is non-moving.
                             let t = unsafe { &mut *task };
-                            if let Some(fut) = value_as_future(t.future) {
+                            if let Some(call) = t.root_call.take() {
+                                call.complete(
+                                    worker,
+                                    RootCallEnd::Threw {
+                                        value: msg,
+                                        cancelled: false,
+                                    },
+                                );
+                            } else if let Some(fut) = value_as_future(t.future) {
                                 // SAFETY: Valid `FutureObject`.
                                 unsafe {
                                     self.settle_future_fast(
@@ -2491,6 +2729,7 @@ impl BexScheduler {
                                         Value::NULL,
                                     );
                                 }
+                                self.report_task_failure(worker, task, msg);
                             }
                             self.finish_and_free_spawned_task(slot, task);
                             return;
@@ -2609,6 +2848,42 @@ impl BexScheduler {
         task: *mut BexTask,
     ) -> bool {
         // SAFETY: Exclusive ownership of `task`.
+        if unsafe { (*task).root_call.is_some() } {
+            let mut call = unsafe { (*task).root_call.take().unwrap() };
+            let entry_opt = {
+                // SAFETY: `boot_args` and `boot_type_args` are GC-visited in
+                // `visit_single_task_roots`, so values pushed into `boot` survive
+                // any GC triggered by subsequent allocations in `prepare`.
+                let mut boot = unsafe {
+                    BootSlots {
+                        args: &mut (*task).boot_args,
+                        type_args: &mut (*task).boot_type_args,
+                    }
+                };
+                call.prepare(worker, &mut boot)
+            };
+            let Some(trampoline) = entry_opt else {
+                call.complete(worker, RootCallEnd::NotStarted);
+                self.finish_and_free_spawned_task(slot, task);
+                return false;
+            };
+            let t = unsafe { &mut *task };
+            t.root_call = Some(call);
+            t.boot_fn = trampoline as usize;
+            t.boot_arg_count = t.boot_args.len();
+            t.boot_args_ptr = if t.boot_args.is_empty() {
+                0
+            } else {
+                t.boot_args.as_ptr() as usize
+            };
+            t.boot_type_arg_count = t.boot_type_args.len();
+            t.boot_type_args_ptr = if t.boot_type_args.is_empty() {
+                0
+            } else {
+                t.boot_type_args.as_ptr() as usize
+            };
+            return true;
+        }
         let t = unsafe { &mut *task };
         if t.boot_fn != 0 {
             // `spawn_call` already set everything.
@@ -2661,6 +2936,7 @@ impl BexScheduler {
                     unsafe {
                         self.settle_future_fast(slot, fut, FUTURE_ERROR, exc, ctx);
                     }
+                    self.report_task_failure(worker, task, exc);
                 }
                 self.finish_and_free_spawned_task(slot, task);
                 false
@@ -2671,13 +2947,18 @@ impl BexScheduler {
     fn cancel_unstarted_task(
         &self,
         slot: Option<usize>,
-        _worker: &mut OSWorker,
+        worker: &mut OSWorker,
         task: *mut BexTask,
     ) {
         let t = unsafe { &mut *task };
         #[cfg(stackless)]
         if t.is_root {
             self.complete_stackless_root(slot.unwrap_or(0), task);
+            return;
+        }
+        if let Some(call) = t.root_call.take() {
+            call.complete(worker, RootCallEnd::CancelledBeforeStart);
+            self.finish_and_free_spawned_task(slot, task);
             return;
         }
         if let Some(fut) = value_as_future(t.future) {
@@ -3534,11 +3815,27 @@ impl BexScheduler {
         }
     }
 
-    fn handle_complete(&self, slot: Option<usize>, _worker: &mut OSWorker, task: *mut BexTask) {
+    fn handle_complete(&self, slot: Option<usize>, worker: &mut OSWorker, task: *mut BexTask) {
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
         if t.is_root {
             self.complete_root_task(slot, task);
+            return;
+        }
+
+        if let Some(call) = t.root_call.take() {
+            let end = if t.has_exception != 0 {
+                let exc = t.thrown_value;
+                let cancelled = self.is_cancelled_exception(exc);
+                RootCallEnd::Threw {
+                    value: exc,
+                    cancelled,
+                }
+            } else {
+                RootCallEnd::Returned(t.boot_out)
+            };
+            call.complete(worker, end);
+            self.finish_and_free_spawned_task(slot, task);
             return;
         }
 
@@ -3554,6 +3851,9 @@ impl BexScheduler {
                 // SAFETY: Valid `FutureObject`.
                 unsafe {
                     self.settle_future_fast(slot, fut, status, exc, ctx);
+                }
+                if status == FUTURE_ERROR {
+                    self.report_task_failure(worker, task, exc);
                 }
             } else {
                 let res = t.boot_out;

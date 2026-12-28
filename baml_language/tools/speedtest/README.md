@@ -17,8 +17,8 @@ scripts/speedtest run --rows vm-off,node       # only these rows
 scripts/speedtest run --rows go,node           # reference rows only: packs nothing, needs no baml-cli
 scripts/speedtest run --out bench-report       # also copy the bundle to ./bench-report (e.g. a CI artifact)
 scripts/speedtest list                         # every workload
-scripts/speedtest compare canary my-branch     # per-workload deltas between two saved baselines
-scripts/speedtest report canary/latest         # re-render a saved run's report
+scripts/speedtest compare main my-branch       # per-workload deltas between two saved baselines
+scripts/speedtest report main/latest           # re-render a saved run's report
 ```
 
 Every run prints a table and the path of its report. The bundle lives under

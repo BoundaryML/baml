@@ -22,6 +22,12 @@ pub enum ResolvedFunc<'db> {
     GlobalInit(HirGlobalRef<'db>),
     PackageInit(SourceRoot),
     TestInit(SourceRoot),
+    TagThunk {
+        root: SourceRoot,
+        owner: TypeDefId,
+        member: Option<u32>,
+        index: u32,
+    },
 }
 
 /// Read-only symbol resolution over a package's [`baml_bcu::BcuModule`] tables
@@ -95,6 +101,18 @@ pub trait BcuLookup<'db> {
                 "{}.$test_init",
                 baml_compiler2_hir_ty::render::Viewpoint::canonical(db).display_package(root)
             ),
+            Some(ResolvedFunc::TagThunk {
+                owner,
+                member,
+                index,
+                ..
+            }) => {
+                let owner_name = self.resolve_head(&owner).name().clone();
+                match member {
+                    Some(m) => format!("{owner_name}.$member_{m}.$tag_{index}"),
+                    None => format!("{owner_name}.$tag_{index}"),
+                }
+            }
             None => format!("<unresolved_func_{}>", id.raw()),
         }
     }
@@ -125,6 +143,10 @@ pub trait BcuLookup<'db> {
                 }
                 Some(ResolvedFunc::PackageInit(_)) => "$init".to_string(),
                 Some(ResolvedFunc::TestInit(_)) => "$test_init".to_string(),
+                Some(ResolvedFunc::TagThunk { member, index, .. }) => match member {
+                    Some(m) => format!("$member_{m}.$tag_{index}"),
+                    None => format!("$tag_{index}"),
+                },
                 None => format!("<unresolved_func_{}>", id.raw()),
             },
             bcu_mir::InlineCallee::Synthetic {
@@ -165,6 +187,10 @@ pub trait BcuLookup<'db> {
                 }
                 Some(ResolvedFunc::PackageInit(_)) => "$init".to_string(),
                 Some(ResolvedFunc::TestInit(_)) => "$test_init".to_string(),
+                Some(ResolvedFunc::TagThunk { member, index, .. }) => match member {
+                    Some(m) => format!("$member_{m}.$tag_{index}"),
+                    None => format!("$tag_{index}"),
+                },
                 None => format!("<unresolved_func_{}>", id.raw()),
             },
             bcu_mir::InlineCallee::Synthetic { .. } => self.inline_callee_short_name(callee),

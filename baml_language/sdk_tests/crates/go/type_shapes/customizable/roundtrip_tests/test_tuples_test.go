@@ -11,7 +11,6 @@ import (
 	baml_go "github.com/boundaryml/baml-go"
 )
 
-
 // SDK_PARITY_LINT(skip): Go-only: a tuple return expands to one Go result per slot
 func Test_tuples_return_expands_to_one_result_per_slot(t *testing.T) {
 	ctx := context.Background()
@@ -140,13 +139,13 @@ func Test_tuples_round_trip_union_arms(t *testing.T) {
 func Test_tuples_dynamic_value_decodes_as_a_tuple(t *testing.T) {
 	ctx := context.Background()
 	pair := baml_sdk.Tuple2_IntString{Item0: 1, Item1: "one"}
-	got, err := baml_sdk.GoCodegenTupleEdgesRoundTripDynamicTuple(ctx, pair)
-	if err != nil || got != pair {
-		t.Fatalf("dynamic tuple = %T(%#v), %v", got, got, err)
+	got, err := baml_sdk.GoCodegenTupleEdgesRoundTripDynamicTuple(ctx, baml_sdk.NewBoolOrIntOrIntStringTupleOrStringFromIntStringTuple(pair))
+	if value, ok := got.AsIntStringTuple(); err != nil || !ok || value != pair {
+		t.Fatalf("dynamic tuple = %#v, %v", got, err)
 	}
-	got, err = baml_sdk.GoCodegenTupleEdgesRoundTripDynamicTuple(ctx, "text")
-	if err != nil || got != "text" {
-		t.Fatalf("dynamic string = %T(%#v), %v", got, got, err)
+	got, err = baml_sdk.GoCodegenTupleEdgesRoundTripDynamicTuple(ctx, baml_sdk.NewBoolOrIntOrIntStringTupleOrStringFromString("text"))
+	if value, ok := got.AsString(); err != nil || !ok || value != "text" {
+		t.Fatalf("dynamic string = %#v, %v", got, err)
 	}
 }
 

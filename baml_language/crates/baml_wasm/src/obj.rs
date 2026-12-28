@@ -589,6 +589,7 @@ fn encode_relocatable_inst(
             unreachable!("ArenaRoAddr/ArenaDataAddr are scion-mode only")
         }
         Inst::FrameAddr(_) => unreachable!("FrameAddr lowered during planning"),
+        Inst::KeepAlive(..) => unreachable!("KeepAlive lowered during planning"),
     }
 }
 

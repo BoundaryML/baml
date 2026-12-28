@@ -87,8 +87,28 @@ pub mod random {
     use rand_xoshiro::Xoshiro256PlusPlus as InnerXoshiro;
 
     pub struct Xoshiro256PlusPlus(pub(crate) Mutex<InnerXoshiro>);
+    impl Clone for Xoshiro256PlusPlus {
+        fn clone(&self) -> Self {
+            Self(Mutex::new(
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            ))
+        }
+    }
 
     pub struct ChaCha20(pub(crate) Mutex<ChaCha20Rng>);
+    impl Clone for ChaCha20 {
+        fn clone(&self) -> Self {
+            Self(Mutex::new(
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            ))
+        }
+    }
 }
 
 impl crate::bindings::random::ChaCha20::Rust for crate::random::ChaCha20 {
@@ -104,7 +124,7 @@ impl crate::bindings::random::ChaCha20::Rust for crate::random::ChaCha20 {
             Err(msg) => return Err(user_panic(gc, msg)),
         };
         let rng = ChaCha20Rng::from_seed(arr);
-        Ok(crate::bindings::random::ChaCha20::instance(
+        Ok(crate::bindings::random::ChaCha20::instance_cloneable(
             gc,
             Self(Mutex::new(rng)),
         ))
@@ -239,10 +259,12 @@ impl crate::bindings::random::Xoshiro256PlusPlus::Rust for crate::random::Xoshir
             Err(msg) => return Err(user_panic(gc, msg)),
         };
         let rng = InnerXoshiro::from_seed(arr);
-        Ok(crate::bindings::random::Xoshiro256PlusPlus::instance(
-            gc,
-            Self(Mutex::new(rng)),
-        ))
+        Ok(
+            crate::bindings::random::Xoshiro256PlusPlus::instance_cloneable(
+                gc,
+                Self(Mutex::new(rng)),
+            ),
+        )
     }
 
     fn _random<'s>(

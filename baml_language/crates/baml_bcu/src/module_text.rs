@@ -207,6 +207,14 @@ impl<'a> ModuleRenderer<'a> {
             }
             FuncKey::PackageInit => "root.init".to_owned(),
             FuncKey::TestInit => "root.test_init".to_owned(),
+            FuncKey::TagThunk {
+                owner,
+                member,
+                index,
+            } => match member {
+                Some(m) => format!("{}.$member_{m}.$tag_{index}", self.type_def_name(*owner)),
+                None => format!("{}.$tag_{index}", self.type_def_name(*owner)),
+            },
         }
     }
 
@@ -759,6 +767,7 @@ mod tests {
                             json_fallback: false,
                             json_omit_null: false,
                             redact: true,
+                            tags: Vec::new(),
                         },
                         LocalClassField {
                             name: Name::new("item"),
@@ -775,6 +784,7 @@ mod tests {
                             json_fallback: false,
                             json_omit_null: true,
                             redact: false,
+                            tags: Vec::new(),
                         },
                     ],
                     description: Some("A user".to_owned()),
@@ -793,6 +803,7 @@ mod tests {
                         (Name::new("cleanup"), user_cleanup_fn),
                     ],
                     cleanup: Some(user_cleanup_fn),
+                    tags: Vec::new(),
                 }),
             }),
             user_id
@@ -811,6 +822,7 @@ mod tests {
                             docstring: None,
                             skip: false,
                             json_rename: Some("red".to_owned()),
+                            tags: Vec::new(),
                         },
                         LocalEnumVariant {
                             name: Name::new("Blue"),
@@ -819,11 +831,13 @@ mod tests {
                             docstring: None,
                             skip: true,
                             json_rename: None,
+                            tags: Vec::new(),
                         },
                     ],
                     description: Some("Palette".to_owned()),
                     alias: None,
                     docstring: None,
+                    tags: Vec::new(),
                 }),
             }),
             color_id
@@ -1958,6 +1972,7 @@ mod tests {
                 generic_param_count: 0,
                 methods: Vec::new(),
                 cleanup: None,
+                tags: Vec::new(),
             }),
         });
         module.type_defs.push_local(LocalTypeDef {
@@ -1978,6 +1993,7 @@ mod tests {
                 generic_param_count: 0,
                 methods: Vec::new(),
                 cleanup: None,
+                tags: Vec::new(),
             }),
         });
 

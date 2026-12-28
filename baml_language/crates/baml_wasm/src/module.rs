@@ -1149,6 +1149,7 @@ impl ModuleBuilder {
                         ));
                     }
                     Inst::FrameAddr(_) => unreachable!("FrameAddr lowered during planning"),
+                    Inst::KeepAlive(..) => unreachable!("KeepAlive lowered during planning"),
                 }
             }
             wf.instruction(&Instruction::End);
@@ -1435,6 +1436,7 @@ impl ModuleBuilder {
                         ));
                     }
                     Inst::FrameAddr(_) => unreachable!("FrameAddr lowered during planning"),
+                    Inst::KeepAlive(..) => unreachable!("KeepAlive lowered during planning"),
                 }
             }
             wf.instruction(&Instruction::End);

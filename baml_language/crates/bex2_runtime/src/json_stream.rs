@@ -24,15 +24,16 @@ use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
 use crate::{
     json::{
-        JsonNode, JsonReadOpts, JsonTy, alloc_typed_map, dynamic_json_elem_type,
-        empty_value_for_ty, field_json_key, json_alias_head, parse_decimal_bigint,
-        parse_enum_variant_str, parse_json_map_key, realize_json_ty, realize_json_ty_to_type_ptr,
-        store_class_type_args, ty_accepts_null,
+        CYCLIC_JSON_MSG, DecodeErr, JsonNode, JsonReadOpts, JsonTy, alloc_typed_map,
+        dynamic_json_elem_type, empty_value_for_ty, field_json_key, json_alias_head,
+        parse_decimal_bigint, parse_enum_variant_str, parse_json_map_key, realize_json_ty,
+        realize_json_ty_to_type_ptr, store_class_type_args, ty_accepts_null,
     },
     ops::{
         MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num, map_set, read_str,
-        resolve_custom_from_json_hook, snapshot_array_len_and_storage, snapshot_map_entries_rooted,
-        substitute_template_ty, unwrap_cells,
+        resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
+        snapshot_array_len_and_storage, snapshot_map_entries_rooted, substitute_template_ty,
+        unwrap_cells,
     },
 };
 
@@ -260,6 +261,80 @@ enum ParsedNumber {
     Float(f64),
 }
 
+/// Scans valid JSON text for the first floating-point number token whose value
+/// overflows `f64` and formats its 1-based `(line, column)` matching `bex_vm`.
+struct OverflowCursor {
+    locations: Vec<(usize, usize)>,
+    next: usize,
+}
+
+impl OverflowCursor {
+    fn advance_pos(line: &mut usize, col: &mut usize, s: &str) {
+        for ch in s.chars() {
+            if ch == '\n' {
+                *line += 1;
+                *col = 0;
+            } else {
+                *col += 1;
+            }
+        }
+    }
+
+    fn scan(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        let mut locations = Vec::new();
+        let mut i = 0;
+        let mut pos_at = 0;
+        let mut line = 1usize;
+        let mut col = 0usize;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i = (i + 2).min(bytes.len());
+                        } else if bytes[i] == b'"' {
+                            i += 1;
+                            break;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
+                b'-' | b'0'..=b'9' => {
+                    let start = i;
+                    i += 1;
+                    while i < bytes.len()
+                        && matches!(bytes[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+                    {
+                        i += 1;
+                    }
+                    let token = &text[start..i];
+                    if token.contains(['.', 'e', 'E'])
+                        && !token.parse::<f64>().is_ok_and(f64::is_finite)
+                    {
+                        Self::advance_pos(&mut line, &mut col, &text[pos_at..i]);
+                        pos_at = i;
+                        locations.push((line, col));
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+        Self { locations, next: 0 }
+    }
+
+    fn next_message(&mut self) -> String {
+        if let Some(&(line, column)) = self.locations.get(self.next) {
+            self.next += 1;
+            format!("number out of range at line {line} column {column}")
+        } else {
+            "number out of range".to_owned()
+        }
+    }
+}
+
 fn classify_number_str(raw: &str) -> Result<ParsedNumber, String> {
     if !is_valid_rfc8259_number(raw) {
         return Err(format!("invalid JSON number `{raw}`"));
@@ -275,7 +350,7 @@ fn classify_number_str(raw: &str) -> Result<ParsedNumber, String> {
     }
     match raw.parse::<f64>() {
         Ok(f) if f.is_finite() => Ok(ParsedNumber::Float(f)),
-        _ => Err(format!("JSON number `{raw}` overflows float")),
+        _ => Err("number out of range".to_owned()),
     }
 }
 
@@ -384,9 +459,11 @@ enum DeferredNode {
     Object(Vec<(String, DeferredNode)>),
 }
 
-struct DeferredNodeSeed;
+struct DeferredNodeSeed<'a> {
+    overflows: &'a mut OverflowCursor,
+}
 
-impl<'de> DeserializeSeed<'de> for DeferredNodeSeed {
+impl<'de> DeserializeSeed<'de> for DeferredNodeSeed<'_> {
     type Value = DeferredNode;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
@@ -397,9 +474,11 @@ impl<'de> DeserializeSeed<'de> for DeferredNodeSeed {
     }
 }
 
-struct NumberTokenOrDeferredNodeSeed;
+struct NumberTokenOrDeferredNodeSeed<'a> {
+    overflows: &'a mut OverflowCursor,
+}
 
-impl<'de> DeserializeSeed<'de> for NumberTokenOrDeferredNodeSeed {
+impl<'de> DeserializeSeed<'de> for NumberTokenOrDeferredNodeSeed<'_> {
     type Value = FirstTokenOrValue<DeferredNode>;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
@@ -410,7 +489,7 @@ impl<'de> DeserializeSeed<'de> for NumberTokenOrDeferredNodeSeed {
     }
 }
 
-impl<'de> Visitor<'de> for NumberTokenOrDeferredNodeSeed {
+impl<'de> Visitor<'de> for NumberTokenOrDeferredNodeSeed<'_> {
     type Value = FirstTokenOrValue<DeferredNode>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -459,30 +538,42 @@ impl<'de> Visitor<'de> for NumberTokenOrDeferredNodeSeed {
 
     fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
         Ok(FirstTokenOrValue::ObjectValue(
-            DeferredNodeSeed.visit_u64::<E>(v)?,
+            DeferredNodeSeed {
+                overflows: self.overflows,
+            }
+            .visit_u64::<E>(v)?,
         ))
     }
 
     fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
         Ok(FirstTokenOrValue::ObjectValue(
-            DeferredNodeSeed.visit_f64::<E>(v)?,
+            DeferredNodeSeed {
+                overflows: self.overflows,
+            }
+            .visit_f64::<E>(v)?,
         ))
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
         Ok(FirstTokenOrValue::ObjectValue(
-            DeferredNodeSeed.visit_seq(seq)?,
+            DeferredNodeSeed {
+                overflows: self.overflows,
+            }
+            .visit_seq(seq)?,
         ))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         Ok(FirstTokenOrValue::ObjectValue(
-            DeferredNodeSeed.visit_map(map)?,
+            DeferredNodeSeed {
+                overflows: self.overflows,
+            }
+            .visit_map(map)?,
         ))
     }
 }
 
-impl<'de> Visitor<'de> for DeferredNodeSeed {
+impl<'de> Visitor<'de> for DeferredNodeSeed<'_> {
     type Value = DeferredNode;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -517,9 +608,7 @@ impl<'de> Visitor<'de> for DeferredNodeSeed {
         if v.is_finite() {
             Ok(DeferredNode::Valid(JsonNode::Float(v)))
         } else {
-            Ok(DeferredNode::NumberErr(format!(
-                "JSON number `{v}` overflows float"
-            )))
+            Ok(DeferredNode::NumberErr(self.overflows.next_message()))
         }
     }
 
@@ -533,7 +622,9 @@ impl<'de> Visitor<'de> for DeferredNodeSeed {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-        while let Some(elem) = seq.next_element_seed(DeferredNodeSeed)? {
+        while let Some(elem) = seq.next_element_seed(DeferredNodeSeed {
+            overflows: self.overflows,
+        })? {
             items.push(elem);
         }
         Ok(DeferredNode::Array(items))
@@ -544,20 +635,34 @@ impl<'de> Visitor<'de> for DeferredNodeSeed {
             return Ok(DeferredNode::Object(Vec::new()));
         };
         let (first_key, first_val) = match first_key {
-            KeyClass::MaybeNumberToken => match map
-                .next_value_seed(NumberTokenOrDeferredNodeSeed)?
-            {
-                FirstTokenOrValue::NumberToken(raw) => {
-                    return Ok(match classify_number_str(&raw) {
-                        Ok(ParsedNumber::Int(i)) => DeferredNode::Valid(JsonNode::Int(i)),
-                        Ok(ParsedNumber::BigInt(bi)) => DeferredNode::Valid(JsonNode::BigInt(bi)),
-                        Ok(ParsedNumber::Float(f)) => DeferredNode::Valid(JsonNode::Float(f)),
-                        Err(msg) => DeferredNode::NumberErr(msg),
-                    });
+            KeyClass::MaybeNumberToken => {
+                match map.next_value_seed(NumberTokenOrDeferredNodeSeed {
+                    overflows: self.overflows,
+                })? {
+                    FirstTokenOrValue::NumberToken(raw) => {
+                        return Ok(match classify_number_str(&raw) {
+                            Ok(ParsedNumber::Int(i)) => DeferredNode::Valid(JsonNode::Int(i)),
+                            Ok(ParsedNumber::BigInt(bi)) => {
+                                DeferredNode::Valid(JsonNode::BigInt(bi))
+                            }
+                            Ok(ParsedNumber::Float(f)) => DeferredNode::Valid(JsonNode::Float(f)),
+                            Err(msg) if msg == "number out of range" => {
+                                DeferredNode::NumberErr(self.overflows.next_message())
+                            }
+                            Err(msg) => DeferredNode::NumberErr(msg),
+                        });
+                    }
+                    FirstTokenOrValue::ObjectValue(val) => {
+                        (SERDE_JSON_NUMBER_TOKEN.to_owned(), val)
+                    }
                 }
-                FirstTokenOrValue::ObjectValue(val) => (SERDE_JSON_NUMBER_TOKEN.to_owned(), val),
-            },
-            KeyClass::Key(k) => (k.into_owned(), map.next_value_seed(DeferredNodeSeed)?),
+            }
+            KeyClass::Key(k) => (
+                k.into_owned(),
+                map.next_value_seed(DeferredNodeSeed {
+                    overflows: self.overflows,
+                })?,
+            ),
         };
 
         let mut entries: Vec<(String, DeferredNode)> =
@@ -565,7 +670,9 @@ impl<'de> Visitor<'de> for DeferredNodeSeed {
         entries.push((first_key, first_val));
         let mut index: Option<HashMap<String, usize>> = None;
         while let Some(k) = map.next_key_seed(BorrowedStrSeed)? {
-            let v = map.next_value_seed(DeferredNodeSeed)?;
+            let v = map.next_value_seed(DeferredNodeSeed {
+                overflows: self.overflows,
+            })?;
             if let Some(ref mut idx_map) = index {
                 if let Some(&pos) = idx_map.get(k.as_ref()) {
                     entries[pos].1 = v;
@@ -666,7 +773,7 @@ impl<'de> Visitor<'de> for JsonNodeSeed<'_> {
         if v.is_finite() {
             Ok(JsonNode::Float(v))
         } else {
-            *self.num_err = Some(format!("JSON number `{v}` overflows float"));
+            *self.num_err = Some("number out of range".to_owned());
             Err(E::custom("non-finite float"))
         }
     }
@@ -772,7 +879,7 @@ pub(crate) fn parse_json_str_to_node(raw: &str) -> Result<JsonNode, String> {
     .deserialize(&mut de);
     match res {
         Ok(node) => {
-            de.end().map_err(|e| format!("invalid JSON: {e}"))?;
+            de.end().map_err(|e| e.to_string())?;
             Ok(node)
         }
         Err(e) => {
@@ -781,13 +888,16 @@ pub(crate) fn parse_json_str_to_node(raw: &str) -> Result<JsonNode, String> {
                 // (e.g. `{"x":1e400,"x":0}`) resolve last-value-wins before
                 // reporting conversion errors on surviving values.
                 let mut de2 = serde_json::Deserializer::from_str(raw);
-                let deferred = DeferredNodeSeed
-                    .deserialize(&mut de2)
-                    .map_err(|e2| format!("invalid JSON: {e2}"))?;
-                de2.end().map_err(|e2| format!("invalid JSON: {e2}"))?;
+                let mut overflows = OverflowCursor::scan(raw);
+                let deferred = (DeferredNodeSeed {
+                    overflows: &mut overflows,
+                })
+                .deserialize(&mut de2)
+                .map_err(|e2| e2.to_string())?;
+                de2.end().map_err(|e2| e2.to_string())?;
                 return resolve_deferred_node(deferred);
             }
-            Err(format!("invalid JSON: {e}"))
+            Err(e.to_string())
         }
     }
 }
@@ -1357,7 +1467,17 @@ fn resolve_direct_target<'a>(
     type_args: &'a [RealizedTy<TypeHead>],
     depth: usize,
 ) -> (DirectTarget<'a>, usize) {
-    if depth >= MAX_RECURSION_DEPTH {
+    resolve_direct_target_inner(w, ty, type_args, depth, 0)
+}
+
+fn resolve_direct_target_inner<'a>(
+    w: &OSWorker,
+    ty: JsonTy<'a>,
+    type_args: &'a [RealizedTy<TypeHead>],
+    depth: usize,
+    alias_steps: usize,
+) -> (DirectTarget<'a>, usize) {
+    if depth >= MAX_RECURSION_DEPTH || alias_steps >= 64 {
         return (DirectTarget::Fallback, depth);
     }
     match ty {
@@ -1371,13 +1491,21 @@ fn resolve_direct_target<'a>(
             RealizedTy::Float => (DirectTarget::Float, depth),
             RealizedTy::String => (DirectTarget::String, depth),
             RealizedTy::List(elem) => (DirectTarget::List(JsonTy::Realized(elem)), depth),
-            RealizedTy::Map { key, value } => (
-                DirectTarget::Map {
-                    key: JsonTy::Realized(key),
-                    value: JsonTy::Realized(value),
-                },
-                depth,
-            ),
+            RealizedTy::Map { key, value } => {
+                if crate::json::check_map_key_type_decodable(w, JsonTy::Realized(key), type_args)
+                    .is_err()
+                {
+                    (DirectTarget::Fallback, depth)
+                } else {
+                    (
+                        DirectTarget::Map {
+                            key: JsonTy::Realized(key),
+                            value: JsonTy::Realized(value),
+                        },
+                        depth,
+                    )
+                }
+            }
             RealizedTy::Enum(head) => (
                 DirectTarget::Enum(unsafe { head.declaration().cast::<EnumObject>() }),
                 depth,
@@ -1413,7 +1541,13 @@ fn resolve_direct_target<'a>(
                 }
                 let alias: &'a TypeAliasObject =
                     unsafe { &*head.declaration().addr().as_ptr().cast::<TypeAliasObject>() };
-                resolve_direct_target(w, JsonTy::Realized(&alias.definition), &[], depth + 1)
+                resolve_direct_target_inner(
+                    w,
+                    JsonTy::Realized(&alias.definition),
+                    &[],
+                    depth,
+                    alias_steps + 1,
+                )
             }
             _ => (DirectTarget::Fallback, depth),
         },
@@ -1426,17 +1560,31 @@ fn resolve_direct_target<'a>(
             TyTemplate::Float => (DirectTarget::Float, depth),
             TyTemplate::String => (DirectTarget::String, depth),
             TyTemplate::TypeArgRef(idx) => match type_args.get(*idx as usize) {
-                Some(rt) => resolve_direct_target(w, JsonTy::Realized(rt), &[], depth + 1),
+                Some(rt) => resolve_direct_target_inner(
+                    w,
+                    JsonTy::Realized(rt),
+                    &[],
+                    depth,
+                    alias_steps + 1,
+                ),
                 None => (DirectTarget::Fallback, depth),
             },
             TyTemplate::List(elem) => (DirectTarget::List(JsonTy::Template(elem)), depth),
-            TyTemplate::Map { key, value } => (
-                DirectTarget::Map {
-                    key: JsonTy::Template(key),
-                    value: JsonTy::Template(value),
-                },
-                depth,
-            ),
+            TyTemplate::Map { key, value } => {
+                if crate::json::check_map_key_type_decodable(w, JsonTy::Template(key), type_args)
+                    .is_err()
+                {
+                    (DirectTarget::Fallback, depth)
+                } else {
+                    (
+                        DirectTarget::Map {
+                            key: JsonTy::Template(key),
+                            value: JsonTy::Template(value),
+                        },
+                        depth,
+                    )
+                }
+            }
             TyTemplate::Enum(head) => (
                 DirectTarget::Enum(unsafe { head.declaration().cast::<EnumObject>() }),
                 depth,
@@ -1478,7 +1626,13 @@ fn resolve_direct_target<'a>(
                 }
                 let alias: &'a TypeAliasObject =
                     unsafe { &*head.declaration().addr().as_ptr().cast::<TypeAliasObject>() };
-                resolve_direct_target(w, JsonTy::Realized(&alias.definition), &[], depth + 1)
+                resolve_direct_target_inner(
+                    w,
+                    JsonTy::Realized(&alias.definition),
+                    &[],
+                    depth,
+                    alias_steps + 1,
+                )
             }
             _ => (DirectTarget::Fallback, depth),
         },
@@ -1563,12 +1717,21 @@ impl<'de> DeserializeSeed<'de> for StreamTypedSeed<'_, '_> {
                 opts: self.opts,
                 side_err: self.side_err,
             }),
-            DirectTarget::Enum(en) => deserializer.deserialize_str(EnumVisitor {
-                en,
-                expected_variant: None,
-                aliased: self.opts.aliased,
-                side_err: self.side_err,
-            }),
+            DirectTarget::Enum(en) => {
+                if !self.opts.skip_top_custom_hook
+                    && !self.opts.structural_only
+                    && unsafe { resolve_custom_enum_from_json_hook(self.w, en) }.is_some()
+                {
+                    *self.side_err = Some(StreamSideErr::Fallback);
+                    return Err(de::Error::custom("fallback on custom enum FromJson hook"));
+                }
+                deserializer.deserialize_str(EnumVisitor {
+                    en,
+                    expected_variant: None,
+                    aliased: self.opts.aliased,
+                    side_err: self.side_err,
+                })
+            }
             DirectTarget::EnumVariant(en, name) => deserializer.deserialize_str(EnumVisitor {
                 en,
                 expected_variant: Some(name),
@@ -1842,10 +2005,11 @@ impl<'de> Visitor<'de> for OptionVisitor<'_, '_> {
             w: self.w,
             ty: self.inner,
             type_args: self.type_args,
-            depth: self.depth + 1,
+            depth: self.depth,
             opts: JsonReadOpts {
                 aliased: self.opts.aliased,
                 skip_top_custom_hook: false,
+                structural_only: self.opts.structural_only,
             },
             side_err: self.side_err,
         }
@@ -1877,6 +2041,7 @@ impl<'de> Visitor<'de> for ListVisitor<'_, '_> {
         let child_opts = JsonReadOpts {
             aliased: self.opts.aliased,
             skip_top_custom_hook: false,
+            structural_only: self.opts.structural_only,
         };
         loop {
             match seq.next_element_seed(StreamTypedSeed {
@@ -1949,6 +2114,7 @@ impl<'de> Visitor<'de> for MapVisitor<'_, '_> {
         let child_opts = JsonReadOpts {
             aliased: self.opts.aliased,
             skip_top_custom_hook: false,
+            structural_only: self.opts.structural_only,
         };
         // Non-string map keys (e.g. `int`, `float`, `bigint`) can merge distinct
         // raw spellings like `"1"` and `"01"`. If a raw JSON key repeats, fall
@@ -2041,6 +2207,12 @@ enum ClassFieldIndex<'a> {
 
 impl<'a> ClassFieldIndex<'a> {
     fn build(fields: &'a [ClassField], aliased: bool) -> Option<Self> {
+        if fields
+            .iter()
+            .any(|f| f.attrs.json_flatten || f.attrs.json_fallback)
+        {
+            return None;
+        }
         if fields.len() <= 16 {
             for (i, f) in fields.iter().enumerate() {
                 if aliased && f.attrs.skip {
@@ -2127,6 +2299,7 @@ impl<'de> Visitor<'de> for ClassVisitor<'_> {
         let child_opts = JsonReadOpts {
             aliased: self.opts.aliased,
             skip_top_custom_hook: false,
+            structural_only: self.opts.structural_only,
         };
 
         let mut handle_key = |w: &mut OSWorker,
@@ -2247,7 +2420,7 @@ pub(crate) unsafe fn parse_json_str_direct(
     match res {
         Ok(val) => match de.end() {
             Ok(()) => Ok(val),
-            Err(e) => Err(DirectParseErr::Parse(format!("invalid JSON: {e}"))),
+            Err(e) => Err(DirectParseErr::Parse(e.to_string())),
         },
         Err(e) => match side_err {
             Some(StreamSideErr::Fallback) => Err(DirectParseErr::Fallback),
@@ -2258,7 +2431,7 @@ pub(crate) unsafe fn parse_json_str_direct(
                 if matches!(e.classify(), serde_json::error::Category::Data) {
                     Err(DirectParseErr::Fallback)
                 } else {
-                    Err(DirectParseErr::Parse(format!("invalid JSON: {e}")))
+                    Err(DirectParseErr::Parse(e.to_string()))
                 }
             }
         },
@@ -2269,22 +2442,351 @@ pub(crate) unsafe fn parse_json_str_direct(
 // 3. Direct `baml.json.to<T>` decoding from BAML `json` `Value` (no `JsonNode`)
 // ============================================================================
 
+/// Outcome of direct `baml.json.to<T>` decoding without an intermediate `JsonNode`.
+pub(crate) enum DirectToOutcome {
+    Ok(Value),
+    /// Fatal cycle error discovered with exact typed path (e.g. `.data["next"]`).
+    Fatal(DecodeErr),
+    /// Fall back to `JsonNode::from_baml_json` + `start_json_parse_from_node_owned`.
+    Fallback,
+}
+
 /// Fast-path typed decode directly from a BAML `json` [`Value`] without cloning
 /// into an intermediate Rust `JsonNode` tree.
-///
-/// Returns `Some(val)` on success, or `None` to fall back cleanly to
-/// `JsonNode::from_baml_json` + `start_json_parse_from_node_owned` (for error
-/// diagnostics, cycles, complex unions, or custom `FromJson` hooks).
 pub(crate) unsafe fn decode_baml_val_direct(
     w: &mut OSWorker,
     val: Value,
     ty: JsonTy<'_>,
     opts: JsonReadOpts,
-) -> Option<Value> {
+) -> DirectToOutcome {
     let mut active = Vec::new();
     unsafe { decode_baml_val_depth(w, val, ty, &[], 0, opts, &mut active) }
 }
 
+/// Iteratively checks `val` for cycles (with zero GC allocations, O(1) active-set
+/// lookup, and NO nesting depth limit) and then clones it into a fresh BAML `json`
+/// value, preserving `NaN`/`±Infinity` floats.
+unsafe fn copy_baml_json_val(
+    w: &mut OSWorker,
+    val: Value,
+    outer_active: &[usize],
+) -> Result<Value, DirectToOutcome> {
+    enum CheckFrame {
+        Array {
+            frame_mark: usize,
+            r_arr: usize,
+            idx: usize,
+        },
+        Map {
+            frame_mark: usize,
+            entries: Vec<(String, usize)>,
+            idx: usize,
+        },
+    }
+
+    enum CloneFrame {
+        Array {
+            r_src: usize,
+            r_dst: usize,
+            idx: usize,
+        },
+        Map {
+            frame_mark: usize,
+            r_dst: usize,
+            r_entries: Vec<(usize, usize)>,
+            idx: usize,
+            r_cur_key: usize,
+        },
+    }
+
+    fn unwind_cycle(frames: &[CheckFrame], mut err: DecodeErr) -> DecodeErr {
+        for frame in frames.iter().rev() {
+            match frame {
+                CheckFrame::Array { idx, .. } => {
+                    err = err.prepend_index(idx.saturating_sub(1));
+                }
+                CheckFrame::Map { entries, idx, .. } => {
+                    err = err.prepend_key(&entries[idx.saturating_sub(1)].0);
+                }
+            }
+        }
+        err
+    }
+
+    // Pass 1: GC-rooted iterative cycle & validity check (handles 100k+ depth).
+    let check_mark = w.root_mark();
+    let r_root_val = w.push_root(val);
+    let mut active = crate::json::RootedActiveSet::new(w, outer_active);
+    let mut check_frames: Vec<CheckFrame> = Vec::new();
+    let mut cur_val: Option<Value> = Some(w.get_root(r_root_val));
+    let check_res: Result<(), DirectToOutcome> = loop {
+        if let Some(v) = cur_val.take() {
+            let v = unwrap_cells(v).unwrap_or(v);
+            if v.is_null()
+                || v.as_boolean().is_some()
+                || v.as_int().is_some()
+                || v.as_float().is_some()
+            {
+                // Primitive leaf — valid.
+            } else {
+                match unsafe { value_layout(v) } {
+                    Some(
+                        ObjectLayout::BigInt
+                        | ObjectLayout::SmallString
+                        | ObjectLayout::String
+                        | ObjectLayout::StringSlice,
+                    ) => {}
+                    Some(ObjectLayout::Array) => {
+                        let frame_mark = w.root_mark();
+                        let r_arr = w.push_root(v);
+                        if !active.push(w, r_arr) {
+                            break Err(DirectToOutcome::Fatal(unwind_cycle(
+                                &check_frames,
+                                DecodeErr::fatal(CYCLIC_JSON_MSG),
+                            )));
+                        }
+                        check_frames.push(CheckFrame::Array {
+                            frame_mark,
+                            r_arr,
+                            idx: 0,
+                        });
+                    }
+                    Some(ObjectLayout::Map) => {
+                        let frame_mark = w.root_mark();
+                        let r_m = w.push_root(v);
+                        if !active.push(w, r_m) {
+                            break Err(DirectToOutcome::Fatal(unwind_cycle(
+                                &check_frames,
+                                DecodeErr::fatal(CYCLIC_JSON_MSG),
+                            )));
+                        }
+                        let raw_ptr = value_as_raw_ptr(w.get_root(r_m));
+                        if crate::json::check_map_key_type_serializable(
+                            w,
+                            raw_ptr.cast::<bex2_heap_types::MapObject>(),
+                        )
+                        .is_err()
+                        {
+                            break Err(DirectToOutcome::Fallback);
+                        }
+                        let snapshot = unsafe { snapshot_map_entries_rooted(w, r_m) };
+                        let mut seen_keys = HashSet::with_capacity(snapshot.len());
+                        let mut entries = Vec::with_capacity(snapshot.len());
+                        let mut bad_key = false;
+                        for (ek, ev, _) in snapshot {
+                            let Ok(k_str) = (unsafe { crate::json::encode_map_key_str(ek, false) })
+                            else {
+                                bad_key = true;
+                                break;
+                            };
+                            if !seen_keys.insert(k_str.clone()) {
+                                bad_key = true;
+                                break;
+                            }
+                            let r_ev = w.push_root(ev);
+                            entries.push((k_str, r_ev));
+                        }
+                        if bad_key {
+                            break Err(DirectToOutcome::Fallback);
+                        }
+                        check_frames.push(CheckFrame::Map {
+                            frame_mark,
+                            entries,
+                            idx: 0,
+                        });
+                    }
+                    _ => break Err(DirectToOutcome::Fallback),
+                }
+            }
+        }
+
+        let Some(top) = check_frames.last_mut() else {
+            break Ok(());
+        };
+        match top {
+            CheckFrame::Array {
+                frame_mark,
+                r_arr,
+                idx,
+            } => {
+                let arr_ptr = value_as_raw_ptr(w.get_root(*r_arr)).cast::<ArrayObject>();
+                let (len, st) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
+                if *idx < len {
+                    let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+                    let next = unsafe { (*data.add(*idx)).get_relaxed() };
+                    *idx += 1;
+                    cur_val = Some(next);
+                } else {
+                    let pop_mark = *frame_mark;
+                    check_frames.pop();
+                    active.pop(w);
+                    w.pop_roots_to(pop_mark);
+                }
+            }
+            CheckFrame::Map {
+                frame_mark,
+                entries,
+                idx,
+            } => {
+                if *idx < entries.len() {
+                    let next = w.get_root(entries[*idx].1);
+                    *idx += 1;
+                    cur_val = Some(next);
+                } else {
+                    let pop_mark = *frame_mark;
+                    check_frames.pop();
+                    active.pop(w);
+                    w.pop_roots_to(pop_mark);
+                }
+            }
+        }
+    };
+    let val = w.get_root(r_root_val);
+    w.pop_roots_to(check_mark);
+    check_res?;
+
+    // Pass 2: Iterative deep clone into fresh `json[]` / `map<string, json>` containers.
+    let json_ty = dynamic_json_elem_type(w);
+    let str_ty = w.sentinels().string_type;
+    let mark = w.root_mark();
+    let mut clone_frames: Vec<CloneFrame> = Vec::new();
+    let mut cur_src: Option<Value> = Some(val);
+    let mut cur_out: Option<Value> = None;
+
+    let result = loop {
+        if let Some(src) = cur_src.take() {
+            let src = unwrap_cells(src).unwrap_or(src);
+            if src.is_null()
+                || src.as_boolean().is_some()
+                || src.as_int().is_some()
+                || src.as_float().is_some()
+            {
+                cur_out = Some(src);
+            } else {
+                match unsafe { value_layout(src) } {
+                    Some(
+                        ObjectLayout::BigInt
+                        | ObjectLayout::SmallString
+                        | ObjectLayout::String
+                        | ObjectLayout::StringSlice,
+                    ) => {
+                        cur_out = Some(src);
+                    }
+                    Some(ObjectLayout::Array) => {
+                        let r_src = w.push_root(src);
+                        let (len, _) = unsafe {
+                            snapshot_array_len_and_storage(
+                                value_as_raw_ptr(w.get_root(r_src)).cast::<ArrayObject>(),
+                            )
+                        };
+                        let dst = w.alloc_array_val(len, json_ty);
+                        let r_dst = w.push_root(dst);
+                        clone_frames.push(CloneFrame::Array {
+                            r_src,
+                            r_dst,
+                            idx: 0,
+                        });
+                    }
+                    Some(ObjectLayout::Map) => {
+                        let frame_mark = w.root_mark();
+                        let r_src = w.push_root(src);
+                        let snapshot = unsafe { snapshot_map_entries_rooted(w, r_src) };
+                        let raw_roots: Vec<(usize, usize)> = snapshot
+                            .into_iter()
+                            .map(|(ek, ev, _)| (w.push_root(ek), w.push_root(ev)))
+                            .collect();
+                        let mut r_entries = Vec::with_capacity(raw_roots.len());
+                        for (r_ek, r_ev) in raw_roots {
+                            let k_str =
+                                unsafe { crate::json::encode_map_key_str(w.get_root(r_ek), false) }
+                                    .unwrap_or_default();
+                            let k_val = w.alloc_string_val(&k_str);
+                            let r_k = w.push_root(k_val);
+                            r_entries.push((r_k, r_ev));
+                        }
+                        let dst = w.alloc_map_val(r_entries.len(), str_ty, json_ty);
+                        let r_dst = w.push_root(dst);
+                        clone_frames.push(CloneFrame::Map {
+                            frame_mark,
+                            r_dst,
+                            r_entries,
+                            idx: 0,
+                            r_cur_key: 0,
+                        });
+                    }
+                    _ => {
+                        w.pop_roots_to(mark);
+                        return Err(DirectToOutcome::Fallback);
+                    }
+                }
+            }
+        }
+
+        if let Some(out_v) = cur_out.take() {
+            match clone_frames.last_mut() {
+                None => break out_v,
+                Some(CloneFrame::Array { r_dst, .. }) => {
+                    let dst = w.get_root(*r_dst);
+                    unsafe { array_push(w, dst, out_v) };
+                }
+                Some(CloneFrame::Map {
+                    r_dst, r_cur_key, ..
+                }) => {
+                    let dst = w.get_root(*r_dst);
+                    let key = w.get_root(*r_cur_key);
+                    unsafe { map_set(w, dst, key, out_v) };
+                }
+            }
+        }
+
+        let Some(top) = clone_frames.last_mut() else {
+            unreachable!("root value returned above");
+        };
+        match top {
+            CloneFrame::Array { r_src, r_dst, idx } => {
+                let src_arr = value_as_raw_ptr(w.get_root(*r_src)).cast::<ArrayObject>();
+                let (len, st) = unsafe { snapshot_array_len_and_storage(src_arr) };
+                if *idx < len {
+                    let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+                    let elem = unsafe { (*data.add(*idx)).get_relaxed() };
+                    *idx += 1;
+                    cur_src = Some(elem);
+                } else {
+                    let finished = w.get_root(*r_dst);
+                    let pop_to = *r_src;
+                    clone_frames.pop();
+                    w.pop_roots_to(pop_to);
+                    cur_out = Some(finished);
+                }
+            }
+            CloneFrame::Map {
+                frame_mark,
+                r_dst,
+                r_entries,
+                idx,
+                r_cur_key,
+            } => {
+                if *idx < r_entries.len() {
+                    let (rk, rv) = r_entries[*idx];
+                    *idx += 1;
+                    *r_cur_key = rk;
+                    cur_src = Some(w.get_root(rv));
+                } else {
+                    let finished = w.get_root(*r_dst);
+                    let pop_to = *frame_mark;
+                    clone_frames.pop();
+                    w.pop_roots_to(pop_to);
+                    cur_out = Some(finished);
+                }
+            }
+        }
+    };
+
+    w.pop_roots_to(mark);
+    Ok(result)
+}
+
+#[allow(clippy::too_many_lines)]
 unsafe fn decode_baml_val_depth(
     w: &mut OSWorker,
     val: Value,
@@ -2293,43 +2795,62 @@ unsafe fn decode_baml_val_depth(
     depth: usize,
     opts: JsonReadOpts,
     active: &mut Vec<usize>,
-) -> Option<Value> {
-    if depth >= MAX_RECURSION_DEPTH {
-        return None;
+) -> DirectToOutcome {
+    if depth > MAX_RECURSION_DEPTH {
+        return DirectToOutcome::Fallback;
     }
     let val = unwrap_cells(val).unwrap_or(val);
     let (target, resolved_depth) = resolve_direct_target(w, ty, type_args, depth);
     match target {
-        DirectTarget::DynamicJson => None, // Rare for `json.to<T>`; fallback preserves exact cloning/validation.
-        DirectTarget::Null => val.is_null().then_some(Value::NULL),
-        DirectTarget::Bool => val.as_boolean().map(Value::boolean),
+        DirectTarget::DynamicJson => match unsafe { copy_baml_json_val(w, val, active) } {
+            Ok(v) => DirectToOutcome::Ok(v),
+            Err(outcome) => outcome,
+        },
+        DirectTarget::Null => {
+            if val.is_null() {
+                DirectToOutcome::Ok(Value::NULL)
+            } else {
+                DirectToOutcome::Fallback
+            }
+        }
+        DirectTarget::Bool => val.as_boolean().map_or(DirectToOutcome::Fallback, |b| {
+            DirectToOutcome::Ok(Value::boolean(b))
+        }),
         DirectTarget::Int => {
             if let Some(i) = val.as_int() {
-                Some(Value::int(i))
+                DirectToOutcome::Ok(Value::int(i))
             } else if unsafe { value_layout(val) } == Some(ObjectLayout::BigInt) {
                 let bi = unsafe { bigint_to_num(val) };
-                i64::try_from(&bi).ok().map(Value::int)
+                i64::try_from(&bi)
+                    .ok()
+                    .map_or(DirectToOutcome::Fallback, |i| {
+                        DirectToOutcome::Ok(Value::int(i))
+                    })
             } else {
-                None
+                DirectToOutcome::Fallback
             }
         }
         DirectTarget::Bigint => {
             if let Some(i) = val.as_int() {
-                Some(alloc_num_bigint(w, &BigInt::from(i)))
+                DirectToOutcome::Ok(alloc_num_bigint(w, &BigInt::from(i)))
             } else if unsafe { value_layout(val) } == Some(ObjectLayout::BigInt) {
-                Some(val)
+                DirectToOutcome::Ok(val)
             } else if let Some(s) = unsafe { read_str(val) } {
-                parse_decimal_bigint(s).map(|bi| alloc_num_bigint(w, &bi))
+                parse_decimal_bigint(s).map_or(DirectToOutcome::Fallback, |bi| {
+                    DirectToOutcome::Ok(alloc_num_bigint(w, &bi))
+                })
             } else {
-                None
+                DirectToOutcome::Fallback
             }
         }
         DirectTarget::Float => {
             if let Some(f) = val.as_float() {
-                Some(Value::float(f))
+                DirectToOutcome::Ok(Value::float(f))
             } else {
                 #[allow(clippy::cast_precision_loss)]
-                val.as_int().map(|i| Value::float(i as f64))
+                val.as_int().map_or(DirectToOutcome::Fallback, |i| {
+                    DirectToOutcome::Ok(Value::float(i as f64))
+                })
             }
         }
         DirectTarget::String => {
@@ -2337,19 +2858,19 @@ unsafe fn decode_baml_val_depth(
                 unsafe { value_layout(val) },
                 Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice)
             ) {
-                // BAML strings are immutable; reuse directly without copying.
-                Some(val)
+                DirectToOutcome::Ok(val)
             } else {
-                None
+                DirectToOutcome::Fallback
             }
         }
         DirectTarget::Optional(inner) => {
             if val.is_null() {
-                Some(Value::NULL)
+                DirectToOutcome::Ok(Value::NULL)
             } else {
                 let inner_opts = JsonReadOpts {
                     aliased: opts.aliased,
                     skip_top_custom_hook: false,
+                    structural_only: opts.structural_only,
                 };
                 unsafe {
                     decode_baml_val_depth(
@@ -2357,7 +2878,7 @@ unsafe fn decode_baml_val_depth(
                         val,
                         inner,
                         type_args,
-                        resolved_depth + 1,
+                        resolved_depth,
                         inner_opts,
                         active,
                     )
@@ -2365,25 +2886,43 @@ unsafe fn decode_baml_val_depth(
             }
         }
         DirectTarget::Enum(en) => {
-            let s = unsafe { read_str(val) }?;
-            unsafe { parse_enum_variant_str(en, s, opts.aliased) }.ok()
+            if !opts.skip_top_custom_hook
+                && !opts.structural_only
+                && unsafe { resolve_custom_enum_from_json_hook(w, en) }.is_some()
+            {
+                return DirectToOutcome::Fallback;
+            }
+            let Some(s) = (unsafe { read_str(val) }) else {
+                return DirectToOutcome::Fallback;
+            };
+            unsafe { parse_enum_variant_str(en, s, opts.aliased) }
+                .ok()
+                .map_or(DirectToOutcome::Fallback, DirectToOutcome::Ok)
         }
         DirectTarget::EnumVariant(en, expected) => {
-            let s = unsafe { read_str(val) }?;
-            let ev_val = unsafe { parse_enum_variant_str(en, s, opts.aliased) }.ok()?;
+            let Some(s) = (unsafe { read_str(val) }) else {
+                return DirectToOutcome::Fallback;
+            };
+            let Ok(ev_val) = (unsafe { parse_enum_variant_str(en, s, opts.aliased) }) else {
+                return DirectToOutcome::Fallback;
+            };
             let ev = value_as_raw_ptr(ev_val).cast::<EnumVariantObject>();
-            (unsafe { &*(*ev).name } == expected).then_some(ev_val)
+            if unsafe { &*(*ev).name } == expected {
+                DirectToOutcome::Ok(ev_val)
+            } else {
+                DirectToOutcome::Fallback
+            }
         }
         DirectTarget::List(elem_ty) => {
             if unsafe { value_layout(val) } != Some(ObjectLayout::Array) {
-                return None;
+                return DirectToOutcome::Fallback;
             }
             let raw = value_as_raw_ptr(val);
             if active
                 .iter()
                 .any(|&r| value_as_raw_ptr(w.get_root(r)) == raw)
             {
-                return None;
+                return DirectToOutcome::Fatal(DecodeErr::fatal(CYCLIC_JSON_MSG));
             }
             let mark = w.root_mark();
             let r_src = w.push_root(val);
@@ -2396,6 +2935,7 @@ unsafe fn decode_baml_val_depth(
             let child_opts = JsonReadOpts {
                 aliased: opts.aliased,
                 skip_top_custom_hook: false,
+                structural_only: opts.structural_only,
             };
             let mut i = 0usize;
             loop {
@@ -2406,7 +2946,7 @@ unsafe fn decode_baml_val_depth(
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
                 let elem = unsafe { (*data.add(i)).get_relaxed() };
-                let Some(dec) = (unsafe {
+                let dec = match unsafe {
                     decode_baml_val_depth(
                         w,
                         elem,
@@ -2416,10 +2956,18 @@ unsafe fn decode_baml_val_depth(
                         child_opts,
                         active,
                     )
-                }) else {
-                    active.pop();
-                    w.pop_roots_to(mark);
-                    return None;
+                } {
+                    DirectToOutcome::Ok(v) => v,
+                    DirectToOutcome::Fatal(e) => {
+                        active.pop();
+                        w.pop_roots_to(mark);
+                        return DirectToOutcome::Fatal(e.prepend_index(i));
+                    }
+                    DirectToOutcome::Fallback => {
+                        active.pop();
+                        w.pop_roots_to(mark);
+                        return DirectToOutcome::Fallback;
+                    }
                 };
                 let cur_dst = w.get_root(r_dst);
                 unsafe { array_push(w, cur_dst, dec) };
@@ -2428,28 +2976,35 @@ unsafe fn decode_baml_val_depth(
             let out = w.get_root(r_dst);
             active.pop();
             w.pop_roots_to(mark);
-            Some(out)
+            DirectToOutcome::Ok(out)
         }
         DirectTarget::Map {
             key: key_ty,
             value: val_ty,
         } => {
             if unsafe { value_layout(val) } != Some(ObjectLayout::Map) {
-                return None;
+                return DirectToOutcome::Fallback;
             }
             let raw = value_as_raw_ptr(val);
             if active
                 .iter()
                 .any(|&r| value_as_raw_ptr(w.get_root(r)) == raw)
             {
-                return None;
+                return DirectToOutcome::Fatal(DecodeErr::fatal(CYCLIC_JSON_MSG));
+            }
+            if crate::json::check_map_key_type_decodable(w, key_ty, type_args).is_err()
+                || crate::json::check_map_key_type_serializable(
+                    w,
+                    raw.cast::<bex2_heap_types::MapObject>(),
+                )
+                .is_err()
+            {
+                return DirectToOutcome::Fallback;
             }
             let mark = w.root_mark();
             let r_src = w.push_root(val);
             active.push(r_src);
             let snapshot = unsafe { snapshot_map_entries_rooted(w, r_src) };
-            // Root all snapshotted keys and values BEFORE allocating `dst` so a
-            // moving GC triggered by `alloc_typed_map` updates every reference.
             let mut rooted = Vec::with_capacity(snapshot.len());
             for (k, v, _) in snapshot {
                 rooted.push((w.push_root(k), w.push_root(v)));
@@ -2459,6 +3014,7 @@ unsafe fn decode_baml_val_depth(
             let child_opts = JsonReadOpts {
                 aliased: opts.aliased,
                 skip_top_custom_hook: false,
+                structural_only: opts.structural_only,
             };
             let key_is_string = matches!(
                 resolve_direct_target(w, key_ty, type_args, resolved_depth + 1).0,
@@ -2470,23 +3026,23 @@ unsafe fn decode_baml_val_depth(
                 let Some(k_str) = (unsafe { read_str(kv) }) else {
                     active.pop();
                     w.pop_roots_to(mark);
-                    return None;
+                    return DirectToOutcome::Fallback;
                 };
+                let k_owned = k_str.to_owned();
                 let key_root = if key_is_string {
                     rk
                 } else {
-                    let k_owned = k_str.to_owned();
                     let Ok(parsed_k) = (unsafe {
                         parse_json_map_key(w, &k_owned, key_ty, type_args, opts.aliased)
                     }) else {
                         active.pop();
                         w.pop_roots_to(mark);
-                        return None;
+                        return DirectToOutcome::Fallback;
                     };
                     w.push_root(parsed_k)
                 };
                 let vv = w.get_root(rv);
-                let Some(dec_v) = (unsafe {
+                let dec_v = match unsafe {
                     decode_baml_val_depth(
                         w,
                         vv,
@@ -2496,10 +3052,18 @@ unsafe fn decode_baml_val_depth(
                         child_opts,
                         active,
                     )
-                }) else {
-                    active.pop();
-                    w.pop_roots_to(mark);
-                    return None;
+                } {
+                    DirectToOutcome::Ok(v) => v,
+                    DirectToOutcome::Fatal(e) => {
+                        active.pop();
+                        w.pop_roots_to(mark);
+                        return DirectToOutcome::Fatal(e.prepend_key(&k_owned));
+                    }
+                    DirectToOutcome::Fallback => {
+                        active.pop();
+                        w.pop_roots_to(mark);
+                        return DirectToOutcome::Fallback;
+                    }
                 };
                 let cur_dst = w.get_root(r_dst);
                 let cur_key = w.get_root(key_root);
@@ -2509,25 +3073,26 @@ unsafe fn decode_baml_val_depth(
             let out = w.get_root(r_dst);
             active.pop();
             w.pop_roots_to(mark);
-            Some(out)
+            DirectToOutcome::Ok(out)
         }
         DirectTarget::Class(class, child_type_args) => {
             if unsafe { value_layout(val) } != Some(ObjectLayout::Map) {
-                return None;
+                return DirectToOutcome::Fallback;
             }
             let cls_ref = unsafe { class.as_ref() };
             if (!opts.skip_top_custom_hook
+                && !opts.structural_only
                 && unsafe { resolve_custom_from_json_hook(w, class, &child_type_args) }.is_some())
                 || cls_ref.kind().contains(ClassKind::RUST)
             {
-                return None;
+                return DirectToOutcome::Fallback;
             }
             let raw = value_as_raw_ptr(val);
             if active
                 .iter()
                 .any(|&r| value_as_raw_ptr(w.get_root(r)) == raw)
             {
-                return None;
+                return DirectToOutcome::Fatal(DecodeErr::fatal(CYCLIC_JSON_MSG));
             }
             let mark = w.root_mark();
             let r_src = w.push_root(val);
@@ -2545,7 +3110,7 @@ unsafe fn decode_baml_val_depth(
                 ) {
                     active.pop();
                     w.pop_roots_to(mark);
-                    return None;
+                    return DirectToOutcome::Fallback;
                 }
                 rooted.push((w.push_root(k), w.push_root(v)));
             }
@@ -2555,7 +3120,7 @@ unsafe fn decode_baml_val_depth(
             let Some(field_index) = ClassFieldIndex::build(fields, opts.aliased) else {
                 active.pop();
                 w.pop_roots_to(mark);
-                return None;
+                return DirectToOutcome::Fallback;
             };
             let inst = unsafe { w.alloc_instance_val(class) };
             let r_inst = w.push_root(inst);
@@ -2564,6 +3129,7 @@ unsafe fn decode_baml_val_depth(
             let child_opts = JsonReadOpts {
                 aliased: opts.aliased,
                 skip_top_custom_hook: false,
+                structural_only: opts.structural_only,
             };
 
             let mut seen_mask: u64 = 0;
@@ -2578,12 +3144,13 @@ unsafe fn decode_baml_val_depth(
                 let Some(key_str) = (unsafe { read_str(k_val) }) else {
                     active.pop();
                     w.pop_roots_to(mark);
-                    return None;
+                    return DirectToOutcome::Fallback;
                 };
                 if let Some(idx) = field_index.lookup(key_str) {
+                    let key_owned = key_str.to_owned();
                     let field = &fields[idx];
                     let vv = w.get_root(rv);
-                    let Some(field_val) = (unsafe {
+                    let field_val = match unsafe {
                         decode_baml_val_depth(
                             w,
                             vv,
@@ -2593,10 +3160,18 @@ unsafe fn decode_baml_val_depth(
                             child_opts,
                             active,
                         )
-                    }) else {
-                        active.pop();
-                        w.pop_roots_to(mark);
-                        return None;
+                    } {
+                        DirectToOutcome::Ok(v) => v,
+                        DirectToOutcome::Fatal(e) => {
+                            active.pop();
+                            w.pop_roots_to(mark);
+                            return DirectToOutcome::Fatal(e.prepend_field(&key_owned));
+                        }
+                        DirectToOutcome::Fallback => {
+                            active.pop();
+                            w.pop_roots_to(mark);
+                            return DirectToOutcome::Fallback;
+                        }
                     };
                     let cur_raw = value_as_raw_ptr(w.get_root(r_inst));
                     w.heap().store_slot(
@@ -2614,7 +3189,7 @@ unsafe fn decode_baml_val_depth(
                 } {
                     active.pop();
                     w.pop_roots_to(mark);
-                    return None;
+                    return DirectToOutcome::Fallback;
                 }
             }
 
@@ -2634,7 +3209,7 @@ unsafe fn decode_baml_val_depth(
                     let Some(empty) = empty_value_for_ty(w, &realized_fty, &mut within) else {
                         active.pop();
                         w.pop_roots_to(mark);
-                        return None;
+                        return DirectToOutcome::Fallback;
                     };
                     empty
                 } else if ty_accepts_null(w, field_ty, &child_type_args) {
@@ -2642,7 +3217,7 @@ unsafe fn decode_baml_val_depth(
                 } else {
                     active.pop();
                     w.pop_roots_to(mark);
-                    return None;
+                    return DirectToOutcome::Fallback;
                 };
                 let cur_raw = value_as_raw_ptr(w.get_root(r_inst));
                 w.heap().store_slot(
@@ -2655,9 +3230,9 @@ unsafe fn decode_baml_val_depth(
             let out = w.get_root(r_inst);
             active.pop();
             w.pop_roots_to(mark);
-            Some(out)
+            DirectToOutcome::Ok(out)
         }
-        DirectTarget::Fallback => None,
+        DirectTarget::Fallback => DirectToOutcome::Fallback,
     }
 }
 

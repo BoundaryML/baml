@@ -1,5 +1,5 @@
 //! `serde_json::Value` and VM values, both ways, for the callers that speak
-//! `serde_json`: `baml.sap` and the prompt renderer. `baml.json` itself reads and
+//! `serde_json`: `sap` and the prompt renderer. `baml.json` itself reads and
 //! writes text without a `serde_json` tree in between.
 
 use std::sync::Arc;
@@ -37,12 +37,15 @@ fn string_map_entries(
     }
     map.snapshot_entries()
         .into_iter()
-        .map(
-            |(key, value)| match key.as_object_ptr().map(|ptr| vm.get_object(ptr)) {
-                Some(Object::String(key)) => Ok((key.clone(), value)),
-                _ => Err(STRING_MAP_REQUIRED),
-            },
-        )
+        .map(|(key, value)| {
+            if let Ok(s) = vm.as_string(&key) {
+                Ok((s.clone(), value))
+            } else {
+                super::encode_json_map_key(vm, key, super::JsonNaming::new(false))
+                    .map(|k| (bex_vm_types::BexStr::from(k), value))
+                    .map_err(|_| STRING_MAP_REQUIRED)
+            }
+        })
         .collect()
 }
 
@@ -120,7 +123,7 @@ enum ValueToSerdeError {
 
 /// A `json` value that `serde_json`, like JSON text, cannot hold.
 #[derive(Debug)]
-pub(in crate::package_baml) enum Unrepresentable {
+pub(crate) enum Unrepresentable {
     /// A float that is NaN or infinite, at `path`.
     NonFinite { value: f64, path: String },
     /// A list or map that contains itself, met again at `path`.
@@ -147,7 +150,7 @@ impl std::fmt::Display for Unrepresentable {
 /// Convert a statically checked `json` value. Only a value `serde_json`
 /// cannot hold is an error; anything that is not `json` broke the caller's
 /// typing.
-pub(in crate::package_baml) fn json_value_to_serde(
+pub(crate) fn json_value_to_serde(
     vm: &BexVm,
     v: Value,
 ) -> Result<serde_json::Value, Unrepresentable> {

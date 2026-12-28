@@ -43,27 +43,6 @@ pub use traverse::BodyNode;
 /// `is_default_receiver_root` helpers over comparing the literal string.
 pub const DEFAULT_RECEIVER_KEYWORD: &str = "default";
 
-/// Parse a quoted string attribute value into its runtime string.
-///
-/// The input is the raw, still-quoted token text as it appears in
-/// [`RawAttributeArg::value`]. Returns `None` if the value is not a recognized
-/// string literal. This is the single source of truth for turning an
-/// `@alias`/`@description` argument into the value used both by the emitter
-/// (for the runtime alias) and by HIR validation (for effective-key collision
-/// detection), so the two agree on quote/escape/raw-string normalization.
-pub fn parse_string_attr_value(raw: &str) -> Option<String> {
-    // Double-quoted string: "text"
-    if raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2 {
-        return Some(unescape_string_literal(&raw[1..raw.len() - 1]));
-    }
-    // Single-quoted string: 'text'
-    if raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2 {
-        return Some(unescape_string_literal(&raw[1..raw.len() - 1]));
-    }
-
-    None
-}
-
 /// Push diagnostics for a failed numeric literal. `InvalidDigits` gets one
 /// diagnostic per offending digit with a one-character span (rustc-style);
 /// every other error spans the whole token.
@@ -1021,9 +1000,12 @@ class Response {
         let items = parse_and_lower(source);
         let class = item!(items, Class);
         assert_eq!(class.attributes.len(), 1);
-        assert_eq!(class.attributes[0].name.as_str(), "internal.uses");
+        assert_eq!(class.attributes[0].dotted_name(), "internal.uses");
         assert_eq!(class.attributes[0].args.len(), 1);
-        assert_eq!(class.attributes[0].args[0].value, "engine_ctx");
+        assert_eq!(
+            &class.tag_exprs.exprs.exprs[class.attributes[0].args[0].expr],
+            &Expr::Path(baml_base::Path::bare(baml_base::Name::new("engine_ctx")))
+        );
         let method = class.methods.first().expect("expected method");
         let throws = method.throws.as_ref().expect("expected throws contract");
         assert_eq!(
@@ -1940,7 +1922,9 @@ function main() -> string {
                 other => panic!("unexpected parse error: {other:#?}"),
             })
             .collect();
-        assert_eq!(hints, vec![false, false, true]);
+        // Attribute arguments are ordinary expressions, so raw strings parse there
+        // too; type-level string literals remain non-expression literals.
+        assert_eq!(hints, vec![true, false, true]);
     }
 
     #[test]
@@ -2009,14 +1993,14 @@ function main() -> string {
     // ── Field attribute tests ────────────────────────────────────────────────
 
     /// Names of the attributes lowered onto each field, in field order.
-    fn field_attribute_names(fields: &[crate::ast::FieldDef]) -> Vec<Vec<&str>> {
+    fn field_attribute_names(fields: &[crate::ast::FieldDef]) -> Vec<Vec<String>> {
         fields
             .iter()
             .map(|field| {
                 field
                     .attributes
                     .iter()
-                    .map(|attr| attr.name.as_str())
+                    .map(crate::ast::TagAttr::dotted_name)
                     .collect()
             })
             .collect()

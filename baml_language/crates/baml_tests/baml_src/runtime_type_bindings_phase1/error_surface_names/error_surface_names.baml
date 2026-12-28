@@ -3,7 +3,7 @@ function compiled_messages() -> string {
     let item_type = pkg.get_class("root.Item").as_type();
     let type Item = item_type;
 
-    let sap = baml.sap.parse<Item>("null") catch (e) {
+    let sap = sap.parse<Item>("null") catch (e) {
         baml.errors.ParseError => e.message,
         _ => "not a ParseError",
     };
@@ -30,7 +30,7 @@ function minted_messages() -> string {
         .as_type();
     let type Item = item_type;
 
-    let sap = baml.sap.parse<Item>("null") catch (e) {
+    let sap = sap.parse<Item>("null") catch (e) {
         baml.errors.ParseError => e.message,
         _ => "not a ParseError",
     };

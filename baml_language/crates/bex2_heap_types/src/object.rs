@@ -1070,18 +1070,14 @@ mod tests {
                 ty: TyTemplate::<TypeHead>::List(Box::new(TyTemplate::Int)),
                 docstring: None,
                 attrs: ClassFieldAttributes {
-                    description: None,
                     alias: None,
                     skip: false,
-                    stream_done: false,
-                    must_exist: false,
                     json_rename: None,
                     json_flatten: false,
                     json_fallback: false,
                     json_omit_null: false,
-                    redact: false,
-                    other: (),
                 },
+                tags: ArenaList::empty(),
             })
         );
         assert_eq!(room.size_in_bytes(), room.layout.size());
@@ -1192,6 +1188,8 @@ mod tests {
             type_id: TypeId::of::<AtomicUsize>,
             drop_fn: drop_counter,
             clone_fn: None,
+            eq_fn: None,
+            hash_fn: None,
             share_fn: None,
             traced: None,
             drops_user_code: false,

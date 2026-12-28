@@ -463,15 +463,19 @@ const DEFAULT_CRATE: &str = "default";
 const REFLECT_NATIVE_CLASSES: &[&str] = &[
     "Type",
     "Class",
+    "GenericClass",
     "Enum",
+    "EnumVariant",
     "Union",
     "Literal",
     "Array",
     "Map",
     "Interface",
+    "GenericInterface",
     "Primitive",
     "Function",
     "Tuple",
+    "TypeAlias",
 ];
 
 /// Further `reflect` declarations the runtime constructs, by namespace.
@@ -490,9 +494,10 @@ const REFLECT_RUNTIME_TYPES: &[(&[&str], &[&str])] = &[
             "InvalidArgumentError",
         ],
     ),
-    (&["class"], &["Field"]),
+    (&["class"], &["Field", "Kind"]),
     (&["enum"], &["Value"]),
     (&["function"], &["Parameter"]),
+    (&["primitive"], &["Kind"]),
     (
         &["errors"],
         &[
@@ -528,22 +533,37 @@ fn lang_type_defs(
         })
 }
 
+/// Default BEP-092 crate name for a bare `rust` item in a package of `kind`,
+/// when neither the item nor its enclosing `rust class` names a crate.
+fn default_rust_crate(kind: PackageKind) -> Option<&'static str> {
+    match kind {
+        PackageKind::Ordinary => Some(DEFAULT_CRATE),
+        PackageKind::Language(lang) => lang.default_rust_crate(),
+    }
+}
+
 /// Effective `rust "<crate>"` name for a `rust function`, inheriting from an
-/// enclosing `rust "<crate>" class` when omitted on the method itself.
+/// enclosing `rust "<crate>" class` and falling back to [`default_rust_crate`]
+/// when omitted.
 fn effective_rust_crate<'a>(
     program: &'a LinkedMirProgram,
+    kind: PackageKind,
     lf: &'a LocalFunc,
     rust_meta: &'a baml_bcu::RustFnMeta,
 ) -> Option<&'a str> {
-    rust_meta.crate_name.as_deref().or_else(|| {
-        if let FuncKey::Method { class, .. } = &lf.key
-            && let LocalTypeDecl::Class(cls) = &program.type_def(*class).1.decl
-        {
-            cls.rust.as_ref().and_then(|r| r.crate_name.as_deref())
-        } else {
-            None
-        }
-    })
+    rust_meta
+        .crate_name
+        .as_deref()
+        .or_else(|| {
+            if let FuncKey::Method { class, .. } = &lf.key
+                && let LocalTypeDecl::Class(cls) = &program.type_def(*class).1.decl
+            {
+                cls.rust.as_ref().and_then(|r| r.crate_name.as_deref())
+            } else {
+                None
+            }
+        })
+        .or_else(|| default_rust_crate(kind))
 }
 
 /// How a builtin function dispatches in native AOT.
@@ -569,6 +589,12 @@ fn classify_builtin(
     let (pkg_idx, lf) = program.func(fid);
     let kind = program.package(*pkg_idx).kind;
     let is_reflect = kind == PackageKind::Language(LangPackage::Reflect);
+    let is_trace = kind == PackageKind::Language(LangPackage::Trace);
+    let is_ai_internal_sanitize = kind == PackageKind::Language(LangPackage::Ai)
+        && matches!(&lf.key, FuncKey::Free(ln)
+            if ln.namespace().len() == 1
+                && ln.namespace()[0].as_str() == "internal"
+                && matches!(ln.name().as_str(), "_sanitize_text" | "_sanitize_request_header"));
     let reflect_free = |names: &[&str]| {
         is_reflect
             && matches!(&lf.key, FuncKey::Free(ln)
@@ -579,7 +605,7 @@ fn classify_builtin(
     };
     let crate_name = rust
         .as_ref()
-        .map(|meta| effective_rust_crate(program, lf, meta));
+        .map(|meta| effective_rust_crate(program, kind, lf, meta));
     match (kind, crate_name) {
         _ if reflect_free(&["call_any"]) && crate_name.flatten().is_none() => {
             Bep092Dispatch::NativeIntrinsic
@@ -590,19 +616,27 @@ fn classify_builtin(
         (_, None) | (PackageKind::Language(_), Some(Some("baml_runtime"))) => {
             Bep092Dispatch::NotBep092
         }
-        (PackageKind::Ordinary, Some(name)) => {
-            Bep092Dispatch::ExternalCrate(name.unwrap_or(DEFAULT_CRATE))
-        }
-        (PackageKind::Language(_), Some(Some(name))) => Bep092Dispatch::ExternalCrate(name),
+        (_, Some(Some(name))) => Bep092Dispatch::ExternalCrate(name),
+        _ if is_trace || is_ai_internal_sanitize => Bep092Dispatch::RuntimeBuiltin,
         _ if reflect_free(&["signature"]) => Bep092Dispatch::RuntimeBuiltin,
         _ if is_reflect
             && matches!(&lf.key, FuncKey::Method { class, name } if {
                 let td = &program.type_def(*class).1;
-                td.namespace.is_empty()
+                (td.namespace.is_empty()
+                    && !matches!(
+                        (td.name.as_str(), name.as_str()),
+                        ("Class", "_new" | "_extends" | "builder")
+                            | ("Enum", "new")
+                            | ("Interface", "implementation")
+                            | ("Package", "_with_types")
+                    )
                     && (REFLECT_NATIVE_CLASSES.contains(&td.name.as_str())
                         || (td.name.as_str() == "Package"
                             && (options.runtime_compile_natives
-                                || !matches!(name.as_str(), "_compile" | "_finish"))))
+                                || !matches!(name.as_str(), "_compile" | "_finish")))))
+                    || (td.namespace.len() == 1
+                        && ((td.namespace[0].as_str() == "class" && td.name.as_str() == "Field")
+                            || (td.namespace[0].as_str() == "enum" && td.name.as_str() == "Value")))
             }) =>
         {
             Bep092Dispatch::RuntimeBuiltin
@@ -1365,6 +1399,7 @@ impl ImplRuleIndex {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct ReachState<'a> {
     program: &'a LinkedMirProgram,
     options: ReachOptions,
@@ -1377,6 +1412,7 @@ struct ReachState<'a> {
     needs_native_async: bool,
     seeded_panics: bool,
     seeded_reflect_types: bool,
+    seeded_trace_types: bool,
     seeded_packages: FxHashSet<PackageIdx>,
     needed_rust_crates: BTreeSet<String>,
     needed_rust_crate_targets: BTreeSet<crate::NeededRustCrate>,
@@ -1409,6 +1445,7 @@ impl<'a> ReachState<'a> {
             needs_native_async: false,
             seeded_panics: false,
             seeded_reflect_types: false,
+            seeded_trace_types: false,
             seeded_packages: FxHashSet::default(),
             needed_rust_crates: BTreeSet::new(),
             needed_rust_crate_targets: BTreeSet::new(),
@@ -1505,6 +1542,8 @@ impl<'a> ReachState<'a> {
                     self.seed_package_exports(program.root_package);
                 }
             }
+        } else if program.package(*pkg_idx).kind == PackageKind::Language(LangPackage::Trace) {
+            self.seed_trace_types();
         }
     }
 
@@ -1552,6 +1591,15 @@ impl<'a> ReachState<'a> {
             {
                 self.types.push(tid);
             }
+        }
+    }
+
+    fn seed_trace_types(&mut self) {
+        if std::mem::replace(&mut self.seeded_trace_types, true) {
+            return;
+        }
+        for (tid, _, _) in lang_type_defs(self.program, LangPackage::Trace) {
+            self.types.push(tid);
         }
     }
 
@@ -1635,7 +1683,11 @@ impl<'a> ReachState<'a> {
             for tid in pkg.type_def_range.clone().map(TypeDefId::new) {
                 if let LocalTypeDecl::Class(cls) = &program.type_def(tid).1.decl
                     && let Some(rust_cls) = &cls.rust
-                    && rust_cls.crate_name.as_deref().unwrap_or(DEFAULT_CRATE) == crate_name
+                    && rust_cls
+                        .crate_name
+                        .as_deref()
+                        .or_else(|| default_rust_crate(pkg.kind))
+                        == Some(crate_name)
                 {
                     self.types.push(tid);
                 }
@@ -1644,7 +1696,7 @@ impl<'a> ReachState<'a> {
         for fid in pkg.func_range.clone().map(FuncId::new) {
             let lf = &program.func(fid).1;
             if let MirFunctionKind::Builtin { rust: Some(rm), .. } = &lf.body.kind
-                && effective_rust_crate(program, lf, rm).unwrap_or(DEFAULT_CRATE) == crate_name
+                && effective_rust_crate(program, pkg.kind, lf, rm) == Some(crate_name)
             {
                 self.visit_signature(&lf.body);
                 if let FuncKey::Method { class, .. } = &lf.key {
@@ -1654,6 +1706,13 @@ impl<'a> ReachState<'a> {
         }
 
         if !is_stdlib {
+            return;
+        }
+
+        if crate_name == "std_sap" {
+            for (tid, _, _) in lang_type_defs(program, LangPackage::Sap) {
+                self.types.push(tid);
+            }
             return;
         }
 
@@ -1678,7 +1737,6 @@ impl<'a> ReachState<'a> {
             "std_net" => |ns, name| ns == ["net"] || (ns == ["time"] && name == "Duration"),
             "std_ws" => |ns, name| ns == ["ws"] || (ns == ["time"] && name == "Duration"),
             "std_fs" => |ns, _| ns == ["fs"],
-            "std_sap" => |ns, _| ns == ["sap"],
             "std_url" => |ns, _| ns == ["url"],
             "std_json" => return self.enqueue_json_errors(),
             _ => return,
@@ -1842,11 +1900,29 @@ impl<'a> ReachState<'a> {
                 for field in &cls.fields {
                     self.register_runtime_ty(&field.ty);
                     self.register_template(&field.template);
+                    for tag in &field.tags {
+                        self.types.push(tag.tag_class);
+                        self.func_value(tag.thunk);
+                    }
+                }
+                for tag in &cls.tags {
+                    self.types.push(tag.tag_class);
+                    self.func_value(tag.thunk);
                 }
                 self.attach_hooks(tid, cls.cleanup);
             }
-            LocalTypeDecl::Enum(_) => {
+            LocalTypeDecl::Enum(en) => {
                 self.register_type_key(&TypeKey::Enum(tid));
+                for variant in &en.variants {
+                    for tag in &variant.tags {
+                        self.types.push(tag.tag_class);
+                        self.func_value(tag.thunk);
+                    }
+                }
+                for tag in &en.tags {
+                    self.types.push(tag.tag_class);
+                    self.func_value(tag.thunk);
+                }
                 self.attach_hooks(tid, None);
             }
             LocalTypeDecl::Interface(iface) => {
@@ -2759,6 +2835,17 @@ pub fn format_func_display_name(
         }
         FuncKey::PackageInit => format!("{pkg_name}.$init"),
         FuncKey::TestInit => format!("{pkg_name}.$test_init"),
+        FuncKey::TagThunk {
+            owner,
+            member,
+            index,
+        } => {
+            let owner_name = program.type_def(*owner).1.name.as_str();
+            match member {
+                Some(m) => format!("{owner_name}.$m{m}.$tag_{index}"),
+                None => format!("{owner_name}.$tag_{index}"),
+            }
+        }
     }
 }
 
@@ -3035,6 +3122,7 @@ mod tests {
                 generic_param_count: 0,
                 methods: Vec::new(),
                 cleanup: None,
+                tags: Vec::new(),
             }),
         }
     }
@@ -3243,10 +3331,12 @@ mod tests {
                     docstring: None,
                     skip: false,
                     json_rename: None,
+                    tags: Vec::new(),
                 }],
                 description: None,
                 alias: None,
                 docstring: None,
+                tags: Vec::new(),
             }),
         };
 
@@ -3390,6 +3480,161 @@ mod tests {
         assert_eq!(
             reach.active_func_mask(program.funcs.len()),
             vec![true, true, false]
+        );
+    }
+
+    #[test]
+    fn single_crate_lang_package_defaults_bare_rust_items_to_std_crate() {
+        let mut parse_cache = test_empty_class("_ParseCache");
+        if let LocalTypeDecl::Class(cls) = &mut parse_cache.decl {
+            cls.rust = Some(baml_bcu::RustClassMeta { crate_name: None });
+        }
+
+        let bare_rust = || {
+            Some(RustFnMeta {
+                crate_name: None,
+                directives: RustDirectives::NONE,
+            })
+        };
+        let mut method_fn = test_builtin_func(
+            "_parse_final",
+            1,
+            Some("sap._ParseCache._parse_final"),
+            bare_rust(),
+            Some(test_int_sig(&[])),
+            FunctionOrigin::Builtin,
+        );
+        method_fn.key = FuncKey::Method {
+            class: TypeDefId::new(0),
+            name: Name::new("_parse_final"),
+        };
+
+        let program = test_program(
+            vec![
+                test_pkg(0, "app", PackageKind::Ordinary, 0..0, 0..1),
+                test_pkg(
+                    1,
+                    "sap",
+                    PackageKind::Language(LangPackage::Sap),
+                    0..1,
+                    1..4,
+                ),
+                test_pkg(
+                    2,
+                    "baml",
+                    PackageKind::Language(LangPackage::Baml),
+                    1..1,
+                    4..5,
+                ),
+                test_pkg(
+                    3,
+                    "trace",
+                    PackageKind::Language(LangPackage::Trace),
+                    1..1,
+                    5..6,
+                ),
+            ],
+            vec![(PackageIdx::new(1), parse_cache)],
+            vec![
+                (
+                    PackageIdx::new(0),
+                    test_caller_func("main", FuncId::new(1), RuntimeTy::Int),
+                ),
+                // FuncId(1): bare free `rust function` in `sap` -> `std_sap`.
+                (
+                    PackageIdx::new(1),
+                    test_builtin_func(
+                        "coerce",
+                        0,
+                        Some("sap.coerce"),
+                        bare_rust(),
+                        Some(test_int_sig(&[])),
+                        FunctionOrigin::Builtin,
+                    ),
+                ),
+                // FuncId(2): bare method on bare `rust class` in `sap` -> `std_sap`.
+                (PackageIdx::new(1), method_fn),
+                // FuncId(3): explicit `rust "baml_runtime"` in `sap` stays NotBep092.
+                (
+                    PackageIdx::new(1),
+                    test_builtin_func(
+                        "_rt_only",
+                        0,
+                        Some("sap._rt_only"),
+                        Some(RustFnMeta {
+                            crate_name: Some(Name::new("baml_runtime")),
+                            directives: RustDirectives::NONE,
+                        }),
+                        Some(test_int_sig(&[])),
+                        FunctionOrigin::Builtin,
+                    ),
+                ),
+                // FuncId(4): bare `rust function` in `baml` stays NotBep092.
+                (
+                    PackageIdx::new(2),
+                    test_builtin_func(
+                        "untagged",
+                        0,
+                        Some("baml.untagged"),
+                        bare_rust(),
+                        Some(test_int_sig(&[])),
+                        FunctionOrigin::Builtin,
+                    ),
+                ),
+                // FuncId(5): bare `rust function` in `trace` dispatches to no-op RuntimeBuiltin.
+                (
+                    PackageIdx::new(3),
+                    test_builtin_func(
+                        "current_span_id",
+                        0,
+                        Some("trace.current_span_id"),
+                        bare_rust(),
+                        Some(test_int_sig(&[])),
+                        FunctionOrigin::Builtin,
+                    ),
+                ),
+            ],
+        );
+
+        assert_eq!(
+            classify_builtin(&program, FuncId::new(1), ReachOptions::default()),
+            Bep092Dispatch::ExternalCrate("std_sap")
+        );
+        assert_eq!(
+            classify_builtin(&program, FuncId::new(2), ReachOptions::default()),
+            Bep092Dispatch::ExternalCrate("std_sap")
+        );
+        assert_eq!(
+            classify_builtin(&program, FuncId::new(3), ReachOptions::default()),
+            Bep092Dispatch::NotBep092
+        );
+        assert_eq!(
+            classify_builtin(&program, FuncId::new(4), ReachOptions::default()),
+            Bep092Dispatch::NotBep092
+        );
+        assert_eq!(
+            classify_builtin(&program, FuncId::new(5), ReachOptions::default()),
+            Bep092Dispatch::RuntimeBuiltin
+        );
+
+        let roots = CompileRoots {
+            funcs: vec![FuncId::new(0)],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        let reach = analyze(&program, &roots);
+        assert!(reach.needed_rust_crates.contains("std_sap"));
+        assert_eq!(
+            reach.needed_rust_crate_targets,
+            vec![crate::NeededRustCrate {
+                is_stdlib: true,
+                package: PackageIdx(1),
+                crate_name: "std_sap".to_string(),
+            }]
+        );
+        assert!(
+            reach.types.contains(&TypeDefId::new(0)),
+            "calling a bare `rust function` in `sap` must seed `sap._ParseCache`"
         );
     }
 }

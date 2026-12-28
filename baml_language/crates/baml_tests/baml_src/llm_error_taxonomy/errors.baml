@@ -60,7 +60,7 @@ test "schema failure remains classified after partial consumption" {
 }
 
 test "direct SAP parsing retains its general parser error" {
-    let result = baml.sap.parse<Answer>(`{"count":"not a number"}`) catch (e) {
+    let result = sap.parse<Answer>(`{"count":"not a number"}`) catch (e) {
         let parse: baml.errors.ParseError => {
             assert.is_true(parse.message != "");
             return;

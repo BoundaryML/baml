@@ -9,7 +9,7 @@ function user.ReservedPromptContext@build_request(input: string, client: ai.Clie
   ReservedPromptContext@spec(input).build_request(client = client)
 }
 function user.ReservedPromptContext@parse(json: string) -> string  [expr] {
-  baml.sap.parse(json)
+  sap.parse(json)
 }
 function user.ReservedPromptContext@render_prompt(input: string) -> ai.Prompt  [expr] {
   ReservedPromptContext@spec(input).prompt()

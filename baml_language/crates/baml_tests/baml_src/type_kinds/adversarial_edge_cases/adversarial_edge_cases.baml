@@ -1,6 +1,6 @@
 // Reflection edge cases: closures over a generic `T`, mutually recursive
 // aliases, cyclic object graphs, `call_any` defaults and lossy int-to-float
-// arguments, `@skip` fields and values in reflection, special types, nested
+// arguments, `@sap.Skip` fields and values in reflection, special types, nested
 // blanket impls, variance in `find_function`, and degenerate constructors.
 
 class Box<T> {
@@ -13,7 +13,7 @@ interface Labeled {
 
 class User {
     name: string,
-    secret: string @skip,
+    secret: string @sap.Skip,
     implements Labeled {
         function label(self) -> string throws never { self.name }
     }
@@ -25,7 +25,7 @@ implement<T extends Labeled> Labeled for Box<T> {
 
 enum Status {
     Active,
-    Hidden @skip,
+    Hidden @sap.Skip,
 }
 
 type MutA = int | MutB[]
@@ -130,18 +130,18 @@ test "skipped fields are reflected" {
     let cls = reflect.Type.of<User>().as_class() ?? throw "user";
     let fields = cls.fields();
     assert.equal(fields.length(), 2)
-    assert.is_true(!fields[0].meta.skip)
+    assert.is_true(!fields[0].has_tag<sap.Skip>())
     assert.equal(fields[1].name, "secret")
-    assert.is_true(fields[1].meta.skip)
+    assert.is_true(fields[1].has_tag<sap.Skip>())
 }
 
 test "skipped enum values are reflected" {
     let en = reflect.Type.of<Status>().as_enum() ?? throw "status";
     let vals = en.values();
     assert.equal(vals.length(), 2)
-    assert.is_true(!vals[0].meta.skip)
+    assert.is_true(!vals[0].has_tag<sap.Skip>())
     assert.equal(vals[1].name, "Hidden")
-    assert.is_true(vals[1].meta.skip)
+    assert.is_true(vals[1].has_tag<sap.Skip>())
 }
 
 test "special types have primitive views and Duration is a class" {

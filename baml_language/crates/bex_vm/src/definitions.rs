@@ -171,6 +171,7 @@ mod tests {
             stream_done: false,
             must_exist: false,
             runtime_type: None,
+            tags: Vec::new(),
             json_fallback: false,
             json_flatten: false,
             json_rename: None,
@@ -188,6 +189,7 @@ mod tests {
             other: IndexMap::new(),
             skip,
             json_rename: None,
+            tags: Vec::new(),
         }
     }
 
@@ -213,6 +215,7 @@ mod tests {
             owner: Owner::anonymous(),
             methods: IndexMap::new(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         };
 
@@ -241,6 +244,7 @@ mod tests {
             other: IndexMap::new(),
             owner: Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             shared_variants: Box::default(),
         };
 

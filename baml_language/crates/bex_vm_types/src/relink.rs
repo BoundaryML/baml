@@ -285,9 +285,9 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
                 }
             }
         }
-        // A class names each inherent method's pooled function and its optional
-        // `baml.Cleanup` finalizer — relocated exactly like an interface's
-        // default bodies.
+        // A class names each inherent method's pooled function, its optional
+        // `baml.Cleanup` finalizer, and its tag builder thunks — relocated
+        // exactly like an interface's default bodies.
         Object::Class(class) => {
             let mut visit = visit;
             for method in class.methods.values_mut() {
@@ -296,10 +296,30 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
             if let Some(cleanup) = &mut class.cleanup {
                 visit(IndexOperand::Object(&mut cleanup.function));
             }
+            for tag in &mut class.tags {
+                visit(IndexOperand::Object(&mut tag.builder.function));
+            }
+            if let crate::ClassBody::Fields(fields) = &mut class.body {
+                for field in fields {
+                    for tag in &mut field.tags {
+                        visit(IndexOperand::Object(&mut tag.builder.function));
+                    }
+                }
+            }
+        }
+        Object::Enum(enm) => {
+            let mut visit = visit;
+            for tag in &mut enm.tags {
+                visit(IndexOperand::Object(&mut tag.builder.function));
+            }
+            for variant in &mut enm.variants {
+                for tag in &mut variant.tags {
+                    visit(IndexOperand::Object(&mut tag.builder.function));
+                }
+            }
         }
         // Inert at relink time: no cross-function index operands.
-        Object::Enum(..)
-        | Object::TypeAlias(..)
+        Object::TypeAlias(..)
         | Object::Package(..)
         | Object::ImplRule(..)
         | Object::String(..)

@@ -6,3 +6,4 @@ prelude = true
 baml = { path = "../baml" }
 ai = { path = "../ai" }
 reflect = { path = "../reflect" }
+sap = { path = "../sap" }

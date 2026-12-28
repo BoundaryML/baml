@@ -51,10 +51,18 @@ class Type {
     rust function kind(self) -> root.TypeKind throws never
 
     /// The class view of this type, or `null` when it does not describe
-    /// a class.
+    /// a concrete class.
     function as_class(self) -> root.Class? throws never {
         match (self.kind()) {
             let view: root.Class => view,
+            _ => null,
+        }
+    }
+    /// The generic-class view of this type, or `null` when it does not
+    /// describe an uninstantiated generic class declaration.
+    function as_generic_class(self) -> root.GenericClass? throws never {
+        match (self.kind()) {
+            let view: root.GenericClass => view,
             _ => null,
         }
     }
@@ -63,6 +71,14 @@ class Type {
     function as_enum(self) -> root.Enum? throws never {
         match (self.kind()) {
             let view: root.Enum => view,
+            _ => null,
+        }
+    }
+    /// The enum-variant view of this type, or `null` when it does not
+    /// describe a single enum variant type (such as `Color.Red`).
+    function as_enum_variant(self) -> root.EnumVariant? throws never {
+        match (self.kind()) {
+            let view: root.EnumVariant => view,
             _ => null,
         }
     }
@@ -99,10 +115,18 @@ class Type {
         }
     }
     /// The interface view of this type, or `null` when it does not describe
-    /// an interface.
+    /// a concrete interface.
     function as_interface(self) -> root.Interface? throws never {
         match (self.kind()) {
             let view: root.Interface => view,
+            _ => null,
+        }
+    }
+    /// The generic-interface view of this type, or `null` when it does not
+    /// describe an uninstantiated or unpinned generic interface declaration.
+    function as_generic_interface(self) -> root.GenericInterface? throws never {
+        match (self.kind()) {
+            let view: root.GenericInterface => view,
             _ => null,
         }
     }
@@ -128,28 +152,18 @@ class Type {
             _ => null,
         }
     }
+    /// The type-alias view of this type, or `null` when it does not describe
+    /// a type alias.
+    function as_type_alias(self) -> root.TypeAlias? throws never {
+        match (self.kind()) {
+            let view: root.TypeAlias => view,
+            _ => null,
+        }
+    }
 
     /// (internal) Internal shared-render-boundary guard for BEP-066 R-1 and R-3.
     //rust:allow_object_writes
     rust function _validate_renderable(self) -> void throws root.errors.CompilationError
-
-    /// Pair this type value with schema metadata without changing its identity.
-    function meta(
-        self,
-        alias: string? = null,
-        description: string? = null,
-        docstring: string? = null,
-        other: map<string, string>? = null,
-    ) -> root.WithMeta<root.Type> throws never {
-        let wrapped: root.WithMeta<root.Type> = root.WithMeta {
-            ty: self,
-            alias: alias,
-            description: description,
-            docstring: docstring,
-            other: root._copy_string_map(other),
-        };
-        wrapped
-    }
 
     /// (internal) The rendering behind `baml.ToString` for every type value.
     /// `reflect.Type` and each kind view implement `baml.ToString` by
@@ -191,4 +205,22 @@ class Type {
     /// both sides are `type` values.
     //rust:allow_object_writes
     rust function _implements(self, other: root.Type) -> bool throws never
+
+    /// The realized associated type named `name` on this type's implementation
+    /// of interface `iface`, or `null` if this type does not implement `iface`,
+    /// `iface` is not an interface, or `iface` declares no associated type
+    /// named `name`.
+    ///
+    /// Unlike `implements`, any associated-type pins on `iface` are ignored:
+    /// both unpinned interface views (such as `pkg.find_interface(...)`) and
+    /// pinned interface types (such as `reflect.Type.of<I<Assoc = unknown>>()`)
+    /// resolve this type's concrete binding for `name`.
+    function associated_type(self, iface: root.TypeView, name: string) -> root.Type? throws never {
+        self._associated_type(iface.as_type(), name)
+    }
+
+    /// (internal) Internal native backing `associated_type`; both types are
+    /// `type` values.
+    //rust:allow_object_writes
+    rust function _associated_type(self, iface: root.Type, name: string) -> root.Type? throws never
 }

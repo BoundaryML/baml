@@ -40,9 +40,9 @@ test "tuple_json_parentheses_do_not_default_or_evaluate" {
 }
 
 test "tuple_sap_parenthesized_input" {
-    assert.equal(baml.sap.parse<(int, string)>(`(1, "a")`), (1, "a"));
-    assert.equal(baml.sap.parse<(int, string?)>(`(1,)`), (1, null));
-    assert.equal(baml.sap.parse<(int, string)>(`(1, "a", true)`), (1, "a"))
+    assert.equal(sap.parse<(int, string)>(`(1, "a")`), (1, "a"));
+    assert.equal(sap.parse<(int, string?)>(`(1,)`), (1, null));
+    assert.equal(sap.parse<(int, string)>(`(1, "a", true)`), (1, "a"))
 }
 
 test "tuples_of_null_are_data_for_output_schemas" {

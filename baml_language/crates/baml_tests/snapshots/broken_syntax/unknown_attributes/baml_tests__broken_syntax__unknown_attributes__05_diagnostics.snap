@@ -2,58 +2,54 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@custom`; valid on a class field: `@description`, `@alias`, `@skip`, `@stream.done`, `@stream.must_exist`, `@json.rename`, `@json.flatten`, `@json.fallback`, `@trace.redact`
-   ╭─[unknown_attributes.baml:5:15]
+  × unknown tag `custom`
+   ╭─[unknown_attributes.baml:5:16]
  5 │   name string @custom("field-extra")
-   ·               ───────────┬──────────
-   ·                          ╰── unknown attribute
+   ·                ──────
    ╰────
 
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@@vendor.tag`; valid on a class: `@@description`, `@@alias`, `@@stream.done`, `@@json.omit_nulls`, `@@trace.redact`
-   ╭─[unknown_attributes.baml:6:3]
+  × unknown tag `vendor.tag`
+   ╭─[unknown_attributes.baml:6:5]
  6 │   @@vendor.tag
-   ·   ──────┬─────
-   ·         ╰── unknown attribute
+   ·     ──────────
    ╰────
 
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@custom`; valid on an enum variant: `@description`, `@alias`, `@skip`, `@json.rename`
-    ╭─[unknown_attributes.baml:10:7]
+  × unknown tag `custom`
+    ╭─[unknown_attributes.baml:10:8]
  10 │   Red @custom("variant-extra")
-    ·       ────────────┬───────────
-    ·                   ╰── unknown attribute
+    ·        ──────
     ╰────
 
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@@custom`; valid on an enum: `@@description`, `@@alias`
-    ╭─[unknown_attributes.baml:11:3]
+  × unknown tag `custom`
+    ╭─[unknown_attributes.baml:11:5]
  11 │   @@custom("enum-extra")
-    ·   ───────────┬──────────
-    ·              ╰── unknown attribute
+    ·     ──────
     ╰────
 
-  [hir] E0015
+  [hir] E0016
 
-  × unknown attribute `@custom`; no attribute is valid on an interface field
+  × tags are not allowed on an interface field; `@custom` cannot be attached here
     ╭─[unknown_attributes.baml:16:17]
  16 │   label: string @custom
     ·                 ───┬───
-    ·                    ╰── unknown attribute
+    ·                    ╰── tags are not allowed here
     ╰────
 
-  [hir] E0015
+  [hir] E0016
 
-  × unknown attribute `@@custom`; no attribute is valid on an interface
+  × tags are not allowed on an interface; `@@custom` cannot be attached here
     ╭─[unknown_attributes.baml:17:3]
  17 │   @@custom
     ·   ────┬───
-    ·       ╰── unknown attribute
+    ·       ╰── tags are not allowed here
     ╰────
 
   [parse] E0010
@@ -65,29 +61,26 @@ source: crates/baml_tests/src/generated_tests.rs
     ·          ╰── a `@@` attribute is written inside the body of the class, enum or interface it describes
     ╰────
 
-  [hir] E0037
+  [type] E0015
 
-  × `@description` expects exactly one string argument
-    ╭─[unknown_attributes.baml:27:12]
+  × unknown tag `description`
+    ╭─[unknown_attributes.baml:27:13]
  27 │   a string @description
-    ·            ──────┬─────
-    ·                  ╰── invalid builtin declaration
+    ·             ───────────
     ╰────
 
-  [hir] E0037
+  [type] E0015
 
-  × `@description` argument must be a string literal, got `unquoted`
-    ╭─[unknown_attributes.baml:28:25]
+  × unknown tag `description`
+    ╭─[unknown_attributes.baml:28:13]
  28 │   b string @description(unquoted)
-    ·                         ────┬───
-    ·                             ╰── invalid builtin declaration
+    ·             ───────────
     ╰────
 
-  [hir] E0038
+  [type] E0015
 
-  × `@skip` does not take any arguments
-    ╭─[unknown_attributes.baml:29:12]
+  × unknown tag `skip`
+    ╭─[unknown_attributes.baml:29:13]
  29 │   c string @skip("why")
-    ·            ──────┬─────
-    ·                  ╰── invalid builtin declaration
+    ·             ────
     ╰────

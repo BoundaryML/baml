@@ -547,7 +547,7 @@ pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resource
             out.cells.insert(CellId::Local(*local));
         }
         StatementKind::Intrinsic { op, .. } => match op {
-            IntrinsicOp::Log(_) => out.order = true,
+            IntrinsicOp::Log(_) | IntrinsicOp::KeepAlive => out.order = true,
             IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_) => {
                 out.order = true;
                 out.heap = true;

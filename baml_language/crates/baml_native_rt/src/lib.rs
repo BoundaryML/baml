@@ -45,6 +45,55 @@ pub mod api;
 mod call;
 pub mod host;
 
+/// Unified host system-operation (`sysops`) policy enforcement helpers matching
+/// `bex2_abi::SysopKind` discriminants.
+pub mod sysop {
+    pub const CLOCK: u8 = 0;
+    pub const RANDOM: u8 = 1;
+    pub const OUTPUT: u8 = 2;
+    pub const ENV: u8 = 3;
+    pub const ARGS: u8 = 4;
+    pub const FILESYSTEM: u8 = 5;
+    pub const HTTP: u8 = 6;
+    pub const WEBSOCKET: u8 = 7;
+    pub const NET: u8 = 8;
+    pub const PROCESS: u8 = 9;
+    pub const RUNTIME_COMPILE: u8 = 10;
+
+    /// Effective fulfillment mode for a capability (`bex2_abi::SysopPolicy`).
+    #[repr(u8)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Policy {
+        Native = 0,
+        HostDelegated = 1,
+        Denied = 2,
+    }
+
+    /// Returns the active embedding policy for `kind` via a single atomic read.
+    #[inline]
+    #[must_use]
+    pub fn policy(kind: u8) -> Policy {
+        // SAFETY: `bex2_runtime` exports `baml_native_rt_sysop_policy` (pure atomic read).
+        match unsafe { crate::ffi::baml_native_rt_sysop_policy(kind) } {
+            0 => Policy::Native,
+            1 => Policy::HostDelegated,
+            _ => Policy::Denied,
+        }
+    }
+
+    /// Returns `Ok(())` if the active embedding policy permits `kind`, or a
+    /// host-unavailable error message naming `capability` if denied.
+    #[inline]
+    pub fn require(kind: u8, capability: &str) -> Result<(), String> {
+        match policy(kind) {
+            Policy::Denied => Err(format!(
+                "host capability `{capability}` is denied by embedding sysop policy"
+            )),
+            Policy::Native | Policy::HostDelegated => Ok(()),
+        }
+    }
+}
+
 /// Makes the native function that is running raise a BAML `UserPanic` with
 /// `message` when it returns, without unwinding (essential on wasm32 where Rust
 /// panics abort the module).
@@ -2048,7 +2097,7 @@ mod ffi {
 
     unsafe extern "C" {
         /// Link-time BEP-092 ABI fingerprint symbol (`NB-76`).
-        pub(crate) static baml_abi_v7_91d3f05e: u8;
+        pub(crate) static baml_abi_v8_3e9b4a1c: u8;
 
         pub(crate) fn baml_native_rt_alloc_string(
             ctx: *mut BamlCtx,
@@ -2252,6 +2301,7 @@ mod ffi {
         pub(crate) fn baml_native_rt_call_cancel(op_ptr: *mut c_void, call: *const StartedCall);
         pub(crate) fn baml_native_rt_swap_poll_ctx(new_ctx: *mut c_void) -> *mut c_void;
         pub(crate) fn baml_native_rt_get_poll_ctx() -> *mut c_void;
+        pub(crate) fn baml_native_rt_sysop_policy(kind: u8) -> u8;
         pub(crate) fn baml_native_rt_set_deferred_panic(kind: u8, ptr: *const u8, len: usize);
         pub(crate) fn baml_native_rt_take_deferred_panic(
             user_data: *mut c_void,
@@ -2363,7 +2413,7 @@ pub mod __glue {
         ObjectHeader, PackageKind, RustInstanceObject, RustPayloadVTable, SharedValue,
         SmallStringObject, StringObject, StringSliceObject, TAG_TRUNC_ENUM, ThinPtr,
         TombstoneObject, TruncatedTypeTag, TupleObject, TupleSlot, TypeObject, arc_payload_vtable,
-        atomic_load_u128_relaxed,
+        arc_payload_vtable_cloneable, arc_payload_vtable_eq, atomic_load_u128_relaxed,
     };
 
     use super::{
@@ -2411,10 +2461,10 @@ pub mod __glue {
     const ASYNC_WAIT: u64 = 1;
     const ASYNC_THREW: u64 = 2;
 
-    /// Forces a link-time reference to `baml_abi_v7_91d3f05e` (`NB-76`).
+    /// Forces a link-time reference to `baml_abi_v8_3e9b4a1c` (`NB-76`).
     #[inline]
     pub fn verify_abi_link() {
-        let _ = std::hint::black_box(&raw const ffi::baml_abi_v7_91d3f05e);
+        let _ = std::hint::black_box(&raw const ffi::baml_abi_v8_3e9b4a1c);
     }
 
     // ── Internal Unsafe Marshaling Traits ────────────────────────────────────
@@ -4168,12 +4218,84 @@ pub mod __glue {
     }
 
     #[inline]
+    pub unsafe fn box_cloneable_rust_class_by_class<T: Clone + Send + Sync + 'static>(
+        ctx: *mut BamlCtx,
+        class_ptr: *const u8,
+        value: T,
+    ) -> RawVal {
+        let raw_ptr = Arc::into_raw(Arc::new(value)).cast_mut().cast::<c_void>();
+        let vtable = arc_payload_vtable_cloneable::<T>();
+        let mut out = RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_alloc_rust_class_by_class(
+                ctx,
+                class_ptr,
+                raw_ptr,
+                vtable,
+                &raw mut out,
+            );
+        }
+        out
+    }
+
+    #[inline]
     pub unsafe fn alloc_rust_instance_by_class<'s, M, T: RustClassBacking<Marker = M>>(
         gc: &mut super::Gc<'s>,
         class_ptr: *const u8,
         value: T,
     ) -> Root<'s, M> {
         let raw = unsafe { box_rust_class_by_class(gc.ctx, class_ptr, value) };
+        gc.push_raw(raw)
+    }
+
+    #[inline]
+    pub unsafe fn box_eq_rust_class_by_class<
+        T: PartialEq + std::hash::Hash + Send + Sync + 'static,
+    >(
+        ctx: *mut BamlCtx,
+        class_ptr: *const u8,
+        value: T,
+    ) -> RawVal {
+        let raw_ptr = Arc::into_raw(Arc::new(value)).cast_mut().cast::<c_void>();
+        let vtable = arc_payload_vtable_eq::<T>();
+        let mut out = RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_alloc_rust_class_by_class(
+                ctx,
+                class_ptr,
+                raw_ptr,
+                vtable,
+                &raw mut out,
+            );
+        }
+        out
+    }
+
+    #[inline]
+    pub unsafe fn alloc_cloneable_rust_instance_by_class<
+        's,
+        M,
+        T: RustClassBacking<Marker = M> + Clone,
+    >(
+        gc: &mut super::Gc<'s>,
+        class_ptr: *const u8,
+        value: T,
+    ) -> Root<'s, M> {
+        let raw = unsafe { box_cloneable_rust_class_by_class(gc.ctx, class_ptr, value) };
+        gc.push_raw(raw)
+    }
+
+    #[inline]
+    pub unsafe fn alloc_eq_rust_instance_by_class<
+        's,
+        M,
+        T: RustClassBacking<Marker = M> + PartialEq + std::hash::Hash,
+    >(
+        gc: &mut super::Gc<'s>,
+        class_ptr: *const u8,
+        value: T,
+    ) -> Root<'s, M> {
+        let raw = unsafe { box_eq_rust_class_by_class(gc.ctx, class_ptr, value) };
         gc.push_raw(raw)
     }
 
@@ -5155,12 +5277,11 @@ mod tests {
             SharedStr::from("Blue"),
             None,
             EnumVariantAttributes {
-                description: None,
                 alias: None,
                 json_rename: None,
                 skip: false,
-                other: (),
             },
+            bex2_heap_types::ArenaList::empty(),
         );
         let ev_val = obj_val(&raw const ev);
         assert_eq!(unsafe { __glue::enum_discriminant(ev_val) }, 2);

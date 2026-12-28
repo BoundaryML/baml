@@ -332,6 +332,7 @@ pub fn extern_class_row<'db>(
             generic_params,
             generic_param_bounds,
             is_panic,
+            ..
         }) => ClassRow {
             body: match body {
                 ExportedClassBody::Fields(fields) => ClassRowBody::Fields(fields),
@@ -358,7 +359,9 @@ pub fn extern_enum_row<'db>(
 ) -> EnumRow<'db> {
     let head = enum_loc.head(db);
     match type_row_at(db, head) {
-        Some(ExportedType::Enum { qtn: _, variants }) => EnumRow { variants },
+        Some(ExportedType::Enum {
+            qtn: _, variants, ..
+        }) => EnumRow { variants },
         Some(
             ExportedType::Class { .. }
             | ExportedType::Interface { .. }
@@ -386,6 +389,7 @@ pub fn extern_interface_row<'db>(
             required_methods,
             default_methods,
             in_class_only,
+            ..
         }) => InterfaceRow {
             self_param,
             generic_params,

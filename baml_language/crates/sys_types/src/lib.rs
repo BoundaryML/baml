@@ -708,7 +708,7 @@ pub struct SysOpContext<E: Send + Sync + 'static = Box<dyn Send + Sync + 'static
     pub type_alias_definitions: Arc<indexmap::IndexMap<DefKey, SapTy>>,
 
     /// What a model writes in place of each class instantiation or enum that
-    /// implements `baml.FromLlmOutput`: its `Shape`. Keyed by the class type
+    /// implements `sap.FromLlmOutput`: its `Shape`. Keyed by the class type
     /// (its arguments with each union flat) or the enum type. Filled per call
     /// for the types the call's type arguments reach, so the output format
     /// and `baml.json.schema` describe what the parser reads.

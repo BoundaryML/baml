@@ -1,30 +1,30 @@
 enum Team {
-    Billing @description("Payments and refunds"),
-    Technical @alias("tech") @description("Bugs and outages"),
+    Billing @sap.Description(text = "Payments and refunds"),
+    Technical @sap.Alias(name = "tech") @sap.Description(text = "Bugs and outages"),
     Account,
-    Hidden @skip,
-    @@description("Which team should handle this ticket?")
+    Hidden @sap.Skip,
+    @@sap.Description(text = "Which team should handle this ticket?")
 }
 
 class Sentiment {
-    angry: bool @description("Is the customer angry?"),
-    churn: float @description("How likely is cancellation?"),
+    angry: bool @sap.Description(text = "Is the customer angry?"),
+    churn: float @sap.Description(text = "How likely is cancellation?"),
 }
 
 class Report {
-    route: Team @alias("department"),
-    customer: Sentiment @alias("the customer"),
-    agent: Sentiment @alias("the agent"),
-    mood: "calm" | "angry" @description("What is the mood?"),
+    route: Team @sap.Alias(name = "department"),
+    customer: Sentiment @sap.Alias(name = "the customer"),
+    agent: Sentiment @sap.Alias(name = "the agent"),
+    mood: "calm" | "angry" @sap.Description(text = "What is the mood?"),
 }
 
 class Judged<T> {
     value: T,
-    confident: bool @description("Is the judgment clear?"),
+    confident: bool @sap.Description(text = "Is the judgment clear?"),
 }
 
 class Override {
-    route: Team @description("Who owns the escalation?"),
+    route: Team @sap.Description(text = "Who owns the escalation?"),
 }
 
 class Node {
@@ -45,15 +45,15 @@ class Empty {
 
 class WithSkipped {
     route: Team,
-    notes: string? @skip,
-    internal: unknown @skip,
-    flag: bool? @skip,
-    media: image? @skip,
+    notes: string? @sap.Skip,
+    internal: unknown @sap.Skip,
+    flag: bool? @sap.Skip,
+    media: image? @sap.Skip,
 }
 
 class InvalidSkipped {
     route: Team,
-    notes: string @skip,
+    notes: string @sap.Skip,
 }
 
 function SkipFields(message: string) -> WithSkipped {
@@ -414,7 +414,7 @@ class ExactChoice {
     // The enum's wire key is "tech"; the literal's is "Technical".
     // JSON serializes both values as "Technical", so assembling the class
     // through JSON would lose which one was chosen.
-    route: Team | "Technical" @description("Choose a team or the literal label"),
+    route: Team | "Technical" @sap.Description(text = "Choose a team or the literal label"),
 }
 
 function ExactChoiceResult(message: string) -> ExactChoice {

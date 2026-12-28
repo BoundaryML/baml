@@ -10,5 +10,5 @@ function items() -> root.engine.Item[] throws never {
             sites: root.algebra.all_sites(),
         }
     });
-    flows.concat([UnguardedCycleItem {}, NestedUnionLetItem {}])
+    flows.concat([UnguardedCycleItem {}])
 }

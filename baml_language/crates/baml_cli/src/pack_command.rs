@@ -340,6 +340,17 @@ pub struct PackArgs {
     #[arg(long, help_heading = "Build options")]
     pub shared: bool,
 
+    /// Path to prebuilt `libbex2_boundary.a` (or `bex2_boundary.lib`, built
+    /// with `--features library`) for `--shared` linking.
+    #[arg(long, value_name = "PATH", hide = true)]
+    pub boundary_lib: Option<PathBuf>,
+
+    /// Additional non-root packages/prefixes to export from a `--shared`
+    /// library (`none`, `all`, or a comma-separated list of qualified-name
+    /// prefixes; defaults to `baml.spawn.CancelToken`).
+    #[arg(long, value_name = "SPEC", help_heading = "Build options")]
+    pub export_packages: Option<String>,
+
     #[command(flatten)]
     pub native_flags: NativeBuildFlags,
 
@@ -696,51 +707,76 @@ impl PackArgs {
         let target_triple = target_triple_owned.as_str();
         let basename = self.resolve_output_basename()?;
 
-        let (output_kind, pack_mode, roots, label, output_path) = if self.shared {
-            let root_all = baml_cranelift::CompileRoots::root_package(&linked);
-            let (roots, label) = if self.target.is_none() && self.functions.is_empty() {
-                (root_all, basename.clone())
-            } else {
-                let (_, targets) = self.resolve_native_targets(&linked)?;
-                let label = format_target_label(&targets, |t| (&t.display_name, &t.display_name));
-                let roots = baml_cranelift::CompileRoots {
-                    funcs: targets.iter().map(|t| t.func_id).collect(),
-                    types: root_all.types,
-                    globals: root_all.globals,
+        let config =
+            self.native_flags
+                .build_config(target_triple, NativeBuildProfile::Release, reporter);
+
+        if self.shared {
+            let selected_roots: Option<Vec<baml_bcu::FuncId>> =
+                if self.target.is_some() || !self.functions.is_empty() {
+                    let (_, targets) = self.resolve_native_targets(&linked)?;
+                    Some(targets.into_iter().map(|t| t.func_id).collect())
+                } else {
+                    None
                 };
-                (roots, label)
+            let plan = crate::boundary_manifest::plan_exports_for_targets(
+                &linked,
+                self.export_packages.as_deref(),
+                selected_roots.as_deref(),
+            );
+            let manifest = crate::boundary_manifest::manifest_json(&linked, &plan);
+            let roots = baml_cranelift::CompileRoots {
+                funcs: plan.funcs.iter().map(|(f, _)| *f).collect(),
+                types: plan.types.clone(),
+                globals: Vec::new(),
             };
             let output_path = self
                 .output
                 .clone()
                 .unwrap_or_else(|| default_shared_output_path(&basename, target_triple));
-            (
-                crate::native_link::NativeOutputKind::SharedLibrary,
-                None,
-                roots,
-                label,
-                output_path,
-            )
-        } else {
-            let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
-            validate_native_help_params(&linked, &targets)?;
-            let label = format_target_label(&targets, |t| (&t.display_name, &t.subcommand_name));
-            let output_path = self
-                .output
-                .clone()
-                .unwrap_or_else(|| default_output_path(&basename, target_triple));
-            let roots = baml_cranelift::CompileRoots {
-                funcs: targets.iter().map(|t| t.func_id).collect(),
-                types: Vec::new(),
-                globals: Vec::new(),
-            };
-            (
-                crate::native_link::NativeOutputKind::Executable,
-                Some(pack_mode),
-                roots,
-                label,
-                output_path,
-            )
+            crate::native_build::optimize_for_roots(
+                &mut linked,
+                &roots,
+                crate::project_session::CLI_OPT_LEVEL,
+            );
+            reporter.spin("Packaging", &basename);
+            let size_bytes = crate::native_build::build_native_boundary_shared_library(
+                &db,
+                package,
+                &linked,
+                &roots,
+                &manifest,
+                self.boundary_lib.as_deref(),
+                &output_path,
+                &config,
+            )?;
+            reporter.finish(
+                "Finished",
+                format!(
+                    "{} [{basename}, {target_triple}, native, shared]",
+                    output_path.display(),
+                ),
+            );
+            return Ok(Outcome::ok(PackReport::Artifact {
+                artifact_path: output_path,
+                kind: "shared-library",
+                target: target_triple.to_string(),
+                backend: "native",
+                size_bytes,
+            }));
+        }
+
+        let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
+        validate_native_help_params(&linked, &targets)?;
+        let label = format_target_label(&targets, |t| (&t.display_name, &t.subcommand_name));
+        let output_path = self
+            .output
+            .clone()
+            .unwrap_or_else(|| default_output_path(&basename, target_triple));
+        let roots = baml_cranelift::CompileRoots {
+            funcs: targets.iter().map(|t| t.func_id).collect(),
+            types: Vec::new(),
+            globals: Vec::new(),
         };
         crate::native_build::optimize_for_roots(
             &mut linked,
@@ -750,35 +786,26 @@ impl PackArgs {
 
         reporter.spin("Packaging", &label);
 
-        let config =
-            self.native_flags
-                .build_config(target_triple, NativeBuildProfile::Release, reporter);
         let size_bytes = crate::native_build::build_native_artifact(
             &db,
             package,
             &linked,
             &roots,
-            pack_mode.as_ref(),
+            Some(&pack_mode),
             &output_path,
-            output_kind,
+            crate::native_link::NativeOutputKind::Executable,
             &config,
         )?;
-        let (kind, mode_tag) = if self.shared {
-            ("shared-library", "native, shared")
-        } else {
-            ("executable", "native")
-        };
         reporter.finish(
             "Finished",
             format!(
-                "{} [{label}, {}, {mode_tag}]",
-                output_path.display(),
-                target_triple
+                "{} [{label}, {target_triple}, native]",
+                output_path.display()
             ),
         );
         Ok(Outcome::ok(PackReport::Artifact {
             artifact_path: output_path,
-            kind,
+            kind: "executable",
             target: target_triple.to_string(),
             backend: "native",
             size_bytes,
@@ -1124,6 +1151,12 @@ impl PackArgs {
         }
         if self.shared && !is_native {
             crate::usage_bail!("`--shared` can only be used with `--native` (default).");
+        }
+        if !self.shared && self.boundary_lib.is_some() {
+            crate::usage_bail!("`--boundary-lib` can only be used with `--shared`.");
+        }
+        if !self.shared && self.export_packages.is_some() {
+            crate::usage_bail!("`--export-packages` can only be used with `--shared`.");
         }
         self.native_flags.validate(!is_vm)?;
         if !is_vm && self.telemetry.embed_telemetry {
@@ -1755,6 +1788,8 @@ mod tests {
             recipe: None,
             wasm_opt: false,
             shared: false,
+            boundary_lib: None,
+            export_packages: None,
             native_flags: NativeBuildFlags::default(),
             project_dir: None,
             package: crate::project_load::PackageArg::default(),

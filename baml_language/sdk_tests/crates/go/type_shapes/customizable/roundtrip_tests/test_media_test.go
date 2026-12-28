@@ -15,20 +15,20 @@ const mediaURL = "https://example.com/asset"
 const mediaBase64 = "aGVsbG8="
 
 var (
-	_ func(context.Context, string, *string, ...baml_go.CallOption) (baml_go.Image, error)                         = baml_sdk.MediaReturnImage
-	_ func(context.Context, string, *string, ...baml_go.CallOption) (baml_go.Audio, error)                         = baml_sdk.MediaReturnAudio
-	_ func(context.Context, string, *string, ...baml_go.CallOption) (baml_go.Video, error)                         = baml_sdk.MediaReturnVideo
-	_ func(context.Context, string, *string, ...baml_go.CallOption) (baml_go.Pdf, error)                           = baml_sdk.MediaReturnPdf
-	_ func(context.Context, baml_go.Image, ...baml_go.CallOption) (baml_go.Image, error)                           = baml_sdk.MediaRoundTripImage
-	_ func(context.Context, baml_go.Audio, ...baml_go.CallOption) (baml_go.Audio, error)                           = baml_sdk.MediaRoundTripAudio
-	_ func(context.Context, baml_go.Video, ...baml_go.CallOption) (baml_go.Video, error)                           = baml_sdk.MediaRoundTripVideo
-	_ func(context.Context, baml_go.Pdf, ...baml_go.CallOption) (baml_go.Pdf, error)                               = baml_sdk.MediaRoundTripPdf
-	_ func(context.Context, *baml_go.Image, ...baml_go.CallOption) (*baml_go.Image, error)                         = baml_sdk.MediaRoundTripOptionalImage
-	_ func(context.Context, []baml_go.Image, ...baml_go.CallOption) ([]baml_go.Image, error)                       = baml_sdk.MediaRoundTripImageList
-	_ func(context.Context, map[string]baml_go.Image, ...baml_go.CallOption) (map[string]baml_go.Image, error)     = baml_sdk.MediaRoundTripImageMap
-	_ func(context.Context, baml_sdk.ImageOrAudio, ...baml_go.CallOption) (baml_sdk.ImageOrAudio, error)           = baml_sdk.MediaRoundTripImageOrAudio
-	_ func(context.Context, baml_sdk.ImageOrMediaImage, ...baml_go.CallOption) (baml_sdk.ImageOrMediaImage, error) = baml_sdk.MediaRoundTripMediaOrImageClass
-	_ func(context.Context, any, ...baml_go.CallOption) (any, error)                                               = baml_sdk.MediaRoundTripAllMedia
+	_ func(context.Context, string, *string, ...baml_go.CallOption) (baml_go.Image, error)                                       = baml_sdk.MediaReturnImage
+	_ func(context.Context, string, *string, ...baml_go.CallOption) (baml_go.Audio, error)                                       = baml_sdk.MediaReturnAudio
+	_ func(context.Context, string, *string, ...baml_go.CallOption) (baml_go.Video, error)                                       = baml_sdk.MediaReturnVideo
+	_ func(context.Context, string, *string, ...baml_go.CallOption) (baml_go.Pdf, error)                                         = baml_sdk.MediaReturnPdf
+	_ func(context.Context, baml_go.Image, ...baml_go.CallOption) (baml_go.Image, error)                                         = baml_sdk.MediaRoundTripImage
+	_ func(context.Context, baml_go.Audio, ...baml_go.CallOption) (baml_go.Audio, error)                                         = baml_sdk.MediaRoundTripAudio
+	_ func(context.Context, baml_go.Video, ...baml_go.CallOption) (baml_go.Video, error)                                         = baml_sdk.MediaRoundTripVideo
+	_ func(context.Context, baml_go.Pdf, ...baml_go.CallOption) (baml_go.Pdf, error)                                             = baml_sdk.MediaRoundTripPdf
+	_ func(context.Context, *baml_go.Image, ...baml_go.CallOption) (*baml_go.Image, error)                                       = baml_sdk.MediaRoundTripOptionalImage
+	_ func(context.Context, []baml_go.Image, ...baml_go.CallOption) ([]baml_go.Image, error)                                     = baml_sdk.MediaRoundTripImageList
+	_ func(context.Context, map[string]baml_go.Image, ...baml_go.CallOption) (map[string]baml_go.Image, error)                   = baml_sdk.MediaRoundTripImageMap
+	_ func(context.Context, baml_sdk.ImageOrAudio, ...baml_go.CallOption) (baml_sdk.ImageOrAudio, error)                         = baml_sdk.MediaRoundTripImageOrAudio
+	_ func(context.Context, baml_sdk.ImageOrMediaImage, ...baml_go.CallOption) (baml_sdk.ImageOrMediaImage, error)               = baml_sdk.MediaRoundTripMediaOrImageClass
+	_ func(context.Context, baml_sdk.AudioOrImageOrPdfOrVideo, ...baml_go.CallOption) (baml_sdk.AudioOrImageOrPdfOrVideo, error) = baml_sdk.MediaRoundTripAllMedia
 )
 
 func assertOptionalString(t *testing.T, got *string, want string) {
@@ -127,15 +127,34 @@ func Test_media_round_trip_all_media(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, input := range []any{image, audio, video, pdf} {
+	for _, input := range []baml_sdk.AudioOrImageOrPdfOrVideo{
+		baml_sdk.NewAudioOrImageOrPdfOrVideoFromImage(image),
+		baml_sdk.NewAudioOrImageOrPdfOrVideoFromAudio(audio),
+		baml_sdk.NewAudioOrImageOrPdfOrVideoFromVideo(video),
+		baml_sdk.NewAudioOrImageOrPdfOrVideoFromPdf(pdf),
+	} {
 		got, err := baml_sdk.MediaRoundTripAllMedia(ctx, input)
 		if err != nil {
-			t.Fatalf("%T input: %v", input, err)
+			t.Fatalf("%s input: %v", input.Kind(), err)
 		}
-		if reflect.TypeOf(got) != reflect.TypeOf(input) {
-			t.Fatalf("%T input came back as %T", input, got)
+		if got.Kind() != input.Kind() {
+			t.Fatalf("%s input came back as %s", input.Kind(), got.Kind())
 		}
-		url, err := got.(interface{ Url() (*string, error) }).Url()
+		var url *string
+		switch got.Kind() {
+		case baml_sdk.AudioOrImageOrPdfOrVideoKindImage:
+			value, _ := got.AsImage()
+			url, err = value.Url()
+		case baml_sdk.AudioOrImageOrPdfOrVideoKindAudio:
+			value, _ := got.AsAudio()
+			url, err = value.Url()
+		case baml_sdk.AudioOrImageOrPdfOrVideoKindVideo:
+			value, _ := got.AsVideo()
+			url, err = value.Url()
+		case baml_sdk.AudioOrImageOrPdfOrVideoKindPdf:
+			value, _ := got.AsPdf()
+			url, err = value.Url()
+		}
 		if err != nil {
 			t.Fatal(err)
 		}

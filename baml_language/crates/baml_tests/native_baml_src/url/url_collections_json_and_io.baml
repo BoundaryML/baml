@@ -5,7 +5,7 @@ class Link {
     url: baml.url.Url,
 }
 
-function decode_via_llm_output<T extends baml.FromLlmOutput>(shape: T.Shape) -> T throws baml.json.DecodeError {
+function decode_via_llm_output<T extends sap.FromLlmOutput>(shape: T.Shape) -> T throws baml.json.DecodeError {
     T.from_llm_output(shape)
 }
 

@@ -20,6 +20,9 @@ type OpaqueHandle struct {
 
 type opaqueHandle struct {
 	key uint64
+	// native owns a handle of a library built with `baml pack --native
+	// --shared` (key is 0 then); it releases the handle itself.
+	native any
 }
 
 var cloneOutboundHandle = nativeHandleClone
@@ -34,6 +37,9 @@ func finalizeOpaqueHandle(handle *opaqueHandle) {
 // OpaqueHandleInput passes an opaque instance back to BAML as the handle it
 // crossed as, while retaining an independent host clone.
 func OpaqueHandleInput(value OpaqueHandle) Input {
+	if value.handle != nil && value.handle.native != nil {
+		return Input{native: value.handle.native}
+	}
 	if value.handle == nil || value.handle.key == 0 {
 		return InvalidInput("uninitialized BAML opaque handle")
 	}
@@ -57,7 +63,26 @@ func (value OpaqueHandle) Equal(other OpaqueHandle) bool {
 	if value.handle == nil || other.handle == nil {
 		return value.handle == other.handle
 	}
+	if value.handle.native != nil || other.handle.native != nil {
+		// A native library's handle: the same load and the same id.
+		if same, ok := value.handle.native.(interface{ SameReference(any) bool }); ok {
+			return same.SameReference(other.handle.native)
+		}
+		return value.handle.native == other.handle.native
+	}
 	return value.handle.key == other.handle.key
+}
+
+// Key is a comparable key of the instance value references, for maps: two
+// references Equal reports as the same instance have the same Key.
+func (value OpaqueHandle) Key() any {
+	if value.handle == nil {
+		return nil
+	}
+	if keyed, ok := value.handle.native.(interface{ ReferenceKey() any }); ok {
+		return keyed.ReferenceKey()
+	}
+	return value.handle.key
 }
 
 // BAMLInput passes the instance back as the handle it crossed as, so a
@@ -71,6 +96,9 @@ func (value OpaqueHandle) BAMLInput() Input { return OpaqueHandleInput(value) }
 // independent clone, so releasing the enclosing call result cannot invalidate
 // it. Generated class wrappers decode through it.
 func (value Value) OpaqueHandle(className string) (OpaqueHandle, error) {
+	if value.native != nil {
+		return OpaqueHandle{handle: &opaqueHandle{native: value.native}}, nil
+	}
 	return value.runtimeValue(className, func(handle *cffi.BamlOutboundHandle) error {
 		if name := handle.GetTy().GetClassTy().GetName(); name != className {
 			return fmt.Errorf("expected BAML %s handle, got one of class %q", className, name)

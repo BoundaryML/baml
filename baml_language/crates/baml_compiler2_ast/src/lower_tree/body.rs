@@ -1507,7 +1507,7 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
 }
 
 /// The arguments of a call, with the span of each label.
-fn call_args(
+pub(super) fn call_args(
     ctx: &mut LoweringContext,
     v: View<'_>,
     args: Id<ArgList>,
@@ -1780,7 +1780,20 @@ pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPatter
             if let Some(introducer) = node.introducer {
                 warn_const_introducer(ctx, v, introducer);
             }
-            ctx.alloc_pattern(Pattern::Wildcard, span)
+            if let Some(introducer) = node.introducer
+                && let Some(sub) = node
+                    .ascription
+                    .and_then(|ascription| ascription.pattern.ok())
+            {
+                check_const_pattern(ctx, v, sub, introducer);
+            }
+            match node
+                .ascription
+                .and_then(|ascription| ascription.pattern.ok())
+            {
+                Some(sub) => self::pattern(ctx, v, sub),
+                None => ctx.alloc_pattern(Pattern::Wildcard, span),
+            }
         }
         AnyPattern::Destructure(id) => destructure_pattern(ctx, v, id),
         AnyPattern::Tuple(id) => {

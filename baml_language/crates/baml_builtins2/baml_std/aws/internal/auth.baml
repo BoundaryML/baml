@@ -1,9 +1,8 @@
 // AWS authentication for the Bedrock client.
 //
-// SigV4 signing needs HMAC-SHA256, which the stdlib has no primitive for, so it
-// is one of the two Rust seams that survive the sys_llm-native migration
-// (`crates/sys_auth`, exposed as `ai.internal.*`). Building the request — URL,
-// headers, body — stays in BAML.
+// Thin facade over the pure-BAML SigV4 signer and AWS credential/region
+// resolver in `ai.internal` (`ai/internal/auth_aws.baml`). Building the
+// request — URL, headers, body — lives alongside this in `aws.internal`.
 
 /// Credential and region inputs for `sign_request` / `resolve_region`.
 ///

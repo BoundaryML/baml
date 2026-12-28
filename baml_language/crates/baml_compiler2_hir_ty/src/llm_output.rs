@@ -124,14 +124,21 @@ impl JsonDefs<DeclName> for CompilerDefs<'_> {
             .into_iter()
             .zip(args.iter().map(Ty::from))
             .collect();
+        let checked = crate::tags::checked_class_tags(self.db, class);
         let fields = crate::lower::resolve_class_fields(self.db, class)
             .iter()
-            .map(|(name, ty, attrs)| {
+            .enumerate()
+            .map(|(idx, (name, ty))| {
+                let st = checked
+                    .field_tags
+                    .get(idx)
+                    .map(|tags| crate::tags::stdlib_field_tags(self.db, tags))
+                    .unwrap_or_default();
                 let ty = baml_type::unify::substitute_ty(ty, &bindings);
                 Ok(JsonField {
                     name: name.to_string(),
-                    alias: attrs.schema.alias.clone(),
-                    skip: attrs.skip,
+                    alias: st.alias,
+                    skip: st.skip,
                     ty: RuntimeTy::try_from(&crate::facts::expand_generic_aliases(self.db, &ty))
                         .map_err(|_| ())?,
                 })
@@ -144,12 +151,21 @@ impl JsonDefs<DeclName> for CompilerDefs<'_> {
         let DeclRef::Source(enum_loc) = crate::layout::enum_ref_of(self.db, head).ok_or(())? else {
             return Err(());
         };
+        let checked = crate::tags::checked_enum_tags(self.db, enum_loc);
         Ok(baml_compiler2_hir::item_data::enum_data(self.db, enum_loc)
             .variants
             .iter()
-            .map(|variant| JsonVariant {
-                name: variant.name.to_string(),
-                skip: variant.attrs.skip,
+            .enumerate()
+            .map(|(idx, variant)| {
+                let st = checked
+                    .variant_tags
+                    .get(idx)
+                    .map(|tags| crate::tags::stdlib_variant_tags(self.db, tags))
+                    .unwrap_or_default();
+                JsonVariant {
+                    name: variant.name.to_string(),
+                    skip: st.skip,
+                }
             })
             .collect())
     }

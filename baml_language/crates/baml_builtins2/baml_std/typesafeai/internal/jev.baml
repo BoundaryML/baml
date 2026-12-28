@@ -35,10 +35,20 @@ function options(ty: reflect.Type) -> ChoiceOption[] {
         let type T = ty;
         let out: ChoiceOption[] = [];
         for (let variant in en.values()) {
-            if (!variant.meta.skip) {
+            if (!variant.has_tag<sap.Skip>()) {
+                let alias_tag = variant.tag<sap.Alias>();
+                let desc_tag = variant.tag<sap.Description>();
                 out.push(ChoiceOption {
-                    key: variant.meta.alias ?? variant.name,
-                    description: variant.meta.description,
+                    key: if (alias_tag != null) {
+                        alias_tag.name
+                    } else {
+                        variant.name
+                    },
+                    description: if (desc_tag != null) {
+                        desc_tag.text
+                    } else {
+                        null
+                    },
                     value: reflect.Enum.value_of<T>(variant.name),
                 });
             }
@@ -63,26 +73,31 @@ function options(ty: reflect.Type) -> ChoiceOption[] {
             },
         ];
     }
+    if let ev: reflect.EnumVariant = ty.as_enum_variant() {
+        let variant = ev.value();
+        if (variant.has_tag<sap.Skip>()) {
+            return [];
+        }
+        let alias_tag = variant.tag<sap.Alias>();
+        let desc_tag = variant.tag<sap.Description>();
+        return [
+            ChoiceOption {
+                key: if (alias_tag != null) {
+                    alias_tag.name
+                } else {
+                    variant.name
+                },
+                description: if (desc_tag != null) {
+                    desc_tag.text
+                } else {
+                    null
+                },
+                value: ev.variant_value(),
+            },
+        ];
+    }
     if let literal: reflect.Literal = ty.as_literal() {
         let value = literal.value();
-        if let en: reflect.Enum = reflect.Type.of_value(value).as_enum() {
-            let name = reflect.Enum.get_value(value);
-            for (let variant in en.values()) {
-                if (variant.name == name) {
-                    if (variant.meta.skip) {
-                        return [];
-                    }
-                    return [
-                        ChoiceOption {
-                            key: variant.meta.alias ?? variant.name,
-                            description: variant.meta.description,
-                            value: value,
-                        },
-                    ];
-                }
-            }
-            throw reject("JEV could not reflect the literal enum variant");
-        }
         let key = match (value) {
             let text: string => text,
             let number: int => number.to_string(),
@@ -94,7 +109,9 @@ function options(ty: reflect.Type) -> ChoiceOption[] {
                     "false"
                 }
             },
-            _ => throw reject("JEV cannot format this literal value"),
+            let _: float => {
+                throw reject(`JEV cannot convert Choice member ${ty.to_string()}`);
+            },
         };
         return [
             ChoiceOption {
@@ -139,18 +156,30 @@ function collect(
         let out: Leaf[] = [];
         for (let field in cls.fields()) {
             let field_type = field.type;
-            if (field.meta.skip) {
+            if (field.has_tag<sap.Skip>()) {
                 if (!accepts_null(field_type)) {
                     throw reject(`Skipped JEV field ${field.name} must accept null`);
                 }
             } else {
+                let alias_tag = field.tag<sap.Alias>();
+                let desc_tag = field.tag<sap.Description>();
                 for (
                     let leaf in collect(
                         field_type,
                         ids.concat([field.name]),
-                        labels.concat([field.meta.alias ?? field.name]),
-                        field.meta.description,
-                        field.meta.alias != null,
+                        labels.concat([
+                            if (alias_tag != null) {
+                                alias_tag.name
+                            } else {
+                                field.name
+                            },
+                        ]),
+                        if (desc_tag != null) {
+                            desc_tag.text
+                        } else {
+                            null
+                        },
+                        alias_tag != null,
                         prefix,
                         ancestors.concat([ty]),
                     )
@@ -180,7 +209,14 @@ function collect(
     }
 
     let type_description = match (ty.as_enum()) {
-        let en: reflect.Enum => en.metadata().description,
+        let en: reflect.Enum => {
+            let desc_tag = en.tag<sap.Description>();
+            if (desc_tag != null) {
+                desc_tag.text
+            } else {
+                null
+            }
+        },
         null => null,
     };
     let local = description ?? type_description ?? "";
@@ -383,7 +419,7 @@ function assemble(ty: reflect.Type, path: string[], values: map<string, unknown>
     if let cls: reflect.Class = ty.as_class() {
         let fields: map<string, unknown> = {};
         for (let field in cls.fields()) {
-            if (field.meta.skip) {
+            if (field.has_tag<sap.Skip>()) {
                 let _ = fields.set(field.name, null);
             } else {
                 let field_type = field.type;

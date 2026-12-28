@@ -89,11 +89,11 @@ function RuntimeClassify<T>(input: string) -> T {
 
 function runtime_enum_llm_companions_compile() -> string {
     let category = reflect.Enum.new("Category", [
-        reflect.Enum.value("RED", alias = "k7", description = "warm"),
+        reflect.Enum.value("RED"),
         "BLUE",
     ])
     let type Category = category;
     let prompt = RuntimeClassify@render_prompt<Category>("sample").text()
-    let parsed = RuntimeClassify@parse<Category>(`"k7"`)
+    let parsed = RuntimeClassify@parse<Category>(`"RED"`)
     return prompt + reflect.Enum.get_value(parsed)
 }

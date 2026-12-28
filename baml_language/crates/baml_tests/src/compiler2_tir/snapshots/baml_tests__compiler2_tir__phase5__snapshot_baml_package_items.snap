@@ -3,7 +3,7 @@ source: crates/baml_tests/src/compiler2_tir/phase5.rs
 expression: output
 ---
 namespace baml:
-  class Array<T> { methods: [filled, generate, length, at, push, pop, remove_at, concat, for_each, filter, filter_map, reverse, sort_by, sort_by_key, slice, join, map, some, every, find, find_index, find_last, find_last_index, includes, index_of, last_index_of, reduce, flat_map, clear, shift, unshift, insert, splice] }
+  class Array<T> { methods: [filled, generate, length, is_empty, at, push, pop, remove_at, concat, for_each, filter, filter_map, reverse, sort_by, sort_by_key, slice, join, map, some, every, find, find_index, find_last, find_last_index, includes, index_of, last_index_of, reduce, flat_map, clear, shift, unshift, insert, splice] }
   class Bigint { methods: [abs, isqrt, pow, ilog, to_int, parse, random, _random_byte_count, _random_in_range] }
   class Bool { methods: [random] }
   type Cleanup
@@ -11,10 +11,10 @@ namespace baml:
   class Float { methods: [is_nan, is_infinite, is_finite, abs, signum, floor, ceil, round, trunc, fract, ifloor, iceil, iround, itrunc, sqrt, pow, log, exp, ln, log2, log10, cbrt, hypot, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, asinh, acosh, atanh, to_radians, to_degrees, parse, random, pi, e, golden_ratio, nan, inf, max_finite, min_finite, epsilon] }
   type FloatStats
   type FromJson
-  type FromLlmOutput
   class Int { methods: [abs, isqrt, pow, ilog, leading_zeros, leading_ones, trailing_zeros, trailing_ones, count_zeros, count_ones, parse, random, max_value, min_value] }
   class Map<K, V> { methods: [length, has, keys, values, _entries, entries, _entry_at, from_entries, set, get, index, delete, get_or_insert, clear] }
   class Null { methods: [] }
+  class Set<T> { methods: [new, from, add, has, remove, length, is_empty, clear, values, union, intersection, difference] }
   type Sortable
   class String { methods: [from, length, char_count, is_empty, byte_length, to_lower_case, to_upper_case, trim, trim_start, trim_end, includes, starts_with, ends_with, split, chars, lines, slice, replace, index_of, last_index_of, at, code_point_at, repeat, replace_all, _as_string, _replace_literal, _replace_all_literal, is_numeric, is_alphabetic, is_alphanumeric, is_uppercase, is_lowercase, is_whitespace, is_control, is_graphic, is_ascii, is_ascii_numeric, is_ascii_alphabetic, is_ascii_alphanumeric, is_ascii_uppercase, is_ascii_lowercase, is_ascii_whitespace, is_ascii_control, is_ascii_graphic, is_ascii_hex, to_utf8, from_utf8, to_code_points, from_code_points] }
   type Summable
@@ -229,18 +229,58 @@ namespace baml.iter:
   function unzip<A, B, E>
 namespace baml.json:
   class DecodeError { methods: [] }
+  class Fallback { methods: [] }
+  class Flatten { methods: [] }
   enum Naming
+  class OmitNulls { methods: [] }
   class ParseError { methods: [] }
   class PathError { methods: [] }
+  class Rename { methods: [] }
   class SerializationError { methods: [] }
+  class _AliasIndexEntry { methods: [] }
+  class _AliasKeyEntry { methods: [] }
+  class _MapKeyConstraint { methods: [] }
+  class _SchemaAnalysis { methods: [new, _find_alias_index, _insert_def, discover, solve, _enum_leaf_status, inhabited, status, _finite, _body_inhabited, _body_status, _body_finite, witness_reason, _witness_walk, _witness_def] }
+  class _SchemaBuilder { methods: [new, _allocate_key, _class_def_key, _alias_entry, emit, shaped, union_schema, reference_class, reference_alias, class_object] }
+  class _SchemaDef { methods: [] }
+  enum _SchemaDefKind
+  class _SchemaFieldInfo { methods: [] }
+  enum _SchemaStatus
   type json
+  function _accepts_null
+  function _accepts_null_within
+  function _alias_stack_contains
   function _aliased
+  function _bigint_pattern
+  function _build_schema
   function _decode<T>
+  function _describe_json
+  function _documentation
+  function _enum_documentation
+  function _flatten_union
   function _from
+  function _has_empty_value
+  function _has_empty_value_within
+  function _is_null_type
+  function _is_runtime_owned_class
+  function _join_docs
+  function _json_pointer_escape
+  function _llm_shape
+  function _llm_shape_hint
+  function _map_keys
+  function _map_keys_walk
+  function _media_kind
+  function _media_schema
+  function _naming_key
+  function _naming_shows
   function _path
-  function _schema
+  function _push_unique_str
+  function _shallow_copy_json_map
   function _stringify
   function _to<T>
+  function _unsupported_map_key
+  function _variant_documentation
+  function _with_null
   function decode<T>
   function field
   function from
@@ -331,15 +371,6 @@ namespace baml.regex:
   function _replace_pattern_with<E>
   function escape
   function new
-namespace baml.sap:
-  class _NoYield { methods: [] }
-  class _ParseCache<T> { methods: [_parse_final, _parse_partial] }
-  class _Rejected { methods: [_build] }
-  function _new_parse_cache<T>
-  function _reads_shapes<T>
-  function coerce<T>
-  function parse<T>
-  function parse_type
 namespace baml.spawn:
   class CancelToken { methods: [new, any, cancel, is_cancelled] }
   type Modifier

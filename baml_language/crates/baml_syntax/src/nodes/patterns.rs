@@ -37,11 +37,12 @@ pub struct PatternAscription {
     pub pattern: Result<AnyPattern, Missing>,
 }
 
-/// `_` or `let _`.
+/// `_`, `let _`, or `let _: int | string`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WildcardPattern {
     pub introducer: Option<Token![LetIntroducer]>,
     pub underscore: Token!["_"],
+    pub ascription: Option<PatternAscription>,
 }
 
 /// `let Point<T> { x, y: let py }`

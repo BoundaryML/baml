@@ -212,7 +212,7 @@ pub(crate) fn translate_ty(
         ),
         Ty::Union(items) => translate_union(items, ctx, sink),
         Ty::Tuple(items) => tuple_type(items, ctx),
-        Ty::Unknown => "java.lang.Object".to_string(),
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } => "java.lang.Object".to_string(),
         Ty::Function { params, ret, .. } => translate_callable(params, ret, ctx, sink),
         // A type value is the type itself.
         Ty::Type => "baml_bridge.BamlType".to_string(),
@@ -495,7 +495,7 @@ pub(crate) fn descriptor_expr(ty: &Ty, ctx: &TranslateCtx<'_>, sink: &mut UnionS
         Ty::String => "baml_bridge.BamlType.STRING".to_string(),
         Ty::Bool => "baml_bridge.BamlType.BOOL".to_string(),
         Ty::Uint8Array => "baml_bridge.BamlType.BYTES".to_string(),
-        Ty::Unknown => BAMLTYPE_UNKNOWN.to_string(),
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } => BAMLTYPE_UNKNOWN.to_string(),
         Ty::Never => "baml_bridge.BamlType.NEVER".to_string(),
         Ty::Media(kind) => format!(
             "baml_bridge.BamlType.media({})",
@@ -830,7 +830,7 @@ pub(crate) fn union_arm_token(ty: &Ty, crossings: &CrossingTable) -> String {
                 }
             }
         },
-        Ty::Unknown => "Unknown".to_string(),
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } => "Unknown".to_string(),
         Ty::Function { .. } => "Callable".to_string(),
         Ty::Never => "Never".to_string(),
         Ty::Interface(..) => "Interface".to_string(),

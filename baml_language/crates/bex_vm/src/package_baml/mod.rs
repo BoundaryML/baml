@@ -43,7 +43,6 @@ mod regex;
 pub(crate) mod resolve;
 pub(crate) use resolve::ImplResolver;
 pub(crate) mod root;
-pub(crate) mod sap;
 mod spawn;
 pub use spawn::{
     SpawnLaunch, alloc_projected_cancel_token, cancel_token_members, plan_body, spawn_launch,
@@ -404,6 +403,10 @@ const VM_NATIVE_PACKAGES: &[(&str, NativeResolver)] = &[
     (
         "trace.",
         <crate::package_trace::PackageTraceImpl as crate::package_trace::BamlPackageTrace>::get_native_fn,
+    ),
+    (
+        "sap.",
+        <crate::package_sap::PackageSapImpl as crate::package_sap::BamlPackageSap>::get_native_fn,
     ),
 ];
 

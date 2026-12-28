@@ -41,7 +41,6 @@ pub mod rename;
 pub mod render;
 pub mod resolve;
 pub mod search;
-pub mod symbol_pool;
 pub mod symbols;
 pub mod syntax;
 #[cfg(test)]
@@ -78,7 +77,6 @@ pub use param_schema::{FieldSchema, FieldSchemaField, ParamSchema, TypeSchema};
 pub use rename::{RenameError, prepare_rename, rename};
 pub use resolve::{Location, SymbolTarget, symbol_at, target_definition};
 pub use search::{SearchHit, SymbolInfo, search_ranked, search_symbols};
-pub use symbol_pool::build_symbol_pool;
 pub use symbols::{
     FunctionListing, FunctionOrigin, FunctionSourcePosition, FunctionSymbol, Internals,
     list_functions_with_metadata,

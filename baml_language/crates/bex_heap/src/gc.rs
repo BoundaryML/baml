@@ -716,7 +716,6 @@ pub(crate) fn visit_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr))
                 | RustPayload::ReservedSpan(_)
                 | RustPayload::File(_)
                 | RustPayload::Glob(_)
-                | RustPayload::OutputFormat(_)
                 | RustPayload::Lock(_)
                 | RustPayload::TcpStream(_)
                 | RustPayload::TcpListener(_)
@@ -866,8 +865,28 @@ fn visit_type_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr)) {
             if let Some(cleanup) = &mut class.cleanup {
                 visit(&mut cleanup.function_ptr);
             }
+            for tag in &mut class.tags {
+                visit(&mut tag.builder.function_ptr);
+            }
+            if let bex_vm_types::ClassBody::Fields(fields) = &mut class.body {
+                for field in fields {
+                    for tag in &mut field.tags {
+                        visit(&mut tag.builder.function_ptr);
+                    }
+                }
+            }
         }
-        Object::Enum(enm) => enm.owner.edges_mut().iter_mut().for_each(&mut *visit),
+        Object::Enum(enm) => {
+            enm.owner.edges_mut().iter_mut().for_each(&mut *visit);
+            for tag in &mut enm.tags {
+                visit(&mut tag.builder.function_ptr);
+            }
+            for variant in &mut enm.variants {
+                for tag in &mut variant.tags {
+                    visit(&mut tag.builder.function_ptr);
+                }
+            }
+        }
         Object::TypeAlias(alias) => visit(&mut alias.owner),
         _ => unreachable!("not a type declaration"),
     }
@@ -1053,6 +1072,7 @@ mod tests {
                 other: Default::default(),
                 skip: false,
                 json_rename: None,
+                tags: Vec::new(),
             }],
             description: None,
             alias: None,
@@ -1060,6 +1080,7 @@ mod tests {
             other: Default::default(),
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             shared_variants: Box::default(),
         }))];
         let debug = HeapDebuggerConfig {
@@ -1100,6 +1121,7 @@ mod tests {
                 stream_done: false,
                 must_exist: false,
                 runtime_type: None,
+                tags: Vec::new(),
                 json_rename: None,
                 json_flatten: false,
                 json_fallback: false,
@@ -1117,6 +1139,7 @@ mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         }))
     }
@@ -1828,6 +1851,7 @@ mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         })));
         let field_str = tlab.alloc_string("field_value".to_string());
@@ -1867,6 +1891,7 @@ mod tests {
             other: Default::default(),
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             shared_variants: Box::default(),
         })));
         let var_ptr = tlab.alloc_variant(enum_ptr, 1);
@@ -2078,6 +2103,7 @@ mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         })));
 
@@ -2106,6 +2132,7 @@ mod tests {
             other: Default::default(),
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             shared_variants: Box::default(),
         })));
 
@@ -2152,6 +2179,7 @@ mod tests {
                 other: Default::default(),
                 skip: false,
                 json_rename: None,
+                tags: Vec::new(),
             }],
             description: None,
             alias: None,
@@ -2160,6 +2188,7 @@ mod tests {
             type_tag,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             shared_variants: Box::default(),
         })));
         let type_ptr = tlab.alloc_type(TypeValue::new(RealizedTy::Enum(TypeHead::new(
@@ -2213,6 +2242,7 @@ mod tests {
                 stream_done: false,
                 must_exist: false,
                 runtime_type: None,
+                tags: Vec::new(),
                 json_fallback: false,
                 json_flatten: false,
                 json_rename: None,
@@ -2233,6 +2263,7 @@ mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         })));
         let type_ptr = tlab.alloc_type(TypeValue::new(RealizedTy::Class(
@@ -2641,6 +2672,7 @@ mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         })));
         let instance_container = tlab.alloc_instance(class_ptr, vec![Value::object(leaf_string)]);
@@ -2656,6 +2688,7 @@ mod tests {
             other: Default::default(),
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             shared_variants: Box::default(),
         })));
         let variant_container = tlab.alloc(Object::Variant(Variant {
@@ -2888,6 +2921,7 @@ mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         }))
     }
@@ -2906,6 +2940,7 @@ mod tests {
             stream_done: false,
             must_exist: false,
             runtime_type: None,
+            tags: Vec::new(),
             json_rename: None,
             json_flatten: false,
             json_fallback: false,

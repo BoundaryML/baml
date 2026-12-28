@@ -1,7 +1,8 @@
 //! Items, declarations, parameters, generics and attributes.
 
 use super::{
-    AnyExpr, AnyType, BacktickString, Block, LetStmt, Name, PathSegment, StringLit, TypeBindingStmt,
+    AnyExpr, AnyType, ArgList, BacktickString, Block, LetStmt, Name, PathSegment, StringLit,
+    TypeBindingStmt,
 };
 use crate::{
     AnyNode, Node, Walk,
@@ -461,7 +462,7 @@ pub struct DefaultValue {
 pub struct Attribute {
     pub at: Token!["@"],
     pub path: Result<Id<DottedName>, Missing>,
-    pub args: Option<Id<AttrArgs>>,
+    pub args: Option<Id<ArgList>>,
 }
 
 /// `@@name(args)` on a declaration — before it, or inside its body as a
@@ -472,7 +473,7 @@ pub struct Attribute {
 pub struct BlockAttr {
     pub at: Token!["@@"],
     pub path: Result<Id<DottedName>, Missing>,
-    pub args: Option<Id<AttrArgs>>,
+    pub args: Option<Id<ArgList>>,
 }
 
 /// What precedes a declaration that takes `@@attrs`, in source order: its
@@ -804,31 +805,4 @@ impl<A> crate::tree::Walk<A> for DirectiveKind {
 pub struct DottedName {
     pub head: Id<Name>,
     pub segments: List<PathSegment>,
-}
-
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct AttrArgs {
-    pub l: Token!["("],
-    pub args: Sep<AnyAttrArg, punct::Comma>,
-    pub r: Result<Token![")"], Missing>,
-}
-
-#[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AnyAttrArg {
-    String(Id<StringLit>),
-    Backtick(Id<BacktickString>),
-    Jinja(Id<JinjaArg>),
-    /// A bare word: `@alias(foo)`.
-    Unquoted(Id<Name>),
-    Bogus(Id<Bogus>),
-}
-
-/// `{{ … }}` — a Jinja expression argument, kept as unparsed tokens.
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct JinjaArg {
-    pub l1: Token!["{"],
-    pub l2: Token!["{"],
-    pub tokens: TokenRange,
-    pub r1: Result<Token!["}"], Missing>,
-    pub r2: Result<Token!["}"], Missing>,
 }

@@ -22,20 +22,20 @@ interface Marker {
 /// Person docs
 class Person {
     /// Name docs
-    name: string @alias("full_name") @description("Name description"),
+    name: string @sap.Alias(name = "full_name") @sap.Description(text = "Name description"),
 
-    @@alias("PersonAlias")
-    @@description("Person description")
+    @@sap.Alias(name = "PersonAlias")
+    @@sap.Description(text = "Person description")
 }
 
 /// Color docs
 enum Color {
     /// Red docs
-    Red @alias("rouge") @description("Red description"),
+    Red @sap.Alias(name = "rouge") @sap.Description(text = "Red description"),
     Blue,
 
-    @@alias("ColorAlias")
-    @@description("Color description")
+    @@sap.Alias(name = "ColorAlias")
+    @@sap.Description(text = "Color description")
 }
 
 type Callback = (x: int, label: string) -> bool throws string;
@@ -43,22 +43,28 @@ type Callback = (x: int, label: string) -> bool throws string;
 function classify(t: reflect.Type) -> string {
     match (t.kind()) {
         reflect.Class => "class",
+        reflect.GenericClass => "generic_class",
         reflect.Enum => "enum",
+        reflect.EnumVariant => "enum_variant",
         reflect.Union => "union",
         reflect.Literal => "literal",
         reflect.Array => "array",
         reflect.Map => "map",
         reflect.Interface => "interface",
+        reflect.GenericInterface => "generic_interface",
         reflect.Primitive => "primitive",
         reflect.Function => "function",
         reflect.Tuple => "tuple",
+        reflect.TypeAlias => "type_alias",
     }
 }
 
 function walk(t: reflect.Type) -> int {
     match (t.kind()) {
         let class_view: reflect.Class => 1,
+        let generic_class_view: reflect.GenericClass => 1,
         let enum_view: reflect.Enum => 1,
+        let enum_variant_view: reflect.EnumVariant => 1,
         let union_view: reflect.Union => {
             let count = 1;
             for (let member in union_view.member_types()) {
@@ -70,6 +76,7 @@ function walk(t: reflect.Type) -> int {
         let array_view: reflect.Array => 1 + walk(array_view.element_type()),
         let map_view: reflect.Map => 1,
         let interface_view: reflect.Interface => 1,
+        let generic_interface_view: reflect.GenericInterface => 1,
         let primitive_view: reflect.Primitive => 1,
         let function_view: reflect.Function => 1,
         let tuple_view: reflect.Tuple => {
@@ -79,6 +86,7 @@ function walk(t: reflect.Type) -> int {
             }
             count
         },
+        let alias_view: reflect.TypeAlias => 1,
     }
 }
 
@@ -219,12 +227,17 @@ test "literal_values_preserve_primitive_values_and_types" {
 }
 
 test "literal_values_preserve_enum_identity_not_alias_or_name_strings" {
-    let red = reflect.Type.of<Color.Red>().as_literal() ?? throw "literal";
-    let hidden = reflect.Type.of<WithSkippedVariant.Hidden>().as_literal() ?? throw "literal";
-    assert.equal(red.value(), Color.Red);
-    assert.equal(reflect.Type.of_value(red.value()), Color.type());
-    assert.equal(reflect.Enum.get_value(red.value()), "Red");
-    assert.equal(hidden.value(), WithSkippedVariant.Hidden)
+    assert.is_true(reflect.Type.of<Color.Red>().as_literal() == null);
+    let red = reflect.Type.of<Color.Red>().as_enum_variant() ?? throw "enum variant";
+    let hidden = reflect.Type.of<WithSkippedVariant.Hidden>().as_enum_variant()
+        ?? throw "enum variant";
+    assert.equal(red.variant_value(), Color.Red);
+    assert.equal(reflect.Type.of_value(red.variant_value()), Color.type());
+    assert.equal(red.name(), "Red");
+    assert.equal(red.enum_type().as_type(), Color.type());
+    assert.equal(red.value().docstring(), "Red docs");
+    assert.equal(reflect.Enum.get_value(red.variant_value()), "Red");
+    assert.equal(hidden.variant_value(), WithSkippedVariant.Hidden)
 }
 
 test "enum_get_value_rejects_a_non_enum_with_reflect_invalid_argument" {
@@ -249,61 +262,65 @@ test "runtime_package_enum_literal_values_keep_their_declaration" {
         },
     );
     let fn_view = package.functions().get("root.pick") ?? throw "missing function";
-    let literal = fn_view.return_type().as_literal() ?? throw "literal";
+    let variant_view = fn_view.return_type().as_enum_variant() ?? throw "enum variant";
     let en = package.get_enum("root.Choice");
-    let value = literal.value();
+    let value = variant_view.variant_value();
+    assert.equal(variant_view.enum_type().as_type(), en.as_type());
     assert.equal(reflect.Type.of_value(value), en.as_type());
     assert.equal(reflect.Enum.get_value(value), "FIRST")
 }
 
 test "class_and_enum_readback_preserves_schema_metadata" {
     let class_view = Person.type().as_class() ?? throw "class";
-    let class_meta = class_view.metadata();
     let field = class_view.fields()[0];
     let enum_view = Color.type().as_enum() ?? throw "enum";
-    let enum_meta = enum_view.metadata();
     let red = enum_view.values()[0];
 
-    assert.equal(class_meta.alias, "PersonAlias");
-    assert.equal(class_meta.description, "Person description");
-    assert.equal(class_meta.docstring, "Person docs");
+    let class_alias = class_view.tag<sap.Alias>();
+    let class_desc = class_view.tag<sap.Description>();
+    assert.equal(if (class_alias != null) { class_alias.name } else { null }, "PersonAlias");
+    assert.equal(if (class_desc != null) { class_desc.text } else { null }, "Person description");
+    assert.equal(class_view.docstring(), "Person docs");
     assert.equal(field.name, "name");
     assert.equal(field.type, string.type());
-    assert.equal(field.meta.alias, "full_name");
-    assert.equal(field.meta.description, "Name description");
-    assert.equal(field.meta.docstring, "Name docs");
-    assert.equal(enum_meta.alias, "ColorAlias");
-    assert.equal(enum_meta.description, "Color description");
-    assert.equal(enum_meta.docstring, "Color docs");
+    let field_alias = field.tag<sap.Alias>();
+    let field_desc = field.tag<sap.Description>();
+    assert.equal(if (field_alias != null) { field_alias.name } else { null }, "full_name");
+    assert.equal(if (field_desc != null) { field_desc.text } else { null }, "Name description");
+    assert.equal(field.docstring(), "Name docs");
+    let enum_alias = enum_view.tag<sap.Alias>();
+    let enum_desc = enum_view.tag<sap.Description>();
+    assert.equal(if (enum_alias != null) { enum_alias.name } else { null }, "ColorAlias");
+    assert.equal(if (enum_desc != null) { enum_desc.text } else { null }, "Color description");
+    assert.equal(enum_view.docstring(), "Color docs");
     assert.equal(red.name, "Red");
-    assert.equal(red.meta.alias, "rouge");
-    assert.equal(red.meta.description, "Red description");
-    assert.equal(red.meta.docstring, "Red docs")
+    let red_alias = red.tag<sap.Alias>();
+    let red_desc = red.tag<sap.Description>();
+    assert.equal(if (red_alias != null) { red_alias.name } else { null }, "rouge");
+    assert.equal(if (red_desc != null) { red_desc.text } else { null }, "Red description");
+    assert.equal(red.docstring(), "Red docs")
 }
 
 class WithSkippedField {
     kept: string,
-    hidden: string? @skip,
+    hidden: string? @sap.Skip,
 }
 
 enum WithSkippedVariant {
     Kept,
-    Hidden @skip,
+    Hidden @sap.Skip,
 }
 
 test "skip_flag_reads_back_on_fields_and_variants_only" {
     let class_view = WithSkippedField.type().as_class() ?? throw "class";
     let enum_view = WithSkippedVariant.type().as_enum() ?? throw "enum";
 
-    assert.equal(class_view.fields()[0].meta.skip, false);
-    assert.is_true(class_view.fields()[1].meta.skip);
-    assert.equal(enum_view.values()[0].meta.skip, false);
-    assert.is_true(enum_view.values()[1].meta.skip);
-    // A class or enum itself is never skipped.
-    assert.equal(class_view.metadata().skip, false);
-    assert.equal(enum_view.metadata().skip, false);
+    assert.equal(class_view.fields()[0].has_tag<sap.Skip>(), false);
+    assert.is_true(class_view.fields()[1].has_tag<sap.Skip>());
+    assert.equal(enum_view.values()[0].has_tag<sap.Skip>(), false);
+    assert.is_true(enum_view.values()[1].has_tag<sap.Skip>());
     // Rows built without the flag default to not skipped.
-    assert.equal(reflect.Enum.value("Fresh").meta.skip, false)
+    assert.equal(reflect.Enum.value("Fresh").has_tag<sap.Skip>(), false)
 }
 
 test "enum_rebuilt_from_reflected_rows_keeps_skip" {
@@ -313,8 +330,8 @@ test "enum_rebuilt_from_reflected_rows_keeps_skip" {
         rows.push(row);
     }
     let rebuilt = reflect.Enum.new("Rebuilt", rows).as_type().as_enum() ?? throw "rebuilt";
-    assert.equal(rebuilt.values()[0].meta.skip, false);
-    assert.is_true(rebuilt.values()[1].meta.skip)
+    assert.equal(rebuilt.values()[0].has_tag<sap.Skip>(), false);
+    assert.is_true(rebuilt.values()[1].has_tag<sap.Skip>())
 }
 
 test "nested_type_walker_and_kind_specific_readback_work_end_to_end" {
@@ -380,7 +397,8 @@ test "nested_class_of_a_runtime_package_type_reads_back" {
     let package = reflect.Package.compile(
         { "schema.baml": `class Leaf { name string } class Root { leaf Leaf }` },
     );
-    let root_decl = package.get_class("root.Root");
+    let root_decl = package.get_class("root.Root").as_type().as_class()
+        ?? throw "expected a class view";
     let field = root_decl.fields().at(0) ?? throw "missing field";
     let field_type = field.type;
     let leaf = field_type.as_class() ?? throw "expected a class view";

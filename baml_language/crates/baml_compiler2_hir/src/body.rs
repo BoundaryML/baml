@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use baml_compiler2_ast::{AstSourceMap, BuiltinKind, Expr, ExprBody, FunctionBodyDef};
 
-use crate::loc::{FunctionLoc, LetLoc};
+use crate::loc::{ClassLoc, EnumLoc, FunctionLoc, LetLoc};
 
 /// Semantic function body — either an expression body, a builtin, or missing.
 ///
@@ -161,6 +161,12 @@ pub enum BodyOwnerId<'db> {
     /// body owners is rust-analyzer's shape (`DefWithBodyId::VariantId`
     /// for enum discriminants, `AnonConstId` in the new solver).
     ParameterDefaults(FunctionLoc<'db>),
+    /// A class's and its fields' typed tag argument expressions, sharing one
+    /// arena (`ClassTags.exprs`).
+    ClassTags(ClassLoc<'db>),
+    /// An enum's and its variants' typed tag argument expressions, sharing one
+    /// arena (`EnumTags.exprs`).
+    EnumTags(EnumLoc<'db>),
 }
 
 impl<'db> BodyOwnerId<'db> {
@@ -169,6 +175,8 @@ impl<'db> BodyOwnerId<'db> {
             BodyOwnerId::Function(function) => function.file(db),
             BodyOwnerId::Let(let_binding) => let_binding.file(db),
             BodyOwnerId::ParameterDefaults(function) => function.file(db),
+            BodyOwnerId::ClassTags(class) => class.file(db),
+            BodyOwnerId::EnumTags(enm) => enm.file(db),
         }
     }
 }
@@ -192,6 +200,8 @@ pub enum OwnerBody {
     Function(Arc<FunctionBody>),
     Let(Arc<LetBody>),
     ParameterDefaults(Arc<crate::signature::FunctionParameterDefaults>),
+    ClassTags(Arc<crate::item_data::ClassTags>),
+    EnumTags(Arc<crate::item_data::EnumTags>),
 }
 
 impl OwnerBody {
@@ -208,6 +218,8 @@ impl OwnerBody {
                 LetBody::Missing => None,
             },
             OwnerBody::ParameterDefaults(defaults) => Some(&defaults.defaults.exprs),
+            OwnerBody::ClassTags(tags) => Some(&tags.exprs.exprs),
+            OwnerBody::EnumTags(tags) => Some(&tags.exprs.exprs),
         }
     }
 }
@@ -220,6 +232,10 @@ pub fn body<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> OwnerBody {
         BodyOwnerId::ParameterDefaults(function) => OwnerBody::ParameterDefaults(
             crate::signature::function_parameter_defaults(db, function),
         ),
+        BodyOwnerId::ClassTags(class) => {
+            OwnerBody::ClassTags(crate::item_data::class_tags(db, class))
+        }
+        BodyOwnerId::EnumTags(enm) => OwnerBody::EnumTags(crate::item_data::enum_tags(db, enm)),
     }
 }
 
@@ -237,6 +253,18 @@ pub fn body_source_map<'db>(
                 .source_map
                 .clone(),
         ),
+        BodyOwnerId::ClassTags(class) => Some(
+            crate::item_data::class_tags(db, class)
+                .exprs
+                .source_map
+                .clone(),
+        ),
+        BodyOwnerId::EnumTags(enm) => Some(
+            crate::item_data::enum_tags(db, enm)
+                .exprs
+                .source_map
+                .clone(),
+        ),
     }
 }
 
@@ -251,6 +279,10 @@ pub fn body_scope<'db>(
         // Defaults are keyed under the FUNCTION's scope (the semantic
         // index walks them there, `ExprMetadataScope::ParameterDefault`).
         BodyOwnerId::ParameterDefaults(function) => crate::item_data::function_scope(db, function),
+        // Tag arguments are keyed under the CLASS/ENUM's scope
+        // (`ExprMetadataScope::TagArg`).
+        BodyOwnerId::ClassTags(class) => crate::item_data::class_scope(db, class),
+        BodyOwnerId::EnumTags(enm) => crate::item_data::enum_scope(db, enm),
     }
 }
 

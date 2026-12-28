@@ -247,17 +247,17 @@ impl TextDecoder<'_, '_> {
     }
 
     fn map(&mut self, vm: &mut BexVm, key: &RealizedTy, value: &RealizedTy) -> Result<Value, Stop> {
-        if !baml_type::normalize::is_string_key(key.as_ty(), vm) {
+        // Non-string primitive keys (int, bigint, bool, enum, literals, unions)
+        // fall back to the node decoder so duplicate raw JSON keys resolve in
+        // first-key order before key conversion and invalid keys produce full
+        // DecodeErrors.
+        if !matches!(key, RealizedTy::String) {
+            self.slow_path_only = true;
             return Err(Stop);
         }
-        // Any string is a `string` key; narrower key types check each one.
-        let any_key = matches!(key, RealizedTy::String);
         self.parser.reader.open_object()?;
         let mut entries = Entries::default();
         while let Some(written) = self.parser.reader.next_key(entries.is_empty())? {
-            if !any_key && !super::key_fits(vm, written, key) {
-                return Err(Stop);
-            }
             let written = BexStr::from(written);
             let decoded = self.value(vm, value)?;
             entries.insert(written, decoded);
@@ -307,7 +307,7 @@ impl TextDecoder<'_, '_> {
         let mut values = Vec::with_capacity(slots.len());
         for (field, slot) in plan.fields.iter().zip(slots) {
             let value = if !field.shown {
-                super::super::sap::empty_value(vm, &field.ty, &mut Vec::new())
+                crate::package_sap::empty_value(vm, &field.ty, &mut Vec::new())
                     .ok()
                     .flatten()
                     .ok_or(Stop)?

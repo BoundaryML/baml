@@ -107,7 +107,7 @@ enum Command {
 
         /// Adopt the latest CI-measured sizes from this branch (via `gh`).
         /// Ignored when explicit report `files` are given. Defaults to the
-        /// `canary` default branch when no files are provided.
+        /// `main` default branch when no files are provided.
         #[arg(long)]
         branch: Option<String>,
 
@@ -386,7 +386,7 @@ fn cmd_bake(args: BakeArgs) -> Result<i32> {
     // Source the reports: explicit files (CI / advanced use) or fetch the
     // latest CI run for a branch (the default developer path).
     let (files, run_id, head_sha) = if args.files.is_empty() {
-        let branch = args.branch.unwrap_or("canary");
+        let branch = args.branch.unwrap_or("main");
         let dir = args
             .download_dir
             .map(Path::to_path_buf)

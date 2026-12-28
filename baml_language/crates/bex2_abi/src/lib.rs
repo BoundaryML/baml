@@ -5,6 +5,7 @@
 #![allow(unsafe_code, clippy::cast_ptr_alignment, clippy::missing_safety_doc)]
 
 pub mod abi;
+pub mod describe;
 pub mod exceptions;
 pub mod image;
 pub mod layout;
@@ -13,6 +14,7 @@ pub mod runtime_imports;
 pub mod runtime_symbols;
 pub mod scion;
 pub mod static_meta;
+pub mod sysops;
 pub mod worker;
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -20,6 +22,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub use abi::*;
 /// The site table format, for the wasm emitter (see [`bex2_heap_types::site_table`]).
 pub use bex2_heap_types::site_table;
+pub use describe::*;
 pub use exceptions::*;
 pub use image::*;
 pub use layout::*;
@@ -27,6 +30,7 @@ pub use program_descriptor::*;
 pub use runtime_symbols::*;
 pub use scion::*;
 pub use static_meta::*;
+pub use sysops::*;
 pub use worker::*;
 
 static NEXT_OBJECT_IDENTITY_ID_U64: AtomicU64 = AtomicU64::new(1);

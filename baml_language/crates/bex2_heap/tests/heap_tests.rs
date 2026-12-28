@@ -23,9 +23,9 @@ use bex2_heap::{
 };
 use bex2_heap_types::{
     ArenaList, ArenaMap, ArenaOption, ArrayObject, BigIntObject, BoundMethodObject, BytesObject,
-    CalleeLayout, CellObject, ClassAttributes, ClassKind, ClassObject, ClosureObject, EntryPoint,
-    FunctionIdentity, FutureObject, HostClosureObject, InstanceObject, LocalName, MapEntry,
-    MapObject, Object, ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
+    CalleeLayout, CellObject, ClassKind, ClassObject, ClosureObject, EntryPoint, FunctionIdentity,
+    FutureObject, HostClosureObject, InstanceObject, LocalName, MapEntry, MapObject, Object,
+    ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
     RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
     RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject, StringObject,
     StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag,
@@ -73,13 +73,7 @@ fn build_test_class_in_arena(
         (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
         (&raw mut (*prefix).cleanup).write(cleanup.into());
-        (&raw mut (*prefix).attrs).write(ClassAttributes {
-            description: None,
-            alias: None,
-            stream_done: false,
-            redact: false,
-            other: (),
-        });
+        (&raw mut (*prefix).tags).write(bex2_heap_types::ArenaList::empty());
         (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
         for i in 0..usize::from(field_count) {
@@ -88,18 +82,14 @@ fn build_test_class_in_arena(
                 ty: TyTemplate::Int,
                 docstring: None,
                 attrs: ClassFieldAttributes {
-                    description: None,
                     alias: None,
                     skip: false,
-                    stream_done: false,
-                    must_exist: false,
                     json_rename: None,
                     json_flatten: false,
                     json_fallback: false,
                     json_omit_null: false,
-                    redact: false,
-                    other: (),
                 },
+                tags: bex2_heap_types::ArenaList::empty(),
             });
         }
         let ptr = ThinPtr::<ClassObject>::from_addr(NonNull::new_unchecked(raw.cast()));
@@ -517,6 +507,8 @@ fn rust_instance_entomb_runs_strictly_post_stw_and_never_on_survivors() {
         type_id: std::any::TypeId::of::<DropCtx>,
         drop_fn: check_post_stw_drop,
         clone_fn: None,
+        eq_fn: None,
+        hash_fn: None,
         share_fn: None,
         traced: None,
         drops_user_code: false,
@@ -825,6 +817,8 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
         type_id: std::any::TypeId::of::<AtomicBool>,
         drop_fn: set_flag,
         clone_fn: None,
+        eq_fn: None,
+        hash_fn: None,
         share_fn: None,
         traced: None,
         drops_user_code: false,
@@ -1112,6 +1106,8 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
         type_id: std::any::TypeId::of::<AtomicBool>,
         drop_fn: rust_drop,
         clone_fn: None,
+        eq_fn: None,
+        hash_fn: None,
         share_fn: None,
         traced: None,
         drops_user_code: false,
@@ -1971,6 +1967,8 @@ fn gen_immix_generational_droppables_skip_old_on_minor_and_reclaim_on_major() {
         type_id: std::any::TypeId::of::<AtomicBool>,
         drop_fn: set_flag,
         clone_fn: None,
+        eq_fn: None,
+        hash_fn: None,
         share_fn: None,
         traced: None,
         drops_user_code: false,
@@ -2154,6 +2152,8 @@ fn major_gc_dead_droppable_never_skips_cards_on_immediate_minor_and_major_gc() {
         type_id: std::any::TypeId::of::<()>,
         drop_fn: on_drop,
         clone_fn: None,
+        eq_fn: None,
+        hash_fn: None,
         share_fn: None,
         traced: None,
         drops_user_code: false,

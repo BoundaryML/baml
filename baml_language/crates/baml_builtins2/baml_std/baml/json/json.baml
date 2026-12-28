@@ -24,7 +24,7 @@ enum Naming {
     /// The names a model is shown. A field or variant goes by its `@alias`
     /// when it has one, and a `@skip` field or variant does not appear. A
     /// `@skip` field read from JSON holds its type's empty value (`null`, `0`,
-    /// `""`, `[]`, ...), as it does when `baml.sap` parses a model's answer.
+    /// `""`, `[]`, ...), as it does when `sap` parses a model's answer.
     Aliased,
 }
 
@@ -601,9 +601,9 @@ function path_or<T>(j: json, selector: string, default: T) -> T throws never {
 /// of `t` would take.
 ///
 /// The schema describes what a model writes. A type that implements
-/// `baml.FromLlmOutput` is described as its `Shape`, with its `@@description`
+/// `sap.FromLlmOutput` is described as its `Shape`, with its `@@description`
 /// as the `description`; its fields and its `///` docs are left out. So a
-/// `baml.time.Instant` field is a string, the form `baml.sap.coerce` reads.
+/// `baml.time.Instant` field is a string, the form `sap.coerce` reads.
 /// The schema does not describe what `baml.json.from` writes when a type
 /// implements `baml.ToJson`.
 ///
@@ -672,11 +672,5 @@ function path_or<T>(j: json, selector: string, default: T) -> T throws never {
 function schema(t: reflect.Type, naming: Naming = Naming.Declared) -> json
     throws root.errors.Unsupported
 {
-    _schema(t, _aliased(naming))
+    _build_schema(t, naming)
 }
-
-/// `schema`, with `naming` as a flag: aliased names when `aliased` holds.
-//baml:effects none
-//rust:async
-rust "std_json" function _schema(t: reflect.Type, aliased: bool) -> json
-    throws root.errors.Unsupported

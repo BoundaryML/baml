@@ -115,7 +115,9 @@ impl<'db> Groups<'db> {
                             Rvalue::Aggregate {
                                 kind:
                                     AggregateKind::Class {
-                                        class: built_as, ..
+                                        class: built_as,
+                                        finalizable: false,
+                                        ..
                                     },
                                 ..
                             } => {
@@ -329,6 +331,15 @@ impl<'db> Groups<'db> {
                         value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
                     } if self.is_alias(*local) => {}
                     StatementKind::Drop(Place::Local(local)) if self.root[local.0].is_some() => {}
+                    StatementKind::Intrinsic {
+                        op: crate::IntrinsicOp::KeepAlive,
+                        args,
+                    } if matches!(
+                        args.as_slice(),
+                        [Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))]
+                            if self.root[local.0].is_some()
+                                && (!self.is_alias(*local) || valid[local.0])
+                    ) => {}
                     kind => visit_statement(kind, &mut |place, access| {
                         self.mention(place, Some(access), &valid);
                     }),
@@ -596,6 +607,31 @@ impl<'db> Groups<'db> {
                         value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
                     } if self.is_alias(*local) && replaced[local.0].is_some() => {}
                     StatementKind::Drop(Place::Local(local)) if replaced[local.0].is_some() => {}
+                    StatementKind::Intrinsic {
+                        op: crate::IntrinsicOp::KeepAlive,
+                        args,
+                    } if matches!(
+                        args.as_slice(),
+                        [Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))]
+                            if replaced[local.0].is_some()
+                    ) =>
+                    {
+                        let (Operand::Copy(Place::Local(local))
+                        | Operand::Move(Place::Local(local))) = &args[0]
+                        else {
+                            unreachable!()
+                        };
+                        let root = replaced[local.0].expect("checked above");
+                        for &slot in &slots[root.0] {
+                            block.statements.push(Statement {
+                                kind: StatementKind::Intrinsic {
+                                    op: crate::IntrinsicOp::KeepAlive,
+                                    args: vec![Operand::Copy(Place::Local(slot))],
+                                },
+                                span,
+                            });
+                        }
+                    }
                     kind => {
                         let mut replaced_any = false;
                         visit_statement(kind, &mut |place, _| {

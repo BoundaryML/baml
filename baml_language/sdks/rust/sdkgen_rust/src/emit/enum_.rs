@@ -14,9 +14,23 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::function::doc_attrs;
-use crate::{idents, names::RustNames};
+use crate::{analyze::Analysis, idents, names::RustNames};
 
 pub(crate) fn emit(name: &Name, enum_: &Enum, names: &RustNames) -> TokenStream {
+    let (definition, conversions) = parts(name, enum_, names);
+    quote! { #definition #conversions }
+}
+
+/// The enum on the native back end: the same type, with the codecs of the
+/// library's byte format in place of the bridge's conversions.
+pub(crate) fn emit_native(name: &Name, enum_: &Enum, analysis: &Analysis) -> TokenStream {
+    let (definition, _) = parts(name, enum_, &analysis.names);
+    let codecs = crate::native::enum_impls(name, enum_, analysis);
+    quote! { #definition #codecs }
+}
+
+/// The enum's definition, and its bridge conversions.
+fn parts(name: &Name, enum_: &Enum, names: &RustNames) -> (TokenStream, TokenStream) {
     let fqn = name.to_string();
     let ident = idents::ident(names.type_name(name));
     let docs = doc_attrs(enum_.docstring.as_deref());
@@ -43,14 +57,15 @@ pub(crate) fn emit(name: &Name, enum_: &Enum, names: &RustNames) -> TokenStream 
         decode_arms.push(quote! { #value => ::std::result::Result::Ok(Self::#variant_ident) });
     }
 
-    quote! {
+    let definition = quote! {
         #(#docs)*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
         pub enum #ident {
             #(#variant_defs,)*
         }
-
+    };
+    let conversions = quote! {
         impl ::baml_bridge::baml_value::internal::__BamlValuePrivate for #ident {
             fn to_baml(
                 &self,
@@ -82,5 +97,6 @@ pub(crate) fn emit(name: &Name, enum_: &Enum, names: &RustNames) -> TokenStream 
                 ::baml_bridge::baml_value::internal::enum_ty(#fqn)
             }
         }
-    }
+    };
+    (definition, conversions)
 }

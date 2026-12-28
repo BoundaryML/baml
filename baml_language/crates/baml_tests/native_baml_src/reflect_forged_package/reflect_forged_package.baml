@@ -5,8 +5,8 @@
 
 class C { x: int }
 
-function package_find_class(p: reflect.Package) -> reflect.Class? { p.find_class("C") }
-function package_classes(p: reflect.Package) -> map<string, reflect.Class> { p.classes() }
+function package_find_class(p: reflect.Package) -> (reflect.Class | reflect.GenericClass)? { p.find_class("C") }
+function package_classes(p: reflect.Package) -> map<string, reflect.Class | reflect.GenericClass> { p.classes() }
 
 test "a hand-built package panics on find_class" {
     assert.is_true({ let _ = package_find_class(reflect.Package { _inner: 123 }); false } catch (e) { baml.panics.Panic => true })

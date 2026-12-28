@@ -105,6 +105,7 @@ fn class(name: &str) -> Object {
         generic_param_count: 0,
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
+        tags: Vec::new(),
         redact: false,
     }))
 }
@@ -1125,6 +1126,7 @@ fn a_rule_body_aimed_at_a_named_function_is_an_invalid_unit() {
             args: Vec::new(),
             requires: Vec::new(),
             assoc: Vec::new(),
+            assoc_count: 0,
             fields: Vec::new(),
             methods: Vec::new(),
             in_class_only: false,

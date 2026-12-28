@@ -591,7 +591,6 @@ mod tests {
     };
 
     use baml_base::{FileId, SourceFile, SourcePath, SourceRoot, SourceRootKind, SourceRootTable};
-    use baml_compiler2_ast::parse_string_attr_value;
     use baml_compiler2_hir::file_package::file_package;
     use baml_compiler2_mir::RuntimeLowering;
     use salsa::Setter;
@@ -677,69 +676,6 @@ mod tests {
 
     #[salsa::db]
     impl Db for TestDb {}
-
-    // ── parse_string_attr_value ─────────────────────────────────────────
-
-    #[test]
-    fn parse_regular_string() {
-        assert_eq!(
-            parse_string_attr_value(r#""hello world""#),
-            Some("hello world".to_string())
-        );
-    }
-
-    #[test]
-    fn parse_regular_string_with_escapes() {
-        assert_eq!(
-            parse_string_attr_value(r#""line\nbreak""#),
-            Some("line\nbreak".to_string())
-        );
-        assert_eq!(
-            parse_string_attr_value(r#""tab\tstop""#),
-            Some("tab\tstop".to_string())
-        );
-        assert_eq!(
-            parse_string_attr_value(r#""a\\b""#),
-            Some(r"a\b".to_string())
-        );
-        assert_eq!(
-            parse_string_attr_value(r#""a\"b""#),
-            Some(r#"a"b"#.to_string())
-        );
-    }
-
-    #[test]
-    fn parse_single_quoted_string() {
-        assert_eq!(
-            parse_string_attr_value("'hello world'"),
-            Some("hello world".to_string())
-        );
-    }
-
-    #[test]
-    fn parse_empty_regular_string() {
-        assert_eq!(parse_string_attr_value(r#""""#), Some(String::new()));
-    }
-
-    #[test]
-    fn removed_hash_string_returns_none() {
-        assert_eq!(parse_string_attr_value("#\"raw text\"#"), None);
-        assert_eq!(parse_string_attr_value("##\"raw text\"##"), None);
-        assert_eq!(parse_string_attr_value("#\"\"#"), None);
-    }
-
-    #[test]
-    fn parse_non_string_returns_none() {
-        assert_eq!(parse_string_attr_value("vm"), None);
-        assert_eq!(parse_string_attr_value("42"), None);
-        assert_eq!(parse_string_attr_value("true"), None);
-    }
-
-    #[test]
-    fn parse_malformed_returns_none() {
-        // Unclosed quote: just a bare "
-        assert_eq!(parse_string_attr_value("\"unclosed"), None);
-    }
 
     #[test]
     fn function_metadata_reports_defaulted_params() {

@@ -14,11 +14,8 @@ function main() -> bool {
     let original = reflect.Class.new(
         "RoundTripRecord",
         {
-            "kind": reflect.Literal.new("visit").meta(
-                alias = "wire_kind",
-                description = "dispatch key",
-            ),
-            "tags": string.type().array().meta(description = "ordered labels"),
+            "kind": reflect.Literal.new("visit"),
+            "tags": string.type().array(),
             "scores": scores_t,
         },
     );
@@ -27,7 +24,7 @@ function main() -> bool {
     let compiled = package.get_class("root.RoundTripRecord");
     let document = `
         {
-                        "wire_kind": "visit",
+                        "kind": "visit",
                         "tags": ["urgent", "review"],
                         "scores": {"priority": 7, "followup": null}
                     }

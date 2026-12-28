@@ -493,6 +493,7 @@ mod tests {
             owner: Owner::anonymous(),
             methods: IndexMap::new(),
             telemetry_definition: DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         }))
     }
@@ -522,6 +523,7 @@ mod tests {
             stream_done: false,
             must_exist: false,
             runtime_type: None,
+            tags: Vec::new(),
             json_fallback: false,
             json_flatten: false,
             json_rename: None,

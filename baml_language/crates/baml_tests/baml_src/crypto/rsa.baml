@@ -5,7 +5,7 @@
 // using this throwaway 2048-bit test key.
 
 /// Throwaway 2048-bit PKCS#8 RSA private key used only for deterministic RS256
-/// test vectors (same test fixture as `forks/google-cloud-auth`).
+/// test vectors.
 function test_rsa_pkcs8_pem() -> string throws never {
     "-----BEGIN PRIVATE KEY-----\n" +
     "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCrhCKMxHDCtU92\n" +

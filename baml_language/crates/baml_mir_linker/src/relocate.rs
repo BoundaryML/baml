@@ -44,6 +44,11 @@ enum CanonicalFuncKey {
     GlobalInit(GlobalId),
     PackageInit(PackageIdx),
     TestInit(PackageIdx),
+    TagThunk {
+        owner: TypeDefId,
+        member: Option<u32>,
+        index: u32,
+    },
 }
 
 /// Prefix-sum global ID ranges for one package.
@@ -640,6 +645,15 @@ fn canonicalize_func_key(
         }
         FuncKey::PackageInit => CanonicalFuncKey::PackageInit(owner),
         FuncKey::TestInit => CanonicalFuncKey::TestInit(owner),
+        FuncKey::TagThunk {
+            owner: type_owner,
+            member,
+            index,
+        } => CanonicalFuncKey::TagThunk {
+            owner: type_map[type_owner.as_usize()],
+            member: *member,
+            index: *index,
+        },
     }
 }
 

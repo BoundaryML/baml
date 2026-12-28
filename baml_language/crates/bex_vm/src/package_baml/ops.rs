@@ -669,7 +669,6 @@ impl EqualsDriver {
                         | bex_vm_types::RustPayload::ReservedSpan(_)
                         | bex_vm_types::RustPayload::File(_)
                         | bex_vm_types::RustPayload::Glob(_)
-                        | bex_vm_types::RustPayload::OutputFormat(_)
                         | bex_vm_types::RustPayload::Lock(_)
                         | bex_vm_types::RustPayload::TcpStream(_)
                         | bex_vm_types::RustPayload::TcpListener(_)
@@ -1220,6 +1219,7 @@ mod tests {
             other: indexmap::IndexMap::default(),
             skip: false,
             json_rename: None,
+            tags: Vec::new(),
         };
         Object::Enum(Box::new(Enum {
             path: LocalName::new(Vec::new(), Name::new(name)),
@@ -1231,6 +1231,7 @@ mod tests {
             other: indexmap::IndexMap::default(),
             owner: Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             shared_variants: Box::default(),
         }))
     }

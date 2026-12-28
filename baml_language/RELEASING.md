@@ -31,7 +31,7 @@ Both the nightly and canary release channels follow this process:
 
 Nightly releases are numbered like `0.18.1-nightly.20260906.a`
 
-1. Around midnight Pacific time, the [nightly dispatcher workflow](../.github/workflows/nightly-release.yml) chooses the newest eligible commit on `canary` that has passed CI. Humans/agents can also manually trigger nightly releases.
+1. Around midnight Pacific time, the [nightly dispatcher workflow](../.github/workflows/nightly-release.yml) chooses the newest eligible commit on `main` that has passed CI. Humans/agents can also manually trigger nightly releases.
 2. The dispatcher uses the commit's existing `baml-language-source-<sha>` tag, created by CI, to start [release-baml-language.yml](../.github/workflows/release-baml-language.yml) for the `nightly` channel.
 3. `release-baml-language.yml` runs, first building everything, then publishing the individual pieces, and updating the nightly channel manifest once its prerequisites succeed.
    1. It computes the nightly release version before building, e.g. `0.18.1-nightly.20260906.a`.
@@ -39,7 +39,7 @@ Nightly releases are numbered like `0.18.1-nightly.20260906.a`
 
 ## Canary release
 
-1. Merge a PR into `canary` to bump the release version in 20+ files in the repo: [release.toml](release.toml) and every BAML bridge's release version metadata, e.g. `pyproject.toml` or `package.json`. [Example](https://github.com/BoundaryML/baml/pull/4629).
+1. Merge a PR into `main` to bump the release version in 20+ files in the repo: [release.toml](release.toml) and every BAML bridge's release version metadata, e.g. `pyproject.toml` or `package.json`. [Example](https://github.com/BoundaryML/baml/pull/4629).
 2. Once post-merge CI passes, automation creates the `baml-language-source-<sha>` tag and starts [release-baml-language.yml](../.github/workflows/release-baml-language.yml) with the `canary` channel and the new version.
 3. `release-baml-language.yml` runs, first building everything, then publishing the individual pieces, and updating the canary channel manifest once its prerequisites succeed.
 4. Users with `baml toolchain use canary -g` can now pick up the new release with `baml toolchain update`. This advances the active selector, so run it outside a project with a toolchain pin and with `BAML_TOOLCHAIN` unset to update the user default.
@@ -73,7 +73,7 @@ Canary and nightly releases ship the language toolchain and SDKs under the selec
 The wrapper is the `baml` command that installs, selects, and launches language toolchains. It is versioned independently. Use `scripts/baml-wrapper-version bump --patch` to prepare a wrapper patch. To trigger an immediate canary release, also run `scripts/baml-language-version bump --patch`; this releases the language and SDKs along with the wrapper. There is no wrapper-only dispatcher.
 
 1. Prepare a PR that bumps the wrapper version in [`wrapper/baml.toml`](wrapper/baml.toml) when wrapper changes need to ship. For a first wrapper release, talk to Paulo or Avery before changing that version, as the manifest requests.
-2. Merge the PR into `canary`. The next language release containing the bump, whether canary or nightly, also publishes the wrapper if its version differs from the currently published wrapper. A wrapper-only bump does not by itself trigger an immediate canary release.
+2. Merge the PR into `main`. The next language release containing the bump, whether canary or nightly, also publishes the wrapper if its version differs from the currently published wrapper. A wrapper-only bump does not by itself trigger an immediate canary release.
 3. The release workflow publishes wrapper archives and checksums (x64-linux-gnu, aarch64-linux-gnu, x64-linux-musl, aarch64-linux-musl, x64-darwin, aarch64-darwin, x64-windows, aarch64-windows) and a `baml-wrapper-<version>` GitHub release and tag, updates the wrapper download catalog, and tests and updates the BoundaryML Homebrew tap.
 4. Follow the release workflow and any resulting Homebrew Core version-bump PR through to success. Homebrew Core may open that PR automatically; its completion needs separate attention from the language release workflow.
 

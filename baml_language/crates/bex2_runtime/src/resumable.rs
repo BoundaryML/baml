@@ -44,30 +44,33 @@ use bex2_heap_types::{
 use crate::{
     json::{
         DecodeErr, FastDecodeErr, FastSerializeErr, JsonNode, JsonReadOpts, JsonTy, JsonWriteOpts,
-        SerializeErr, alloc_typed_map, alloc_typed_tuple_from_roots,
-        check_map_key_type_serializable, empty_value_for_ty, encode_map_key_str,
-        extract_decode_error_instance, field_json_key, json_alias_head, parse_json_map_key,
-        parse_json_node_depth_fast, parse_json_node_fast, rank_union_candidates, realize_json_ty,
-        realize_json_ty_to_type_ptr, store_class_type_args, throw_json_decode_error,
-        throw_json_parse_error, throw_json_serialization_error, ty_accepts_null, ty_is_null,
-        validate_indent, value_to_json_node_depth_fast, value_to_json_node_fast,
+        SerializeErr, alloc_typed_map, alloc_typed_tuple_from_roots, check_map_key_type_decodable,
+        check_map_key_type_serializable, collect_instance_encode_fields_rooted, empty_value_for_ty,
+        encode_map_key_str, extract_decode_error_instance, field_json_key, json_alias_head,
+        parse_json_map_key, parse_json_node_depth_fast, parse_json_node_fast, realize_json_ty,
+        realize_json_ty_to_type_ptr, select_tagged_union_member, select_union_member_structurally,
+        store_class_type_args, throw_json_decode_error, throw_json_parse_error,
+        throw_json_serialization_error, ty_accepts_null, ty_is_null, validate_indent,
+        value_to_json_node_fast, value_to_json_node_with_active_fast,
     },
     ops::{
         DispatchBinaryFast, FastHashErr, FormatBudget, HookKind, MAX_RECURSION_DEPTH,
         NeedsResumable, array_join_fast, array_push, compare_structural_depth_fast,
         compare_structural_fast, dispatch_binary_op_fast, find_equals_hash_method_idx,
-        finish_default_hasher_via_class, fold_hash_u32, format_stack_trace_value,
-        format_value_depth, format_value_fast, hash_structural_depth_fast, hash_structural_fast,
-        hash_value_depth_fast, hash_value_fast, instance_class_ref, is_default_hasher,
-        lock_container_rooted, lookup_class_hook, lookup_structural_iface, map_capacity_locked,
+        finish_default_hasher_via_class, fold_hash_u32, format_error_value_structural,
+        format_stack_trace_value, format_value_depth, format_value_fast,
+        hash_structural_depth_fast, hash_structural_fast, hash_value_depth_fast, hash_value_fast,
+        instance_class_ref, is_concrete_media_class, is_default_hasher, lock_container_rooted,
+        lookup_class_hook, lookup_structural_iface, map_capacity_locked,
         map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
-        map_finish_get_or_insert_locked, map_finish_remove_locked, map_finish_set_locked,
-        map_get_fast, map_get_or_insert_fast, map_get_or_null_fast, map_has_fast,
-        map_init_empty_locked, map_lookup_seqlock_fast, map_probe_locked, map_rehash_locked,
-        map_remove_fast, map_set, map_set_fast, new_default_hasher_via_class,
-        ordering_from_baml_value, ordering_to_baml_value, push_framed_hash_bytes, read_inst_slot,
-        read_str, resolve_custom_from_json_hook, resolve_custom_interface_method,
-        resolve_virtual_trampoline, sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
+        map_entry_value_if_key_unchanged, map_finish_get_or_insert_locked,
+        map_finish_remove_locked, map_finish_set_locked, map_get_fast, map_get_or_insert_fast,
+        map_get_or_null_fast, map_has_fast, map_init_empty_locked, map_lookup_seqlock_fast,
+        map_probe_locked, map_rehash_locked, map_remove_fast, map_set, map_set_fast,
+        new_default_hasher_via_class, ordering_from_baml_value, ordering_to_baml_value,
+        push_framed_hash_bytes, read_inst_slot, read_str, resolve_custom_enum_from_json_hook,
+        resolve_custom_from_json_hook, resolve_custom_interface_method, resolve_virtual_trampoline,
+        sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
         snapshot_map_entries_rooted, splitmix64, unlock_container, unwrap_cells,
         value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
     },
@@ -95,6 +98,8 @@ impl<T: Send + 'static> BoxPayloadVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: Self::drop_box,
         clone_fn: None,
+        eq_fn: None,
+        hash_fn: None,
         share_fn: None,
         traced: None,
         drops_user_code: false,
@@ -218,6 +223,48 @@ impl RootPool {
         out
     }
 
+    fn push_map_entries_with_hashes_snapshot(
+        &self,
+        w: &mut OSWorker,
+        map_val: Value,
+    ) -> Vec<(usize, usize, u32)> {
+        let tmark = w.root_mark();
+        let tr_map = w.push_root(map_val);
+        let raw_entries = unsafe { snapshot_map_entries_rooted(w, tr_map) };
+        let tmp: Vec<(usize, usize, u32)> = raw_entries
+            .into_iter()
+            .map(|(k, v, h)| (w.push_root(k), w.push_root(v), h))
+            .collect();
+        let mut out = Vec::with_capacity(tmp.len());
+        for (tk, tv, h) in tmp {
+            let rk = self.push(w, w.get_root(tk));
+            let rv = self.push(w, w.get_root(tv));
+            out.push((rk, rv, h));
+        }
+        w.pop_roots_to(tmark);
+        out
+    }
+
+    fn push_indexed_pairs_from_raw(
+        &self,
+        w: &mut OSWorker,
+        raw: Vec<(usize, Value, Value)>,
+    ) -> Vec<(usize, usize, usize)> {
+        let tmark = w.root_mark();
+        let tmp: Vec<(usize, usize, usize)> = raw
+            .into_iter()
+            .map(|(ei, a, b)| (ei, w.push_root(a), w.push_root(b)))
+            .collect();
+        let mut out = Vec::with_capacity(tmp.len());
+        for (ei, ta, tb) in tmp {
+            let ra = self.push(w, w.get_root(ta));
+            let rb = self.push(w, w.get_root(tb));
+            out.push((ei, ra, rb));
+        }
+        w.pop_roots_to(tmark);
+        out
+    }
+
     /// Pushes `active` pool entries onto `w.root_stack` for GC-safe fast-path cycle checks.
     fn push_active_roots(&self, w: &mut OSWorker, active: &[usize]) -> Vec<usize> {
         active
@@ -251,6 +298,15 @@ impl RootPool {
         let (_, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
         let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
         unsafe { (*data.add(idx)).get_relaxed() }
+    }
+
+    #[inline]
+    fn set(&self, w: &OSWorker, idx: usize, val: Value) {
+        let cur_arr = value_as_raw_ptr(w.get_root(self.r_arr)).cast::<ArrayObject>();
+        let (_, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
+        let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+        w.heap()
+            .store_slot(w.no_gc(), unsafe { &*data.add(idx) }, val);
     }
 }
 
@@ -727,6 +783,38 @@ impl HashDriver {
                         }
                         unreachable!("hash_value_depth_fast handles non-hooked RustInstance");
                     }
+                    Some(ObjectLayout::EnumVariant) => {
+                        if let Some((iface, method_idx)) =
+                            lookup_structural_iface(w, HookKind::Hash)
+                            && unsafe {
+                                resolve_custom_interface_method(w, val, Some(iface), method_idx)
+                                    .is_some()
+                            }
+                        {
+                            let hasher = unsafe { new_default_hasher_via_class(w) };
+                            if w.has_exception() || hasher.is_null() {
+                                return DriverStep::Done(Ok(1));
+                            }
+                            let r_hasher = pool.push(w, hasher);
+                            if let Some(call) = unsafe {
+                                resolve_virtual_hook_call(
+                                    w,
+                                    pool,
+                                    r_val,
+                                    Some(iface),
+                                    u32::try_from(method_idx)
+                                        .expect("Equals.hash method index fits u32"),
+                                    Some(r_hasher),
+                                )
+                            } {
+                                self.active.push(r_val);
+                                self.frames.push(HashFrame::AfterCustomHook { r_hasher });
+                                return DriverStep::Call(call);
+                            }
+                            return DriverStep::Done(Ok(1));
+                        }
+                        unreachable!("hash_value_depth_fast handles non-hooked EnumVariant");
+                    }
                     Some(ObjectLayout::Array) => {
                         let cur_arr = value_as_raw_ptr(val).cast::<ArrayObject>();
                         let (len, _) = unsafe { snapshot_array_len_and_storage(cur_arr) };
@@ -1025,7 +1113,7 @@ impl FormatDriver {
                         }
                         self.buf.push_str(cls_ref.name());
                         self.budget.bytes = self.budget.bytes.saturating_sub(cls_ref.name().len());
-                        if cls_ref.fields().is_empty() {
+                        if cls_ref.fields().is_empty() || is_concrete_media_class(cls_ref) {
                             self.active.pop();
                         } else {
                             self.buf.push_str(" { ");
@@ -1210,11 +1298,6 @@ enum FormatOpDriverMode {
         idx: usize,
         acc: String,
     },
-    ErrorContext {
-        links: Vec<(usize, String)>,
-        first: bool,
-        acc: String,
-    },
 }
 
 struct FormatOpDriver {
@@ -1229,8 +1312,6 @@ impl FormatOpDriver {
         pool: &RootPool,
         mut hook_ret: Option<Value>,
     ) -> DriverStep<Value> {
-        const CHAIN_SEP: &str =
-            "\n\nDuring handling of the above error, another error occurred:\n\n";
         loop {
             if let Some(sub) = self.sub.as_mut() {
                 match sub.step(w, pool, hook_ret.take()) {
@@ -1251,10 +1332,6 @@ impl FormatOpDriver {
                                 return DriverStep::Done(Value::NULL);
                             }
                             FormatOpDriverMode::ArrayJoin { acc, .. } => {
-                                acc.push_str(&rendered);
-                            }
-                            FormatOpDriverMode::ErrorContext { acc, .. } => {
-                                acc.push('\n');
                                 acc.push_str(&rendered);
                             }
                         }
@@ -1287,24 +1364,6 @@ impl FormatOpDriver {
                     let elem = unsafe { (*data.add(i)).get_relaxed() };
                     self.sub = Some(FormatDriver::new(pool.push(w, elem), false));
                 }
-                FormatOpDriverMode::ErrorContext { links, first, acc } => {
-                    let Some((r_err, trace_str)) = links.pop() else {
-                        let s = std::mem::take(acc);
-                        return DriverStep::Done(w.alloc_string_val(s.trim_end()));
-                    };
-                    if !*first {
-                        acc.push_str(CHAIN_SEP);
-                    }
-                    *first = false;
-                    acc.push_str(&trace_str);
-                    let err_val = pool.get(w, r_err);
-                    if let Some(s) = unsafe { read_str(err_val) } {
-                        acc.push('\n');
-                        acc.push_str(s);
-                    } else {
-                        self.sub = Some(FormatDriver::new(r_err, true));
-                    }
-                }
             }
         }
     }
@@ -1316,7 +1375,6 @@ impl FormatOpDriver {
 
 enum MapEntryStage {
     NextEntry,
-    HashingKey(Box<HashDriver>),
     ProbingCandidates {
         candidates: Vec<(usize, usize)>,
         cand_idx: usize,
@@ -1344,7 +1402,7 @@ enum EqFrame {
         len: usize,
     },
     Map {
-        entries: Vec<(usize, usize)>,
+        entries: Vec<(usize, usize, u32)>,
         r_other: usize,
         idx: usize,
         cur_rk: usize,
@@ -1507,22 +1565,6 @@ impl EqDriver {
                     self.frames.pop();
                     self.on_custom_hook_ran();
                     self.pending_res = Some(ret.as_boolean().unwrap_or(false));
-                }
-                Some(EqFrame::Map {
-                    stage: MapEntryStage::HashingKey(hsub),
-                    ..
-                }) => {
-                    let step_res = hsub.step(w, pool, Some(ret));
-                    self.on_custom_hook_ran();
-                    match step_res {
-                        DriverStep::Call(c) => return DriverStep::Call(c),
-                        DriverStep::Done(res) => {
-                            if w.has_exception() {
-                                return DriverStep::Done(false);
-                            }
-                            self.handle_map_key_hash_done(w, pool, res.ok());
-                        }
-                    }
                 }
                 _ => return DriverStep::Done(false),
             }
@@ -1726,6 +1768,31 @@ impl EqDriver {
                         }
                         unreachable!("value_eq_depth_fast handles non-hooked RustInstance");
                     }
+                    Some(ObjectLayout::EnumVariant) => {
+                        let a = value_as_raw_ptr(vl).cast::<bex2_heap_types::EnumVariantObject>();
+                        let b = value_as_raw_ptr(vr).cast::<bex2_heap_types::EnumVariantObject>();
+                        if unsafe { (*a).owner != (*b).owner } {
+                            self.pending_res = Some(false);
+                            continue;
+                        }
+                        if let Some((iface, method_idx)) = lookup_structural_iface(w, HookKind::Eq)
+                            && let Some(call) = unsafe {
+                                resolve_virtual_hook_call(
+                                    w,
+                                    pool,
+                                    r_l,
+                                    Some(iface),
+                                    u32::try_from(method_idx)
+                                        .expect("Equals.eq method index fits u32"),
+                                    Some(r_r),
+                                )
+                            }
+                        {
+                            self.frames.push(EqFrame::AfterEqHook);
+                            return DriverStep::Call(call);
+                        }
+                        self.pending_res = Some(unsafe { (*a).index == (*b).index });
+                    }
                     Some(ObjectLayout::Array) => {
                         self.push_active(r_l, r_r);
                         self.frames.push(EqFrame::Array { r_l, r_r, idx: 0 });
@@ -1746,7 +1813,7 @@ impl EqDriver {
                         });
                     }
                     Some(ObjectLayout::Map) => {
-                        let entries = pool.push_map_entries_snapshot(w, vl);
+                        let entries = pool.push_map_entries_with_hashes_snapshot(w, vl);
                         let mb = value_as_raw_ptr(pool.get(w, r_r)).cast::<MapObject>();
                         let len_b = unsafe {
                             (&*(&raw const (*mb).len).cast::<AtomicU32>()).load(Ordering::Acquire)
@@ -1849,42 +1916,19 @@ impl EqDriver {
             self.pending_res = Some(false);
             return;
         };
-        let Some(EqFrame::Map {
-            r_other,
-            cur_rk,
-            cur_rv,
-            stage,
-            ..
-        }) = self.frames.last_mut()
-        else {
+        let Some(EqFrame::Map { r_other, stage, .. }) = self.frames.last_mut() else {
             return;
         };
-        let (r_other, cur_rk, cur_rv) = (*r_other, *cur_rk, *cur_rv);
+        let r_other = *r_other;
         let tmark = w.root_mark();
         let v_other = pool.get(w, r_other);
-        let v_key = pool.get(w, cur_rk);
         let tr_other = w.push_root(v_other);
-        let tr_key = w.push_root(v_key);
-        let lookup = unsafe { map_lookup_seqlock_fast(w, tr_other, tr_key, hash) };
-        match lookup {
-            Ok(Some(other_val)) => {
-                let r_ov = pool.push(w, other_val);
-                w.pop_roots_to(tmark);
-                *stage = MapEntryStage::ComparingValue;
-                self.pending_pair = Some((cur_rv, r_ov));
-                return;
-            }
-            Ok(None) => {
-                w.pop_roots_to(tmark);
-                self.pending_res = Some(false);
-                return;
-            }
-            Err(NeedsResumable) => {}
-        }
-        let (raw_cands, _snapshot_epoch) =
+        let (raw_cands, _snapshot_epoch, _len, _used) =
             unsafe { map_collect_seqlock_candidates_rooted(w, tr_other, hash) };
         w.pop_roots_to(tmark);
-        let candidates = pool.push_pairs_from_raw(w, raw_cands);
+        let raw_pairs: Vec<(Value, Value)> =
+            raw_cands.into_iter().map(|(_, k, v)| (k, v)).collect();
+        let candidates = pool.push_pairs_from_raw(w, raw_pairs);
         if candidates.is_empty() {
             self.pending_res = Some(false);
         } else {
@@ -1914,36 +1958,14 @@ impl EqDriver {
                     self.pending_res = Some(true);
                     return None;
                 }
-                let (rk, rv) = entries[*idx];
+                let (rk, rv, stored_hash) = entries[*idx];
                 *idx += 1;
                 *cur_rk = rk;
                 *cur_rv = rv;
-
-                match unsafe { hash_value_fast(w, pool.get(w, rk)) } {
-                    Ok(hash) => {
-                        self.handle_map_key_hash_done(w, pool, Some(hash));
-                        None
-                    }
-                    Err(FastHashErr::Unhashable(_)) => {
-                        self.pending_res = Some(false);
-                        None
-                    }
-                    Err(FastHashErr::NeedsResumable) => {
-                        let mut hsub = Box::new(HashDriver::new(rk));
-                        match hsub.step(w, pool, None) {
-                            DriverStep::Call(c) => {
-                                *stage = MapEntryStage::HashingKey(hsub);
-                                Some(c)
-                            }
-                            DriverStep::Done(res) => {
-                                self.handle_map_key_hash_done(w, pool, res.ok());
-                                None
-                            }
-                        }
-                    }
-                }
+                self.handle_map_key_hash_done(w, pool, Some(stored_hash));
+                None
             }
-            MapEntryStage::HashingKey(_) | MapEntryStage::ComparingValue => unreachable!(),
+            MapEntryStage::ComparingValue => unreachable!(),
             MapEntryStage::ProbingCandidates {
                 candidates,
                 cand_idx,
@@ -2068,7 +2090,9 @@ enum MapOpPhase {
         hash: u32,
         retries: u32,
         snapshot_epoch: u32,
-        candidates: Vec<(usize, usize)>,
+        snapshot_len: u32,
+        snapshot_used: u32,
+        candidates: Vec<(usize, usize, usize)>,
         cand_idx: usize,
         eq: EqDriver,
     },
@@ -2076,6 +2100,8 @@ enum MapOpPhase {
         hash: u32,
         retries: u32,
         saved_epoch: u32,
+        saved_len: u32,
+        saved_used: u32,
         first_insert_bucket: Option<usize>,
         candidates: Vec<(usize, Option<usize>, usize)>,
         cand_idx: usize,
@@ -2140,18 +2166,20 @@ impl MapOpDriver {
                                 w.pop_roots_to(tmark);
                                 return self.finish_read_outcome(w, pool, found);
                             }
-                            let (raw_cands, snapshot_epoch) =
+                            let (raw_cands, snapshot_epoch, snapshot_len, snapshot_used) =
                                 unsafe { map_collect_seqlock_candidates_rooted(w, tr_map, hash) };
                             w.pop_roots_to(tmark);
-                            let candidates = pool.push_pairs_from_raw(w, raw_cands);
+                            let candidates = pool.push_indexed_pairs_from_raw(w, raw_cands);
                             if candidates.is_empty() {
                                 return self.finish_read_outcome(w, pool, None);
                             }
-                            let ck0 = candidates[0].0;
+                            let ck0 = candidates[0].1;
                             self.phase = MapOpPhase::ReadCandidates {
                                 hash,
                                 retries,
                                 snapshot_epoch,
+                                snapshot_len,
+                                snapshot_used,
                                 candidates,
                                 cand_idx: 0,
                                 eq: EqDriver::new(ck0, self.r_key),
@@ -2194,8 +2222,13 @@ impl MapOpDriver {
                                 w.pop_roots_to(tmark);
                                 continue;
                             }
-                            let (raw_cands, first_insert_bucket, saved_epoch) =
-                                unsafe { map_collect_locked_candidates(obj, hash) };
+                            let (
+                                raw_cands,
+                                first_insert_bucket,
+                                saved_epoch,
+                                saved_len,
+                                saved_used,
+                            ) = unsafe { map_collect_locked_candidates(obj, hash) };
                             if raw_cands.is_empty() {
                                 if let Some(done) = self.apply_mut_locked(
                                     w,
@@ -2227,6 +2260,8 @@ impl MapOpDriver {
                                 hash,
                                 retries,
                                 saved_epoch,
+                                saved_len,
+                                saved_used,
                                 first_insert_bucket,
                                 candidates,
                                 cand_idx: 0,
@@ -2239,6 +2274,8 @@ impl MapOpDriver {
                     hash,
                     retries,
                     snapshot_epoch,
+                    snapshot_len,
+                    snapshot_used,
                     candidates,
                     cand_idx,
                     eq,
@@ -2251,36 +2288,85 @@ impl MapOpDriver {
                         let map_ptr = value_as_raw_ptr(pool.get(w, self.r_map)).cast::<MapObject>();
                         let cur_epoch = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
                         if cur_epoch != *snapshot_epoch {
-                            let next_retries = *retries + 1;
-                            if next_retries > MAX_MAP_HOOK_RETRIES {
-                                w.throw_panic(RtPanic::UserPanic(
-                                    "Map mutated concurrently or recursively during key equality comparison",
-                                ));
-                                return DriverStep::Done(match self.kind {
-                                    MapOpKind::Has => Value::boolean(false),
-                                    MapOpKind::GetOrNull
-                                    | MapOpKind::Remove
-                                    | MapOpKind::Get
-                                    | MapOpKind::SetReturningPrev
-                                    | MapOpKind::GetOrInsert => Value::NULL,
-                                });
+                            // In-place value updates to existing keys bump `epoch` for seqlock
+                            // readers without changing the map's key structure; verify whether
+                            // all snapshotted key slots remain intact before restarting lookup.
+                            let tmark = w.root_mark();
+                            let v_map = pool.get(w, self.r_map);
+                            let tr_map = w.push_root(v_map);
+                            let obj = unsafe { lock_container_rooted::<MapObject>(w, tr_map) };
+                            let fresh_epoch = unsafe { (*obj).epoch.load(Ordering::Relaxed) };
+                            let mut refreshed_vals: Vec<Value> =
+                                Vec::with_capacity(candidates.len());
+                            let mut structure_intact = unsafe { (*obj).len } == *snapshot_len
+                                && unsafe { (*obj).used } == *snapshot_used;
+                            if structure_intact {
+                                for &(ei, rk, _) in candidates.iter() {
+                                    if let Some(cur_val) = unsafe {
+                                        map_entry_value_if_key_unchanged(
+                                            obj,
+                                            ei,
+                                            *hash,
+                                            pool.get(w, rk),
+                                        )
+                                    } {
+                                        refreshed_vals.push(cur_val);
+                                    } else {
+                                        structure_intact = false;
+                                        break;
+                                    }
+                                }
                             }
-                            let hash = *hash;
-                            self.phase = MapOpPhase::Probe {
-                                hash,
-                                retries: next_retries,
-                            };
-                            continue;
+                            if structure_intact {
+                                // Refresh every candidate's cached value from the locked map so
+                                // in-place value updates to other candidates during `eq` are
+                                // observed instead of returning stale snapshotted values.
+                                for ((_, _, rv), fresh_val) in
+                                    candidates.iter().zip(refreshed_vals.iter().copied())
+                                {
+                                    pool.set(w, *rv, fresh_val);
+                                }
+                                let fresh_matched = matched.then(|| refreshed_vals[*cand_idx]);
+                                unsafe { unlock_container(obj) };
+                                w.pop_roots_to(tmark);
+                                *snapshot_epoch = fresh_epoch;
+                                if let Some(fresh_val) = fresh_matched {
+                                    return self.finish_read_outcome(w, pool, Some(fresh_val));
+                                }
+                            } else {
+                                unsafe { unlock_container(obj) };
+                                w.pop_roots_to(tmark);
+                                let next_retries = *retries + 1;
+                                if next_retries > MAX_MAP_HOOK_RETRIES {
+                                    w.throw_panic(RtPanic::UserPanic(
+                                        "Map mutated concurrently or recursively during key equality comparison",
+                                    ));
+                                    return DriverStep::Done(match self.kind {
+                                        MapOpKind::Has => Value::boolean(false),
+                                        MapOpKind::GetOrNull
+                                        | MapOpKind::Remove
+                                        | MapOpKind::Get
+                                        | MapOpKind::SetReturningPrev
+                                        | MapOpKind::GetOrInsert => Value::NULL,
+                                    });
+                                }
+                                let hash = *hash;
+                                self.phase = MapOpPhase::Probe {
+                                    hash,
+                                    retries: next_retries,
+                                };
+                                continue;
+                            }
                         }
                         if matched {
-                            let found_val = pool.get(w, candidates[*cand_idx].1);
+                            let found_val = pool.get(w, candidates[*cand_idx].2);
                             return self.finish_read_outcome(w, pool, Some(found_val));
                         }
                         *cand_idx += 1;
                         if *cand_idx >= candidates.len() {
                             return self.finish_read_outcome(w, pool, None);
                         }
-                        let ck = candidates[*cand_idx].0;
+                        let ck = candidates[*cand_idx].1;
                         *eq = EqDriver::new(ck, self.r_key);
                     }
                 },
@@ -2288,6 +2374,8 @@ impl MapOpDriver {
                     hash,
                     retries,
                     saved_epoch,
+                    saved_len,
+                    saved_used,
                     first_insert_bucket,
                     candidates,
                     cand_idx,
@@ -2298,7 +2386,7 @@ impl MapOpDriver {
                         if w.has_exception() {
                             return DriverStep::Done(Value::NULL);
                         }
-                        let probe_res = if matched {
+                        let mut probe_res = if matched {
                             let (ei, bi, _) = candidates[*cand_idx];
                             Some(Ok((ei, bi)))
                         } else {
@@ -2311,15 +2399,47 @@ impl MapOpDriver {
                                 Some(Err(*first_insert_bucket))
                             }
                         };
-                        let Some(probe_res) = probe_res else {
+                        let Some(mut probe_res) = probe_res.take() else {
                             continue;
                         };
-                        let (hash, retries, saved_epoch) = (*hash, *retries, *saved_epoch);
+                        let matched_cand_idx = matched.then_some(*cand_idx);
+                        let (hash, retries, saved_epoch, saved_len, saved_used) =
+                            (*hash, *retries, *saved_epoch, *saved_len, *saved_used);
                         let tmark = w.root_mark();
                         let v_map = pool.get(w, self.r_map);
                         let tr_map = w.push_root(v_map);
                         let obj = unsafe { lock_container_rooted::<MapObject>(w, tr_map) };
-                        if unsafe { (*obj).epoch.load(Ordering::Relaxed) } != saved_epoch {
+                        let structure_intact = if unsafe { (*obj).epoch.load(Ordering::Relaxed) }
+                            == saved_epoch
+                        {
+                            true
+                        } else {
+                            // Epoch bumped during `eq`: re-probe under the lock and accept ONLY
+                            // if the map's key structure and candidate chain are unchanged, using
+                            // the freshly probed bucket / insert slot so a concurrent rehash or
+                            // index build can never leave a stale bucket index.
+                            let (fresh_cands, fresh_fib, _, fresh_len, fresh_used) =
+                                unsafe { map_collect_locked_candidates(obj, hash) };
+                            let same_chain = fresh_len == saved_len
+                                && fresh_used == saved_used
+                                && fresh_cands.len() == candidates.len()
+                                && fresh_cands.iter().zip(candidates.iter()).all(
+                                    |(&(f_ei, _, f_key), &(s_ei, _, s_rk))| {
+                                        let s_key = pool.get(w, s_rk);
+                                        f_ei == s_ei
+                                            && f_key.header() == s_key.header()
+                                            && value_raw_payload(f_key) == value_raw_payload(s_key)
+                                    },
+                                );
+                            if same_chain {
+                                probe_res = match matched_cand_idx {
+                                    Some(mi) => Ok((fresh_cands[mi].0, fresh_cands[mi].1)),
+                                    None => Err(fresh_fib),
+                                };
+                            }
+                            same_chain
+                        };
+                        if !structure_intact {
                             unsafe { unlock_container(obj) };
                             w.pop_roots_to(tmark);
                             let next_retries = retries + 1;
@@ -3113,14 +3233,6 @@ enum DecodeFrame {
         cur_idx: usize,
         type_args: Vec<RealizedTy<TypeHead>>,
     },
-    Union {
-        node: JsonNode,
-        members: Vec<OwnedJsonTy>,
-        order: Vec<usize>,
-        next_idx: usize,
-        last_err: String,
-        type_args: Vec<RealizedTy<TypeHead>>,
-    },
     AfterFromJsonHook,
     FormatHookException(HookExceptionFormatter),
 }
@@ -3133,6 +3245,20 @@ struct JsonDecodeDriver {
 }
 
 impl JsonDecodeDriver {
+    fn container_depth(&self) -> usize {
+        self.frames
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f,
+                    DecodeFrame::Class { .. }
+                        | DecodeFrame::Array { .. }
+                        | DecodeFrame::Map { .. }
+                        | DecodeFrame::Tuple { .. }
+                )
+            })
+            .count()
+    }
     fn new(node: JsonNode, ty: OwnedJsonTy, opts: JsonReadOpts) -> Self {
         Self {
             aliased: opts.aliased,
@@ -3285,15 +3411,6 @@ impl JsonDecodeDriver {
                         self.pending_res = Some(Err(e.prepend_index(idx)));
                         continue;
                     }
-                    (DecodeFrame::Union { .. }, Ok(r_val)) => {
-                        self.frames.pop();
-                        self.pending_res = Some(Ok(r_val));
-                        continue;
-                    }
-                    (DecodeFrame::Union { last_err, .. }, Err(e)) => {
-                        let _ = w.take_exception();
-                        *last_err = e.into_display_string();
-                    }
                     (DecodeFrame::AfterFromJsonHook | DecodeFrame::FormatHookException(_), _) => {
                         unreachable!()
                     }
@@ -3331,16 +3448,42 @@ impl JsonDecodeDriver {
                         *field_idx += 1;
                         let field = &fields[i];
                         let field_jty = JsonTy::Template(&field.ty);
+                        if field.attrs.json_flatten {
+                            let claimed: Vec<&str> = fields
+                                .iter()
+                                .filter(|f| !(f.attrs.json_flatten || (aliased && f.attrs.skip)))
+                                .map(|f| field_json_key(f, aliased))
+                                .collect();
+                            let unclaimed: Vec<(String, JsonNode)> = obj_entries
+                                .iter()
+                                .filter(|(k, _)| !claimed.contains(&k.as_str()))
+                                .cloned()
+                                .collect();
+                            let flat_map = JsonNode::Object(unclaimed).to_baml_json(w);
+                            let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
+                            w.heap().store_slot(
+                                w.no_gc(),
+                                unsafe { &*instance_slots_ptr(cur_raw).add(type_args_count + i) },
+                                flat_map,
+                            );
+                            continue;
+                        }
                         if aliased && field.attrs.skip {
                             let realized_fty = realize_json_ty(w, field_jty, child_type_args);
                             let mut within = Vec::new();
                             let Some(empty_val) = empty_value_for_ty(w, &realized_fty, &mut within)
                             else {
+                                let cls_head = unsafe {
+                                    TypeHead::new(
+                                        *cls_ref.type_tag(),
+                                        class.cast::<bex2_heap_types::Object>(),
+                                    )
+                                };
                                 missing_err = Some(
                                     DecodeErr::new(format!(
-                                        "@skip field `{}` on class `{}` has no empty value",
-                                        &*field.name,
-                                        &**cls_ref.name()
+                                        "field `{}.{}` is `@sap.Skip`, so JSON leaves it out, and its type has no empty value to hold",
+                                        baml_type::HeadDisplay::head_display_name(&cls_head),
+                                        &*field.name
                                     ))
                                     .prepend_field(&field.name),
                                 );
@@ -3374,13 +3517,9 @@ impl JsonDecodeDriver {
                                 Value::NULL,
                             );
                         } else {
-                            missing_err = Some(
-                                DecodeErr::new(format!(
-                                    "missing required field `{lookup_name}` on class `{}`",
-                                    &**cls_ref.name()
-                                ))
-                                .prepend_field(lookup_name),
-                            );
+                            missing_err = Some(DecodeErr::new(format!(
+                                "missing required field `{lookup_name}`"
+                            )));
                             break;
                         }
                     }
@@ -3479,29 +3618,6 @@ impl JsonDecodeDriver {
                         self.pending_res = Some(Ok(r_tup));
                     }
                 }
-                DecodeFrame::Union {
-                    node,
-                    members,
-                    order,
-                    next_idx,
-                    last_err,
-                    type_args,
-                } => {
-                    if *next_idx >= order.len() {
-                        let msg = format!("value did not match any union variant ({last_err})");
-                        self.frames.pop();
-                        self.pending_res = Some(Err(DecodeErr::new(msg)));
-                    } else {
-                        let idx = order[*next_idx];
-                        *next_idx += 1;
-                        self.pending_task = Some(DecodeTask {
-                            node: node.clone(),
-                            ty: members[idx].clone(),
-                            type_args: type_args.clone(),
-                            skip_top_custom_hook: false,
-                        });
-                    }
-                }
                 DecodeFrame::AfterFromJsonHook | DecodeFrame::FormatHookException(_) => {
                     unreachable!()
                 }
@@ -3538,6 +3654,7 @@ impl JsonDecodeDriver {
         let opts = JsonReadOpts {
             aliased: self.aliased,
             skip_top_custom_hook,
+            structural_only: false,
         };
 
         // Delegate all primitives, enums, literals, and non-hooked subtrees to `parse_json_node_depth_fast`.
@@ -3547,7 +3664,7 @@ impl JsonDecodeDriver {
                 &node,
                 eff_ty.as_borrowed(),
                 &type_args,
-                self.frames.len(),
+                self.container_depth(),
                 opts,
             )
         } {
@@ -3562,8 +3679,28 @@ impl JsonDecodeDriver {
             Err(FastDecodeErr::NeedsResumable) => {}
         }
 
-        // Only compound/hooked types (Class, List, Map, Tuple, Union, TypeAlias) can return `NeedsResumable`.
+        // Only compound/hooked types (Class, Enum, List, Map, Tuple, Union, TypeAlias) can return `NeedsResumable`.
         match eff_ty {
+            OwnedJsonTy::Realized(RealizedTy::Enum(head))
+            | OwnedJsonTy::Template(TyTemplate::Enum(head)) => {
+                let en = unsafe { head.declaration().cast::<bex2_heap_types::EnumObject>() };
+                let Some(from_json_fn) = (unsafe { resolve_custom_enum_from_json_hook(w, en) })
+                else {
+                    unreachable!(
+                        "parse_json_node_depth_fast only returns NeedsResumable for hooked enums"
+                    );
+                };
+                let json_val = node.to_baml_json(w);
+                let r_json = pool.push(w, json_val);
+                self.frames.push(DecodeFrame::AfterFromJsonHook);
+                Some(HookCall {
+                    fn_ptr: from_json_fn,
+                    arg_roots: [Some(r_json), None],
+                    argc: 1,
+                    type_args_root: None,
+                    type_arg_count: 0,
+                })
+            }
             OwnedJsonTy::Realized(RealizedTy::Class(head, args)) => {
                 let class = unsafe { head.declaration().cast::<ClassObject>() };
                 self.start_class(w, pool, node, class, args.into_vec(), skip_top_custom_hook)
@@ -3706,7 +3843,7 @@ impl JsonDecodeDriver {
                 type_arg_count,
             });
         }
-        let JsonNode::Object(obj_entries) = node else {
+        let Some(obj_entries) = node.into_object() else {
             unreachable!("parse_json_node_depth_fast validated non-RUST class object shape");
         };
         let inst = unsafe { w.alloc_instance_val(class) };
@@ -3739,7 +3876,7 @@ impl JsonDecodeDriver {
         elem_ty: OwnedJsonTy,
         type_args: Vec<RealizedTy<TypeHead>>,
     ) {
-        let JsonNode::Array(items) = node else {
+        let Some(items) = node.into_array() else {
             unreachable!("parse_json_node_depth_fast validated JSON array");
         };
         let elem_ty_ptr = realize_json_ty_to_type_ptr(w, elem_ty.as_borrowed(), &type_args);
@@ -3762,7 +3899,11 @@ impl JsonDecodeDriver {
         val_ty: OwnedJsonTy,
         type_args: Vec<RealizedTy<TypeHead>>,
     ) {
-        let JsonNode::Object(entries) = node else {
+        if let Err(err) = check_map_key_type_decodable(w, key_ty.as_borrowed(), &type_args) {
+            self.pending_res = Some(Err(err));
+            return;
+        }
+        let Some(entries) = node.into_object() else {
             unreachable!("parse_json_node_depth_fast validated JSON object for map");
         };
         let map = alloc_typed_map(
@@ -3789,7 +3930,7 @@ impl JsonDecodeDriver {
         elem_tys: Vec<OwnedJsonTy>,
         type_args: Vec<RealizedTy<TypeHead>>,
     ) {
-        let JsonNode::Array(items) = node else {
+        let Some(items) = node.into_array() else {
             unreachable!("parse_json_node_depth_fast validated JSON array for tuple");
         };
         self.frames.push(DecodeFrame::Tuple {
@@ -3833,15 +3974,46 @@ impl JsonDecodeDriver {
         }
         let borrowed_members: Vec<JsonTy<'_>> =
             members.iter().map(OwnedJsonTy::as_borrowed).collect();
-        let order = rank_union_candidates(w, &node, &borrowed_members, &type_args, self.aliased);
-        self.frames.push(DecodeFrame::Union {
-            node,
-            members,
-            order,
-            next_idx: 0,
-            last_err: String::new(),
-            type_args,
-        });
+        if let Some(tagged_res) =
+            select_tagged_union_member(w, &node, &borrowed_members, &type_args, self.aliased)
+        {
+            match tagged_res {
+                Ok(chosen_ty) => {
+                    self.pending_task = Some(DecodeTask {
+                        node,
+                        ty: OwnedJsonTy::Realized(chosen_ty),
+                        type_args: Vec::new(),
+                        skip_top_custom_hook: false,
+                    });
+                }
+                Err(err) => {
+                    self.pending_res = Some(Err(err));
+                }
+            }
+            return;
+        }
+        match unsafe {
+            select_union_member_structurally(
+                w,
+                &node,
+                &borrowed_members,
+                &type_args,
+                self.container_depth(),
+                self.aliased,
+            )
+        } {
+            Ok((chosen_idx, _)) => {
+                self.pending_task = Some(DecodeTask {
+                    node,
+                    ty: members.into_iter().nth(chosen_idx).unwrap(),
+                    type_args,
+                    skip_top_custom_hook: false,
+                });
+            }
+            Err(err) => {
+                self.pending_res = Some(Err(err));
+            }
+        }
     }
 }
 
@@ -3881,14 +4053,15 @@ enum EncodeFrame {
         entries: Vec<(usize, usize)>,
         idx: usize,
         cur_key: String,
+        seen_keys: HashSet<String>,
         child_opts: JsonWriteOpts,
         out: Vec<(String, JsonNode)>,
     },
     Instance {
-        r_inst: usize,
-        class: ThinPtr<ClassObject>,
-        field_idx: usize,
+        entries: Vec<(String, usize, bool)>,
+        idx: usize,
         cur_key: String,
+        cur_is_flat: bool,
         child_opts: JsonWriteOpts,
         out: Vec<(String, JsonNode)>,
     },
@@ -3965,16 +4138,10 @@ impl JsonEncodeDriver {
         val: Value,
         opts: JsonWriteOpts,
     ) -> Result<JsonNode, FastSerializeErr> {
-        let mark = w.root_mark();
-        let mut fast_active = Vec::with_capacity(self.active.len());
-        for &r in &self.active {
-            let v = pool.get(w, r);
-            fast_active.push(w.push_root(v));
-        }
-        let res = unsafe {
-            value_to_json_node_depth_fast(w, val, &mut fast_active, self.frames.len(), opts)
-        };
-        w.pop_roots_to(mark);
+        let tmark = w.root_mark();
+        let active_roots = pool.push_active_roots(w, &self.active);
+        let res = unsafe { value_to_json_node_with_active_fast(w, val, &active_roots, opts) };
+        w.pop_roots_to(tmark);
         res
     }
 
@@ -4003,6 +4170,7 @@ impl JsonEncodeDriver {
             aliased: task.opts.aliased,
             omit_nulls: task.opts.omit_nulls,
             skip_top_custom_hook: false,
+            reject_non_finite: task.opts.reject_non_finite,
         };
         match unsafe { value_layout(val) } {
             Some(ObjectLayout::Cell) => {
@@ -4069,13 +4237,15 @@ impl JsonEncodeDriver {
                     return None;
                 }
                 let entries = pool.push_map_entries_snapshot(w, val);
+                let cap = entries.len();
                 self.active.push(task.r_val);
                 self.frames.push(EncodeFrame::Map {
                     entries,
                     idx: 0,
                     cur_key: String::new(),
+                    seen_keys: HashSet::with_capacity(cap),
                     child_opts,
-                    out: Vec::new(),
+                    out: Vec::with_capacity(cap),
                 });
             }
             Some(ObjectLayout::Instance) => {
@@ -4107,12 +4277,42 @@ impl JsonEncodeDriver {
                     self.frames.push(EncodeFrame::AfterToJsonHook);
                     return Some(call);
                 }
+                let type_args = usize::from(*cls_ref.type_args());
+                let fields_meta = cls_ref.fields();
+                if let Some(fb_idx) = fields_meta.iter().position(|f| f.attrs.json_fallback) {
+                    let raw_fv =
+                        unsafe { (*instance_slots_ptr(raw).add(type_args + fb_idx)).get_relaxed() };
+                    let fb_val = unwrap_cells(raw_fv).unwrap_or(raw_fv);
+                    self.pending_task = Some(EncodeTask {
+                        r_val: pool.push(w, fb_val),
+                        opts: child_opts,
+                    });
+                    return None;
+                }
+                let tmark = w.root_mark();
+                let inst_val = pool.get(w, task.r_val);
+                let r_inst = w.push_root(inst_val);
+                let rooted_field_slots =
+                    match unsafe { collect_instance_encode_fields_rooted(w, r_inst, task.opts) } {
+                        Ok(e) => e,
+                        Err(err) => {
+                            w.pop_roots_to(tmark);
+                            self.pending_res = Some(Err(err));
+                            return None;
+                        }
+                    };
+                let mut rooted_entries = Vec::with_capacity(rooted_field_slots.len());
+                for (k, r_v, is_flat) in rooted_field_slots {
+                    let pool_slot = pool.push(w, w.get_root(r_v));
+                    rooted_entries.push((k, pool_slot, is_flat));
+                }
+                w.pop_roots_to(tmark);
                 self.active.push(task.r_val);
                 self.frames.push(EncodeFrame::Instance {
-                    r_inst: task.r_val,
-                    class,
-                    field_idx: 0,
+                    entries: rooted_entries,
+                    idx: 0,
                     cur_key: String::new(),
+                    cur_is_flat: false,
                     child_opts,
                     out: Vec::new(),
                 });
@@ -4175,10 +4375,14 @@ impl JsonEncodeDriver {
                         }
                     } else {
                         // A custom `ToJson` method owns its whole subtree: outer
-                        // `naming` and `omit_nulls` do not reach inside it.
+                        // `naming` and `omit_nulls` do not reach inside it, while
+                        // `stringify` still rejects non-finite floats.
                         self.pending_task = Some(EncodeTask {
                             r_val: pool.push(w, ret),
-                            opts: JsonWriteOpts::default(),
+                            opts: JsonWriteOpts {
+                                reject_non_finite: matches!(self.output, EncodeOutput::Text(_)),
+                                ..JsonWriteOpts::default()
+                            },
                         });
                     }
                 }
@@ -4226,10 +4430,22 @@ impl JsonEncodeDriver {
                     (EncodeFrame::Instance { cur_key, out, .. }, Ok(jv)) => {
                         out.push((std::mem::take(cur_key), jv));
                     }
-                    (EncodeFrame::Instance { cur_key, .. }, Err(e)) => {
+                    (
+                        EncodeFrame::Instance {
+                            cur_key,
+                            cur_is_flat,
+                            ..
+                        },
+                        Err(e),
+                    ) => {
                         let k = std::mem::take(cur_key);
+                        let is_flat = *cur_is_flat;
                         self.pop_frame();
-                        self.pending_res = Some(Err(e.prepend_field(&k)));
+                        self.pending_res = Some(Err(if is_flat {
+                            e.prepend_key(&k)
+                        } else {
+                            e.prepend_field(&k)
+                        }));
                         continue;
                     }
                     (EncodeFrame::AfterToJsonHook | EncodeFrame::FormatHookException(_), _) => {
@@ -4299,6 +4515,7 @@ impl JsonEncodeDriver {
                     entries,
                     idx,
                     cur_key,
+                    seen_keys,
                     child_opts,
                     out,
                 } => {
@@ -4312,6 +4529,16 @@ impl JsonEncodeDriver {
                         let ek_now = pool.get(w, r_ek);
                         match unsafe { encode_map_key_str(ek_now, child_opts.aliased) } {
                             Ok(k_str) => {
+                                if !seen_keys.insert(k_str.clone()) {
+                                    self.pop_frame();
+                                    self.pending_res = Some(Err(SerializeErr::new(
+                                        "map_key",
+                                        format!(
+                                            "duplicate JSON object key `{k_str}` after key conversion"
+                                        ),
+                                    )));
+                                    continue;
+                                }
                                 *cur_key = k_str;
                                 self.pending_task = Some(EncodeTask {
                                     r_val: r_ev,
@@ -4326,44 +4553,26 @@ impl JsonEncodeDriver {
                     }
                 }
                 EncodeFrame::Instance {
-                    r_inst,
-                    class,
-                    field_idx,
+                    entries,
+                    idx,
                     cur_key,
+                    cur_is_flat,
                     child_opts,
                     out,
                 } => {
-                    let cls_ref = unsafe { class.as_ref() };
-                    let fields = cls_ref.fields();
-                    let type_args = usize::from(*cls_ref.type_args());
-                    let mut queued = false;
-                    while *field_idx < fields.len() {
-                        let i = *field_idx;
-                        *field_idx += 1;
-                        let field = &fields[i];
-                        if child_opts.aliased && field.attrs.skip {
-                            continue;
-                        }
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
-                        let raw_fv = unsafe {
-                            (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed()
-                        };
-                        let fv = unwrap_cells(raw_fv).unwrap_or(raw_fv);
-                        if (child_opts.omit_nulls || field.attrs.json_omit_null) && fv.is_null() {
-                            continue;
-                        }
-                        field_json_key(field, child_opts.aliased).clone_into(cur_key);
-                        self.pending_task = Some(EncodeTask {
-                            r_val: pool.push(w, fv),
-                            opts: *child_opts,
-                        });
-                        queued = true;
-                        break;
-                    }
-                    if !queued {
+                    if *idx >= entries.len() {
                         let obj = JsonNode::Object(std::mem::take(out));
                         self.pop_frame();
                         self.pending_res = Some(Ok(obj));
+                    } else {
+                        let i = *idx;
+                        *idx += 1;
+                        *cur_key = std::mem::take(&mut entries[i].0);
+                        *cur_is_flat = entries[i].2;
+                        self.pending_task = Some(EncodeTask {
+                            r_val: entries[i].1,
+                            opts: *child_opts,
+                        });
                     }
                 }
                 EncodeFrame::AfterToJsonHook | EncodeFrame::FormatHookException(_) => {
@@ -4805,7 +5014,6 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
     }
 
     let mut text = String::new();
-    let mut needs_resumable = false;
     for (i, &(r_err, r_trace)) in links.iter().rev().enumerate() {
         if i > 0 {
             text.push_str(CHAIN_SEP);
@@ -4813,40 +5021,12 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
         let trace_str = unsafe { format_stack_trace_value(w.get_root(r_trace)) };
         let _ = write!(text, "{trace_str}");
         let err_val = w.get_root(r_err);
-        let err_str = if let Some(s) = unsafe { read_str(err_val) } {
-            s.to_string()
-        } else {
-            match unsafe { format_value_fast(w, err_val, true) } {
-                Ok(s) => s,
-                Err(NeedsResumable) => {
-                    needs_resumable = true;
-                    break;
-                }
-            }
-        };
+        let err_str = unsafe { format_error_value_structural(w, err_val) };
         let _ = write!(text, "\n{err_str}");
     }
-    if !needs_resumable {
-        w.pop_roots_to(mark);
-        let res = w.alloc_string_val(text.trim_end());
-        return step.write_done(res);
-    }
-
-    let pool = RootPool::new(w);
-    let mut driver_links = Vec::with_capacity(links.len());
-    for (r_err, r_trace) in links {
-        let trace_str = unsafe { format_stack_trace_value(w.get_root(r_trace)) };
-        driver_links.push((pool.push(w, w.get_root(r_err)), trace_str));
-    }
-    let driver = DriverState::format(FormatOpDriver {
-        sub: None,
-        mode: FormatOpDriverMode::ErrorContext {
-            links: driver_links,
-            first: true,
-            acc: String::new(),
-        },
-    });
-    start_driver(w, &pool, mark, driver, step)
+    w.pop_roots_to(mark);
+    let res = w.alloc_string_val(text.trim_end());
+    step.write_done(res)
 }
 
 #[unsafe(no_mangle)]
@@ -5341,6 +5521,7 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
     let opts = JsonReadOpts {
         aliased: aliased != 0,
         skip_top_custom_hook: false,
+        structural_only: false,
     };
     match unsafe {
         crate::json_stream::parse_json_str_direct(w, &raw, owned_ty.as_borrowed(), opts)
@@ -5379,10 +5560,11 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
     let opts = JsonReadOpts {
         aliased: aliased != 0,
         skip_top_custom_hook: skip_top_custom_hook != 0,
+        structural_only: false,
     };
     let mark = w.root_mark();
     let r_val = w.push_root(val);
-    if let Some(decoded) = unsafe {
+    match unsafe {
         crate::json_stream::decode_baml_val_direct(
             w,
             w.get_root(r_val),
@@ -5390,8 +5572,16 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
             opts,
         )
     } {
-        w.pop_roots_to(mark);
-        return step.write_done(decoded);
+        crate::json_stream::DirectToOutcome::Ok(decoded) => {
+            w.pop_roots_to(mark);
+            return step.write_done(decoded);
+        }
+        crate::json_stream::DirectToOutcome::Fatal(err) => {
+            w.pop_roots_to(mark);
+            throw_json_decode_error(w, &err);
+            return step.write_done(Value::NULL);
+        }
+        crate::json_stream::DirectToOutcome::Fallback => {}
     }
     let node_res = unsafe { JsonNode::from_baml_json(w, w.get_root(r_val)) };
     w.pop_roots_to(mark);
@@ -5472,6 +5662,7 @@ pub unsafe extern "C" fn baml_rt_json_stringify_start(
         aliased: aliased != 0,
         omit_nulls: omit_nulls != 0,
         skip_top_custom_hook: false,
+        reject_non_finite: true,
     };
     start_json_encode(w, val, opts, EncodeOutput::Text(indent_str), step)
 }
@@ -5493,6 +5684,7 @@ pub unsafe extern "C" fn baml_rt_json_from_start(
         aliased: aliased != 0,
         omit_nulls: omit_nulls != 0,
         skip_top_custom_hook: skip_top_custom_hook != 0,
+        reject_non_finite: false,
     };
     start_json_encode(
         w,

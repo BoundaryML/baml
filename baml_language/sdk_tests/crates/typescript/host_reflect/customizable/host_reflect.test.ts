@@ -12,26 +12,26 @@ import {
 } from "./baml_sdk/index.js";
 
 describe("BEP-066 TypeScript host boundary", () => {
-  it("runtime_enum_definition_decodes_alias", () => {
-    const red = reflect.Enum.value_sync("RED", { alias: "k7", description: "warm" });
+  it("runtime_enum_definition_decodes_variant", () => {
+    const red = reflect.Enum.value_sync("RED");
     const category = reflect.Enum.new_sync("Category", [red, "BLUE"]);
 
     expect(category).toBeInstanceOf(BamlType);
-    expect(HostParse_sync<string>('"k7"', { $types: { T: category } })).toBe("RED");
+    expect(HostParse_sync<string>('"RED"', { $types: { T: category } })).toBe("RED");
   });
 
-  it("runtime_class_definition_preserves_nested_metadata", () => {
+  it("runtime_class_definition_decodes_nested_types", () => {
     const category = reflect.Enum.new_sync("Category", [
-      reflect.Enum.value_sync("RED", { alias: "k7" }),
+      reflect.Enum.value_sync("RED"),
     ]);
     const record = reflect.Class.new_sync("RuntimeRecord", {
-      label: reflect.Type.of(String).meta({ alias: "display_label" }),
+      label: reflect.Type.of(String),
       category,
       scores: reflect.Type.of("int").array(),
     });
 
     const parsed = HostParse_sync<Record<string, unknown>>(
-      '{"display_label":"ok","category":"k7","scores":[1,2]}',
+      '{"label":"ok","category":"RED","scores":[1,2]}',
       { $types: { T: record } },
     );
     expect(parsed).toEqual({ label: "ok", category: "RED", scores: [1, 2] });

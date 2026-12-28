@@ -27,7 +27,7 @@ on:
       ref:
         description: "Git ref to build the plugin from."
         type: string
-        default: canary
+        default: main
         required: false
 
 permissions:

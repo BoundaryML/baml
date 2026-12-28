@@ -1558,6 +1558,9 @@ enum PendingDiag<'db> {
         first: Ty,
         other: Ty,
     },
+    TagArgNotConstant {
+        expr: ExprId,
+    },
 }
 
 /// Grows one map per slice; consumers must treat a missing entry as "not
@@ -2168,6 +2171,36 @@ fn infer_parameter_defaults<'db>(
     infer_body_impl(db, BodyOwnerId::ParameterDefaults(function))
 }
 
+/// TRACKED: a class's typed-tag argument expressions as its own inference root.
+#[salsa::tracked(returns(ref))]
+fn infer_class_tags<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: baml_compiler2_hir::loc::ClassLoc<'db>,
+) -> InferenceResult<'db> {
+    if crate::tags::checked_class_tags(db, class)
+        .arg_checks
+        .is_empty()
+    {
+        return InferenceResult::empty(baml_type::Ty::Never);
+    }
+    infer_body_impl(db, BodyOwnerId::ClassTags(class))
+}
+
+/// TRACKED: an enum's typed-tag argument expressions as its own inference root.
+#[salsa::tracked(returns(ref))]
+fn infer_enum_tags<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    enm: baml_compiler2_hir::loc::EnumLoc<'db>,
+) -> InferenceResult<'db> {
+    if crate::tags::checked_enum_tags(db, enm)
+        .arg_checks
+        .is_empty()
+    {
+        return InferenceResult::empty(baml_type::Ty::Never);
+    }
+    infer_body_impl(db, BodyOwnerId::EnumTags(enm))
+}
+
 /// The bounds the owner declared — the param env a body owner's inference
 /// runs in (each rigid type variable's declared bound conjunction), in the
 /// declaration side's own plain vocabulary (the lowering ctx and the fact
@@ -2180,7 +2213,9 @@ pub(crate) fn owner_declared_bounds<'db>(
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
             crate::lower::function_generic_bounds(db, function)
         }
-        BodyOwnerId::Let(_) => FxHashMap::default(),
+        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+            FxHashMap::default()
+        }
     }
 }
 
@@ -2198,6 +2233,8 @@ pub fn infer_body<'db>(
         BodyOwnerId::Function(function) => infer_function_body(db, function),
         BodyOwnerId::Let(let_binding) => infer_let_body(db, let_binding),
         BodyOwnerId::ParameterDefaults(function) => infer_parameter_defaults(db, function),
+        BodyOwnerId::ClassTags(class) => infer_class_tags(db, class),
+        BodyOwnerId::EnumTags(enm) => infer_enum_tags(db, enm),
     }
 }
 
@@ -2254,6 +2291,8 @@ pub fn checked_body<'db>(
         BodyOwnerId::Function(function) => checked_function_body(db, function),
         BodyOwnerId::Let(let_binding) => checked_let_body(db, let_binding),
         BodyOwnerId::ParameterDefaults(function) => checked_parameter_defaults(db, function),
+        BodyOwnerId::ClassTags(class) => checked_class_tags_body(db, class),
+        BodyOwnerId::EnumTags(enm) => checked_enum_tags_body(db, enm),
     }
     .as_ref()
 }
@@ -2280,6 +2319,22 @@ fn checked_parameter_defaults<'db>(
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
     checked_body_impl(db, infer_parameter_defaults(db, function))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_class_tags_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: baml_compiler2_hir::loc::ClassLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(db, infer_class_tags(db, class))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_enum_tags_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    enm: baml_compiler2_hir::loc::EnumLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(db, infer_enum_tags(db, enm))
 }
 
 fn checked_body_impl<'db>(
@@ -2364,6 +2419,9 @@ fn infer_body_impl<'db>(
                 .map(crate::impls::interned_ty),
             None,
         ),
+        BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+            (Vec::new(), Vec::new(), None, None)
+        }
     };
     let concrete_self = match owner {
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
@@ -2385,13 +2443,13 @@ fn infer_body_impl<'db>(
                 _ => crate::lower::owner_self_ty(db, function),
             }
         }
-        BodyOwnerId::Let(_) => None,
+        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
     };
     let impl_target = match owner {
         BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
             crate::lower::owner_impl_target(db, function, &frame)
         }
-        BodyOwnerId::Let(_) => None,
+        BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
     };
     let lower = lower_ctx_for_file(db, owner.file(db))
         .with_frame(frame)
@@ -2425,6 +2483,40 @@ fn infer_body_impl<'db>(
                     _ => {
                         ctx.infer_expr(arena, default.expr.expr(), &Expectation::None);
                     }
+                }
+            }
+            ctx.check_tag_values(arena);
+            ctx.backfill_untyped_patterns(arena);
+        }
+    } else if matches!(owner, BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_)) {
+        // The tag arena has no single root: each matched tag argument checks
+        // against its `build_tag` parameter's declared type and must satisfy
+        // the compile-time constant expression gate.
+        let arg_checks: &[(ExprId, Option<baml_type::Ty>)] = match owner {
+            BodyOwnerId::ClassTags(class) => &crate::tags::checked_class_tags(db, class).arg_checks,
+            BodyOwnerId::EnumTags(enm) => &crate::tags::checked_enum_tags(db, enm).arg_checks,
+            _ => unreachable!(),
+        };
+        if let Some(arena) = body.expr_body() {
+            ctx.register_property_shorthands(arena);
+            for (expr_id, expected) in arg_checks {
+                match expected {
+                    Some(ty) => {
+                        let expected_ty = crate::impls::interned_ty(ty);
+                        if expected_ty.has_error() {
+                            ctx.infer_expr(arena, *expr_id, &Expectation::None);
+                        } else {
+                            ctx.check_expr(arena, *expr_id, &expected_ty);
+                        }
+                    }
+                    None => {
+                        ctx.infer_expr(arena, *expr_id, &Expectation::None);
+                    }
+                }
+                if !crate::tags::is_const_tag_expr(db, arena, *expr_id, &ctx.result, |ty| {
+                    ty.has_error()
+                }) {
+                    ctx.report(PendingDiag::TagArgNotConstant { expr: *expr_id });
                 }
             }
             ctx.check_tag_values(arena);
@@ -2849,9 +2941,14 @@ impl<'db> InferenceContext<'db> {
     /// included - their frame names their scope).
     fn metadata_key(&self, expr: ExprId) -> Option<ExprMetadataKey> {
         let scope = self.current_scope()?;
-        let defaults_owner = matches!(self.owner, BodyOwnerId::ParameterDefaults(_));
-        let metadata_scope = if defaults_owner && Some(scope) == self.owner_scope {
-            ExprMetadataScope::ParameterDefault(scope)
+        let metadata_scope = if Some(scope) == self.owner_scope {
+            match self.owner {
+                BodyOwnerId::ParameterDefaults(_) => ExprMetadataScope::ParameterDefault(scope),
+                BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+                    ExprMetadataScope::TagArg(scope)
+                }
+                BodyOwnerId::Function(_) | BodyOwnerId::Let(_) => ExprMetadataScope::Body(scope),
+            }
         } else {
             ExprMetadataScope::Body(scope)
         };
@@ -3368,7 +3465,7 @@ impl<'db> InferenceContext<'db> {
             BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
                 Some(function)
             }
-            BodyOwnerId::Let(_) => None,
+            BodyOwnerId::Let(_) | BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => None,
         }
     }
 
@@ -4977,6 +5074,19 @@ impl<'db> InferenceContext<'db> {
                 };
                 self.lower_pattern(body, pattern, &settled);
             }
+            // Typed wildcard `let _: T = expr` (lowered to a pure type
+            // ascription pattern): check the initializer against the written
+            // type just like `let x: T = expr`, without introducing a binding.
+            Pattern::Type(_) | Pattern::Or(_) => {
+                if let Some(annotation_ty) = self.pattern_ascription_ty(body, pattern) {
+                    if let Some(init) = initializer {
+                        self.check_expr(body, init, &annotation_ty);
+                    }
+                    self.lower_pattern(body, pattern, &annotation_ty);
+                } else {
+                    self.infer_let_destructure(body, pattern, initializer, false);
+                }
+            }
             // Destructures: the pattern walk records each binding's type
             // itself; the let-level entry keeps the initializer type for
             // the pattern node (refutability is S17's diagnostic).
@@ -5200,11 +5310,7 @@ impl<'db> InferenceContext<'db> {
                 let alternatives = alternatives.clone();
                 let mut members = Vec::new();
                 for alt in alternatives {
-                    if !matches!(body.patterns[alt], Pattern::Type(_)) {
-                        return None;
-                    }
-                    let type_ref = self.type_refs.pattern_types.get(&alt).copied()?;
-                    members.push(self.lower_body_annotation(type_ref));
+                    members.push(self.pattern_ascription_ty(body, alt)?);
                 }
                 Some(Ty::union(members))
             }
@@ -7191,33 +7297,14 @@ impl<'db> InferenceContext<'db> {
             .cloned()
             .collect();
         let ret = ret.clone();
-        // Labels select parameters by name; unlabeled arguments fill positionally.
-        // An unknown label falls back to its position for type checking only.
-        let matched: Vec<Option<usize>> = args
+        let param_specs: Vec<crate::call_args::CallParamSpec<'_>> = params
             .iter()
-            .enumerate()
-            .map(|(index, arg)| match &arg.label {
-                Some(label) => params
-                    .iter()
-                    .position(|param| param.name.as_ref() == Some(label))
-                    .or_else(|| params.get(index).map(|_| index)),
-                None => params.get(index).map(|_| index),
+            .map(|param| crate::call_args::CallParamSpec {
+                name: param.name.as_ref(),
+                mode: param.mode,
             })
             .collect();
-        // An UNKNOWN label's positional fallback types the value but
-        // never FILLS the parameter: `search(q = "cats")` still owes
-        // `query`, so both the unknown-label and missing-required
-        // diagnostics report.
-        let label_fallback: Vec<bool> = args
-            .iter()
-            .map(|arg| {
-                arg.label.as_ref().is_some_and(|label| {
-                    !params
-                        .iter()
-                        .any(|param| param.name.as_ref() == Some(label))
-                })
-            })
-            .collect();
+        let match_result = crate::call_args::match_call_args(args, &param_specs);
         let is_lambda_arg =
             |arg: &baml_compiler2_ast::CallArg| matches!(body.exprs[arg.expr], Expr::Lambda(_));
         for pass in 0..2 {
@@ -7225,7 +7312,7 @@ impl<'db> InferenceContext<'db> {
                 if (pass == 0) == is_lambda_arg(arg) {
                     continue;
                 }
-                match matched[index] {
+                match match_result.matched[index] {
                     Some(param_index) => {
                         self.check_expr(body, arg.expr, &params[param_index].ty);
                     }
@@ -7236,65 +7323,26 @@ impl<'db> InferenceContext<'db> {
                 }
             }
         }
-        // Parameter-ordered bindings: provided slots from the matching,
-        // omitted OPTIONAL slots as defaults (required gaps get no entry;
-        // arity is S17's).
-        let mut slots: Vec<Option<ExprId>> = vec![None; params.len()];
-        for (index, arg) in args.iter().enumerate() {
-            if let Some(param_index) = matched[index]
-                && slots[param_index].is_none()
-                && !label_fallback[index]
-            {
-                slots[param_index] = Some(arg.expr);
-            }
-        }
         {
-            let provided = args.len();
-            let required = params
-                .iter()
-                .filter(|param| param.mode == baml_type::FunctionParamMode::Required)
-                .count();
-            let reports_before = self.journals.pending_diags.len();
-            if provided > params.len() {
-                self.report(PendingDiag::ArgCountMismatch {
-                    expr: call,
-                    expected: params.len(),
-                    got: provided,
-                });
-            } else {
-                let saw_named = args.iter().any(|arg| arg.label.as_ref().is_some());
-                let unfilled: Vec<usize> = (0..params.len())
-                    .filter(|&param_index| {
-                        params[param_index].mode == baml_type::FunctionParamMode::Required
-                            && slots[param_index].is_none()
-                    })
-                    .collect();
-                if !unfilled.is_empty() {
-                    if saw_named {
-                        // A named call reports each missing parameter BY
-                        // NAME (the count would misread as positional).
-                        for param_index in unfilled {
-                            if let Some(name) = params[param_index].name.clone() {
-                                self.report(PendingDiag::MissingNamedArg { expr: call, name });
-                            } else {
-                                self.report(PendingDiag::ArgCountMismatch {
-                                    expr: call,
-                                    expected: required,
-                                    got: provided,
-                                });
-                                break;
-                            }
+            if !match_result.arity_issues.is_empty() {
+                for issue in &match_result.arity_issues {
+                    match issue {
+                        crate::call_args::CallArgIssue::ArgCountMismatch { expected, got } => {
+                            self.report(PendingDiag::ArgCountMismatch {
+                                expr: call,
+                                expected: *expected,
+                                got: *got,
+                            });
                         }
-                    } else {
-                        self.report(PendingDiag::ArgCountMismatch {
-                            expr: call,
-                            expected: required,
-                            got: provided,
-                        });
+                        crate::call_args::CallArgIssue::MissingNamedArg { name } => {
+                            self.report(PendingDiag::MissingNamedArg {
+                                expr: call,
+                                name: name.clone(),
+                            });
+                        }
+                        _ => {}
                     }
                 }
-            }
-            if self.journals.pending_diags.len() > reports_before {
                 // The arity report owns every class the parameters carry:
                 // a slot only a missing argument would have determined is
                 // its cascade, not a "cannot infer" of its own.
@@ -7302,59 +7350,36 @@ impl<'db> InferenceContext<'db> {
                     self.table.taint_vars_in(&param.ty);
                 }
             }
-            // Argument-form rules (TIR's family): a positional
-            // argument after a named one; a DEFAULTED parameter
-            // supplied positionally (by-name only); a repeated name.
-            let mut seen_named = false;
-            let mut seen_labels: Vec<&baml_type::Name> = Vec::new();
-            for (index, arg) in args.iter().enumerate() {
-                match &arg.label {
-                    Some(label) => {
-                        // A named argument can also duplicate a parameter
-                        // already supplied positionally. Report it once,
-                        // including when the label itself was repeated.
-                        let duplicates_binding = !label_fallback[index]
-                            && matched[index].is_some_and(|param_index| {
-                                slots[param_index].is_some_and(|first| first != arg.expr)
-                            });
-                        if seen_labels.contains(&label) || duplicates_binding {
-                            self.report(PendingDiag::DuplicateNamedArg {
-                                expr: arg.expr,
-                                name: label.clone(),
-                            });
-                        }
-                        seen_labels.push(label);
-                        seen_named = true;
+            for issue in &match_result.form_issues {
+                match issue {
+                    crate::call_args::CallArgIssue::DuplicateNamedArg { expr, name, .. } => {
+                        self.report(PendingDiag::DuplicateNamedArg {
+                            expr: *expr,
+                            name: name.clone(),
+                        });
                     }
-                    None if seen_named => {
-                        self.report(PendingDiag::PositionalAfterNamed { expr: arg.expr });
+                    crate::call_args::CallArgIssue::PositionalAfterNamed { expr, .. } => {
+                        self.report(PendingDiag::PositionalAfterNamed { expr: *expr });
                     }
-                    None => {
-                        if let Some(param_index) = matched[index]
-                            && params[param_index].mode == baml_type::FunctionParamMode::Optional
-                            && let Some(name) = params[param_index].name.clone()
-                        {
-                            self.report(PendingDiag::PositionalDefaultedArg {
-                                expr: arg.expr,
-                                name,
-                            });
-                        }
+                    crate::call_args::CallArgIssue::PositionalDefaultedArg {
+                        expr, name, ..
+                    } => {
+                        self.report(PendingDiag::PositionalDefaultedArg {
+                            expr: *expr,
+                            name: name.clone(),
+                        });
                     }
-                }
-            }
-            for arg in args {
-                if let Some(label) = &arg.label
-                    && !params
-                        .iter()
-                        .any(|param| param.name.as_ref() == Some(label))
-                {
-                    self.report(PendingDiag::UnknownNamedArg {
-                        expr: call,
-                        name: label.clone(),
-                    });
+                    crate::call_args::CallArgIssue::UnknownNamedArg { name, .. } => {
+                        self.report(PendingDiag::UnknownNamedArg {
+                            expr: call,
+                            name: name.clone(),
+                        });
+                    }
+                    _ => {}
                 }
             }
         }
+        let slots = match_result.slots;
         let bindings: Vec<ParamBinding> = slots
             .iter()
             .enumerate()
@@ -9011,6 +9036,19 @@ impl<'db> InferenceContext<'db> {
             (OwnArgs::Call(call), skip) if skip > 0 => OwnArgs::CallSkip(call, skip),
             (own, _) => own,
         };
+        // When a single-segment compiler alias (`set`) is shadowed by a
+        // top-level value binding (`const set: int[] = [1]`), static
+        // constructors (`set.from(...)`, `set.new()`) still resolve to the
+        // alias class, while instance methods (`set.length()`) fall through
+        // to the global receiver instead of being hijacked as UFCS calls.
+        let static_only = matches!(
+            prefix,
+            [single] if baml_type::compiler_aliases::by_spelling(single.as_str()).is_some()
+        ) && self.lower.resolve_type(head, prefix).is_none()
+            && self.lower.resolve_value(head, prefix).is_some();
+        if static_only && self.class_method_takes_self(class, member) {
+            return None;
+        }
         let inherent = match class {
             DeclRef::Source(class) => self.source_class_static_value(
                 class,
@@ -9032,10 +9070,39 @@ impl<'db> InferenceContext<'db> {
         if inherent.is_some() {
             return inherent;
         }
+        if static_only {
+            return None;
+        }
         // TIER: a type-qualified implements-block member on a class, wherever
         // it is declared - the bare spelling of the `(C as I).item` projection
         // with the interface INFERRED.
         self.class_impl_static_value(class, pinned, member, own, anchor, record_at)
+    }
+
+    /// Whether inherent method `member` on `class` takes a `self` receiver.
+    fn class_method_takes_self(&self, class: ClassRef<'db>, member: &baml_type::Name) -> bool {
+        match class {
+            DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(self.db, class)
+                .methods
+                .iter()
+                .copied()
+                .find(|&method| {
+                    baml_compiler2_hir::item_data::function_data(self.db, method).name == *member
+                })
+                .is_some_and(|method| {
+                    function_signature(self.db, method)
+                        .params
+                        .first()
+                        .is_some_and(|p| p.name.as_str() == "self")
+                }),
+            DeclRef::External(class) => extern_class_method(self.db, class.head(self.db), member)
+                .is_some_and(|method| {
+                    extern_function_row(self.db, method)
+                        .params
+                        .first()
+                        .is_some_and(|p| p.name.as_deref() == Some("self"))
+                }),
+        }
     }
 
     /// The inherent tier of [`Self::class_static_value`] for a class served
@@ -9475,7 +9542,27 @@ impl<'db> InferenceContext<'db> {
             Some(ref def) => self
                 .resolved_type_alias_info(def)
                 .filter(|info| !info.params.is_empty()),
-            None => None,
+            None => {
+                // Generic class aliases like `set` -> `baml.Set<T>` resolve
+                // unpinned so static calls (`set.new<int>()`, `set.from([...])`,
+                // `set<int>.new()`) instantiate the class's generic parameter
+                // at the call site.
+                if let [single] = prefix
+                    && let Some(alias) = baml_type::compiler_aliases::by_spelling(single.as_str())
+                    && matches!(
+                        alias.construction,
+                        baml_type::compiler_aliases::Construction::Class
+                    )
+                    && alias.arity > 0
+                    && let Some(name) = alias.definition.and_then(|d| d.decl_name(self.lang()))
+                {
+                    let probe = Ty::intern(baml_type::interned::InferTy::Class(name, [].into()));
+                    if let Some((class_ref, _)) = self.class_ref_for_ty(&probe) {
+                        return Some((class_ref, None, 0));
+                    }
+                }
+                None
+            }
         };
         if let Some(alias_info) = alias_info {
             let (_, target, consumed) = self.instantiate_qualifier_generic_alias(
@@ -9532,8 +9619,8 @@ impl<'db> InferenceContext<'db> {
             [single] => {
                 baml_type::compiler_aliases::by_spelling(single.as_str()).and_then(|alias| {
                     match alias.construction {
-                        // `image` names its class, wherever the qualifier is.
-                        baml_type::compiler_aliases::Construction::Class => {
+                        // `image` names its 0-arity class, wherever the qualifier is.
+                        baml_type::compiler_aliases::Construction::Class if alias.arity == 0 => {
                             let name = alias.definition?.decl_name(self.lang())?;
                             Some(crate::lower::class_ty(self.lang(), name, Vec::new()))
                         }
@@ -15949,6 +16036,15 @@ impl<'db> InferenceContext<'db> {
                             },
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
+                            related: Vec::new(),
+                        });
+                        continue;
+                    }
+                    PendingDiag::TagArgNotConstant { expr } => {
+                        diags.push(TirDiagnostic {
+                            error: TirTypeError::TagArgNotConstant,
+                            severity: crate::diagnostics::DiagnosticSeverity::Error,
+                            primary: DiagnosticLocation::Expr(expr),
                             related: Vec::new(),
                         });
                         continue;

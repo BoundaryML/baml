@@ -23,7 +23,7 @@ mod os;
 #[cfg(not(target_family = "wasm"))]
 pub use os::*;
 
-#[cfg(target_family = "wasm")]
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code, unreachable_pub))]
 mod web;
 #[cfg(target_family = "wasm")]
 pub use web::*;
