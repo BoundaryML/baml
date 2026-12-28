@@ -9,7 +9,7 @@ Figure out the latest canary release that went out:
 When explicit lower or upper tags or commit IDs are supplied, use those references. Otherwise, use the latest released canary's `baml-language-a.b.c` tag as `LOWER_REF` and `origin/main` as `UPPER_REF` - the changelog we prepare is intended to cover all changes introduced between the previous and the new canary release:
 
 ```sh
-git fetch origin --tags
+git fetch origin --tags main:refs/remotes/origin/main
 LOWER_SHA=$(git rev-parse --verify "${LOWER_REF}^{commit}")
 UPPER_SHA=$(git rev-parse --verify "${UPPER_REF}^{commit}")
 git log --reverse --format='%H %s' "${LOWER_SHA}..${UPPER_SHA}"

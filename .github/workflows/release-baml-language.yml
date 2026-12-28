@@ -64,7 +64,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: ${{ inputs.dry_run == true && 'baml-language-release-dryrun' || 'baml-language-release-main' }}
+  # Keep the legacy production group name so runs pinned to pre-cutover
+  # baml-language-source-* tags still serialize with post-cutover runs.
+  group: ${{ inputs.dry_run == true && 'baml-language-release-dryrun' || 'baml-language-release-canary' }}
   cancel-in-progress: false
 
 defaults:
