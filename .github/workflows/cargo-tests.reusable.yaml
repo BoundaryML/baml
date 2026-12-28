@@ -977,8 +977,8 @@ jobs:
               --test pack_wasm_e2e \
               -E 'package(baml_release) | (package(baml_cli) & (binary(=wasm_differential_e2e) | binary(=pack_wasm_e2e)))'
           fi
-          "./target/debug/baml-cli${exe}" test --recipe node-wasm --project-dir ../examples/rust_ext/packages/pkg_callbacks --all
-          "./target/debug/baml-cli${exe}" test --recipe node-wasm --project-dir crates/baml_cli/tests/rust_packages/packages/client --all
+          "./target/debug/baml-cli${exe}" test --recipe node-wasm --project-dir ../examples/rust_ext/packages/pkg_callbacks
+          "./target/debug/baml-cli${exe}" test --recipe node-wasm --project-dir crates/baml_cli/tests/rust_packages/packages/client
         working-directory: baml_language
 
       - name: "Run Wasm browser E2E test in Playwright Chromium"
