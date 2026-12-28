@@ -698,6 +698,7 @@ pub(crate) fn compile_dynamic_scion(
             &lf.key,
             baml_bcu::FuncKey::Method { .. }
                 | baml_bcu::FuncKey::InterfaceDefault { .. }
+                | baml_bcu::FuncKey::DefaultImplMethod { .. }
                 | baml_bcu::FuncKey::ImplMethod { .. }
         );
         if expose && seen_funcs.insert(fid) {

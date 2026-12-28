@@ -476,6 +476,12 @@ pub enum DiagnosticId {
     /// A folder holding BAML files has a name that cannot be a namespace
     /// (E0197).
     InvalidFolderName,
+    /// A `default implements<T> I for T` declaration violates BEP-104's
+    /// target, bound, generic, or associated-type constraints (E0198).
+    InvalidDefaultImpl,
+    /// A bare inherent method on a class collides with a directly visible
+    /// `default implements` interface method (E0199, BEP-104).
+    InherentMethodCollidesWithDefaultImpl,
 }
 
 impl DiagnosticId {
@@ -691,6 +697,8 @@ impl DiagnosticId {
             DiagnosticId::ExplicitCleanupCall => "E0195",
             DiagnosticId::RustClassImplementsCleanup => "E0196",
             DiagnosticId::InvalidFolderName => "E0197",
+            DiagnosticId::InvalidDefaultImpl => "E0198",
+            DiagnosticId::InherentMethodCollidesWithDefaultImpl => "E0199",
         }
     }
 }

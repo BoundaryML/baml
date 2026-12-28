@@ -6197,6 +6197,27 @@ unsafe fn resolve_virtual_uncached(
             }
             return fn_ptr.cast::<c_void>();
         }
+    } else if *iface_ref.has_default_impl() != 0
+        && effective_iface_args == 0
+        && let Some(default_fn) = unsafe { iface_ref.default_impl_methods().as_slice_unchecked() }
+            .get(idx)
+            .copied()
+            .flatten()
+    {
+        let fn_ptr = unsafe { default_fn.as_ref().entry.as_ptr().as_ptr().cast_const() };
+        unsafe {
+            fill_default_method_frame_args(
+                w,
+                receiver,
+                self_ty,
+                iface_type_args,
+                effective_iface_args,
+                out_type_args,
+                type_arg_cap,
+                out_n_frame,
+            );
+        }
+        return fn_ptr.cast::<c_void>();
     } else if iface_ref.structural_default().is_some()
         && ctx.type_implements(&self_ty, iface_head, &iface_args, &[])
         && let Some(default_fn) = iface_ref.methods().get(idx).and_then(|m| m.default_fn)

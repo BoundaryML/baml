@@ -263,6 +263,9 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("builtin")]
     Builtin,
+    #[group(contextual)]
+    #[token("default")]
+    Default,
 
     // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.

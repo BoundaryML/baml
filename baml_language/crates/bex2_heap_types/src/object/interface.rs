@@ -38,6 +38,13 @@ pub struct InterfaceObject {
     /// `Compare`), if this interface provides a runtime structural fallback.
     /// Fits in the padding after `method_count` (0 bytes added).
     pub structural_default: ArenaOption<StructuralInterface>,
+    /// Non-zero when this interface owns a universal `default implements<T> I for T`
+    /// fallback (BEP-104). Fits in the padding next to `structural_default`.
+    pub has_default_impl: u8,
+    /// Per-method fallback function table for `default implements<T> I for T`
+    /// (length `method_count` when `has_default_impl != 0`, empty otherwise).
+    /// Zero per-type vtable entries are emitted for non-explicit implementors.
+    pub default_impl_methods: ArenaList<Option<ThinPtr<RawFunctionObject>>>,
     /// Length is `method_count`, in declaration order. A method index is a
     /// position here.
     pub methods: [InterfaceMethod],

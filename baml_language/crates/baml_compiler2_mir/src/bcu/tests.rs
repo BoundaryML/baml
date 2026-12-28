@@ -432,6 +432,7 @@ fn verify_bcu_module(
             FuncKey::Free(_)
             | FuncKey::Method { .. }
             | FuncKey::InterfaceDefault { .. }
+            | FuncKey::DefaultImplMethod { .. }
             | FuncKey::ImplMethod { .. } => {
                 assert!(
                     matches!(resolved, ResolvedFunc::Function(_)),

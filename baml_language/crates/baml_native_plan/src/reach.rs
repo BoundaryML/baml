@@ -958,6 +958,10 @@ pub fn analyze_with(
                             state.enqueue_func(fid);
                             state.mark_needs_trampoline_top(fid);
                         }
+                        if let Some(fid) = iface.default_impl_method(m) {
+                            state.enqueue_func(fid);
+                            state.mark_needs_trampoline_top(fid);
+                        }
                     }
                 }
             }
@@ -969,6 +973,10 @@ pub fn analyze_with(
                 if let LocalTypeDecl::Interface(iface) = &program.type_def(tid).1.decl {
                     for m in &iface.methods {
                         if let Some(fid) = iface.method_default(m) {
+                            state.enqueue_func(fid);
+                            state.mark_needs_trampoline_top(fid);
+                        }
+                        if let Some(fid) = iface.default_impl_method(m) {
                             state.enqueue_func(fid);
                             state.mark_needs_trampoline_top(fid);
                         }
@@ -1632,6 +1640,7 @@ impl<'a> ReachState<'a> {
                 }
                 FuncKey::Method { .. }
                 | FuncKey::InterfaceDefault { .. }
+                | FuncKey::DefaultImplMethod { .. }
                 | FuncKey::ImplMethod { .. }
                     if self.options.open_world =>
                 {
@@ -1982,11 +1991,15 @@ impl<'a> ReachState<'a> {
         let LocalTypeDecl::Interface(iface) = &self.program.type_def(iface_id).1.decl else {
             return;
         };
-        if let Some(m) = iface.methods.iter().find(|m| m.name.as_str() == method)
-            && let Some(fid) = iface.method_default(m)
-        {
-            self.enqueue_func(fid);
-            self.mark_needs_trampoline_top(fid);
+        if let Some(m) = iface.methods.iter().find(|m| m.name.as_str() == method) {
+            if let Some(fid) = iface.method_default(m) {
+                self.enqueue_func(fid);
+                self.mark_needs_trampoline_top(fid);
+            }
+            if let Some(fid) = iface.default_impl_method(m) {
+                self.enqueue_func(fid);
+                self.mark_needs_trampoline_top(fid);
+            }
         }
     }
 
@@ -2822,6 +2835,10 @@ pub fn format_func_display_name(
         }
         FuncKey::Method { class: owner, name }
         | FuncKey::InterfaceDefault {
+            interface: owner,
+            name,
+        }
+        | FuncKey::DefaultImplMethod {
             interface: owner,
             name,
         } => format!("{}.{name}", program.type_def(*owner).1.name),

@@ -379,6 +379,15 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     /// membership is claimed.
     fn implements_interface(&self, concrete: &Ty<H>, interface: &Interface<H>) -> bool;
 
+    /// Whether `interface` has an unconditional universal default implementation
+    /// (BEP-104 `default implements<T> I for T` or an unconditional built-in
+    /// structural default), meaning every concrete type satisfies `interface`
+    /// even when statically abstracted behind a type parameter or associated
+    /// type projection.
+    fn interface_has_unconditional_default(&self, _interface: &Interface<H>) -> bool {
+        false
+    }
+
     /// The declared bound of type variable `name` (an interface or a union of
     /// interfaces); empty if it is unbounded or unknown.
     ///
@@ -756,6 +765,9 @@ impl<H: Head, C: TypeContext<H>> TypeContext<H> for Unaliased<'_, C> {
     }
     fn implements_interface(&self, concrete: &Ty<H>, interface: &Interface<H>) -> bool {
         self.0.implements_interface(concrete, interface)
+    }
+    fn interface_has_unconditional_default(&self, interface: &Interface<H>) -> bool {
+        self.0.interface_has_unconditional_default(interface)
     }
     fn type_var_bound(&self, param: &ParamTy) -> Vec<Interface<H>> {
         self.0.type_var_bound(param)
@@ -2389,15 +2401,29 @@ impl<H: Head> NormalTy<H> {
                         ctx,
                         assumptions,
                     )
-                })
+                }) || match &stripped {
+                    NormalTy::Interface(sqn, sargs, spins) => ctx
+                        .interface_has_unconditional_default(&Self::interface_constraint(
+                            sqn, sargs, spins,
+                        )),
+                    _ => false,
+                }
             }
-            (NormalTy::TypeVar(name), _) => ctx.type_var_bound(name).iter().any(|bound| {
-                NormalTy::canonical_with(&bound.to_ty(), ctx, assumptions).is_subtype_of(
-                    sup,
-                    ctx,
-                    assumptions,
-                )
-            }),
+            (NormalTy::TypeVar(name), _) => {
+                ctx.type_var_bound(name).iter().any(|bound| {
+                    NormalTy::canonical_with(&bound.to_ty(), ctx, assumptions).is_subtype_of(
+                        sup,
+                        ctx,
+                        assumptions,
+                    )
+                }) || match sup {
+                    NormalTy::Interface(qn, args, bindings) => ctx
+                        .interface_has_unconditional_default(&Self::interface_constraint(
+                            qn, args, bindings,
+                        )),
+                    _ => false,
+                }
+            }
 
             // A still-symbolic associated-type projection is a subtype of `sup` if
             // any of its associated type's declared bounds is — the projection
@@ -2421,7 +2447,13 @@ impl<H: Head> NormalTy<H> {
                             NormalTy::canonical_with(&bound.to_ty(), ctx, assumptions)
                                 .is_subtype_of(sup, ctx, assumptions)
                         })
-                })
+                }) || match sup {
+                    NormalTy::Interface(qn, args, bindings) => ctx
+                        .interface_has_unconditional_default(&Self::interface_constraint(
+                            qn, args, bindings,
+                        )),
+                    _ => false,
+                }
             }
 
             // `reflect.AnyClass` is compiler-derived for class values. The stdlib

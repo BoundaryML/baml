@@ -147,9 +147,30 @@ pub fn package_coherence_diagnostics(
     for qtn in &iface_order {
         let own_group = &own_by_iface[qtn];
         let dep_group = dep_by_iface.get(qtn).map_or(&[][..], Vec::as_slice);
-        for (i, own_impl) in own_group.iter().enumerate() {
+        // BEP-104: `default implements` never overlaps with explicit `implements`
+        // (Rule 2: explicit completely replaces default), and at most one
+        // `default implements` may exist for an interface (uniqueness).
+        let (default_own, explicit_own): (Vec<_>, Vec<_>) = own_group
+            .iter()
+            .copied()
+            .partition(|p| baml_compiler2_hir::item_data::impl_block_data(db, p.loc).is_default);
+        let explicit_dep: Vec<_> = dep_group
+            .iter()
+            .copied()
+            .filter(|p| !baml_compiler2_hir::item_data::impl_block_data(db, p.loc).is_default)
+            .collect();
+        if let Some(first_default) = default_own.first() {
+            for duplicate in &default_own[1..] {
+                violations.push(CoherenceViolation {
+                    primary: duplicate.span,
+                    secondary: first_default.span,
+                    indeterminate: false,
+                });
+            }
+        }
+        for (i, own_impl) in explicit_own.iter().enumerate() {
             // own × own — each unordered pair once; the later impl carries the error.
-            for other in &own_group[i + 1..] {
+            for other in &explicit_own[i + 1..] {
                 if let Some(indeterminate) =
                     overlap_violation(impls_conflict(db, pkg_id, own_impl, other, aliases))
                 {
@@ -161,7 +182,7 @@ pub fn package_coherence_diagnostics(
                 }
             }
             // own × dependency — the owning package's impl carries the error.
-            for dep in dep_group {
+            for dep in &explicit_dep {
                 if let Some(indeterminate) =
                     overlap_violation(impls_conflict(db, pkg_id, own_impl, dep, aliases))
                 {

@@ -1086,6 +1086,7 @@ enum PendingDiag<'db> {
         member: baml_type::Name,
         sources: Vec<baml_type::interned::InferInterface>,
         is_field: bool,
+        includes_inherent: bool,
     },
     /// An interface FIELD reached on a concrete receiver: reachable only
     /// through an explicit `obj.upcast<I>().field` projection.
@@ -3650,8 +3651,26 @@ impl<'db> InferenceContext<'db> {
                     Ty::error()
                 } else {
                     let saved_anchor = self.obligation_anchor.replace(expr);
-                    let fits = self.sub(&base_ty, &target);
+                    let mut fits = self.sub(&base_ty, &target);
                     self.obligation_anchor = saved_anchor;
+                    if !fits
+                        && let InferTy::Interface(name, args, pins) = target.kind()
+                        && crate::impls::has_unconditional_default(
+                            self.db,
+                            &baml_type::interned::InferInterface::new(
+                                name.clone(),
+                                args.clone(),
+                                pins.clone(),
+                            ),
+                        )
+                    {
+                        // BEP-104: an interface with an unconditional universal
+                        // `default implements<T> I for T` (or unconditional
+                        // built-in structural default) is implemented by every
+                        // runtime value, so explicit `.upcast<I>()` succeeds
+                        // even on erased `unknown` or another existential view.
+                        fits = true;
+                    }
                     if !fits {
                         // BEP-044's dedicated form: the value's type does
                         // not implement the requested interface - clearer
@@ -7743,6 +7762,7 @@ impl<'db> InferenceContext<'db> {
                             member: member.clone(),
                             sources,
                             is_field,
+                            includes_inherent: false,
                         });
                     }
                     return (Ty::error(), false, None);
@@ -7768,13 +7788,14 @@ impl<'db> InferenceContext<'db> {
         // implemented interfaces declaring `member` still make the
         // unqualified access ambiguous (E0121), own method or not.
         if candidate.is_some()
-            && let Some((sources, is_field)) = crate::method_resolution::concrete_member_ambiguity(
-                self.db,
-                self.viewer(),
-                &self.facts,
-                &resolved,
-                member,
-            )
+            && let Some((sources, is_field, includes_inherent)) =
+                crate::method_resolution::concrete_member_ambiguity(
+                    self.db,
+                    self.viewer(),
+                    &self.facts,
+                    &resolved,
+                    member,
+                )
         {
             if !self.suppressed(Suppress::MemberProbe) {
                 self.report(PendingDiag::AmbiguousMember {
@@ -7783,6 +7804,7 @@ impl<'db> InferenceContext<'db> {
                     member: member.clone(),
                     sources,
                     is_field,
+                    includes_inherent,
                 });
             }
             return (Ty::error(), false, None);
@@ -7824,6 +7846,7 @@ impl<'db> InferenceContext<'db> {
                             member: member.clone(),
                             sources,
                             is_field,
+                            includes_inherent: false,
                         });
                     }
                     return (Ty::error(), false, None);
@@ -9321,6 +9344,7 @@ impl<'db> InferenceContext<'db> {
                             })
                             .collect(),
                         is_field: false,
+                        includes_inherent: false,
                     });
                 }
                 return Some(Ty::error());
@@ -11141,13 +11165,15 @@ impl<'db> InferenceContext<'db> {
         {
             // An own method does not arbitrate an interface clash (E0121)
             // - see the callee road's twin check.
-            if let Some((sources, is_field)) = crate::method_resolution::concrete_member_ambiguity(
-                self.db,
-                self.viewer(),
-                &self.facts,
-                &resolved,
-                member,
-            ) {
+            if let Some((sources, is_field, includes_inherent)) =
+                crate::method_resolution::concrete_member_ambiguity(
+                    self.db,
+                    self.viewer(),
+                    &self.facts,
+                    &resolved,
+                    member,
+                )
+            {
                 if !self.suppressed(Suppress::MemberProbe) {
                     self.report(PendingDiag::AmbiguousMember {
                         expr: at,
@@ -11155,6 +11181,7 @@ impl<'db> InferenceContext<'db> {
                         member: member.clone(),
                         sources,
                         is_field,
+                        includes_inherent,
                     });
                 }
                 return (Ty::error(), None);
@@ -11226,6 +11253,7 @@ impl<'db> InferenceContext<'db> {
                         member: member.clone(),
                         sources,
                         is_field,
+                        includes_inherent: false,
                     });
                 }
                 return (Ty::error(), None);
@@ -11348,6 +11376,7 @@ impl<'db> InferenceContext<'db> {
                         member: member.clone(),
                         sources,
                         is_field,
+                        includes_inherent: false,
                     });
                 }
                 (Ty::error(), None)
@@ -15055,6 +15084,7 @@ impl<'db> InferenceContext<'db> {
                         member,
                         sources,
                         is_field,
+                        includes_inherent,
                     } => {
                         let receiver = baml_type::Name::new(
                             self.plain_finalized(&base).spell(&self.viewpoint()),
@@ -15074,6 +15104,7 @@ impl<'db> InferenceContext<'db> {
                                 class_name: receiver,
                                 method_name: member,
                                 sources,
+                                includes_inherent,
                             }
                         };
                         (err, expr)

@@ -677,9 +677,19 @@ impl FormatNode for ImplementsFor {
             ])),
         ]));
         let for_clause = d.concat([for_clause, f.trailing_of(self_ty)]);
+        let first = node.default_kw.map_or(node.kw.idx, |kw| kw.idx);
+        let default_prefix = node
+            .default_kw
+            .map_or(Doc::NIL, |kw| d.concat([f.token(kw), Doc::SPACE]));
+        let kw_doc = if node.default_kw.is_some() {
+            f.spelled("implements", node.kw.idx)
+        } else {
+            f.spelled("implement", node.kw.idx)
+        };
         d.concat([
-            f.docs(node.docs, node.kw.idx),
-            f.spelled("implement", node.kw.idx),
+            f.docs(node.docs, first),
+            default_prefix,
+            kw_doc,
             node.generics.map_or(Doc::NIL, |generics| f.node(generics)),
             Doc::SPACE,
             f.leading_of(target),

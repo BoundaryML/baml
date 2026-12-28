@@ -185,6 +185,14 @@ impl<'a> RuntimeTypeContext<'a> {
             }
         }
 
+        // BEP-104 `default implements<T> I for T` fallback (unconditional, non-generic).
+        if requested_args.is_empty()
+            && requested_assoc.is_empty()
+            && *iface_ref.has_default_impl() != 0
+        {
+            return !matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown);
+        }
+
         // Structural default fallback (no generic args, no assoc bindings).
         if requested_args.is_empty()
             && requested_assoc.is_empty()
@@ -243,6 +251,18 @@ impl<'a> RuntimeTypeContext<'a> {
                 return Some((default_fn, frame));
             }
             return None;
+        }
+
+        // BEP-104 `default implements<T> I for T` fallback (frame = [Self]).
+        if iface_args.is_empty()
+            && *iface_ref.has_default_impl() != 0
+            && let Some(default_fn) =
+                unsafe { iface_ref.default_impl_methods().as_slice_unchecked() }
+                    .get(idx)
+                    .copied()
+                    .flatten()
+        {
+            return Some((default_fn, vec![self_ty.clone()]));
         }
 
         if let Some(kind) = iface_ref.structural_default().get()

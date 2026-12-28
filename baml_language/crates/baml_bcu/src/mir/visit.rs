@@ -795,6 +795,7 @@ macro_rules! make_mir_visitor {
                     FuncKey::Free(_) | FuncKey::PackageInit | FuncKey::TestInit => $done,
                     FuncKey::Method { class: id, .. }
                     | FuncKey::InterfaceDefault { interface: id, .. }
+                    | FuncKey::DefaultImplMethod { interface: id, .. }
                     | FuncKey::TagThunk { owner: id, .. } => self.visit_type_def(id),
                     FuncKey::ImplMethod { impl_key, .. } => self.visit_impl_key(impl_key),
                     FuncKey::GlobalInit(global) => self.visit_global(global, GlobalUse::Init),
@@ -918,6 +919,11 @@ macro_rules! make_mir_visitor {
                         if let Some((_, methods)) = &$($mut)? iface.structural_default {
                             for (_, func) in methods {
                                 flow!($mode, self.visit_func(func, FuncUse::StructuralDefault));
+                            }
+                        }
+                        if let Some(methods) = &$($mut)? iface.default_impl {
+                            for (_, func) in methods {
+                                flow!($mode, self.visit_func(func, FuncUse::InterfaceDefault));
                             }
                         }
                     }

@@ -200,23 +200,23 @@ class Right {
 }
 
 function render_union(value: Left | Right) -> string throws never {
-    value.to_string()
+    value.upcast<CustomRender>().to_string()
 }
 
 function render_custom<T extends CustomRender>(value: T) -> string throws never {
-    value.to_string()
+    value.upcast<CustomRender>().to_string()
 }
 
 function render_erased_custom(value: CustomRender) -> string throws never {
     value.to_string()
 }
 
-test "explicit_interface_members_take_precedence_in_unions_and_bounds" {
+test "unrelated_interface_and_default_require_upcast_disambiguation" {
     assert.equal(render_union(Left {}), "left")
     assert.equal(render_union(Right {}), "right")
     assert.equal(render_custom(Left {}), "left")
     assert.equal(render_erased_custom(Right {}), "right")
-    assert.equal(Left {}.to_string(), "left")
+    assert.equal(Left {}.upcast<CustomRender>().to_string(), "left")
 }
 
 test "explicit_to_string_sources_remain_ambiguous" {
@@ -241,7 +241,9 @@ test "explicit_to_string_sources_remain_ambiguous" {
     for (let source in [
         "function render<T extends CustomRender & baml.ToString>(value: T) -> string throws never { value.to_string() }",
         "function render<T extends baml.ToString & CustomRender>(value: T) -> string throws never { value.to_string() }",
+        "function render<T extends CustomRender>(value: T) -> string throws never { value.to_string() }",
         "function render(value: Left) -> string throws never { value.to_string() }",
+        "function render(value: Right) -> string throws never { value.to_string() }",
         "function render(value: Left | Right) -> string throws never { value.to_string() }",
         "interface Both requires CustomRender, baml.ToString {}\nfunction render(value: Both) -> string throws never { value.to_string() }",
     ]) {

@@ -106,6 +106,13 @@ fn at_item_start(cur: Cursor<'_>) -> bool {
         || cur.at_in::<LetIntroducer>()
         || at_function_modifier(cur)
         || at_rust_class(cur)
+        || at_default_implements(cur)
+}
+
+/// At `default implements` or `default implement`: `default` is a name anywhere else.
+fn at_default_implements(cur: Cursor<'_>) -> bool {
+    cur.at(TokenKind::Default)
+        && (cur.nth_is(1, TokenKind::Implements) || cur.nth_is(1, TokenKind::Implement))
 }
 
 /// At `rust function`, `rust "<crate>" function`, or `builtin function`:
@@ -1601,11 +1608,18 @@ impl Parse for ImplementsBlock {
     }
 }
 
-/// `<G> I for T { … }` after a top-level `implements`.
+/// `<G> I for T { … }` after a top-level `[default] implements`.
 impl Parse for ImplementsFor {
-    type Head = (Vec<DocPart>, Token![ImplementsKw]);
-    fn parse(p: &mut Parser<'_, '_>, (docs, kw): Self::Head) -> Id<Self> {
-        let mark = prefixed_mark(&docs, kw);
+    type Head = (
+        Vec<DocPart>,
+        Option<Token!["default"]>,
+        Token![ImplementsKw],
+    );
+    fn parse(p: &mut Parser<'_, '_>, (docs, default_kw, kw): Self::Head) -> Id<Self> {
+        let mark = match default_kw {
+            Some(default_kw) => prefixed_mark(&docs, default_kw),
+            None => prefixed_mark(&docs, kw),
+        };
         let docs = alloc_docs(p, docs, DocOwner::Other);
         let docs = p.out.alloc_list(docs);
         let generics = p
@@ -1631,6 +1645,7 @@ impl Parse for ImplementsFor {
                     mark,
                     ImplementsFor {
                         docs,
+                        default_kw,
                         kw,
                         generics,
                         target,
@@ -1649,6 +1664,7 @@ impl Parse for ImplementsFor {
             mark,
             ImplementsFor {
                 docs,
+                default_kw,
                 kw,
                 generics,
                 target,
@@ -2314,8 +2330,13 @@ fn misplaced_block_attr(p: &mut Parser<'_, '_>) -> Id<Bogus> {
 /// item, a `let type`, a recovery) are one `Bogus` item of their own, and the
 /// form is the next item.
 fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
-    if let Some(kw) = p.cur.eat_in::<ImplementsKw>() {
-        return AnyItem::ImplementsFor(ImplementsFor::parse(p, (docs, kw)));
+    if at_default_implements(p.cur)
+        && let Some(default_kw) = p.cur.eat::<ctx::Default>()
+        && let Some(kw) = p.cur.eat_in::<ImplementsKw>()
+    {
+        return AnyItem::ImplementsFor(ImplementsFor::parse(p, (docs, Some(default_kw), kw)));
+    } else if let Some(kw) = p.cur.eat_in::<ImplementsKw>() {
+        return AnyItem::ImplementsFor(ImplementsFor::parse(p, (docs, None, kw)));
     } else if !at_removed_legacy_test(p.cur)
         && let Some(kw) = p.cur.eat_in::<TestKw>()
     {

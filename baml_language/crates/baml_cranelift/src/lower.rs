@@ -6292,7 +6292,7 @@ impl<'a> FuncLowerer<'a, '_> {
         if let LocalTypeDecl::Interface(idecl) = &self.program.type_def(iface_id).1.decl
             && let Some(m) = idecl.methods.get(method_idx as usize)
         {
-            let has_default = m.default.is_some() || idecl.structural_default.is_some();
+            let has_default = m.default.is_some() || idecl.has_fallback_default();
             if has_default {
                 max_frame_type_args = max_frame_type_args.max(1 + eval_iface_args.len());
             }

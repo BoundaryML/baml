@@ -707,6 +707,7 @@ fn validate_row_identities(
                 ExportedType::Interface {
                     required_methods,
                     default_methods,
+                    default_impl,
                     ..
                 } => {
                     check_callables(
@@ -717,6 +718,16 @@ fn validate_row_identities(
                             method: name.clone(),
                         },
                     )?;
+                    if let Some(default_impl) = default_impl {
+                        check_callables(
+                            "default impl method",
+                            &mut default_impl.methods.iter(),
+                            &|name| ExternalCallTarget::Interface {
+                                interface: key.clone(),
+                                method: name.clone(),
+                            },
+                        )?;
+                    }
                 }
                 ExportedType::Enum { .. } | ExportedType::TypeAlias { .. } => {}
             }
@@ -1569,6 +1580,7 @@ fn lower_interface_export<'db>(
         required_methods,
         default_methods,
         in_class_only: data.in_class_only,
+        default_impl: None,
     }
 }
 
@@ -1780,10 +1792,16 @@ fn mark_precompiled_callables_linkable(interface: &mut PackageInterface) {
             ExportedType::Interface {
                 required_methods,
                 default_methods,
+                default_impl,
                 ..
             } => {
                 for function in required_methods.iter_mut().chain(default_methods) {
                     mark(function);
+                }
+                if let Some(default_impl) = default_impl {
+                    for function in &mut default_impl.methods {
+                        mark(function);
+                    }
                 }
             }
             ExportedType::Enum { .. } | ExportedType::TypeAlias { .. } => {}
@@ -1828,74 +1846,80 @@ fn exported_impls(
         .collect()
 }
 
+fn exported_impl_row<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    block: baml_compiler2_hir::loc::ImplLoc<'db>,
+) -> Option<ExportedImpl> {
+    let facts = crate::impls::impl_facts(db, block).resolved()?;
+    let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
+    let generic_params: Vec<ParamTy> = facts
+        .generic_params
+        .iter()
+        .map(|(param, _)| param.clone())
+        .collect();
+    let param_bounds = facts
+        .generic_params
+        .iter()
+        .map(|(_, bounds)| {
+            bounds
+                .iter()
+                .map(baml_type::interned::ClosedInterface::to_plain)
+                .collect()
+        })
+        .collect();
+    let methods = facts
+        .methods
+        .iter()
+        .map(|&method| {
+            let name = baml_compiler2_hir::item_data::function_data(db, method)
+                .name
+                .clone();
+            exported_function(db, method, &name, generic_params.len())
+        })
+        .collect();
+    let origin = match (
+        data.origin,
+        baml_compiler2_hir::item_data::impl_enclosing_class(db, block),
+    ) {
+        (baml_compiler2_ast::ImplOrigin::InBody, Some(class)) => ExportedImplOrigin::InBodyClass {
+            class_qtn: crate::lower::class_qualified_name(db, class),
+        },
+        (baml_compiler2_ast::ImplOrigin::InBody, None)
+        | (baml_compiler2_ast::ImplOrigin::OutOfBody, _) => ExportedImplOrigin::OutOfBody,
+    };
+    Some(ExportedImpl {
+        interface: facts.interface.to_plain(),
+        for_ty_pattern: facts.for_ty_pattern.to_plain(),
+        generic_params,
+        param_bounds,
+        associated_types: facts
+            .associated_types
+            .iter()
+            .map(|(name, ty)| (name.clone(), ty.to_plain()))
+            .collect(),
+        field_links: data
+            .field_links
+            .iter()
+            .map(|link| (link.interface_field.clone(), link.class_field.clone()))
+            .collect(),
+        origin,
+        methods,
+    })
+}
+
 fn exported_impl_pairs(
     db: &dyn baml_compiler2_hir::Db,
     pkg_id: baml_base::SourceRoot,
 ) -> Vec<(baml_compiler2_hir::loc::ImplLoc<'_>, ExportedImpl)> {
     let mut rows = Vec::new();
     for &block in crate::impls::package_impl_locs(db, pkg_id) {
-        let Some(facts) = crate::impls::impl_facts(db, block).resolved() else {
+        if baml_compiler2_hir::item_data::impl_block_data(db, block).is_default {
+            continue;
+        }
+        let Some(row) = exported_impl_row(db, block) else {
             continue;
         };
-        let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
-        let generic_params: Vec<ParamTy> = facts
-            .generic_params
-            .iter()
-            .map(|(param, _)| param.clone())
-            .collect();
-        let param_bounds = facts
-            .generic_params
-            .iter()
-            .map(|(_, bounds)| {
-                bounds
-                    .iter()
-                    .map(baml_type::interned::ClosedInterface::to_plain)
-                    .collect()
-            })
-            .collect();
-        let methods = facts
-            .methods
-            .iter()
-            .map(|&method| {
-                let name = baml_compiler2_hir::item_data::function_data(db, method)
-                    .name
-                    .clone();
-                exported_function(db, method, &name, generic_params.len())
-            })
-            .collect();
-        let origin = match (
-            data.origin,
-            baml_compiler2_hir::item_data::impl_enclosing_class(db, block),
-        ) {
-            (baml_compiler2_ast::ImplOrigin::InBody, Some(class)) => {
-                ExportedImplOrigin::InBodyClass {
-                    class_qtn: crate::lower::class_qualified_name(db, class),
-                }
-            }
-            (baml_compiler2_ast::ImplOrigin::InBody, None)
-            | (baml_compiler2_ast::ImplOrigin::OutOfBody, _) => ExportedImplOrigin::OutOfBody,
-        };
-        rows.push((
-            block,
-            ExportedImpl {
-                interface: facts.interface.to_plain(),
-                for_ty_pattern: facts.for_ty_pattern.to_plain(),
-                generic_params,
-                param_bounds,
-                associated_types: facts
-                    .associated_types
-                    .iter()
-                    .map(|(name, ty)| (name.clone(), ty.to_plain()))
-                    .collect(),
-                field_links: data
-                    .field_links
-                    .iter()
-                    .map(|link| (link.interface_field.clone(), link.class_field.clone()))
-                    .collect(),
-                origin,
-                methods,
-            },
-        ));
+        rows.push((block, row));
     }
     // Order by the located form: a root-headed row has no bytes of its own,
     // and a head located by edge path from this package is fixed by the
@@ -1958,6 +1982,19 @@ fn fold_package_interface(
                 }
                 _ => {}
             }
+        }
+    }
+
+    // Attach each valid `default implements<T> I for T` to its owning
+    // `ExportedType::Interface` (BEP-104).
+    for (iface_qtn, default_ref) in &crate::impls::package_default_impls(db, pkg_id).0 {
+        if let crate::impls::DefaultImplRef::Source(block) = default_ref
+            && let Some(row) = exported_impl_row(db, *block)
+            && let Some(ns_types) = types.get_mut(iface_qtn.namespace())
+            && let Some(ExportedType::Interface { default_impl, .. }) =
+                ns_types.get_mut(iface_qtn.name())
+        {
+            *default_impl = Some(row);
         }
     }
 

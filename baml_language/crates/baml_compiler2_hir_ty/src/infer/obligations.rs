@@ -471,7 +471,7 @@ impl<'db> InferenceContext<'db> {
                 // (a `Show` value is usable as a `Show`), never for a bound.
                 if purpose == GoalPurpose::Bound
                     && is_abstract_head(bound_subject.kind())
-                    && !crate::impls::is_structural_interface(self.db, &interface)
+                    && !crate::impls::has_unconditional_default(self.db, &interface)
                     && crate::impls::conditional_structural_verdict(
                         self.db,
                         &self.facts,
@@ -635,7 +635,7 @@ impl<'db> InferenceContext<'db> {
             }
         }
         let Some(facts) = applicable else {
-            if crate::impls::is_structural_interface(self.db, interface) {
+            if crate::impls::has_unconditional_default(self.db, interface) {
                 return Ok(None);
             }
             if crate::impls::structural_interface(self.db, &interface.name)
@@ -751,6 +751,9 @@ impl<'db> InferenceContext<'db> {
             }
         }
         let Some(head) = applicable else {
+            if crate::impls::has_unconditional_default(self.db, &goal_target) {
+                return Selection::Confirmed;
+            }
             return Selection::NoCandidate;
         };
         let confirmed = self.confirm_object(head, &goal_target);
@@ -799,6 +802,9 @@ impl<'db> InferenceContext<'db> {
             }
         }
         let Some(head) = applicable else {
+            if crate::impls::has_unconditional_default(self.db, goal) {
+                return Selection::Confirmed;
+            }
             return Selection::NoCandidate;
         };
         let confirmed = self.confirm_param_head(subject, head, goal);
@@ -1171,7 +1177,7 @@ impl<'db> InferenceContext<'db> {
         }
         let Some(facts) = applicable else {
             let roots = if receiver.has_infer() {
-                crate::impls::structural_interface_roots(self.db)
+                crate::impls::direct_default_impl_roots(self.db, self.viewer())
                     .into_iter()
                     .chain(
                         matches!(receiver.kind(), InferTy::Tuple(_))
@@ -1180,7 +1186,12 @@ impl<'db> InferenceContext<'db> {
                     )
                     .collect()
             } else {
-                crate::impls::applicable_structural_interface_roots(self.db, &self.facts, receiver)
+                crate::impls::applicable_default_interface_roots(
+                    self.db,
+                    self.viewer(),
+                    &self.facts,
+                    receiver,
+                )
             };
             let mut candidates = roots.into_iter().filter_map(|interface| {
                 crate::method_resolution::member_on_interface(
@@ -1280,7 +1291,7 @@ impl<'db> InferenceContext<'db> {
     /// construction: a union reaches the registry and no impl subject is
     /// a union, so it fails - never "passes as a subtype".
     fn implements_holds(&mut self, ty: &Ty, interface: &InferInterface) -> bool {
-        if crate::impls::is_structural_interface(self.db, interface) {
+        if crate::impls::has_unconditional_default(self.db, interface) {
             return true;
         }
         if let Some(eligible) =
