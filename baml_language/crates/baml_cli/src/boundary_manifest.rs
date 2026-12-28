@@ -523,7 +523,7 @@ pub(crate) fn plan_exports_for_targets(
         let LocalTypeDecl::Interface(decl) = &linked.type_def(rule.interface).1.decl else {
             continue;
         };
-        if decl.structural_default.is_some() {
+        if decl.has_fallback_default() {
             continue;
         }
         let is_root = *rpkg == root;
@@ -788,7 +788,7 @@ fn interface_targets(
     let LocalTypeDecl::Interface(decl) = &linked.type_def(iface).1.decl else {
         return None;
     };
-    if decl.structural_default.is_some() {
+    if decl.has_fallback_default() {
         return None;
     }
     let default = decl

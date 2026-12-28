@@ -74,6 +74,16 @@ interface Equals {
     }
 }
 
+default implements<T> Equals for T {
+    function eq(self, other: Self) -> bool throws never {
+        root._equals_structural_default(self, other)
+    }
+
+    function hash(self, state: root.hash.Hasher) -> void throws never {
+        root._hash_structural_default(self, state)
+    }
+}
+
 /// A *total* ordering: every pair of values is ordered, and the ordering is
 /// antisymmetric and transitive. There is no partial counterpart.
 ///

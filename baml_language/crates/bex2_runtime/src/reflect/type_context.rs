@@ -9,8 +9,7 @@
 use std::borrow::Cow;
 
 use baml_type::{
-    FunctionParamMode, Interface, Literal, Name, ParamTy, RealizedTy, StructuralInterface, Ty,
-    TyTemplate,
+    FunctionParamMode, Interface, Literal, Name, ParamTy, RealizedTy, Ty, TyTemplate,
     normalize::{ProjectionStep, TypeContext, WellKnownHead},
 };
 use bex2_heap_types::{
@@ -193,22 +192,12 @@ impl<'a> RuntimeTypeContext<'a> {
             return !matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown);
         }
 
-        // Structural default fallback (no generic args, no assoc bindings).
+        // Conditional tuple `baml.ops.Compare` derivation (no generic args, no assoc bindings).
         if requested_args.is_empty()
             && requested_assoc.is_empty()
-            && let Some(kind) = iface_ref.structural_default().get()
+            && *iface_ref.is_tuple_compare() != 0
         {
-            return match kind {
-                StructuralInterface::Compare => {
-                    self.tuple_compare_eligible(concrete_ty, iface, stack)
-                }
-                StructuralInterface::ToString
-                | StructuralInterface::Equals
-                | StructuralInterface::ToJson
-                | StructuralInterface::FromJson => {
-                    !matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown)
-                }
-            };
+            return self.tuple_compare_eligible(concrete_ty, iface, stack);
         }
 
         false
@@ -265,14 +254,12 @@ impl<'a> RuntimeTypeContext<'a> {
             return Some((default_fn, vec![self_ty.clone()]));
         }
 
-        if let Some(kind) = iface_ref.structural_default().get()
+        if *iface_ref.is_tuple_compare() != 0
             && self.type_implements(self_ty, iface_head, iface_args, &[])
             && let Some(method_meta) = iface_ref.methods().get(idx)
             && let Some(default_fn) = method_meta.default_fn
         {
-            let is_zero_arg_native = kind.native_function_for(&method_meta.name).is_some()
-                && kind.native_type_arg_count() == 0;
-            let frame = if is_zero_arg_native {
+            let frame = if &*method_meta.name == "cmp" {
                 Vec::new()
             } else {
                 let mut f = Vec::with_capacity(1 + iface_args.len());

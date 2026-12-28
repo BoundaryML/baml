@@ -3,7 +3,7 @@
 
 use core::mem::{offset_of, size_of};
 
-use baml_type::{FunctionParamMode, StructuralInterface};
+use baml_type::FunctionParamMode;
 use bex2_heap_types::{
     AbiMutPtr, AbiPtr, ClassObject, EnumObject, EnumVariantObject, InterfaceObject, LangPackage,
     PackageKind, RawFunctionObject, StringObject, ThinPtr, TypeObject,
@@ -349,7 +349,7 @@ pub struct StaticInterfaceDesc {
     /// Type parameter refs `0..type_args` refer to this interface's generic params;
     /// `type_args..type_args + assoc_count` refer to `Self.<Assoc>` pins.
     pub requires: Vec<StaticInterfaceBoundDesc>,
-    pub structural_default: Option<StructuralInterface>,
+    pub is_tuple_compare: bool,
     /// Universal `default implements<T> I for T` fallback function indices into
     /// [`StaticProgramMetadata::functions`], parallel to `method_names` (BEP-104).
     /// `None` when the interface has no `default implements`.

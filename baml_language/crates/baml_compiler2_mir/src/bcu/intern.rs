@@ -24,7 +24,7 @@ use baml_compiler2_hir_ty::{
         ClassRef, EnumRef, ExternFunctionLoc, ExternRowAddr, FunctionRef,
         GlobalRef as HirGlobalRef, InterfaceRef,
     },
-    impls::structural_interface,
+    impls::is_compare_interface,
     layout,
     lower::qualify_def,
 };
@@ -1526,23 +1526,15 @@ impl<'db> ModuleInterner<'db> {
             });
         }
 
-        let structural_default = structural_interface(db, head).map(|kind| {
-            let methods = kind
-                .native_methods()
-                .iter()
-                .map(|&(method_name, native_name)| {
-                    let native = baml_compiler2_hir_ty::callable::lang_function(
-                        db,
-                        baml_base::LangPackage::Baml,
-                        &[],
-                        native_name,
-                    )
-                    .expect("a structural interface has its native implementation");
-                    let func_id = self.intern_func(native);
-                    (Name::new(method_name), func_id)
-                })
-                .collect();
-            (kind, methods)
+        let tuple_compare_default = is_compare_interface(db, head).then(|| {
+            let native = baml_compiler2_hir_ty::callable::lang_function(
+                db,
+                baml_base::LangPackage::Baml,
+                &[],
+                "_compare_structural_default",
+            )
+            .expect("baml.ops.Compare has its tuple comparison helper");
+            self.intern_func(native)
         });
 
         let default_impl =
@@ -1596,7 +1588,7 @@ impl<'db> ModuleInterner<'db> {
             assoc,
             fields,
             methods,
-            structural_default,
+            tuple_compare_default,
             default_impl,
             in_class_only: interface.in_class_only,
         }

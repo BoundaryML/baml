@@ -1664,7 +1664,7 @@ pub(crate) unsafe fn materialize_bound(
             (&raw mut (*prefix).static_rules).write(static_rules);
             (&raw mut (*prefix).dynamic_rules).write(AtomicOptionThinPtr::none());
             (&raw mut (*prefix).method_count).write(method_count);
-            (&raw mut (*prefix).structural_default).write(iface.structural_default.into());
+            (&raw mut (*prefix).is_tuple_compare).write(u8::from(iface.is_tuple_compare));
             (&raw mut (*prefix).has_default_impl).write(has_default_impl);
             (&raw mut (*prefix).default_impl_methods).write(default_impl_methods);
             let methods_ptr = (&raw mut (*prefix).methods).cast::<InterfaceMethod>();

@@ -281,7 +281,7 @@ fn stub_bcu_from_meta_in(
                                 })
                                 .collect(),
                             methods: all_methods,
-                            structural_default: None,
+                            tuple_compare_default: None,
                             default_impl: None,
                             in_class_only: *in_class_only,
                         }),

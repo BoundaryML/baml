@@ -490,13 +490,7 @@ impl<'a> FnCx<'_, 'a> {
                 .methods
                 .iter()
                 .find(|m| m.name.as_str() == method)
-                .and_then(|m| {
-                    m.default.or_else(|| {
-                        idecl.structural_default.as_ref().and_then(|(_, ms)| {
-                            ms.iter().find(|(n, _)| n == &m.name).map(|(_, f)| *f)
-                        })
-                    })
-                }),
+                .and_then(|m| idecl.method_default(m)),
             _ => None,
         };
         let mut out: Vec<(TypeDefId, MirFuncId)> = Vec::new();

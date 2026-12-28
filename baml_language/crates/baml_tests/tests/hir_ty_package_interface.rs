@@ -1792,10 +1792,12 @@ fn structural_defaults_export_no_generated_impl_rows() {
         .get(baml_base::LangPackage::Baml)
         .expect("stdlib installed");
     for row in &package_interface(&db, root).impls {
-        if baml_compiler2_hir_ty::impls::structural_interface(&db, &row.interface.name).is_some() {
+        if baml_compiler2_hir_ty::impls::interface_default_impl(&db, &row.interface.name).is_some()
+            || baml_compiler2_hir_ty::impls::is_compare_interface(&db, &row.interface.name)
+        {
             assert!(
                 !matches!(row.for_ty_pattern, baml_type::Ty::TypeVar(_)),
-                "implicit defaults must not export blanket impls"
+                "default implements must live on ExportedType::Interface, not as blanket impl rows"
             );
         }
     }

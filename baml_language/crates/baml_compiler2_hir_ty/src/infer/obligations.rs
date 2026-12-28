@@ -638,8 +638,7 @@ impl<'db> InferenceContext<'db> {
             if crate::impls::has_unconditional_default(self.db, interface) {
                 return Ok(None);
             }
-            if crate::impls::structural_interface(self.db, &interface.name)
-                == Some(baml_type::StructuralInterface::Compare)
+            if crate::impls::is_compare_interface(self.db, &interface.name)
                 && matches!(subject.kind(), InferTy::Tuple(_))
             {
                 if goal.has_infer() || interface_has_infer(interface) {
@@ -1210,9 +1209,7 @@ impl<'db> InferenceContext<'db> {
             }
             // Discovering a conditional default's signature does not prove
             // conformance. Fulfillment checks it once the receiver resolves.
-            if crate::impls::structural_interface(self.db, &interface.name)
-                .is_some_and(baml_type::StructuralInterface::is_conditional)
-            {
+            if crate::impls::is_compare_interface(self.db, &interface.name) {
                 self.register_obligation(Obligation::implements(
                     receiver.clone(),
                     interface,

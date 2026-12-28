@@ -13116,9 +13116,12 @@ impl<'db> LoweringContext<'_, 'db> {
         if iface_type_args.is_empty()
             && iface_assoc.is_empty()
             && value_ops.len() == 1
-            && method.as_str() == baml_type::StructuralInterface::ToString.primary_method()
-            && baml_compiler2_hir_ty::impls::structural_interface(self.db, iface_tn)
-                == Some(baml_type::StructuralInterface::ToString)
+            && method.as_str() == "to_string"
+            && iface_tn.is_lang_root_type(
+                baml_compiler2_hir::package::lang_roots(self.db),
+                baml_base::LangPackage::Baml,
+                "ToString",
+            )
             && let Some(Operand::Copy(Place::Local(receiver))) = value_ops.get(self_arg)
             && let Some(rendering) =
                 primitive_rendering(&Tir2Ty::from(self.local_decl_ty(*receiver)))

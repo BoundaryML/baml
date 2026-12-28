@@ -27,6 +27,12 @@ interface ToString {
     }
 }
 
+default implements<T> ToString for T {
+    function to_string(self) -> string throws never {
+        root._to_string_default(self)
+    }
+}
+
 /// Renders a reflected type's name.
 ///
 /// Declared here beside the interface it implements rather than in the
@@ -230,6 +236,12 @@ interface ToJson {
     }
 }
 
+default implements<T> ToJson for T {
+    function to_json(self) -> root.json.json throws root.json.SerializationError {
+        root._to_json_default(self)
+    }
+}
+
 /// (internal) The structural rendering used by the default `baml.ToJson` body.
 ///
 /// Primitives render naturally; containers and class instances render
@@ -280,6 +292,12 @@ function _to_json_default<T>(value: T) -> root.json.json throws root.json.Serial
 /// them, which an override can't offer. A class can't have both.
 interface FromJson {
     function from_json(j: root.json.json) -> Self throws root.json.DecodeError;
+}
+
+default implements<T> FromJson for T {
+    function from_json(j: root.json.json) -> Self throws root.json.DecodeError {
+        root._from_json_structural_default<Self>(j)
+    }
 }
 
 /// Decode the root structurally while honoring nested FromJson implementations.

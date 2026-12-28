@@ -303,23 +303,19 @@ fn resolve_interface_method<'db>(
                 structural: true,
             })
         }
-        ResolvedImplementation::StructuralDefault(kind) => {
-            let resolved = if let Some(native_fn) = kind.native_function_for(method.as_str()) {
+        ResolvedImplementation::DerivedTupleCompare => {
+            let resolved = if method.as_str() == "cmp" {
                 let func = baml_compiler2_hir_ty::callable::lang_function(
                     db,
                     baml_base::LangPackage::Baml,
                     &[],
-                    native_fn,
+                    "_compare_structural_default",
                 )?;
-                let frame = if kind.native_type_arg_count() == 0 {
-                    Vec::new()
-                } else {
-                    vec![self_ty.clone()]
-                };
-                Resolved { func, frame }
+                Resolved {
+                    func,
+                    frame: Vec::new(),
+                }
             } else {
-                // The structural interfaces are not generic, so a default
-                // body's frame is `[Self]`.
                 Resolved {
                     func: interface_default_body(db, iface_tn, method)?,
                     frame: vec![self_ty.clone()],

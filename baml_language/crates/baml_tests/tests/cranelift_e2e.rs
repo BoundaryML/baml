@@ -3324,7 +3324,7 @@ function main_test() -> CliResult {
 fn e2e_static_metadata_fidelity_from_real_baml() {
     use std::ffi::c_void;
 
-    use baml_type::{HeadDisplay, StructuralInterface, TyTemplate};
+    use baml_type::{HeadDisplay, TyTemplate};
     use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables};
     use bex2_heap_types::{Object, TypeHead, Value};
 
@@ -3543,10 +3543,8 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     let eq_iface = unsafe { eq_ptr.as_ref() };
     let eq_head = unsafe { TypeHead::new(*eq_iface.type_tag(), eq_ptr.cast::<Object>()) };
     assert_eq!(eq_head.head_display_name(), "baml.ops.Equals");
-    assert_eq!(
-        *eq_iface.structural_default(),
-        Some(StructuralInterface::Equals).into()
-    );
+    assert_eq!(*eq_iface.has_default_impl(), 1);
+    assert_eq!(*eq_iface.is_tuple_compare(), 0);
 
     // 3. Recursive type alias `Tree` materialized as `TypeAliasObject`.
     let tree_ptr = program

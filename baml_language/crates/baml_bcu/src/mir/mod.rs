@@ -14,7 +14,7 @@ pub mod visit;
 use std::fmt;
 
 use baml_base::{Name, RustDirectives};
-pub use baml_type::{BuiltinKind, CallLayout, ClassCrossing, StructuralInterface};
+pub use baml_type::{BuiltinKind, CallLayout, ClassCrossing};
 use borsh::{BorshDeserialize, BorshSerialize};
 pub use heap_op::{
     AllocHeapOp, BuiltinEscapeEffect, CallHeapOp, FallibleHeapOp, HeapEscapeEffect,

@@ -60,7 +60,6 @@ mod realized_ty;
 pub mod refs;
 mod runtime_ty;
 pub mod simplify_sap;
-mod structural_interface;
 pub mod template;
 #[cfg(all(test, feature = "salsa"))]
 pub(crate) mod test_roots;
@@ -84,7 +83,6 @@ pub use param::*;
 pub use primitive::*;
 pub use refs::{Boxed, CloneRef, ReadRef, RefLike, SameRepr};
 pub use runtime_ty::*;
-pub use structural_interface::StructuralInterface;
 pub use template::SubstituteError;
 pub use wire_head::{WireHead, WireTy};
 

@@ -8,7 +8,7 @@
 use baml_base::{Literal, Name, SourceRoot};
 use baml_compiler2_hir::loc::{ClassLoc, DeclRef};
 use baml_type::{
-    DeclName, StructuralInterface, Ty,
+    DeclName, Ty,
     json_tags::{Untagged, tag_tree},
 };
 use text_size::TextRange;
@@ -32,11 +32,22 @@ pub fn json_overrides(
         let Some(facts) = crate::impls::impl_facts(db, block).resolved() else {
             continue;
         };
+        let lang = baml_compiler2_hir::package::lang_roots(db);
         let (interface, method) =
-            match crate::impls::structural_interface(db, &facts.interface.name) {
-                Some(StructuralInterface::ToJson) => ("baml.ToJson", "to_json"),
-                Some(StructuralInterface::FromJson) => ("baml.FromJson", "from_json"),
-                _ => continue,
+            if facts
+                .interface
+                .name
+                .is_lang_root_type(lang, baml_base::LangPackage::Baml, "ToJson")
+            {
+                ("baml.ToJson", "to_json")
+            } else if facts.interface.name.is_lang_root_type(
+                lang,
+                baml_base::LangPackage::Baml,
+                "FromJson",
+            ) {
+                ("baml.FromJson", "from_json")
+            } else {
+                continue;
             };
         let provides = facts.methods.iter().any(|&function| {
             baml_compiler2_hir::item_data::function_data(db, function)

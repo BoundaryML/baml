@@ -1979,7 +1979,7 @@ pub fn implements_interface(
     if interface
         .name
         .is_lang_root_type(lang_roots(db), baml_base::LangPackage::Reflect, "AnyClass")
-        || crate::impls::structural_interface(db, &interface.name).is_some()
+        || crate::impls::is_compare_interface(db, &interface.name)
         || (interface.generics.is_empty()
             && interface.associated_types.is_empty()
             && crate::impls::interface_default_impl(db, &interface.name).is_some())
