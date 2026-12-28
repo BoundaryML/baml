@@ -8,6 +8,12 @@ export type { BcsFailure };
 
 export type BcsResult<T> = { ok: true; value: T } | { ok: false; failure: BcsFailure };
 
+/** The secret Convex's server-only functions require; empty, which they refuse, when not set. */
+export function serverSecret(): string {
+  // Trimmed, as Convex trims its copy: a pasted secret often gains a trailing newline.
+  return process.env.BCS_CONVEX_SECRET?.trim() ?? "";
+}
+
 /**
  * Runs `call` against Convex with the server secret. A refusal the BCS functions explain (not set
  * up, stale save, no such proposal, bad input) comes back as a failure to show; anything else is
@@ -17,8 +23,7 @@ export async function bcsCall<T>(
   call: (convex: ConvexHttpClient, secret: string) => Promise<T>
 ): Promise<BcsResult<T>> {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL;
-  // Trimmed, as Convex trims its copy: a pasted secret often gains a trailing newline.
-  const secret = process.env.BCS_CONVEX_SECRET?.trim();
+  const secret = serverSecret();
   if (!url || !secret) {
     const missing = !url ? "NEXT_PUBLIC_CONVEX_URL" : "BCS_CONVEX_SECRET";
     return {

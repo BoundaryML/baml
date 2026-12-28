@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { useUser } from "@/components/providers/user-provider";
@@ -49,9 +50,9 @@ export function DecisionForm({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const comments = useQuery(api.comments.byBep, open ? { bepId } : "skip");
-  const createDecision = useMutation(api.decisions.create);
-  const createFromComment = useMutation(api.decisions.createFromComment);
-  const attachComment = useMutation(api.decisions.attachComment);
+  const createDecision = useBepMutation(api.decisions.create);
+  const createFromComment = useBepMutation(api.decisions.createFromComment);
+  const attachComment = useBepMutation(api.decisions.attachComment);
 
   // Filter out the source comment and only show unresolved top-level comments
   const availableComments = comments?.filter(

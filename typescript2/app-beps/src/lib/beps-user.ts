@@ -1,12 +1,13 @@
-// Who signed in with GitHub, for BEP API tokens. Server only.
+// Who signed in with GitHub, and who may write to BEPs. Server only.
 //
 // The GitHub callback is the one place the server knows the viewer's real GitHub account; there it
-// sets this signed cookie for everyone who signs in. Only /api/token reads it: BEP API tokens go
-// to BoundaryML organization members (the BCS cookie, src/lib/bcs-auth.ts) and to the
-// collaborators outside the organization listed in BEPS_TOKEN_GUESTS. This cookie never grants
+// sets this signed cookie. BEP writes, AI calls and API tokens are for collaborators: BoundaryML
+// organization members (the BCS cookie, src/lib/bcs-auth.ts) and the people outside the
+// organization listed in BEPS_TOKEN_GUESTS. Everyone else can only read. This cookie never grants
 // access to BCS proposals: it is signed for a different use, and nothing in BCS reads it.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
+import { currentViewer } from "./bcs-auth";
 
 export const USER_COOKIE = "beps_user";
 const USER_SECONDS = 14 * 24 * 60 * 60;
@@ -67,8 +68,8 @@ export async function currentUser(): Promise<BepsUser | null> {
 }
 
 /**
- * Whether `login` is a collaborator outside the BoundaryML organization who may get a BEP API
- * token: BEPS_TOKEN_GUESTS lists their GitHub logins, comma-separated.
+ * Whether `login` is a collaborator outside the BoundaryML organization, who may write to BEPs and
+ * get an API token: BEPS_TOKEN_GUESTS lists their GitHub logins, comma-separated.
  */
 export function isTokenGuest(login: string): boolean {
   const guests = (process.env.BEPS_TOKEN_GUESTS ?? "")
@@ -76,4 +77,12 @@ export function isTokenGuest(login: string): boolean {
     .map((each) => each.trim().replace(/^@/, "").toLowerCase())
     .filter(Boolean);
   return guests.includes(login.toLowerCase());
+}
+
+/** The GitHub account on this request if it may write to BEPs: an org member, or a listed guest. */
+export async function currentCollaborator(): Promise<BepsUser | null> {
+  const member = await currentViewer();
+  if (member) return { githubId: member.githubId, login: member.login };
+  const user = await currentUser();
+  return user && isTokenGuest(user.login) ? user : null;
 }

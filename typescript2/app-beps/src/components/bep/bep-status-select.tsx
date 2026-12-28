@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import {
@@ -62,7 +63,7 @@ export function BepStatusSelect({
   const [selectedImplementers, setSelectedImplementers] = useState<Id<"users">[]>(
     existingImplementers ?? []
   );
-  const updateStatus = useMutation(api.beps.updateStatus);
+  const updateStatus = useBepMutation(api.beps.updateStatus);
   const users = useQuery(api.users.list);
 
   const handleStatusChange = async (newStatus: BepStatus) => {

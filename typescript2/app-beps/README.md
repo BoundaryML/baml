@@ -186,8 +186,17 @@ A standalone web application for managing BAML Enhancement Proposals (BEPs) and 
    GITHUB_CLIENT_ID=your-github-client-id
    GITHUB_CLIENT_SECRET=your-github-client-secret
 
-   # Login Page Passkey (optional fallback)
-   LOGIN_PASSKEY=password
+   # Required for sign-in and every write, 32+ characters each. Set the same BCS_CONVEX_SECRET on
+   # the Convex deployment too: npx convex env set BCS_CONVEX_SECRET ...
+   BCS_SESSION_SECRET=...
+   BCS_CONVEX_SECRET=...
+
+   # GitHub logins outside the BoundaryML organization who may write to BEPs, comma-separated
+   BEPS_TOKEN_GUESTS=
+
+   # Local development: sign in as this GitHub login, since GitHub returns to the production site
+   BCS_DEV_VIEWER=your-github-login
+   BCS_DEV_GITHUB_ID=your-numeric-github-id
    ```
 
    **Setting up GitHub OAuth:**
@@ -447,9 +456,10 @@ Both can be created from comments to maintain traceability.
 
 ### Convex Mutations
 
+Anyone can call a public Convex function directly, since the deployment's URL is in the site's JavaScript. So every public mutation takes `secret` and calls `requireServerSecret` first. The browser writes with `useBepMutation` (`src/hooks/use-bep-mutation.ts`) through `/api/beps/write`, which checks the signed cookie, fills in who is acting and adds the secret; list a new mutation in `src/lib/bep-writes.ts`. Writers are members of the BoundaryML GitHub organization and the logins in `BEPS_TOKEN_GUESTS`. BEPs themselves are public to read: never return whole `users` documents from a public query.
+
 | Mutation                  | Description                      |
 | ------------------------- | -------------------------------- |
-| `users.getOrCreate(name)` | Get or create user by name       |
 | `beps.create(...)`        | Create new BEP                   |
 | `beps.update(...)`        | Update BEP (creates new version) |
 | `beps.updateStatus(...)`  | Change BEP status                |
@@ -464,7 +474,7 @@ Both can be created from comments to maintain traceability.
 
 | Endpoint                   | Method   | Description                                   |
 | -------------------------- | -------- | --------------------------------------------- |
-| `/api/ai/stream-assistant` | POST     | Stream AI responses for Q&A                   |
+| `/api/ai/stream-assistant` | POST     | Stream AI responses for Q&A (requires sign-in) |
 | `/api/agent/beps`          | GET      | Public read-only BEP listing/fetch for agents |
 | `/api/agent/beps`          | POST     | Create a new BEP (requires API token)         |
 | `/api/agent/beps`          | PUT      | Update an existing BEP (requires API token)   |

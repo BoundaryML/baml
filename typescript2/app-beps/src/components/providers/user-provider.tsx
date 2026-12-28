@@ -1,15 +1,6 @@
 "use client";
 
-import {
-  createContext,
-  useContext,
-  useState,
-  ReactNode,
-  useSyncExternalStore,
-  useCallback,
-} from "react";
-import { useMutation, useQuery } from "convex/react";
-import { api } from "../../../convex/_generated/api";
+import { createContext, useContext, useEffect, useState, ReactNode } from "react";
 import { Id } from "../../../convex/_generated/dataModel";
 
 interface User {
@@ -24,105 +15,36 @@ interface User {
   createdAt: number;
 }
 
-interface GitHubUserData {
-  githubId: string;
-  name: string;
-  avatarUrl?: string;
-  boundaryEmail?: string;
-}
-
 interface UserContextType {
   user: User | null;
   userId: Id<"users"> | null;
   isLoading: boolean;
   hasManagementPermissions: boolean;
-  login: (name: string, passkey: string) => Promise<void>;
-  loginWithGitHub: (userData: GitHubUserData) => Promise<void>;
   logout: () => void;
 }
 
 const UserContext = createContext<UserContextType | undefined>(undefined);
 
-const USER_ID_KEY = "bep-user-id";
-
-// Custom hook for localStorage with SSR support
-function useLocalStorageUserId() {
-  const [userId, setUserId] = useState<Id<"users"> | null>(null);
-  const [isHydrated, setIsHydrated] = useState(false);
-
-  // Use useSyncExternalStore for safe hydration
-  const subscribe = useCallback((callback: () => void) => {
-    window.addEventListener("storage", callback);
-    return () => window.removeEventListener("storage", callback);
-  }, []);
-
-  const getSnapshot = useCallback(() => {
-    return localStorage.getItem(USER_ID_KEY);
-  }, []);
-
-  const getServerSnapshot = useCallback(() => {
-    return null;
-  }, []);
-
-  const storedValue = useSyncExternalStore(
-    subscribe,
-    getSnapshot,
-    getServerSnapshot
-  );
-
-  // Hydrate on mount
-  if (typeof window !== "undefined" && !isHydrated) {
-    setIsHydrated(true);
-    const stored = localStorage.getItem(USER_ID_KEY);
-    if (stored && stored !== userId) {
-      setUserId(stored as Id<"users">);
-    }
-  }
-
-  const setStoredUserId = useCallback((newId: Id<"users"> | null) => {
-    if (newId) {
-      localStorage.setItem(USER_ID_KEY, newId);
-    } else {
-      localStorage.removeItem(USER_ID_KEY);
-    }
-    setUserId(newId);
-  }, []);
-
-  return {
-    userId: userId ?? (storedValue as Id<"users"> | null),
-    setUserId: setStoredUserId,
-    isHydrated,
-  };
-}
-
+/**
+ * Who is signed in, as the server reads it from the cookie the GitHub callback set. This only
+ * decides what the UI shows; the server checks the cookie again on every write.
+ */
 export function UserProvider({ children }: { children: ReactNode }) {
-  const { userId: storedUserId, setUserId: setStoredUserId, isHydrated } = useLocalStorageUserId();
+  const [user, setUser] = useState<User | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
 
-  const getOrCreate = useMutation(api.users.getOrCreate);
-  const getOrCreateFromGitHub = useMutation(api.users.getOrCreateFromGitHub);
-  const user = useQuery(
-    api.users.get,
-    storedUserId ? { id: storedUserId } : "skip"
-  );
-
-  const login = async (name: string, passkey: string) => {
-    const userId = await getOrCreate({ name, passkey });
-    setStoredUserId(userId);
-  };
-
-  const loginWithGitHub = async (userData: GitHubUserData) => {
-    const userId = await getOrCreateFromGitHub({
-      githubId: userData.githubId,
-      name: userData.name,
-      avatarUrl: userData.avatarUrl,
-      boundaryEmail: userData.boundaryEmail,
-    });
-    setStoredUserId(userId);
-  };
-
-  const logout = () => {
-    setStoredUserId(null);
-  };
+  useEffect(() => {
+    // Where the user ID was kept before the server said who is signed in.
+    localStorage.removeItem("bep-user-id");
+    fetch("/api/beps/session")
+      .then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error);
+        setUser(body.user);
+      })
+      .catch((error) => console.error("Could not check who is signed in:", error))
+      .finally(() => setIsLoading(false));
+  }, []);
 
   // Check if user has management permissions (BDFL or Team, including legacy roles)
   const hasManagementPermissions = user ? (
@@ -133,13 +55,11 @@ export function UserProvider({ children }: { children: ReactNode }) {
   return (
     <UserContext.Provider
       value={{
-        user: user ?? null,
-        userId: storedUserId,
-        isLoading: !isHydrated || (storedUserId !== null && user === undefined),
+        user,
+        userId: user?._id ?? null,
+        isLoading,
         hasManagementPermissions,
-        login,
-        loginWithGitHub,
-        logout,
+        logout: () => setUser(null),
       }}
     >
       {children}

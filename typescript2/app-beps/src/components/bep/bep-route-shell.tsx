@@ -9,7 +9,8 @@ import {
   useSelectedLayoutSegments,
 } from "next/navigation";
 import Link from "next/link";
-import { useQuery, useMutation } from "convex/react";
+import { useQuery } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { useUser } from "@/components/providers/user-provider";
@@ -44,11 +45,6 @@ import {
   parseBepSegments,
   toNavSectionId,
 } from "@/lib/bep-routes";
-
-const CONVEX_SITE_URL = process.env.NEXT_PUBLIC_CONVEX_URL?.replace(
-  ".convex.cloud",
-  ".convex.site"
-) ?? "";
 
 function withQueryParam(path: string, key: string, value: string): string {
   const [base, hash] = path.split("#", 2);
@@ -133,7 +129,7 @@ const [copied, setCopied] = useState(false);
     api.beps.getByNumber,
     hasValidBepNumber ? { number: bepNumber } : "skip"
   );
-  const updateBep = useMutation(api.beps.update);
+  const updateBep = useBepMutation(api.beps.update);
 
   const latestVersion = bep?.versions?.length
     ? [...bep.versions].sort((a, b) => b.version - a.version)[0]
@@ -1007,7 +1003,6 @@ const [copied, setCopied] = useState(false);
                 bepNumber={bep.number}
                 versions={bep.versions}
                 currentVersionId={currentVersionId}
-                convexSiteUrl={CONVEX_SITE_URL}
               />
             ) : (
               <div>

@@ -1,5 +1,6 @@
 import { query, mutation } from "./_generated/server";
 import { v } from "convex/values";
+import { requireServerSecret } from "./serverSecret";
 
 // Presence timeout in milliseconds (30 seconds)
 const PRESENCE_TIMEOUT = 30000;
@@ -38,10 +39,12 @@ export const getViewers = query({
 // Update presence (heartbeat)
 export const heartbeat = mutation({
   args: {
+    secret: v.string(),
     bepId: v.id("beps"),
     userId: v.id("users"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const now = Date.now();
 
     // Check if presence record exists
@@ -69,10 +72,12 @@ export const heartbeat = mutation({
 // Remove presence (when leaving page)
 export const leave = mutation({
   args: {
+    secret: v.string(),
     bepId: v.id("beps"),
     userId: v.id("users"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const existing = await ctx.db
       .query("presence")
       .withIndex("by_user_bep", (q) =>

@@ -1,5 +1,6 @@
 import { query, mutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
+import { requireServerSecret } from "./serverSecret";
 import { commentType } from "./schema";
 import { internal } from "./_generated/api";
 
@@ -358,6 +359,7 @@ export const getLinkedItemsBatch = query({
 
 export const add = mutation({
   args: {
+    secret: v.string(),
     bepId: v.id("beps"),
     versionId: v.id("bepVersions"),
     pageId: v.optional(v.id("bepPages")),
@@ -374,6 +376,7 @@ export const add = mutation({
     ),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const now = Date.now();
 
     const commentId = await ctx.db.insert("comments", {
@@ -402,10 +405,12 @@ export const add = mutation({
 
 export const update = mutation({
   args: {
+    secret: v.string(),
     id: v.id("comments"),
     content: v.string(),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     await ctx.db.patch(args.id, {
       content: args.content,
       updatedAt: Date.now(),
@@ -414,8 +419,9 @@ export const update = mutation({
 });
 
 export const remove = mutation({
-  args: { id: v.id("comments") },
+  args: { secret: v.string(), id: v.id("comments") },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     // Also delete all replies
     const replies = await ctx.db
       .query("comments")
@@ -432,6 +438,7 @@ export const remove = mutation({
 
 export const toggleReaction = mutation({
   args: {
+    secret: v.string(),
     commentId: v.id("comments"),
     userId: v.id("users"),
     emoji: v.union(
@@ -442,6 +449,7 @@ export const toggleReaction = mutation({
     ),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const comment = await ctx.db.get(args.commentId);
     if (!comment) throw new Error("Comment not found");
 
@@ -471,10 +479,12 @@ export const toggleReaction = mutation({
 
 export const resolve = mutation({
   args: {
+    secret: v.string(),
     commentId: v.id("comments"),
     userId: v.id("users"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     await ctx.db.patch(args.commentId, {
       resolved: true,
       resolvedBy: args.userId,
@@ -484,8 +494,9 @@ export const resolve = mutation({
 });
 
 export const unresolve = mutation({
-  args: { commentId: v.id("comments") },
+  args: { secret: v.string(), commentId: v.id("comments") },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     await ctx.db.patch(args.commentId, {
       resolved: false,
       resolvedBy: undefined,
