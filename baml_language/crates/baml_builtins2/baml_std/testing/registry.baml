@@ -650,11 +650,7 @@ function _testset_child_selected(
 /// (internal) A testset with a runner is judged by its aggregate verdict: when
 /// that fails, and no enclosing runner judges it in turn (`signals`), the
 /// failure triggers `--fail-fast`.
-function _signal_testset(
-    schedule: _Schedule,
-    signals: bool,
-    report: TestSetReport,
-) -> ChildReport {
+function _signal_testset(schedule: _Schedule, signals: bool, report: TestSetReport) -> ChildReport {
     if (signals && report.outcome != "pass") {
         schedule.signal()
     } else {
