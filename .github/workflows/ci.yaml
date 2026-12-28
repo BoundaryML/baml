@@ -593,18 +593,8 @@ jobs:
 
           scripts/baml-language-version plan --channel nightly --out nightly-release-plan.json
           scripts/baml-language-version stamp --plan nightly-release-plan.json
-          nuget="$(jq -r .registry_versions.nuget nightly-release-plan.json)"
-          maven="$(jq -r .registry_versions.maven nightly-release-plan.json)"
-          gradle_plugin="$(jq -r \
-            .registry_versions.gradle_plugin nightly-release-plan.json)"
-          swiftpm="$(jq -r .registry_versions.swiftpm nightly-release-plan.json)"
-          node_npm="$(jq -r .version baml_language/sdks/typescript/bridge_typescript/package.json)"
-          web_npm="$(jq -r .version baml_language/sdks/typescript/bridge_typescript_web/package.json)"
-          csharp_nuget="$(sed -n \
-            's#^    <Version>\([^<]*\)</Version>$#\1#p' \
-            baml_language/sdks/csharp/bridge_csharp/src/Baml.Bridge.csproj)"
-          rust_crate="$(sed -n 's/^version = "\(.*\)"$/\1/p' \
-            baml_language/sdks/rust/bridge_rust/Cargo.toml)"
+          rust_native_crate="$(sed -n 's/^version = "\(.*\)"$/\1/p' \
+            baml_language/sdks/rust/bridge_native/Cargo.toml)"
           go_toolchain="$(sed -n \
             's/^const ToolchainVersion = "\(.*\)"$/\1/p' \
             baml_language/sdks/go/baml_go/version.go)"
@@ -612,38 +602,17 @@ jobs:
             's/^const BridgeRuntimeVersion = "\(.*\)"$/\1/p' \
             baml_language/sdks/go/baml_go/version.go)"
           vsix="$(jq -r .version typescript2/app-vscode-ext/package.json)"
-          test "$node_npm" = "$nightly"
-          test "$web_npm" = "$node_npm"
-          test "$nuget" = "$nightly"
-          test "$csharp_nuget" = "$nuget"
-          test "$maven" = "$nightly"
-          test "$gradle_plugin" = "$nightly"
-          test "$swiftpm" = "$nightly"
-          test "$rust_crate" = "$nightly"
+          test "$rust_native_crate" = "$nightly"
           test "$go_toolchain" = "$nightly"
           test "$go_runtime" = "v$nightly"
           test "$vsix" = "$nightly"
           for shipping_version in \
-            "$node_npm" "$web_npm" "$csharp_nuget" "$maven" \
-            "$gradle_plugin" "$swiftpm" "$rust_crate" "$go_toolchain" "$vsix"; do
+            "$rust_native_crate" "$go_toolchain" "$vsix"; do
             test "$shipping_version" != "$canary"
           done
           test "$go_runtime" != "v$canary"
 
   # Call reusable workflows
-  bridge-cffi-release:
-    name: "Release bridge_cffi artifacts"
-    needs: determine_changes
-    # Temporarily disabled in PR/canary CI: the Cranelift/bex2 runtime does not
-    # use the legacy VM or bridge_cffi cdylibs. Restore the condition below
-    # (and re-add to ci-failure-alert / dispatch-release needs) to re-enable.
-    if: false # ${{ needs.determine_changes.outputs.bridge_cffi_release == 'true' || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main')) }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/build2-bridge-cffi.reusable.yaml
-    with:
-      source_sha: ${{ github.sha }}
-
   cargo-tests:
     name: "Cargo Tests"
     needs: determine_changes
@@ -850,7 +819,7 @@ jobs:
     name: "proto generated files sync"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
     needs: determine_changes
-    if: needs.determine_changes.outputs.proto == 'true'
+    if: false # Disabled: legacy bridge_ctypes/bridge_cffi protos removed with legacy VM
     timeout-minutes: 20
     steps:
       - name: "Checkout"
@@ -995,7 +964,7 @@ jobs:
     name: "SDK parity lint"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..memory=low
     needs: determine_changes
-    if: needs.determine_changes.outputs.sdk_tests == 'true'
+    if: false # Disabled: legacy sdk_tests removed with legacy VM
     timeout-minutes: 15
     steps:
       - name: "Checkout Branch"

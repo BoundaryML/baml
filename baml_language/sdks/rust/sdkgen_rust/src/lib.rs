@@ -82,7 +82,6 @@ pub struct RustGenOptions {
 /// user code reach the runtime by the same path.
 pub fn runtime_package(backend: Backend) -> &'static str {
     match backend {
-        Backend::Bridge => "baml_bridge",
         Backend::Native => "baml_native",
     }
 }
@@ -232,7 +231,7 @@ fn to_source_code_with_optional_metadata(
         baml_bytecode,
         embedded_baml_toml,
         options,
-        Backend::Bridge,
+        Backend::Native,
     )
 }
 
@@ -778,7 +777,7 @@ fn render_runtime_module() -> String {
 
 #[cfg_attr(not(test), allow(dead_code))]
 fn render_manifest(options: &RustGenOptions) -> String {
-    render_manifest_for(options, Backend::Bridge)
+    render_manifest_for(options, Backend::Native)
 }
 
 fn render_manifest_for(options: &RustGenOptions, backend: Backend) -> String {
@@ -794,7 +793,6 @@ fn render_manifest_for(options: &RustGenOptions, backend: Backend) -> String {
     // name, so `::baml_bridge::…` paths in generated and user code resolve
     // to whichever runtime the back end uses.
     let runtime_dep = match backend {
-        Backend::Bridge => runtime_dep.clone(),
         Backend::Native => {
             let package = runtime_package(backend);
             match runtime_dep.trim().strip_prefix('{') {

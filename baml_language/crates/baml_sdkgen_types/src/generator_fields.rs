@@ -18,30 +18,15 @@ pub enum OutputType {
     /// Python with Pydantic v1 models.
     #[strum(serialize = "python/pydantic/v1")]
     PythonPydanticV1,
-    /// TypeScript + Node.js SDK (`@boundaryml/baml-bridge` runtime).
+    /// TypeScript + Node.js native SDK.
     #[strum(serialize = "typescript/node")]
     TypescriptNode,
-    /// Swift SDK (`BamlBridge` `SwiftPM` runtime).
-    #[strum(serialize = "swift")]
-    Swift,
     /// Go SDK using the `baml_go` runtime.
     #[strum(serialize = "go")]
     Go,
-    /// Rust SDK (`bridge_rust` runtime crate, library name `baml_rs`).
+    /// Rust SDK (`baml_native` runtime crate).
     #[strum(serialize = "rust")]
     Rust,
-    /// TypeScript + Web/WASM SDK (`@boundaryml/baml-bridge-web` runtime).
-    #[strum(serialize = "typescript/web")]
-    TypescriptWeb,
-    /// Java SDK (`com.boundaryml:baml-bridge` runtime).
-    #[strum(serialize = "java")]
-    Java,
-    /// C++17 SDK (self-contained source tree; dlopens the shared runtime).
-    #[strum(serialize = "cpp")]
-    Cpp,
-    /// C# SDK compiled directly into an existing .NET project.
-    #[strum(serialize = "csharp")]
-    CSharp,
 }
 
 impl OutputType {
@@ -50,58 +35,43 @@ impl OutputType {
         <Self as strum::VariantArray>::VARIANTS
     }
 
-    /// User-facing name accepted by `baml generate add`.
+    /// User-facing name accepted by `baml bridge add`.
     pub const fn add_name(self) -> &'static str {
         match self {
             Self::PythonPydantic => "python/pydantic2",
             Self::PythonPydanticV1 => "python/pydantic/v1",
             Self::TypescriptNode => "typescript/node",
-            Self::TypescriptWeb => "typescript/web",
-            Self::Swift => "swift",
             Self::Go => "go",
             Self::Rust => "rust",
-            Self::Java => "java",
-            Self::Cpp => "cpp",
-            Self::CSharp => "csharp",
         }
     }
 
     /// The naming conventions this generator implements.
     pub const fn naming_support(self) -> NamingSupport {
         match self {
-            Self::Go | Self::CSharp => NamingSupport::Only(NamingConvention::Language),
+            Self::Go => NamingSupport::Only(NamingConvention::Language),
             Self::Rust | Self::PythonPydantic | Self::PythonPydanticV1 => NamingSupport::Either {
                 default: NamingConvention::Language,
             },
-            Self::TypescriptNode | Self::TypescriptWeb | Self::Swift | Self::Java | Self::Cpp => {
-                NamingSupport::Only(NamingConvention::PreserveCase)
-            }
+            Self::TypescriptNode => NamingSupport::Only(NamingConvention::PreserveCase),
         }
     }
 
     /// Whether this target supports `backend = "native"` (`baml build --shared`).
     pub const fn supports_native_backend(self) -> bool {
-        matches!(
-            self,
-            Self::PythonPydantic
-                | Self::PythonPydanticV1
-                | Self::TypescriptNode
-                | Self::Go
-                | Self::Rust
-        )
+        let _ = self;
+        true
     }
 }
 
-/// Which runtime a generated SDK calls. Surfaces as `backend = "bridge"` or
-/// `backend = "native"` in a `[bridge.<name>]` section.
+/// Which runtime a generated SDK calls. Surfaces as `backend = "native"` in a
+/// `[bridge.<name>]` section.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, strum::EnumString, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Backend {
-    /// Default runtime: the embedded engine behind the protobuf bridge.
-    #[default]
-    Bridge,
     /// Native AOT shared library (`baml build --shared`), called through its
     /// `baml_lib_*` C ABI.
+    #[default]
     Native,
 }
 
@@ -190,7 +160,6 @@ mod tests {
 
         for output_type in [
             OutputType::Go,
-            OutputType::CSharp,
             OutputType::Rust,
             OutputType::PythonPydantic,
             OutputType::PythonPydanticV1,

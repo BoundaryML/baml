@@ -130,10 +130,10 @@ fn person_pool() -> (SymbolPool, Name) {
 
 #[test]
 fn backend_parses_from_the_manifest_values() {
-    assert_eq!("bridge".parse::<Backend>(), Ok(Backend::Bridge));
+    assert!("bridge".parse::<Backend>().is_err());
     assert_eq!("native".parse::<Backend>(), Ok(Backend::Native));
     assert!("boundary".parse::<Backend>().is_err());
-    assert_eq!(Backend::default(), Backend::Bridge);
+    assert_eq!(Backend::default(), Backend::Native);
 }
 
 #[test]
@@ -465,10 +465,10 @@ fn handle_classes_and_methods_are_generated() {
 }
 
 #[test]
-fn default_backend_output_is_unchanged() {
+fn default_backend_output_is_native() {
     let (pool, _) = person_pool();
     let old = crate::to_source_code_with_bytecode(&pool, b"bytes", &options());
-    let new = to_source_code_for_backend(&pool, b"bytes", None, &options(), Backend::Bridge);
+    let new = to_source_code_for_backend(&pool, b"bytes", None, &options(), Backend::Native);
     assert_eq!(old.files, new.files);
 }
 
@@ -524,20 +524,6 @@ fn native_root_names_are_reserved_on_the_native_back_end_only() {
         assert!(
             !native.contains(&format!("pub async fn {root}(")),
             "{native}"
-        );
-    }
-    // The bridge back end declares none of them, so its names do not move.
-    let bridge = to_source_code_for_backend(&pool, b"", None, &options(), Backend::Bridge);
-    let bridge = text(&bridge, "src/lib.rs");
-    for root in [
-        "library_path",
-        "library_handle",
-        "init_with_path",
-        "init_with_config",
-    ] {
-        assert!(
-            bridge.contains(&format!("pub async fn {root}(")),
-            "{bridge}"
         );
     }
 }
@@ -913,8 +899,6 @@ fn native_root_renames_are_reported() {
     assert_eq!(generated.renames.len(), 1, "{:?}", generated.renames);
     assert_eq!(generated.renames[0].original, "library_path");
     assert_ne!(generated.renames[0].generated, "library_path");
-    let bridge = to_source_code_for_backend(&pool, b"", None, &options(), Backend::Bridge);
-    assert!(bridge.renames.is_empty());
 }
 
 #[test]
@@ -1058,7 +1042,7 @@ fn unions_are_flat_and_named_by_their_members() {
         g.clone(),
         Symbol::Function(function(&g, vec![("a", Ty::TypeAlias(same))], Ty::Int)),
     );
-    for backend in [Backend::Bridge, Backend::Native] {
+    for backend in [Backend::Native] {
         let generated = to_source_code_for_backend(&pool, b"", None, &options(), backend);
         assert!(
             generated.warnings.is_empty(),
@@ -1136,7 +1120,7 @@ fn literal_unions_and_recursive_aliases_are_represented() {
             )),
         );
     }
-    for backend in [Backend::Bridge, Backend::Native] {
+    for backend in [Backend::Native] {
         let generated = to_source_code_for_backend(&pool, b"", None, &options(), backend);
         assert!(
             generated.warnings.is_empty(),

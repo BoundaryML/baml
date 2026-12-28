@@ -179,7 +179,7 @@ impl RustNames {
         emitted: &HashSet<Name>,
         convention: NamingConvention,
     ) -> Self {
-        Self::build_for(pool, emitted, convention, crate::Backend::Bridge)
+        Self::build_for(pool, emitted, convention, crate::Backend::Native)
     }
 
     /// [`build`](Self::build) for a back end: the native back end reserves

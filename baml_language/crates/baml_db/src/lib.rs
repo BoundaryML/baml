@@ -29,7 +29,6 @@ pub mod workspace;
 // Re-export all public APIs
 pub use baml_base::*;
 pub use baml_compiler_diagnostics;
-pub use baml_compiler2_emit;
 pub use baml_compiler2_hir;
 pub use baml_compiler2_hir_ty;
 pub use baml_compiler2_mir;
@@ -48,9 +47,8 @@ pub use discovery::{
 };
 pub use outside::{home_of, home_of_folder, outside_suffix, outside_suffix_of_folder, relative};
 pub use program::{
-    CheckedRoot, CheckedWorld, CompileProgramError, EmittedPackage, NoCache, PackageCache,
-    ProgramPackage, ProgramPackages, SerializedArtifacts, SerializedProgram, WorldHasErrors,
-    program_meta_packages,
+    CheckedRoot, CheckedWorld, CompileProgramError, LoweringError, ProgramPackage, ProgramPackages,
+    SerializedArtifacts, SerializedProgram, WorldHasErrors, program_meta_packages,
 };
 pub use project_resolution::{
     BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, find_baml_project_root,
@@ -58,6 +56,4 @@ pub use project_resolution::{
     resolve_project_search_start,
 };
 pub use salsa::Setter;
-pub use testing::{
-    OptLevel, assert_no_diagnostic_errors, compile_source, compile_source_with_opt, setup_test_db,
-};
+pub use testing::{OptLevel, assert_no_diagnostic_errors, setup_test_db};

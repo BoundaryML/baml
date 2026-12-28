@@ -501,7 +501,7 @@ pub(crate) fn is_in_project(from: Option<&Path>) -> Result<bool> {
 /// Where baml keeps what it writes for the package at `root`: the top of its
 /// workspace, or the package's own folder.
 pub(crate) fn baml_home(root: &Path) -> PathBuf {
-    bex_events::history::path::history_home(root)
+    baml_db::project_resolution::find_baml_home(root).unwrap_or_else(|| root.to_path_buf())
 }
 
 pub(crate) fn one_project_root(from: Option<&Path>, command: &str) -> Result<Option<PathBuf>> {

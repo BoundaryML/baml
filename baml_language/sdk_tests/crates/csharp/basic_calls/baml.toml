@@ -1,7 +1,0 @@
-[package]
-name = "csharp_basic_calls"
-
-[bridge.csharp]
-language = "csharp"
-destination = "."
-naming_convention = "language"

@@ -34,29 +34,23 @@ pub(crate) fn lang_item_tokens(namespace_prefix: &str, name: &str) -> TokenStrea
     quote! { ::baml_base::lang_item!(#package: #(#path).*) }
 }
 
-/// [`parts`] as source text, for the string-built emitters.
-pub(crate) fn lang_item_expr(namespace_prefix: &str, name: &str) -> String {
-    let (package, path) = parts(namespace_prefix, name);
-    format!("::baml_base::lang_item!({package}: {})", path.join("."))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{lang_item_expr, lang_item_tokens};
+    use super::lang_item_tokens;
 
     #[test]
     fn a_class_is_spelled_as_its_package_and_path() {
         assert_eq!(
-            lang_item_expr("baml.errors", "Timeout"),
-            "::baml_base::lang_item!(Baml: errors.Timeout)"
+            lang_item_tokens("baml.errors", "Timeout").to_string(),
+            ":: baml_base :: lang_item ! (Baml : errors . Timeout)"
         );
         assert_eq!(
-            lang_item_expr("reflect", "Arg"),
-            "::baml_base::lang_item!(Reflect: Arg)"
+            lang_item_tokens("reflect", "Arg").to_string(),
+            ":: baml_base :: lang_item ! (Reflect : Arg)"
         );
         assert_eq!(
-            lang_item_expr("claude_code", "Client"),
-            "::baml_base::lang_item!(ClaudeCode: Client)"
+            lang_item_tokens("claude_code", "Client").to_string(),
+            ":: baml_base :: lang_item ! (ClaudeCode : Client)"
         );
         assert_eq!(
             lang_item_tokens("reflect.enum", "Value").to_string(),

@@ -26,7 +26,6 @@ serde = { workspace = true, features = [ "derive" ] }
 serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
 sha2 = { workspace = true }
 tar = { workspace = true }
-tempfile = { workspace = true }
 thiserror = { workspace = true }
 zip = { workspace = true }
 

@@ -279,22 +279,8 @@ impl baml_compiler2_hir::Db for ProjectDatabase {
 #[salsa::db]
 impl baml_compiler2_mir::Db for ProjectDatabase {
     fn parallel_mir_db_handle(&self) -> Option<Box<dyn baml_compiler2_mir::Db + Send>> {
-        // A shared-storage salsa handle (an `Arc` bump — the same handle
-        // cloning `baml_compiler2_emit::Db::parallel_db_handle` relies on):
-        // the clone is MOVED into a MIR worker thread, and all clones share one
-        // memo table.
-        Some(Box::new(self.clone()))
-    }
-}
-
-#[salsa::db]
-impl baml_compiler2_emit::Db for ProjectDatabase {
-    fn parallel_db_handle(&self) -> Option<Box<dyn baml_compiler2_emit::Db + Send>> {
-        // A shared-storage salsa handle (an `Arc` bump — the same handle
-        // cloning the parallel check in `check.rs` relies on): the clone is
-        // MOVED into an emit worker thread, and all clones share one memo
-        // table. `ProjectDatabase` is `Send` but deliberately not `Sync`, so
-        // handing out owned handles is the only way workers can read salsa.
+        // A shared-storage salsa handle (an `Arc` bump): the clone is MOVED
+        // into a MIR worker thread, and all clones share one memo table.
         Some(Box::new(self.clone()))
     }
 }
@@ -1425,21 +1411,6 @@ impl ProjectDatabase {
         let file = self.add_or_update_file_in(root, path, text)?;
         root.set_test_driver(self).to(Some(file));
         Ok(file)
-    }
-
-    /// The compiled bytecode of `root`'s program — the root and its
-    /// dependency closure, never another workspace root that shares this
-    /// database — after the world's check ([`crate::CheckedWorld`]): an
-    /// error-bearing world is a recoverable
-    /// [`crate::CompileProgramError::WorldHasErrors`], never an attempt at
-    /// codegen, whose runtime-conversion boundary refuses an error-recovery
-    /// type loudly.
-    pub fn get_bytecode(
-        &self,
-        root: SourceRoot,
-    ) -> Result<bex_vm_types::Program, crate::program::CompileProgramError> {
-        crate::program::CheckedWorld::collect(self, root)?
-            .compile(baml_compiler2_emit::OptLevel::Two)
     }
 }
 

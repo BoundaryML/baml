@@ -1,4 +1,0 @@
-f501740790c8afa805708614c9d96a54e41ea3a5c0ee59a1617b0c7dc458152b  baml_bridge/cffi/v1/baml_handle.proto
-e97207480a3b73eb1cfab1bba4b659054bc3b7c282e6d92da59972ac21451837  baml_bridge/cffi/v1/baml_inbound.proto
-e499e2d9f5115eceb3137222dfb21c1f4b8bdd479e3f62e34cde60615e0bdf82  baml_bridge/cffi/v1/baml_outbound.proto
-ef763f1ea4819c7fe0e3795caa0a6b8daf4643d4aa7d8ee1c957c3314be77e3f  baml_bridge/cffi/v1/baml_type.proto

@@ -68,12 +68,32 @@ pub(crate) fn secondary_style() -> Style {
     Style::new().dim()
 }
 
-/// Clap help-text styling re-exported from `baml_exec`. Lives there so
-/// the packed-binary host — which can't depend on `baml_cli` — gets the
-/// same brand-purple look as `baml run`, `baml pack`, etc. Everything
-/// in this crate that wants the styled `--help` palette pulls it from
-/// here for the shorter import path.
-pub use baml_exec::CLAP_STYLING;
+/// Brand-purple clap help-text styling for `baml-cli`.
+pub const CLAP_STYLING: clap::builder::styling::Styles = {
+    use clap::builder::styling::{AnsiColor, Color, Effects, RgbColor, Style, Styles};
+    const ACCENT: Color = Color::Rgb(RgbColor(0xA8, 0x55, 0xF7));
+    const PLACEHOLDER: Color = Color::Ansi(AnsiColor::Magenta);
+    Styles::styled()
+        .header(Style::new().fg_color(Some(ACCENT)).effects(Effects::BOLD))
+        .usage(Style::new().fg_color(Some(ACCENT)).effects(Effects::BOLD))
+        .literal(Style::new().effects(Effects::BOLD))
+        .placeholder(Style::new().fg_color(Some(PLACEHOLDER)))
+        .error(
+            Style::new()
+                .fg_color(Some(Color::Ansi(AnsiColor::Red)))
+                .effects(Effects::BOLD),
+        )
+        .valid(
+            Style::new()
+                .fg_color(Some(Color::Ansi(AnsiColor::Green)))
+                .effects(Effects::BOLD),
+        )
+        .invalid(
+            Style::new()
+                .fg_color(Some(Color::Ansi(AnsiColor::Yellow)))
+                .effects(Effects::BOLD),
+        )
+};
 
 /// Cargo-style status reporter.
 pub struct Reporter {
@@ -138,23 +158,40 @@ fn format_status(verb: &str, msg: &str) -> String {
     format!("{styled} {msg}")
 }
 
-/// Re-exports of the shared `error:` / `warning:` printers (defined in
-/// `baml_exec::diag_print`). Lives in this module so callers across
-/// `baml_cli` keep importing `crate::reporter::print_error` etc., while
-/// the pack host — which can't depend on `baml_cli` — pulls the same
-/// functions from `baml_exec` directly.
-pub use baml_exec::{print_error, print_warning};
+/// Bold-red `error` keyword, matching diagnostic headers.
+fn error_prefix() -> impl std::fmt::Display {
+    Style::new().red().bold().apply_to("error")
+}
+
+/// Bold-yellow `warning` keyword, matching diagnostic headers.
+fn warning_prefix() -> impl std::fmt::Display {
+    Style::new().yellow().bold().apply_to("warning")
+}
+
+/// Print a single-line error with a bold-red `error:` header to stderr.
+pub fn print_error(msg: impl std::fmt::Display) {
+    eprintln!("{}: {msg}", error_prefix());
+}
+
+/// Print a one-line warning with a bold-yellow `warning:` header to stderr.
+pub fn print_warning(msg: impl std::fmt::Display) {
+    eprintln!("{}: {msg}", warning_prefix());
+}
 
 /// Print actionable Boundary diagnostics once, retaining their typed transport source.
 pub fn print_anyhow_error(error: &anyhow::Error) {
     if let Some(reported) = error.downcast_ref::<bcs_api::diagnostics::ReportedError>() {
         print_error(&reported.diagnostic);
-    } else if let Some(bex_engine::EngineError::CloudAuthorization(diagnostic)) =
-        error.downcast_ref::<bex_engine::EngineError>()
-    {
-        print_error(diagnostic);
     } else {
-        baml_exec::print_anyhow_error(error);
+        eprintln!("{}: {error}", error_prefix());
+        let causes: Vec<_> = error.chain().skip(1).collect();
+        if !causes.is_empty() {
+            eprintln!();
+            eprintln!("caused by:");
+            for (i, cause) in causes.iter().enumerate() {
+                eprintln!("    {i}: {cause}");
+            }
+        }
     }
 }
 

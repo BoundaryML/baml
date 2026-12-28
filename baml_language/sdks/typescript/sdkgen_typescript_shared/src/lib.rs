@@ -65,7 +65,7 @@ impl GeneratorConfig {
     pub const fn new(runtime_package: &'static str) -> Self {
         Self {
             runtime_package,
-            backend: Backend::Bridge,
+            backend: Backend::Native,
         }
     }
 
