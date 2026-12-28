@@ -58,3 +58,11 @@ function ParseIntOrJson(s: string, as_int: bool) -> int {
     0
   }
 }
+
+enum Failure {
+  Failed
+}
+
+function ThrowFailure() -> int throws Failure {
+  throw Failure.Failed
+}

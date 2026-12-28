@@ -66,6 +66,10 @@ function call_float_callback(callback: () -> float) -> float {
     callback()
 }
 
+function apply_float_callback(callback: (float) -> float, x: float) -> float {
+    callback(x)
+}
+
 function call_float_bigint_union_callback(callback: () -> float | bigint) -> float | bigint {
     callback()
 }
