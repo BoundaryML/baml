@@ -940,9 +940,15 @@ pub fn bake_dynamic_package_arena<C>(
                     None,
                 )
             }
-            FuncKey::InterfaceDefault { interface, name }
-            | FuncKey::DefaultImplMethod { interface, name } => (
+            FuncKey::InterfaceDefault { interface, name } => (
                 FunctionIdentityRecipe::InterfaceDefaultMethod {
+                    interface: resolve_iface_ptr(arena, *interface),
+                    name: name.as_str().to_owned(),
+                },
+                None,
+            ),
+            FuncKey::DefaultImplMethod { interface, name } => (
+                FunctionIdentityRecipe::InterfaceDefaultImplMethod {
                     interface: resolve_iface_ptr(arena, *interface),
                     name: name.as_str().to_owned(),
                 },

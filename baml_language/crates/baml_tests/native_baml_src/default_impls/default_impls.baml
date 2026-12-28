@@ -248,10 +248,152 @@ test "unconstrained generic, union, and erased unknown dispatch" {
 
 test "reflect.Type.implements recognizes default implements across all types" {
     let check_ty = reflect.Type.of<Check>();
+    // Primitives
+    assert.equal(reflect.Type.of<int>().implements(check_ty), true);
+    assert.equal(reflect.Type.of<string>().implements(check_ty), true);
+    assert.equal(reflect.Type.of<bool>().implements(check_ty), true);
+    assert.equal(reflect.Type.of<float>().implements(check_ty), true);
+    assert.equal(reflect.Type.of<null>().implements(check_ty), true);
+    // Containers & tuples
+    assert.equal(reflect.Type.of<int[]>().implements(check_ty), true);
+    assert.equal(reflect.Type.of<string[]>().implements(check_ty), true);
+    assert.equal(reflect.Type.of<map<string, int>>().implements(check_ty), true);
+    assert.equal(reflect.Type.of<(int, string)>().implements(check_ty), true);
+    // Closures / function types
+    assert.equal(reflect.Type.of<Fn0>().implements(check_ty), true);
+    let closure = () -> int throws never { 42 };
+    assert.equal(reflect.Type.of_value(closure).implements(check_ty), true);
+    // Classes & enums
     assert.equal(reflect.Type.of<Order>().implements(check_ty), true);
     assert.equal(reflect.Type.of<Money>().implements(check_ty), true);
-    assert.equal(reflect.Type.of<int>().implements(check_ty), true);
-    assert.equal(reflect.Type.of<string[]>().implements(check_ty), true);
+    assert.equal(reflect.Type.of<Color>().implements(check_ty), true);
+}
+
+type Fn0 = () -> int throws never;
+
+enum Color {
+    Red,
+    Blue,
+}
+
+// Static/associated `default implements` method (no `self`) using `reflect.Type.of<Self>()`.
+interface MyDecode {
+    function decode(raw: string) -> string throws never;
+}
+
+default implements<T> MyDecode for T {
+    function decode(raw_default: string) -> string throws never {
+        `default:${reflect.Type.of<Self>().to_string()}:${raw_default}`
+    }
+}
+
+implements MyDecode for Money {
+    function decode(raw_money: string) -> string throws never {
+        `explicit:Money:${raw_money}`
+    }
+}
+
+function decode_generic<T>(raw: string) -> string throws never {
+    (T as MyDecode).decode(raw)
+}
+
+test "static default implements method with reflect.Type.of<Self>() and reflect.signature" {
+    let order_ty = reflect.Type.of<Order>().to_string();
+    let plain_ty = reflect.Type.of<PlainDescribed>().to_string();
+
+    // Direct type-qualified static calls
+    assert.equal((Order as MyDecode).decode("abc"), `default:${order_ty}:abc`);
+    assert.equal((Money as MyDecode).decode("abc"), "explicit:Money:abc");
+
+    // Unconstrained generic `<T>` static dispatch (no `T extends MyDecode` bound!)
+    assert.equal(decode_generic<Order>("g1"), `default:${order_ty}:g1`);
+    assert.equal(decode_generic<Money>("g1"), "explicit:Money:g1");
+    assert.equal(decode_generic<int>("g1"), "default:int:g1");
+
+    // First-class function values & `reflect.signature` verify exact implementation identity:
+    // two non-overriding types (`Order`, `PlainDescribed`) resolve to `default implements`'s
+    // `decode(raw_default: string)` while explicit `Money` resolves to `decode(raw_money: string)`.
+    let f_order = (Order as MyDecode).decode;
+    let f_plain = (PlainDescribed as MyDecode).decode;
+    let f_money = (Money as MyDecode).decode;
+
+    let sig_order = reflect.signature(f_order);
+    let sig_plain = reflect.signature(f_plain);
+    let sig_money = reflect.signature(f_money);
+
+    assert.equal(sig_order.name, "decode");
+    assert.equal(sig_plain.name, "decode");
+    assert.equal(sig_money.name, "decode");
+    assert.equal(sig_order.args.length(), 1);
+    assert.equal(sig_order.args[0].name, "raw_default");
+    assert.equal(sig_plain.args[0].name, "raw_default");
+    assert.equal(sig_money.args[0].name, "raw_money");
+
+    assert.equal(f_order("v1"), `default:${order_ty}:v1`);
+    assert.equal(f_plain("v2"), `default:${plain_ty}:v2`);
+    assert.equal(f_money("v3"), "explicit:Money:v3");
+
+    // Bound instance method values preserve exact dispatch target too
+    let bad_money = Money { cents: 10, currency: "US" };
+    let bad_order = Order {
+        id: "o1",
+        total_cents: 0,
+        money: Money { cents: 10, currency: "USD" },
+    };
+    let bm_order = bad_order.upcast<Check>().check;
+    let bm_money = bad_money.upcast<Check>().check;
+    assert.equal(reflect.signature(bm_order).name, "check");
+    assert.equal(reflect.signature(bm_money).name, "check");
+    assert.equal(bm_order().length(), 1);
+    assert.equal(bm_order()[0].field, "total_cents");
+    assert.equal(bm_money().length(), 1);
+    assert.equal(bm_money()[0].field, "currency");
+}
+
+// Regression test for BEP-104 devirtualization soundness:
+// A blanket impl bounded by conditional tuple `baml.ops.Compare` must NOT be
+// miscompiled to `default implements` when instantiated at `Wrap<(int, int)>`.
+class Wrap<T> {
+    value: T,
+}
+
+implements<T extends baml.ops.Compare> Check for Wrap<T> {
+    function check(self) -> ValidationError[] throws never {
+        [
+            ValidationError {
+                field: "wrap_compare",
+                message: "explicit-compare-impl",
+            },
+        ]
+    }
+}
+
+test "bounded Compare blanket impl on Wrap<(int, int)> calls explicit impl, not default implements" {
+    let w_tuple = Wrap<(int, int)> { value: (1, 2) };
+    let direct_errs = w_tuple.check();
+    assert.equal(direct_errs.length(), 1);
+    assert.equal(direct_errs[0].field, "wrap_compare");
+    assert.equal(direct_errs[0].message, "explicit-compare-impl");
+
+    let upcast_errs = w_tuple.upcast<Check>().check();
+    assert.equal(upcast_errs.length(), 1);
+    assert.equal(upcast_errs[0].message, "explicit-compare-impl");
+
+    let generic_errs = run_check(w_tuple);
+    assert.equal(generic_errs.length(), 1);
+    assert.equal(generic_errs[0].message, "explicit-compare-impl");
+
+    // Non-Compare `Wrap<Order>` falls through to `default implements` (reflects into `value`).
+    let w_order = Wrap<Order> {
+        value: Order {
+            id: "o2",
+            total_cents: 0,
+            money: Money { cents: 5, currency: "USD" },
+        },
+    };
+    let order_errs = w_order.check();
+    assert.equal(order_errs.length(), 1);
+    assert.equal(order_errs[0].field, "value.total_cents");
 }
 
 test "dynamic reflect.Package.compile class dispatches through host default implements" {
@@ -284,6 +426,9 @@ function check_dyn(x: unknown) -> host.default_impls.ValidationError[] throws ne
 
     let bad_val: unknown = make_bad();
     let good_val: unknown = make_good();
+
+    // `reflect.Type.implements` recognizes dynamic compiled class too!
+    assert.equal(reflect.Type.of_value(bad_val).implements(reflect.Type.of<Check>()), true);
 
     // Dispatch from host on erased dynamic value -> hits host `default implements`!
     let host_errs = run_erased(bad_val);

@@ -8,6 +8,7 @@
 //! already resolved; what remains here is each arm's own filter — which
 //! names a reader can actually write at this position.
 
+use baml_base::SourceFile;
 use baml_compiler2_hir::{contributions::Definition, resolve::NamespaceMemberKind};
 use baml_compiler2_hir_ty::method_resolution::MemberDecl;
 
@@ -20,6 +21,7 @@ use crate::symbols;
 
 pub(crate) fn complete(
     db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
     target: &DotTarget<'_>,
     kind: PathKind,
     out: &mut Completions<'_>,
@@ -47,7 +49,8 @@ pub(crate) fn complete(
             }
         }
         DotTarget::Type(definition) => {
-            for candidate in baml_compiler2_hir_ty::ide::members_for_type(db, *definition) {
+            let viewer = baml_compiler2_hir::file_package::file_package(db, file).root;
+            for candidate in baml_compiler2_hir_ty::ide::members_for_type(db, viewer, *definition) {
                 // In type position only a member that IS a type resolves:
                 // an enum's variants (`Status.Active` as a type pattern).
                 // Methods are call syntax, not types.

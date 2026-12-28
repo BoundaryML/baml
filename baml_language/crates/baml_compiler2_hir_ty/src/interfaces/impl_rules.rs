@@ -560,30 +560,31 @@ pub fn impl_data<'db>(
             }
         }
         // Missing: an associated type with no default and no binding.
-        // BEP-104: `default implements` forbids abstract associated types outright.
+        // BEP-104: `default implements` forbids associated types outright in v1
+        // (both abstract and defaulted, since projection/default-impl tables do
+        // not synthesize associated-type bindings for universal defaults).
         for assoc in &iface_data.associated_types {
-            if assoc.default.is_none() {
-                if block.is_default {
-                    conformance_diags.push((
-                        TirTypeError::DefaultImplAbstractAssociatedType {
-                            interface: iface_qtn.clone(),
-                            name: assoc.name.clone(),
-                        },
-                        ImplDiagnosticLocation::InterfaceTarget,
-                    ));
-                } else if !block
+            if block.is_default {
+                conformance_diags.push((
+                    TirTypeError::DefaultImplAbstractAssociatedType {
+                        interface: iface_qtn.clone(),
+                        name: assoc.name.clone(),
+                    },
+                    ImplDiagnosticLocation::InterfaceTarget,
+                ));
+            } else if assoc.default.is_none()
+                && !block
                     .associated_type_bindings
                     .iter()
                     .any(|b| b.name == assoc.name)
-                {
-                    conformance_diags.push((
-                        TirTypeError::MissingImplAssociatedTypeBinding {
-                            interface: iface_qtn.clone(),
-                            name: assoc.name.clone(),
-                        },
-                        ImplDiagnosticLocation::InterfaceTarget,
-                    ));
-                }
+            {
+                conformance_diags.push((
+                    TirTypeError::MissingImplAssociatedTypeBinding {
+                        interface: iface_qtn.clone(),
+                        name: assoc.name.clone(),
+                    },
+                    ImplDiagnosticLocation::InterfaceTarget,
+                ));
             }
         }
         // Bindings written on the `implements` target are rejected — the

@@ -8760,15 +8760,15 @@ impl LoweringContext<'_, '_> {
     ) -> Lowered<()> {
         let lhs_ty = self.tir_expr_type(lhs)?;
         let rhs_ty = self.tir_expr_type(rhs)?;
-        // Two operands of one closed builtin type call its structural default
-        // directly: no package can give such a type an `Equals` of its own,
-        // and the default answers as the driver does. Any other `==` is a
+        // Two operands of one closed builtin type call its `default implements`
+        // fallback directly: no package can give such a type an `Equals` of its
+        // own, and the default answers as the driver does. Any other `==` is a
         // call to the driver, which answers `true` for one object compared
         // with itself before any `eq` runs.
         let resolved = Some(lhs_ty)
             .filter(|lhs_ty| *lhs_ty == rhs_ty && has_closed_implementations(lhs_ty))
             .and_then(|ty| {
-                crate::dispatch::structural_default(
+                crate::dispatch::default_impl_fallback(
                     self.db,
                     &Tir2Ty::from(self.runtime().convert(ty)),
                     &self.baml_decl("ops", "Equals"),

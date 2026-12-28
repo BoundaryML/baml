@@ -380,10 +380,9 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     fn implements_interface(&self, concrete: &Ty<H>, interface: &Interface<H>) -> bool;
 
     /// Whether `interface` has an unconditional universal default implementation
-    /// (BEP-104 `default implements<T> I for T` or an unconditional built-in
-    /// structural default), meaning every concrete type satisfies `interface`
-    /// even when statically abstracted behind a type parameter or associated
-    /// type projection.
+    /// (BEP-104 `default implements<T> I for T`), meaning every concrete type
+    /// satisfies `interface` even when statically abstracted behind a type
+    /// parameter or associated type projection.
     fn interface_has_unconditional_default(&self, _interface: &Interface<H>) -> bool {
         false
     }

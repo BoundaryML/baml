@@ -47,12 +47,12 @@ pub(crate) struct Arm<'db> {
 ///   opaque leaf types `type`, a resource, a prompt AST and a Rust value,
 ///   which have no subtypes. The function is the checker's selection,
 ///   `resolve_implementation`: the method an explicit impl provides or the
-///   default it adopts, or a structural interface's default.
+///   default it adopts, or the interface's `default implements` fallback.
 /// - A type that carries the frame's type variables (`Box<T>`, `T[]`, or an
 ///   interface argument `T`) does not have one run-time type: it has one per
 ///   realization of `T`, and which function runs can depend on it (an
-///   `implements Equals for Box<int>` runs for `T = int`, the structural
-///   default for any other `T`). It is `Direct` only when an explicit impl
+///   `implements Equals for Box<int>` runs for `T = int`, the `default
+///   implements` fallback for any other `T`). It is `Direct` only when an explicit impl
 ///   matches it with `T` held rigid and none of that impl's parameters that
 ///   `T` reaches has a bound: such a blanket impl (`implements<T> Iterable
 ///   for T[]`) matches every realization, and coherence rejects any other
@@ -61,9 +61,9 @@ pub(crate) struct Arm<'db> {
 ///   runs for all of them. A bounded blanket impl (`implements<U extends
 ///   Named> Shape for Box<U>`) is not taken over a variable: it matches only
 ///   the realizations that satisfy the bound, and when the frame's `T` is not
-///   known to satisfy it another selection (a structural default) runs for
+///   known to satisfy it another selection (`default implements`) runs for
 ///   the rest; reading the frame's bounds to prove it is not done here, so
-///   such a member stays. A structural default is never taken for a type
+///   such a member stays. A `default implements` fallback is never taken for a type
 ///   with type variables. Each of these stays dispatched in the generic body
 ///   and becomes direct in every inlined copy where `T` is known, since the
 ///   inliner substitutes `T` and this decision runs again last.
@@ -224,12 +224,12 @@ fn exact(params: &[ParamTy], member: &Ty<DeclName>) -> bool {
         )
 }
 
-/// The language's structural default for `iface_tn`'s `method` on `ty`,
-/// when that is what the checker's selection names for it: no explicit impl
-/// applies and `ty` has no type variables. For `==`, which calls it directly
-/// only where `ty` is a closed builtin type; this is not a dispatch the
-/// checker accepted, so no selection is not a compiler bug.
-pub(crate) fn structural_default<'db>(
+/// The interface's `default implements` fallback for `iface_tn`'s `method` on
+/// `ty`, when that is what the checker's selection names for it: no explicit
+/// impl applies and `ty` has no type variables. For `==`, which calls it
+/// directly only where `ty` is a closed builtin type; this is not a dispatch
+/// the checker accepted, so no selection is not a compiler bug.
+pub(crate) fn default_impl_fallback<'db>(
     db: &'db dyn crate::Db,
     ty: &Ty<DeclName>,
     iface_tn: &DeclName,
@@ -239,19 +239,19 @@ pub(crate) fn structural_default<'db>(
         return None;
     }
     let selection = resolve_interface_method(db, ty, iface_tn, &[], method)?;
-    selection.structural.then_some(selection.resolved)
+    selection.is_default_impl.then_some(selection.resolved)
 }
 
 /// What the checker's selection, `resolve_implementation`, names for
 /// `method` of `iface_tn<iface_args>` on a value of type `self_ty`, its type
 /// variables held rigid. An explicit impl is found by `resolve_impl`, the
 /// selection the optimizer's devirtualization uses, and names the method it
-/// provides or the interface default it adopts (`method_with_frame`). The
-/// language's default for a structural interface names its native function
-/// for the interface's primary method, and the interface's default body,
-/// over `[Self]`, for every other method. Where the implementation lives does
-/// not matter: a package served from its interface is resolved like one
-/// compiled from source.
+/// provides or the interface default it adopts (`method_with_frame`). A
+/// `default implements<T> I for T` fallback names its provided method or the
+/// interface's default body, over `[Self]`, and derived tuple `Compare` names
+/// its native comparison helper. Where the implementation lives does not
+/// matter: a package served from its interface is resolved like one compiled
+/// from source.
 fn resolve_interface_method<'db>(
     db: &'db dyn crate::Db,
     self_ty: &Ty<DeclName>,
@@ -291,7 +291,7 @@ fn resolve_interface_method<'db>(
             Some(Selection {
                 resolved: Resolved { func, frame },
                 unbounded_explicit,
-                structural: false,
+                is_default_impl: false,
             })
         }
         ResolvedImplementation::DefaultImpl(default_impl) => {
@@ -300,7 +300,7 @@ fn resolve_interface_method<'db>(
             Some(Selection {
                 resolved: Resolved { func, frame },
                 unbounded_explicit: false,
-                structural: true,
+                is_default_impl: true,
             })
         }
         ResolvedImplementation::DerivedTupleCompare => {
@@ -324,7 +324,7 @@ fn resolve_interface_method<'db>(
             Some(Selection {
                 resolved,
                 unbounded_explicit: false,
-                structural: true,
+                is_default_impl: true,
             })
         }
     }
@@ -337,8 +337,8 @@ struct Selection<'db> {
     /// with type variables: it selects the same function for every
     /// realization of those variables.
     unbounded_explicit: bool,
-    /// The language's structural default.
-    structural: bool,
+    /// Selected via `default implements<T> I for T` (or derived tuple `Compare`).
+    is_default_impl: bool,
 }
 
 /// [`decide`] for the dispatch on `receiver` through `iface`'s `method` in

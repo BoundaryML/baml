@@ -10,8 +10,8 @@ class            baml.Set                         <builtin>/baml/containers.baml
 interface        baml.Summable                    <builtin>/baml/containers.baml:1310
 interface        baml.FloatStats                  <builtin>/baml/containers.baml:1379
 interface        baml.ToString                    <builtin>/baml/conversions.baml:24
-interface        baml.ToJson                      <builtin>/baml/conversions.baml:227
-interface        baml.FromJson                    <builtin>/baml/conversions.baml:281
+interface        baml.ToJson                      <builtin>/baml/conversions.baml:233
+interface        baml.FromJson                    <builtin>/baml/conversions.baml:293
 function         baml.deep_copy                   <builtin>/baml/core.baml:10
 interface        baml.Concrete                    <builtin>/baml/core.baml:23
 interface        baml.Cleanup                     <builtin>/baml/core.baml:57
@@ -200,9 +200,9 @@ interface        baml.ops.BitXor                  <builtin>/baml/ops/bitwise.bam
 interface        baml.ops.ShiftLeft               <builtin>/baml/ops/bitwise.baml:101
 interface        baml.ops.ShiftRight              <builtin>/baml/ops/bitwise.baml:125
 interface        baml.ops.Equals                  <builtin>/baml/ops/comparison.baml:43
-interface        baml.ops.Compare                 <builtin>/baml/ops/comparison.baml:96
-enum             baml.ops.Ordering                <builtin>/baml/ops/comparison.baml:155
-function         baml.ops.equals_equals           <builtin>/baml/ops/comparison.baml:190
+interface        baml.ops.Compare                 <builtin>/baml/ops/comparison.baml:106
+enum             baml.ops.Ordering                <builtin>/baml/ops/comparison.baml:165
+function         baml.ops.equals_equals           <builtin>/baml/ops/comparison.baml:200
 interface        baml.ops.Index                   <builtin>/baml/ops/index.baml:32
 interface        baml.ops.Add                     <builtin>/baml/ops/math.baml:47
 interface        baml.ops.Subtract                <builtin>/baml/ops/math.baml:64

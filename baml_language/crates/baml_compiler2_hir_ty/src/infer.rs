@@ -3665,10 +3665,10 @@ impl<'db> InferenceContext<'db> {
                         )
                     {
                         // BEP-104: an interface with an unconditional universal
-                        // `default implements<T> I for T` (or unconditional
-                        // built-in structural default) is implemented by every
-                        // runtime value, so explicit `.upcast<I>()` succeeds
-                        // even on erased `unknown` or another existential view.
+                        // `default implements<T> I for T` is implemented by
+                        // every runtime value, so explicit `.upcast<I>()`
+                        // succeeds even on erased `unknown` or another
+                        // existential view.
                         fits = true;
                     }
                     if !fits {

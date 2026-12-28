@@ -406,7 +406,7 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
         in_class_only: bool,
         /// Universal `default implements<T> I for T` block owned by this
         /// interface's package, if any (BEP-104).
-        default_impl: Option<ExportedImpl<N>>,
+        default_impl: Option<Box<ExportedImpl<N>>>,
     },
 }
 
@@ -482,7 +482,10 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedType<N> {
                 required_methods: required_methods.try_map_heads(f)?,
                 default_methods: default_methods.try_map_heads(f)?,
                 in_class_only: *in_class_only,
-                default_impl: default_impl.try_map_heads(f)?,
+                default_impl: default_impl
+                    .as_deref()
+                    .map(|imp| imp.try_map_heads(f).map(Box::new))
+                    .transpose()?,
             },
         })
     }
