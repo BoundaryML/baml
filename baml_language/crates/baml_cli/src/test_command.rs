@@ -1099,9 +1099,12 @@ impl TestArgs {
         // 1b. Check Tier-1 (whole-package) and Tier-2 (per-test SCC Merkle +
         //     per-test BEP-91 effects) native test caches BEFORE synthesizing
         //     the driver or lowering MIR / running Cranelift.
+        let logs_explicit =
+            self.cli_log.is_some() || baml_env::raw_var(crate::run_command::LOG_ENV).is_some();
         let cache_enabled = !invocation.list
             && invocation.recipe.is_none()
             && !invocation.no_cache
+            && !logs_explicit
             && !crate::test_cache::env_disables_cache();
         let target_triple = crate::native_link::host_target_triple();
         let lib_overrides_valid = cache_enabled
@@ -1356,6 +1359,8 @@ impl TestArgs {
                 );
                 let display = exe.path.display().to_string();
                 let child = std::process::Command::new(&exe.path)
+                    .env(crate::run_command::LOG_ENV, invocation.logs.as_env_str())
+                    .env("BAML_LOG_STREAM", "stderr")
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::inherit())
@@ -1689,8 +1694,13 @@ impl TestArgs {
                     let retain_ref = selected_impact
                         .as_ref()
                         .map(|s| (s.sites.as_slice(), s.known.as_deref()));
-                    let cache_enabled =
-                        !list && !invocation.no_cache && !env_no_cache && lib_overrides_valid;
+                    let logs_explicit = self.cli_log.is_some()
+                        || baml_env::raw_var(crate::run_command::LOG_ENV).is_some();
+                    let cache_enabled = !list
+                        && !invocation.no_cache
+                        && !logs_explicit
+                        && !env_no_cache
+                        && lib_overrides_valid;
                     let cache_inputs = crate::test_cache::CacheKeyInputs {
                         target_triple: &target_triple,
                         opt_level,
@@ -2084,7 +2094,12 @@ impl TestArgs {
                                 format!("tests ({} packages)", run.len()),
                             );
                             let exe_display = exe.path.display().to_string();
+                            let batch_log = run
+                                .first()
+                                .map_or(self.log, |(_, _, _, bi)| batched[*bi].invocation.logs);
                             let mut child = std::process::Command::new(&exe.path)
+                                .env(crate::run_command::LOG_ENV, batch_log.as_env_str())
+                                .env("BAML_LOG_STREAM", "stderr")
                                 .stdin(std::process::Stdio::null())
                                 .stdout(std::process::Stdio::piped())
                                 .stderr(std::process::Stdio::inherit())
@@ -2332,6 +2347,11 @@ impl TestArgs {
                                 );
                                 let exe_display = exe.path.display().to_string();
                                 let mut child = std::process::Command::new(&exe.path)
+                                    .env(
+                                        crate::run_command::LOG_ENV,
+                                        item.invocation.logs.as_env_str(),
+                                    )
+                                    .env("BAML_LOG_STREAM", "stderr")
                                     .stdin(std::process::Stdio::null())
                                     .stdout(std::process::Stdio::piped())
                                     .stderr(std::process::Stdio::inherit())

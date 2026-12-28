@@ -2347,14 +2347,21 @@ impl<'a> FuncLowerer<'a, '_> {
                 );
             }
             StatementKind::Intrinsic {
-                op: IntrinsicOp::Log(_),
+                op: IntrinsicOp::Log(level),
                 args,
             } => {
                 if let Some(first) = args.first() {
+                    let level_code = match level {
+                        baml_bcu::mir::LogLevel::Error => 0i64,
+                        baml_bcu::mir::LogLevel::Warn => 1i64,
+                        baml_bcu::mir::LogLevel::Info => 2i64,
+                        baml_bcu::mir::LogLevel::Debug => 3i64,
+                    };
+                    let lvl = self.builder.ins().iconst(types::I8, level_code);
                     let val = self.lower_operand(first, unwind)?;
                     self.call_rt_checked(
                         |r| &r.eprintln,
-                        &[RtArg::Mutator, RtArg::Val(val)],
+                        &[RtArg::Mutator, RtArg::Raw(lvl), RtArg::Val(val)],
                         unwind,
                     );
                 }

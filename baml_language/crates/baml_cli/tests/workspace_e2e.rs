@@ -236,7 +236,7 @@ fn run_acts_on_one_package() {
         ("apps/desk", &["run", "main"]),
     ] {
         let (code, stdout, stderr) = run(dir, from, args);
-        assert_eq!((code, stdout.trim()), (0, "\"hi ada\""), "{stderr}");
+        assert_eq!((code, stdout.trim()), (0, "hi ada"), "{stderr}");
     }
     for args in [
         &["run", "main"][..],

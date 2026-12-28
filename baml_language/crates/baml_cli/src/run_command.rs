@@ -34,6 +34,19 @@ pub enum LogFilter {
     Trace,
 }
 
+impl LogFilter {
+    pub(crate) const fn as_env_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OutputFormat {
     #[default]
@@ -65,14 +78,65 @@ struct ListedFunction {
 }
 
 fn listed_functions(linked: &baml_mir_linker::LinkedMirProgram) -> Vec<ListedFunction> {
-    crate::pack_command::collect_native_callables(linked)
-        .into_iter()
-        .map(|callable| {
-            let (_, lf) = linked.func(callable.func_id);
+    let root = linked.package(linked.root_package);
+    let mut packages = Vec::with_capacity(1 + root.edges.len());
+    packages.push((root.display_name.as_str(), linked.root_package, true));
+    for edge in &root.edges {
+        if edge.target == linked.root_package {
+            continue;
+        }
+        if !matches!(
+            linked.package(edge.target).kind,
+            baml_mir_linker::PackageKind::Ordinary
+        ) {
+            continue;
+        }
+        packages.push((edge.name.as_str(), edge.target, false));
+    }
+
+    let mut out = Vec::new();
+    for (spelling, pkg_idx, is_root_pkg) in packages {
+        let pkg = linked.package(pkg_idx);
+        for raw in pkg.func_range.clone() {
+            let func_id = baml_bcu::FuncId::new(raw);
+            let (_, lf) = linked.func(func_id);
+            if !lf.body.origin.is_user_callable()
+                || !matches!(lf.body.kind, baml_bcu::mir::MirFunctionKind::Bytecode(_))
+            {
+                continue;
+            }
+            let local_path = match &lf.key {
+                baml_bcu::FuncKey::Free(wire) => {
+                    if wire.namespace().is_empty() {
+                        wire.name().to_string()
+                    } else {
+                        let ns: Vec<&str> =
+                            wire.namespace().iter().map(baml_db::Name::as_str).collect();
+                        format!("{}.{}", ns.join("."), wire.name())
+                    }
+                }
+                baml_bcu::FuncKey::Method { class, name } => {
+                    let (_, td) = linked.type_def(*class);
+                    if td.namespace.is_empty() {
+                        format!("{}.{}", td.name, name)
+                    } else {
+                        let ns: Vec<&str> =
+                            td.namespace.iter().map(baml_db::Name::as_str).collect();
+                        format!("{}.{}.{}", ns.join("."), td.name, name)
+                    }
+                }
+                _ => continue,
+            };
+            let qualified_name = format!("{spelling}.{local_path}");
+            let display_name = if is_root_pkg {
+                local_path
+            } else {
+                qualified_name.clone()
+            };
             let sig = lf.body.signature.as_ref();
-            ListedFunction {
-                qualified_name: callable.qualified_name,
-                display_name: callable.display_name,
+            out.push(ListedFunction {
+                qualified_name,
+                display_name,
                 origin: lf.body.origin,
                 param_names: sig.map(|s| s.param_names.clone()).unwrap_or_default(),
                 param_has_default: sig.map(|s| s.param_has_default.clone()).unwrap_or_default(),
@@ -86,9 +150,10 @@ fn listed_functions(linked: &baml_mir_linker::LinkedMirProgram) -> Vec<ListedFun
                     .map(|s| s.display_return_type.clone())
                     .unwrap_or_else(|| "void".to_string()),
                 is_llm: matches!(lf.body.body_meta, Some(FunctionMeta::Llm)),
-            }
-        })
-        .collect()
+            });
+        }
+    }
+    out
 }
 
 // ============================================================================
@@ -578,7 +643,7 @@ impl RunArgs {
                     display_name: resolved.display_name.clone(),
                 };
                 let (output_override, forwarded_args) =
-                    prepare_wasm_cli_args(&linked, &pack_mode, &effective_args)?;
+                    prepare_cli_args(&linked, &pack_mode, &effective_args, false)?;
                 let effective_format = output_override.unwrap_or(self.output_format);
                 let run_opts = crate::wasm_build::TempWasmRunOptions {
                     guest_argv: Some(self.build_argv(&resolved.display_name)),
@@ -812,7 +877,7 @@ impl RunArgs {
     ) -> Result<crate::ExitCode> {
         let status = if self.wasm {
             let (output_override, forwarded_args) =
-                prepare_wasm_cli_args(linked, pack_mode, child_args)?;
+                prepare_cli_args(linked, pack_mode, child_args, false)?;
             let effective_format = output_override.unwrap_or(self.output_format);
             let run_opts = crate::wasm_build::TempWasmRunOptions {
                 guest_argv: Some(self.build_argv(entry_token)),
@@ -835,6 +900,10 @@ impl RunArgs {
             drop(runner);
             st
         } else {
+            let (output_override, forwarded_args) =
+                prepare_cli_args(linked, pack_mode, child_args, true)?;
+            let effective_format = output_override.unwrap_or(self.output_format);
+            let quiet = Reporter::quiet();
             let exe = crate::pack_command::compile_temp_native_exe(
                 "baml-run-native-",
                 "baml_run_native",
@@ -845,17 +914,24 @@ impl RunArgs {
                 pack_mode,
                 &self.native_flags,
                 crate::project_session::CLI_OPT_LEVEL,
-                reporter,
+                &quiet,
             )?;
-            let st = std::process::Command::new(&exe.path)
-                .args(child_args)
+            let mut cmd = std::process::Command::new(&exe.path);
+            cmd.args(&forwarded_args)
+                .env(LOG_ENV, self.log.as_env_str())
                 .stdin(std::process::Stdio::inherit())
                 .stdout(std::process::Stdio::inherit())
-                .stderr(std::process::Stdio::inherit())
-                .status()
-                .with_context(|| {
-                    format!("failed to execute native binary {}", exe.path.display())
-                })?;
+                .stderr(std::process::Stdio::inherit());
+            if matches!(effective_format, OutputFormat::Json) {
+                cmd.env("BAML_CLI_OUTPUT_FORMAT", "json")
+                    .env("BAML_LOG_STREAM", "stderr");
+            } else {
+                cmd.env_remove("BAML_CLI_OUTPUT_FORMAT")
+                    .env("BAML_LOG_STREAM", "stdout");
+            }
+            let st = cmd.status().with_context(|| {
+                format!("failed to execute native binary {}", exe.path.display())
+            })?;
             // Drop temporary directory before returning or exiting.
             drop(exe);
             st
@@ -1556,10 +1632,11 @@ fn extract_wasm_output_format(
 ///   tokens in `guest_argv` for `baml.sys.argv()`).
 /// - For typed targets, extracts target-level `--output-format` overrides and
 ///   forwards the remaining parameter flags to the guest.
-fn prepare_wasm_cli_args(
+fn prepare_cli_args(
     linked: &baml_mir_linker::LinkedMirProgram,
     pack_mode: &baml_cranelift::PackMode,
     child_args: &[String],
+    keep_parameterless_args: bool,
 ) -> Result<(Option<OutputFormat>, Vec<String>)> {
     let (target_func, sub_prefix, target_args) = match pack_mode {
         baml_cranelift::PackMode::Single { func, .. } => (Some(*func), None, child_args),
@@ -1582,7 +1659,10 @@ fn prepare_wasm_cli_args(
             .as_ref()
             .map_or(lf.body.arity == 0, |s| s.param_names.is_empty());
         if is_parameterless {
-            // Parameterless targets read raw tokens via `baml.sys.argv()` (`guest_argv`);
+            if keep_parameterless_args {
+                return Ok((None, child_args.to_vec()));
+            }
+            // Parameterless Wasm targets read raw tokens via `baml.sys.argv()` (`guest_argv`);
             // forward only the subcommand name (if any) so typed CLI parsing sees 0 args.
             let forwarded = sub_prefix.into_iter().collect();
             return Ok((None, forwarded));

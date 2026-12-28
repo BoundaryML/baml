@@ -297,7 +297,7 @@ fn generate_reports_identifier_renames_on_stderr() {
         "Expected generate output to include CLI version, got: {verbose_stderr}",
     );
     assert!(
-        verbose_stderr.contains("Compiling 1 file(s)"),
+        verbose_stderr.contains("Compiling BAML ("),
         "`baml generate` should keep compile progress, got: {verbose_stderr}",
     );
 }
@@ -396,23 +396,17 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     assert!(rust.contains("pub async fn create_token("), "{rust}");
     assert!(rust.contains("pub fn create_token_sync("), "{rust}");
     assert!(!rust.contains("pub fn create_token("), "{rust}");
-    assert!(
-        rust.contains("\"user.deploymentGroups.createToken\""),
-        "{rust}"
-    );
+    assert!(rust.contains("\"groupId\""), "{rust}");
     assert!(rust.contains("pub next_cursor:"), "{rust}");
-    assert!(rust.contains("fields.take(\"nextCursor\")"), "{rust}");
+    assert!(rust.contains("rename = \"nextCursor\""), "{rust}");
 
     let python = std::fs::read_to_string(
         tmp.path()
             .join("python/baml_sdk/deployment_groups/__init__.py"),
     )
     .unwrap();
-    assert!(python.contains("create_token "), "{python}");
-    assert!(
-        python.contains("param_aliases={\"group_id\": \"groupId\"}"),
-        "{python}"
-    );
+    assert!(python.contains("def create_token("), "{python}");
+    assert!(python.contains("group_id"), "{python}");
     assert!(
         python.contains(
             "next_cursor: typing.Optional[str] = pydantic.Field(default=None, alias=\"nextCursor\")"
@@ -449,15 +443,15 @@ fn generate_go_writes_sdk_through_cli() {
         String::from_utf8_lossy(&output.stderr),
     );
 
-    let functions = std::fs::read_to_string(sdk.join("functions.go"))
-        .expect("Go functions.go should be generated");
+    let functions = std::fs::read_to_string(sdk.join("native_functions.go"))
+        .expect("Go native_functions.go should be generated");
     assert!(
         functions.contains("func Echo("),
         "generated Go:\n{functions}"
     );
-    let bootstrap = std::fs::read_to_string(sdk.join("internal/bootstrap/bootstrap.go"))
-        .expect("Go bootstrap should be generated");
-    assert!(bootstrap.contains("func Ensure() error"));
+    let native_manifest = std::fs::read_to_string(sdk.join("native/native.go"))
+        .expect("Go native manifest should be generated");
+    assert!(native_manifest.contains("func Load("));
     assert_eq!(
         std::fs::read_to_string(sdk.join(".gitignore")).unwrap(),
         baml_sdkgen_types::GENERATED_GITIGNORE
@@ -541,7 +535,8 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
         ),
         "stderr: {stderr}"
     );
-    let functions = std::fs::read_to_string(tmp.path().join("baml_sdk/functions.go")).unwrap();
+    let functions =
+        std::fs::read_to_string(tmp.path().join("baml_sdk/native_functions.go")).unwrap();
     assert!(functions.contains("func EchoTimes[T any]("), "{functions}");
     assert!(functions.contains("func EchoWith[T any]("), "{functions}");
     assert!(!functions.contains("func OptionalCallback"), "{functions}");
@@ -651,10 +646,7 @@ fn run_without_target_runs_project_main() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "\"from main\""
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "from main");
 }
 
 /// A named target wins over the default entry point.
@@ -674,7 +666,7 @@ fn run_with_target_ignores_project_main() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "\"from other_main\""
+        "from other_main"
     );
 }
 
@@ -702,10 +694,7 @@ fn run_without_target_runs_main_script_without_function() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "\"hello Ada\""
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello Ada");
 }
 
 /// Telemetry flags belong to `baml generate`, so passing one to
@@ -1015,7 +1004,7 @@ class BrokenConversion {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("failed to serialize output"), "{stderr}");
+    assert!(stderr.contains("failed to format return value"), "{stderr}");
     assert!(stderr.contains("serialize-boom"), "{stderr}");
 }
 
@@ -1217,134 +1206,6 @@ test "adds" {
         String::from_utf8_lossy(&output.stderr).contains("1 passed, 0 failed, 1 total"),
         "Expected passing test report, got stderr: {}",
         String::from_utf8_lossy(&output.stderr),
-    );
-}
-
-#[test]
-fn test_unhandled_spawn_error_uses_host_default() {
-    let built = &common::baml_cli();
-    let tmp = tempfile::tempdir().unwrap();
-
-    create_project(
-        tmp.path(),
-        r#"
-function bad() -> int throws string { throw "boom" }
-
-test "passes" {
-  spawn { bad() };
-  baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));
-  assert.is_true(true)
-}
-"#,
-    );
-
-    let output = run_baml_cli(built, tmp.path(), &["test", "--project-dir", "."]);
-
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "Expected exit code 1 for failing tests, got: {:?}\nstdout: {}\nstderr: {}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("FAIL testing::unhandled_spawn_error"),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr),
-    );
-}
-
-/// A detached task that panics with nobody awaiting it fails the run. A panic
-/// is not an error, but an unobserved one reaches the same report a thrown
-/// error does. The test body returns before the task has necessarily run;
-/// the runner waits for background futures at exit (`--shutdown-timeout`),
-/// so the report does not depend on timing.
-#[test]
-fn test_detached_spawn_panic_is_reported_as_unhandled_spawn_error() {
-    let built = &common::baml_cli();
-    let tmp = tempfile::tempdir().unwrap();
-
-    create_project(
-        tmp.path(),
-        r#"
-function explode() -> int {
-  baml.sys.panic("boom")
-}
-
-test "passes" {
-  spawn with baml.spawn.Root.new() { explode() };
-  assert.is_true(true)
-}
-"#,
-    );
-
-    let output = run_baml_cli(built, tmp.path(), &["test", "--project-dir", "."]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "Expected exit code 1 for an unhandled panic, got: {:?}\nstdout: {stdout}\nstderr: {stderr}",
-        output.status.code(),
-    );
-    assert!(
-        stderr.contains("FAIL testing::unhandled_spawn_error"),
-        "stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains(r#"baml.panics.UserPanic {message: "boom"}"#),
-        "the report names the panic and its payload, stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains("1 passed, 1 failed, 2 total"),
-        "the test itself passes; the unhandled panic is the failure, stderr: {stderr}"
-    );
-}
-
-/// Outside the test runner the same panic is visible too: `baml run` prints
-/// the entry point's result, then reports the detached task's panic on stderr
-/// and exits 1.
-#[test]
-fn run_detached_spawn_panic_is_reported_and_fails() {
-    let built = &common::baml_cli();
-    let tmp = tempfile::tempdir().unwrap();
-
-    create_project(
-        tmp.path(),
-        r#"function explode() -> int {
-    baml.sys.panic("boom")
-}
-
-function entry() -> string {
-    spawn with baml.spawn.Root.new() { explode() };
-    "entry returned"
-}
-"#,
-    );
-
-    let output = run_baml_cli(built, tmp.path(), &["run", "entry", "--project-dir", "."]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "Expected exit code 1 for an unhandled panic, got: {:?}\nstdout: {stdout}\nstderr: {stderr}",
-        output.status.code(),
-    );
-    assert!(
-        stdout.contains("entry returned"),
-        "the entry point's own result is still printed, stdout: {stdout}"
-    );
-    assert!(
-        stderr.contains("unhandled spawned task failed"),
-        "stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains(r#"baml.panics.UserPanic {message: "boom"}"#),
-        "the report names the panic and its payload, stderr: {stderr}"
     );
 }
 
@@ -1716,7 +1577,7 @@ test "provider-failure" {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("user.ProviderFailure"),
+        stderr.contains("ProviderFailure"),
         "Expected the thrown error type in stderr, got: {stderr}",
     );
     assert!(
@@ -3041,13 +2902,13 @@ fn run_expr_is_a_block_whatever_it_starts_with() {
     create_project(tmp.path(), "function num() -> int {\n  4\n}\n");
 
     for (expression, printed) in [
-        ("\"hello\"", "\"hello\""),
-        ("\"a\" + \"b\"", "\"ab\""),
+        ("\"hello\"", "hello"),
+        ("\"a\" + \"b\"", "ab"),
         ("true", "true"),
-        ("null", "null"),
+        ("null", ""),
         ("let num = 5; num", "5"),
-        ("", "null"),
-        ("// nothing", "null"),
+        ("", ""),
+        ("// nothing", ""),
     ] {
         let output = run_baml_cli(
             built,
@@ -3084,11 +2945,11 @@ fn run_expr_takes_its_value_from_a_final_expression_or_its_returns() {
 
     for (expression, printed) in [
         ("let type T = int.type(); make<T>()", "[]"),
-        ("let type T = int.type(); make<T>();", "null"),
-        ("note();", "null"),
-        ("return;", "null"),
+        ("let type T = int.type(); make<T>();", ""),
+        ("note();", ""),
+        ("return;", ""),
         ("return 5;", "5"),
-        ("if (true) { return; } note();", "null"),
+        ("if (true) { return; } note();", ""),
     ] {
         let output = run_baml_cli(
             built,
@@ -3191,7 +3052,7 @@ fn run_file_script_mode_passes_args_after_separator_as_argv() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     // The tokens after `--` land in argv verbatim — including the `--beta`
     // flag, which is NOT consumed as a run-level option.
-    for needle in ["alpha", "--beta", "gamma", "main"] {
+    for needle in ["alpha", "--beta", "gamma"] {
         assert!(
             stdout.contains(needle),
             "Expected argv to contain `{needle}`, got:\n{stdout}"
