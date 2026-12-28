@@ -1,0 +1,1 @@
+{"schema_version":1,"passed_names":["root.clap::help and version::generated help is laid out like clap's","root.clap::help and version::the help subcommand prints help for the path that follows it","root.clap::help and version::help can be overridden, extended and switched off","root.clap::help and version::help and version are raised as errors that exit zero"]}

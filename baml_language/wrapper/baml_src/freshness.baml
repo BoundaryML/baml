@@ -45,14 +45,9 @@ function passive_refresh(name: string, refresh: () -> null) -> null {
 
 class WrapperFreshness {
     function warn_if_outdated() -> bool {
-        WrapperFreshness.warn_impl($trace = trace
-            .span(inputs = false, output = false, error = false)) catch (error) {
+        WrapperFreshness.warn_impl() catch (error) {
             WrapperFailure => {
-                record_wrapper_error(
-                    "freshness",
-                    wrapper_error_category(error, $trace = trace.hidden()),
-                    "recovered",
-                );
+                record_wrapper_error("freshness", wrapper_error_category(error), "recovered");
                 false
             },
         }
@@ -64,10 +59,7 @@ class WrapperFreshness {
             return false;
         }
         let release = parse_release<WrapperManifest>(baml.fs.read(path));
-        let current = trace
-            .current_context()
-            .metadata["baml.ctx.app_version"]
-            .to_string();
+        let current = wrapper_version();
         if (!ManagedVersion.new(release.version).is_newer_than(ManagedVersion.new(current))) {
             return false;
         }
@@ -78,26 +70,18 @@ class WrapperFreshness {
     }
 
     function refresh() -> null {
-        passive_refresh(
-            "wrapper",
-            () -> null {
-                let store = ReleaseStore.new();
-                let text = fetch_text(
-                    `${store.base}/wrapper.json`,
-                    timeout_seconds = PASSIVE_REFRESH_TIMEOUT_SECONDS,
-                );
-                parse_release<WrapperManifest>(text);
-                write_atomic(`${store.cache}/wrapper.json`, text);
-                null
-            },
-            $trace = trace.span(inputs = false, output = false, error = false),
-        ) catch (error) {
+        passive_refresh("wrapper", () -> null {
+            let store = ReleaseStore.new();
+            let text = fetch_text(
+                `${store.base}/wrapper.json`,
+                timeout_seconds = PASSIVE_REFRESH_TIMEOUT_SECONDS,
+            );
+            parse_release<WrapperManifest>(text);
+            write_atomic(`${store.cache}/wrapper.json`, text);
+            null
+        }) catch (error) {
             WrapperFailure => {
-                record_wrapper_error(
-                    "refresh",
-                    wrapper_error_category(error, $trace = trace.hidden()),
-                    "recovered",
-                );
+                record_wrapper_error("refresh", wrapper_error_category(error), "recovered");
                 null
             },
         }

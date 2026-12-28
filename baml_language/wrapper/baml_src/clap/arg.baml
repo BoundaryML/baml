@@ -229,20 +229,14 @@ class Arg {
             },
         ];
         notes
-            .filter_map((note: string?) -> string? {
-                note
-            })
+            .filter_map((note: string?) -> string? { note })
             .join(" ")
     }
 
     // A positional as usage shows it: `<NAME>` where it must be given,
     // `[NAME]` where it may be, with `...` when it takes several.
     function positional_usage(self, required: bool) -> string {
-        let many = if (self.is_multiple()) {
-            "..."
-        } else {
-            ""
-        };
+        let many = if (self.is_multiple()) { "..." } else { "" };
         if (required) {
             `<${self.get_value_name()}>${many}`
         } else {

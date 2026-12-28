@@ -54,10 +54,12 @@ with tempfile.TemporaryDirectory(prefix="baml-wrapper-build-") as temporary:
         if value is not None:
             content = set_manifest_value(content, table, name, value)
     manifest.write_text(content)
+    wrapper_version = tomllib.loads(content)["package"]["version"]
     constants = {
         "self_update_enabled": not args.no_self_update,
         "telemetry_api_key": release["posthog"]["api_key"],
         "telemetry_default_host": release["posthog"]["host"],
+        "wrapper_version": wrapper_version,
     }
     (project / "baml_src/build.baml").write_text(
         "\n".join(

@@ -33,14 +33,11 @@ function wrapper_error_category(error: unknown) -> WrapperErrorCategory throws n
         InvalidToolchainVersion => "invalid_selection",
         ProjectNotFound => "project_not_found",
         MissingConfigurationField
-            | baml.errors.ParseError
-            | baml.toml.ParseError
-            | baml.json.ParseError
-            | baml.json.DecodeError
-            | baml.json.SerializationError =>
-        {
-            "configuration"
-        },
+        | baml.errors.ParseError
+        | baml.toml.ParseError
+        | baml.json.ParseError
+        | baml.json.DecodeError
+        | baml.json.SerializationError => { "configuration" },
         baml.errors.Io => "io",
         baml.errors.Timeout => "timeout",
         baml.errors.InvalidArgument | baml.regex.Error => "invalid_argument",
@@ -53,15 +50,7 @@ function record_wrapper_error(
     category: WrapperErrorCategory,
     disposition: WrapperErrorDisposition,
 ) -> null throws never {
-    wrapper_error(
-        $trace = trace.empty_span().context(
-            metadata = {
-                "wrapper.error.stage": stage,
-                "wrapper.error.category": category,
-                "wrapper.error.disposition": disposition,
-            },
-        ),
-    )
+    wrapper_error()
 }
 
 // A parameterless diagnostic marker, with no input/output/error value capture.

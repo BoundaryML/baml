@@ -53,7 +53,11 @@ class Error {
     }
 
     function _display(cmd: Command, kind: ErrorKind, text: string) -> Error {
-        Error { kind: kind, message: text, command_path: cmd.path }
+        Error {
+            kind: kind,
+            message: text,
+            command_path: cmd.path,
+        }
     }
 
     // A failure: the problem, any tips, the usage when there is one to
@@ -65,9 +69,7 @@ class Error {
         tips: string[],
         usage: string?,
     ) -> Error {
-        let tip_lines = tips.map((tip: string) -> string {
-            `  tip: ${tip}`
-        });
+        let tip_lines = tips.map((tip: string) -> string { `  tip: ${tip}` });
         let sections = [
             problem,
             if (tip_lines) {
@@ -84,9 +86,7 @@ class Error {
         Error {
             kind: kind,
             message: sections
-                .filter_map((section: string?) -> string? {
-                    section
-                })
+                .filter_map((section: string?) -> string? { section })
                 .join("\n\n"),
             command_path: cmd.path,
         }
@@ -126,9 +126,7 @@ class Error {
 
     function invalid_subcommand(cmd: Command, name: string, similar: string[]) -> Error {
         let quoted = similar
-            .map((candidate: string) -> string {
-                `'${candidate}'`
-            })
+            .map((candidate: string) -> string { `'${candidate}'` })
             .join(", ");
         let tip = if (similar.length() == 1) {
             `a similar subcommand exists: ${quoted}`
@@ -207,9 +205,7 @@ class Error {
             1 => `the argument '${arg}' cannot be used with '${others[0]}'`,
             _ => {
                 let listed = others
-                    .map((other: Arg) -> string {
-                        `\n  ${other}`
-                    })
+                    .map((other: Arg) -> string { `\n  ${other}` })
                     .join("");
                 `the argument '${arg}' cannot be used with:${listed}`
             },
@@ -218,11 +214,7 @@ class Error {
     }
 
     function missing_required_argument(cmd: Command, missing: Arg[], usage: string) -> Error {
-        let listed = missing
-            .map((arg: Arg) -> string {
-                `\n  ${arg}`
-            })
-            .join("");
+        let listed = missing.map((arg: Arg) -> string { `\n  ${arg}` }).join("");
         Error._failure(
             cmd,
             ErrorKind.MissingRequiredArgument,
@@ -234,9 +226,7 @@ class Error {
 
     function missing_subcommand(cmd: Command) -> Error {
         let subcommands = cmd.subcommand_list
-            .map((sub: Command) -> string {
-                sub.name
-            })
+            .map((sub: Command) -> string { sub.name })
             .join(", ");
         Error._failure(
             cmd,

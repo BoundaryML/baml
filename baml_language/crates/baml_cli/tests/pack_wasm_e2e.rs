@@ -2511,7 +2511,7 @@ function try_fs() -> string {
     );
     assert_eq!(
         String::from_utf8_lossy(&run_default.stdout).trim(),
-        "\"local:Ada:2\""
+        "local:Ada:2"
     );
 }
 

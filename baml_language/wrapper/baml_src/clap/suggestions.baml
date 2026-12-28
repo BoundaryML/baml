@@ -8,17 +8,16 @@ class Suggestions {
     function did_you_mean(value: string, candidates: string[]) -> string[] {
         candidates
             .map((candidate: string) -> _Scored {
-                _Scored { text: candidate, confidence: Suggestions.jaro(value, candidate) }
+                _Scored {
+                    text: candidate,
+                    confidence: Suggestions.jaro(value, candidate),
+                }
             })
             .filter((scored: _Scored) -> bool {
                 scored.confidence > SUGGESTION_THRESHOLD
             })
-            .sort_by_key((scored: _Scored) -> float {
-                scored.confidence
-            })
-            .map((scored: _Scored) -> string {
-                scored.text
-            })
+            .sort_by_key((scored: _Scored) -> float { scored.confidence })
+            .map((scored: _Scored) -> string { scored.text })
     }
 
     // Jaro similarity: 1.0 for equal strings, 0.0 for nothing in common.
@@ -37,21 +36,13 @@ class Suggestions {
         } else {
             b.length()
         };
-        let range = if (longer / 2 > 0) {
-            longer / 2 - 1
-        } else {
-            0
-        };
+        let range = if (longer / 2 > 0) { longer / 2 - 1 } else { 0 };
         let a_matched = baml.Array.filled(a.length(), false);
         let b_matched = baml.Array.filled(b.length(), false);
         let matches = 0;
         let i = 0;
         while (i < a.length()) {
-            let j = if (i > range) {
-                i - range
-            } else {
-                0
-            };
+            let j = if (i > range) { i - range } else { 0 };
             while (j < b.length() && j <= i + range) {
                 if (!b_matched[j] && a[i] == b[j]) {
                     a_matched[i] = true;
