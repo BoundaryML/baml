@@ -410,7 +410,7 @@ fn generate_hir_test(project: &TestProject, rationale: &str) -> TokenStream {
             // The stdlib is identical across every one of these projects, so its
             // interface is served from the build-time slice instead of being
             // re-derived per project. The stdlib *sources* stay in the database,
-            // so spans and body-walking checks (E0153, E0163) are unaffected.
+            // so spans and body-walking checks (E0153) are unaffected.
             db.set_seeded_stdlib_interface(
                 crate::stdlib_prefix::prefix()
                     .interfaces
@@ -548,7 +548,7 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
             // The stdlib is identical across every one of these projects, so its
             // interface is served from the build-time slice instead of being
             // re-derived per project. The stdlib *sources* stay in the database,
-            // so spans and body-walking checks (E0153, E0163) are unaffected.
+            // so spans and body-walking checks (E0153) are unaffected.
             db.set_seeded_stdlib_interface(
                 crate::stdlib_prefix::prefix()
                     .interfaces

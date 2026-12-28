@@ -104,9 +104,7 @@ class TestCollector {
     /// Compiler-only top-level registration entry points. The owner is derived
     /// from the declaring file (`root` plus its BAML namespaces); nested items use
     /// the compiler's nested methods above and inherit this canonical prefix. `site`
-    /// names the declaration statically (`<file key>#<index>`), so a caller can
-    /// keep a subset of declarations without knowing their runtime names (see
-    /// `TestRegistry.retain_sites`).
+    /// names the declaration statically (`<file key>#<index>`).
     function register_test_at(
         self,
         owner: string,
@@ -391,49 +389,6 @@ class TestRegistry {
         flat
     }
 
-    /// Keep only the top-level registrations declared at one of `sites`, before
-    /// any testset is expanded. Incremental test selection (`baml test
-    /// --since REV --incremental`) uses this: it knows which declarations a change can
-    /// affect, but not the names they register at run time. Registration has
-    /// already run for every declaration, so names (including `#N` duplicate
-    /// suffixes) are the same as in an unpruned run.
-    ///
-    /// `known` is every site the selection analyzed. A registration without a
-    /// site, or with a site not in `known`, is one the selection could not see,
-    /// so it is kept. `known` is null only when nothing changed, and then only
-    /// `sites` (empty) is kept.
-    function retain_sites(self, sites: string[], known: string[]?) -> null {
-        let wanted: map<string, bool> = {};
-        for (let s in sites) {
-            let _ = wanted.set(s, true);
-        }
-        let analyzed: map<string, bool> = {};
-        let everything_analyzed = match (known) {
-            let k: string[] => {
-                for (let s in k) {
-                    let _ = analyzed.set(s, true);
-                }
-                false
-            },
-            null => true,
-        };
-        let tests: TestRegistration[] = [];
-        for (let t in self.collector.tests) {
-            if (root._site_retained(t.site, wanted, analyzed, everything_analyzed)) {
-                tests.push(t);
-            }
-        }
-        let testsets: TestSetRegistration[] = [];
-        for (let ts in self.collector.testsets) {
-            if (root._site_retained(ts.site, wanted, analyzed, everything_analyzed)) {
-                testsets.push(ts);
-            }
-        }
-        self.collector.tests = tests;
-        self.collector.testsets = testsets;
-        null
-    }
-
     /// CLI `--list` support: the selected leaf names, without running anything.
     function list_filtered(
         self,
@@ -449,26 +404,6 @@ class TestRegistry {
             cli_include,
             cli_exclude,
         )
-    }
-
-    /// List selected leaves with their scheduling priorities.
-    function list_filtered_ranked(
-        self,
-        profile_include: string[],
-        profile_exclude: string[],
-        cli_include: string[],
-        cli_exclude: string[],
-        priority_names: string[],
-        priority_values: float[],
-    ) -> (string[], map<string, float>) {
-        let names = self.list_filtered(profile_include, profile_exclude, cli_include, cli_exclude);
-        let priorities: map<string, float> = {};
-        root._collect_priorities(
-            self,
-            root._schedule(priority_names, priority_values, "off", 0.0),
-            priorities,
-        );
-        (names, priorities)
     }
 
     /// Expand a lazy testset by name. Searches recursively through expanded
@@ -1983,19 +1918,5 @@ function _collect_leaf_messages(results: ChildReport[], out: string[]) -> void {
                 root._collect_leaf_messages(tsr.results, out);
             },
         }
-    }
-}
-
-/// (internal) Whether `retain_sites` keeps a registration declared at `site`:
-/// it was selected, or the selection did not analyze it.
-function _site_retained(
-    site: string?,
-    wanted: map<string, bool>,
-    analyzed: map<string, bool>,
-    everything_analyzed: bool,
-) -> bool {
-    match (site) {
-        let s: string => wanted.has(s) || (!everything_analyzed && !analyzed.has(s)),
-        null => !everything_analyzed,
     }
 }

@@ -84,9 +84,7 @@ name = "baml"
 approved_prefixes = ["compiler", "builtins", "builtins2", "compiler2", "type", "query", "fmt", "syntax", "parser", "native", "rust", "wasm"]
 # The type provider crate: `hir_ty` is one name (rust-analyzer's crate of
 # the same shape), not a prefix + word.
-# `test_impact` is one name: `baml_test_impact`, the test-selection analysis
-# behind `baml test --since REV --incremental`.
-approved_suffixes = ["artifact", "bcu", "compiler2_hir_ty", "cranelift", "mir_linker", "project_root", "test_impact", "test_support", "wasm"]
+approved_suffixes = ["artifact", "bcu", "compiler2_hir_ty", "cranelift", "mir_linker", "project_root", "test_support", "wasm"]
 test_crate_exceptions = ["baml_tests"]
 name_exceptions = { "bridge_native" = "baml_native" }
 
@@ -97,9 +95,7 @@ allowed_prefixes = ["compiler", "compiler2"]
 # `baml_ide` is the IDE/analysis layer over the compiler (rust-analyzer's
 # `ide` shape); it wraps compiler queries so downstream consumers don't
 # have to be on this list.
-# `baml_test_impact` walks the HIR and TIR of a package to fingerprint what
-# each test can reach, so it reads the compiler's lowered items directly.
-allowed_crates = ["baml_db", "baml_ide", "baml_type", "baml_builtins2_codegen", "baml_test_impact"]
+allowed_crates = ["baml_db", "baml_ide", "baml_type", "baml_builtins2_codegen"]
 reason = "Use baml_db or baml_ide to access compiler interfaces."
 
 [[namespaces.dependency_rules]]
@@ -178,7 +174,7 @@ reason = "baml_* crates (including baml_cranelift) must not depend on btel_* cra
 
 [[namespaces.dependency_rules]]
 pattern = "baml_db"
-allowed_crates = ["baml_cli", "baml_fmt", "baml_ide", "baml_lsp", "baml_lsp_server", "baml_compiler2_metrics", "baml_test_impact", "baml_test_support", "baml_native_compiler", "baml_wasm_compiler"]
+allowed_crates = ["baml_cli", "baml_fmt", "baml_ide", "baml_lsp", "baml_lsp_server", "baml_compiler2_metrics", "baml_test_support", "baml_native_compiler", "baml_wasm_compiler"]
 reason = "baml_cranelift must not depend on baml_db."
 
 [[namespaces.dependency_rules]]
@@ -194,7 +190,7 @@ reason = "baml_cranelift must not depend on baml_ide."
 [[namespaces.dependency_rules]]
 pattern = "baml_parser"
 allowed_prefixes = ["compiler", "compiler2"]
-allowed_crates = ["baml_builtins2_codegen", "baml_cli", "baml_db", "baml_fmt", "baml_ide", "baml_test_impact"]
+allowed_crates = ["baml_builtins2_codegen", "baml_cli", "baml_db", "baml_fmt", "baml_ide"]
 reason = "baml_cranelift must not depend on baml_parser."
 
 [[namespaces.dependency_rules]]
@@ -218,13 +214,13 @@ reason = "baml_cranelift must not depend on baml_query_*."
 [[namespaces.dependency_rules]]
 pattern = "baml_base"
 allowed_prefixes = ["compiler", "compiler2", "builtins2", "type", "parser"]
-allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_fmt", "baml_ide", "baml_lsp", "baml_mir_linker", "baml_native_plan", "baml_rust_workspace", "baml_sdkgen_types", "baml_sdkpool", "baml_test_impact"]
+allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_fmt", "baml_ide", "baml_lsp", "baml_mir_linker", "baml_native_plan", "baml_rust_workspace", "baml_sdkgen_types", "baml_sdkpool"]
 reason = "Unlisted crates must not depend on baml_base."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_type"
 allowed_prefixes = ["compiler", "compiler2", "builtins2", "type"]
-allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_ide", "baml_mir_linker", "baml_native_plan", "baml_native_rt", "baml_rust_workspace", "baml_sdkgen_types", "baml_sdkpool", "baml_test_impact", "baml_wasm"]
+allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_ide", "baml_mir_linker", "baml_native_plan", "baml_native_rt", "baml_rust_workspace", "baml_sdkgen_types", "baml_sdkpool", "baml_wasm"]
 reason = "Unlisted crates must not depend on baml_type."
 
 [[namespaces.dependency_rules]]

@@ -1,5 +1,4 @@
 /// The native structural hashing implementation selected by `baml.ops.Equals`.
-//baml:dispatches hash
 //baml:trust_me_bro
 function _hash_structural_default(value: unknown, state: unknown) -> void throws never {
     `

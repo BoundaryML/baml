@@ -702,8 +702,8 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 }
             }
         }
-        // Global initializer effect diagnostics: io reachable from
-        // an initializer, which `$init` cannot run (E0163).
+        // Global initializer diagnostics: uncaught throws (E0183) and
+        // initialization cycles (E0181).
         //
         // Parse-tainted declarations are skipped for the same reason inference
         // findings are above: recovery rebuilds a broken initializer into some
@@ -739,26 +739,18 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 }
                 continue;
             }
-            // Effects `$init` cannot perform (E0163, E0182), a throw nothing
-            // catches (E0183), and initialization cycles (E0181). An effect
-            // error already explains a throw its io would raise, so the
-            // throw is reported only on its own.
-            let effects = baml_compiler2_hir_ty::init_io::let_init_io_diagnostics(db, let_loc);
-            let throws = if effects.is_empty() {
-                baml_compiler2_hir_ty::globals::let_init_throw_diagnostics(db, let_loc)
-            } else {
-                Vec::new()
-            };
-            let throws = throws.into_iter().map(|(range, error)| {
-                (
-                    range,
-                    error,
-                    baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
-                )
-            });
+            // A throw nothing catches (E0183) and initialization cycles (E0181).
+            let throws = baml_compiler2_hir_ty::globals::let_init_throw_diagnostics(db, let_loc)
+                .into_iter()
+                .map(|(range, error)| {
+                    (
+                        range,
+                        error,
+                        baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
+                    )
+                });
             for (range, error, severity) in annotation
                 .into_iter()
-                .chain(effects)
                 .chain(baml_compiler2_hir_ty::globals::let_init_cycle_diagnostics(
                     db, let_loc,
                 ))
@@ -2506,9 +2498,7 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::MissingAssociatedTypeBindings { .. }
         | TirTypeError::AmbiguousInterfacePatternBindings { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::InterfaceProjectionBase { .. } => DiagnosticId::InterfaceProjectionBase,
-        // `$init` effect rules.
-        TirTypeError::InitIoNotAllowed { .. } => DiagnosticId::InitIoNotAllowed,
-        TirTypeError::InitSuspendNotAllowed { .. } => DiagnosticId::InitSuspendNotAllowed,
+        // `$init` rules.
         TirTypeError::InitThrowNotHandled { .. } => DiagnosticId::InitThrowNotHandled,
         TirTypeError::LlmOutputMemberDropped { .. } => DiagnosticId::LlmOutputMemberDropped,
         TirTypeError::LlmOutputFieldAlwaysNull { .. } => DiagnosticId::LlmOutputFieldAlwaysNull,
@@ -2526,9 +2516,7 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::TagGenericClassNotAllowed { .. }
         | TirTypeError::TagWrongPosition { .. } => DiagnosticId::InvalidAttributeContext,
         TirTypeError::DuplicateTag { .. } => DiagnosticId::DuplicateAttribute,
-        TirTypeError::TagBuildNotPure { .. } | TirTypeError::TagArgNotConstant => {
-            DiagnosticId::InvalidAttributeArg
-        }
+        TirTypeError::TagArgNotConstant => DiagnosticId::InvalidAttributeArg,
         // Global variables.
         TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
         TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,

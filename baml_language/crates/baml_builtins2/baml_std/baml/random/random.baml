@@ -43,12 +43,10 @@ class SystemRandom {
     }
 
     /// (internal) The Rust implementation of `random`.
-    //baml:effects Random
     //rust:async
     rust "std_random" function _random(self, bytes: int) -> uint8array throws never
 
     /// (internal) The Rust implementation of `random_int`.
-    //baml:effects Random
     //rust:async
     rust "std_random" function _random_int(self) -> int throws never
 

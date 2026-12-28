@@ -9,7 +9,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use baml_base::{Name, Path};
-pub use baml_syntax::nodes::{DispatchMethods, EffectTag, EffectTags};
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
@@ -1918,11 +1917,6 @@ pub struct FunctionDef {
     pub trust_me_bro: Option<TrustMeBroKind>,
     /// The `//rust:` directives a rust function is declared with.
     pub directives: RustDirectives,
-    /// The `//baml:effects` declaration of an IO `rust function` (BEP-91).
-    pub effects: Option<EffectTags>,
-    /// The `//baml:dispatches` declaration of an async GC `rust function`
-    /// (BEP-91).
-    pub dispatches: Option<DispatchMethods>,
     /// Optional crate name from `rust "<crate>" function ...`. `None` for bare
     /// `rust function` (default crate) and non-rust functions.
     pub rust_crate: Option<Name>,

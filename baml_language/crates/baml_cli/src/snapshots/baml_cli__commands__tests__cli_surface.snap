@@ -36,23 +36,17 @@ baml fmt
   -p, --package <NAME>
   <paths>
 baml test
-  --all [default: false]
   --fail-fast <MODE>
-  --fail-fast-ratio <FAIL_FAST_RATIO> (hidden)
-  --incremental [default: false] (hidden)
   --list [default: false]
   --locked [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --max-concurrency <N>
-  --no-cache [default: false]
-  --no-prioritization [default: false] (hidden)
   --no-profile [default: false]
   --offline [default: false]
   --opt <LEVEL>
   --profile <NAME>
   --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
-  --since <REV>
   --std-lib-dir <DIR> (hidden)
   --strict [default: false]
   --test-timeout <DURATION> [default: 5m]

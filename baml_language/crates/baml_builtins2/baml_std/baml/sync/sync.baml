@@ -113,7 +113,6 @@ function _enter(key: reflect.AnyClass | reflect.AnyClass[]) -> Ticket? throws ne
 }
 
 /// (internal) Waits until the keys queued for by `_enter` are this task's.
-//baml:effects Suspend
 //baml:trust_me_bro(suspend)
 function _wait(ticket: Ticket) -> null throws never {
     `
@@ -313,7 +312,6 @@ function _admitted(permit: Permit) -> bool throws never {
 }
 
 /// (internal) Waits until the permit from `Semaphore._admit` has its slot.
-//baml:effects Suspend
 //baml:trust_me_bro(suspend)
 function _wait_permit(permit: Permit) -> null throws never {
     `
@@ -475,7 +473,6 @@ rust "baml_runtime" class Channel<T> {
     ///
     /// `ChannelClosed` once the channel is closed and all buffered items have
     /// been drained.
-    //baml:effects Suspend
     //baml:trust_me_bro(suspend)
     function recv(self) -> T throws ChannelClosed {
         `
@@ -602,7 +599,6 @@ rust "baml_runtime" class Channel<T> {
     }
 
     /// (internal) Suspending send returning status (`0` = ok, `1` = timed out, `2` = closed).
-    //baml:effects Suspend
     //baml:trust_me_bro(suspend)
     function _send_raw(self, value: T, timeout_ns: bigint?) -> int throws never {
         `
@@ -616,7 +612,6 @@ rust "baml_runtime" class Channel<T> {
     }
 
     /// (internal) Suspending recv with deadline, throwing `Timeout` or `ChannelClosed` on error.
-    //baml:effects Suspend
     //baml:trust_me_bro(suspend)
     function _recv_timeout_raw(self, timeout_ns: bigint?, duration: root.time.Duration) -> T
         throws root.errors.Timeout | ChannelClosed

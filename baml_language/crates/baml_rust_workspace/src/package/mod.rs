@@ -705,7 +705,6 @@ mod tests {
                 function: head(name),
             },
             linkability: ExternalLinkability::Linkable,
-            effects: baml_bcu::ExportedEffects::default(),
             is_llm: false,
             is_language_internal: false,
             inline: None,

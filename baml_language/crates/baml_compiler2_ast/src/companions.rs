@@ -100,8 +100,6 @@ fn companion_def(
         is_tagged_template_tag: parent.is_tagged_template_tag,
         trust_me_bro: None,
         directives: crate::ast::RustDirectives::NONE,
-        effects: None,
-        dispatches: None,
         rust_crate: None,
         rust_crate_span: None,
         trace_hook: None,

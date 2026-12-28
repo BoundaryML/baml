@@ -895,52 +895,6 @@ function run_tuple() -> string throws never {
     );
 }
 
-/// Regression for Bug #2: `mounted_package_is_pure` and
-/// `mounted_package_has_pure_init_and_impls` must inspect `default_impl`
-/// methods on exported interfaces.
-#[test]
-fn mounted_package_with_impure_default_impl_is_not_pure() {
-    let mut src_db = ProjectDatabase::new();
-    src_db.workspace(Path::new("/export-impure-default"));
-    let impure_src = src_db.dependency("impure_pkg");
-    src_db.file(
-        "<builtin>/impure_pkg/check.baml",
-        r#"
-interface Notify {
-    function notify(self) -> null throws never;
-}
-
-default implements<T> Notify for T {
-    function notify(self) -> null throws never {
-        baml.io.print("notify")
-    }
-}
-"#,
-    );
-    assert_clean(&src_db);
-    let bmeta = export_interface(&src_db, impure_src);
-    let bytes = bmeta.encode_artifact().expect("encode .bmeta");
-
-    let mut dst_db = ProjectDatabase::new();
-    dst_db.ensure_stdlib_sources();
-    let mounted = dst_db
-        .add_source_root(
-            SourceRootSpec::new(Path::new("/mounted/impure_pkg"), SourceRootKind::Dependency)
-                .named(Name::new("impure_pkg"))
-                .served_from(bytes),
-        )
-        .expect("mount impure_pkg .bmeta");
-
-    assert!(
-        !baml_compiler2_hir_ty::effects::mounted_package_is_pure(&dst_db, mounted),
-        "mounted package with impure `default implements` must NOT be reported pure"
-    );
-    assert!(
-        !baml_compiler2_hir_ty::effects::mounted_package_has_pure_init_and_impls(&dst_db, mounted),
-        "mounted package with impure `default implements` must NOT have pure init & impls"
-    );
-}
-
 /// Regression for Bug #5: BOTH abstract and defaulted associated types are
 /// forbidden on `default implements` in v1, and rejected blocks must not be
 /// registered in `package_default_impls`.

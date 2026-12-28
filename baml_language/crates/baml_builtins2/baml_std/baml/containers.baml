@@ -439,7 +439,6 @@ class Array<T> {
     /// [1, 2, 3].join(",")  // "1,2,3"
     /// [true, false, true].join("||")  // "true||false||true"
     /// ```
-    //baml:dispatches to_string
     //baml:trust_me_bro
     function join(self, separator: string) -> string throws never {
         `
@@ -902,7 +901,6 @@ class Map<K, V> {
     ///
     /// Prefer this to `get(key) != null`: a key mapped to `null` is present,
     /// but `get` cannot say so.
-    //baml:dispatches hash eq
     //baml:trust_me_bro
     function has(self, key: K) -> bool throws never {
         `
@@ -1005,7 +1003,6 @@ class Map<K, V> {
     /// m.set("a", 1)         // null  (was absent)
     /// m.set("a", 2)         // 1     (returns the old value)
     /// ```
-    //baml:dispatches hash eq
     //baml:trust_me_bro
     function set(self, key: K, value: V) -> V? throws never {
         `
@@ -1029,7 +1026,6 @@ class Map<K, V> {
     /// m.get("a")     // 1
     /// m.get("b")     // null
     /// ```
-    //baml:dispatches hash eq
     //baml:trust_me_bro
     function get(self, key: K) -> V? throws never {
         `
@@ -1043,7 +1039,6 @@ class Map<K, V> {
     }
 
     /// Reads `key`, raising `baml.panics.MapKeyNotFound` if it is absent.
-    //baml:dispatches hash eq
     //baml:trust_me_bro
     function index(self, key: K) -> V throws never {
         `
@@ -1070,7 +1065,6 @@ class Map<K, V> {
     /// m.delete("a")     // 1
     /// m.delete("a")     // null  (already gone)
     /// ```
-    //baml:dispatches hash eq
     //baml:trust_me_bro
     function delete(self, key: K) -> V? throws never {
         `
@@ -1100,7 +1094,6 @@ class Map<K, V> {
     /// m.get_or_insert("k", 10)   // 10  (inserted)
     /// m.get_or_insert("k", 99)   // 10  (existing — `99` ignored)
     /// ```
-    //baml:dispatches hash eq
     //baml:trust_me_bro
     function get_or_insert(self, key: K, default: V) -> V throws never {
         `

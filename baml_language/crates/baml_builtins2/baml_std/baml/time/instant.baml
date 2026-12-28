@@ -38,7 +38,6 @@ class Instant {
     /// - `baml.panics.HostUnavailable` if the host provides no clock. A missing
     ///   clock is a property of the platform, not of the call, so there is
     ///   nothing for a caller to handle — hence a panic rather than an error.
-    //baml:effects Clock
     //rust:async
     rust "std_time" function now() -> Instant throws never
 

@@ -143,7 +143,6 @@ function decode<T>(s: string, naming: Naming = Naming.Declared) -> T
 
 /// (internal) `decode<T>`, with `naming` as a flag: aliased names when
 /// `aliased` holds.
-//baml:dispatches from_json
 //baml:trust_me_bro
 function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeError {
     `
@@ -201,7 +200,6 @@ function stringify(
 
 /// (internal) `stringify`, with `naming` as a flag: aliased names when
 /// `aliased` holds.
-//baml:dispatches to_json
 //baml:trust_me_bro
 function _stringify(value: unknown, aliased: bool, indent: int | string, omit_nulls: bool) -> string
     throws SerializationError
@@ -259,7 +257,6 @@ function from(value: unknown, naming: Naming = Naming.Declared, omit_nulls: bool
 
 /// (internal) `from`, with `naming` as a flag: aliased names when `aliased`
 /// holds.
-//baml:dispatches to_json
 //baml:trust_me_bro
 function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json throws SerializationError {
     `
@@ -347,7 +344,6 @@ function to<T>(j: json, naming: Naming = Naming.Declared) -> T throws DecodeErro
 
 /// (internal) `to<T>`, with `naming` as a flag: aliased names when `aliased`
 /// holds.
-//baml:dispatches from_json
 //baml:trust_me_bro
 function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
     `

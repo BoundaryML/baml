@@ -992,7 +992,6 @@ function Broken(: int, b: string = "x") -> string {
         let source = r#"
 class Response {
   @@internal.uses(engine_ctx)
-  //baml:effects Net
   //rust:async
   rust function text(self) -> string throws baml.errors.Io
 }
@@ -1168,173 +1167,8 @@ class Array<T> {
     }
 
     #[test]
-    fn rust_io_function_effects_are_declared_or_rejected() {
-        use crate::ast::{EffectTag, EffectTags};
-        let source = r#"
-//baml:effects FsRead Net
-//rust:async
-rust function tagged() -> string
-
-//baml:effects none
-//rust:async
-rust function pure() -> string
-
-//rust:async
-rust function untagged() -> string
-"#;
-        let read_net = EffectTags::NONE
-            .with(EffectTag::FsRead)
-            .with(EffectTag::Net);
-
-        // Stdlib files require explicit `//baml:effects` on `//rust:async` functions.
-        let (stdlib_items, stdlib_diags) = parse_and_lower_stdlib_with_diagnostics(source);
-        let stdlib_effects: Vec<_> = stdlib_items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Function(f) => Some((f.name.as_str().to_string(), f.effects)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            stdlib_effects,
-            [
-                ("tagged".to_string(), Some(read_net)),
-                ("pure".to_string(), Some(EffectTags::NONE)),
-                ("untagged".to_string(), None),
-            ]
-        );
-        assert!(
-            matches!(
-                stdlib_diags.as_slice(),
-                [crate::LoweringDiagnostic::IoBuiltinWithoutEffects { .. }]
-            ),
-            "{stdlib_diags:#?}"
-        );
-
-        // A user's function without the directive is assumed to do all I/O,
-        // which is decided where its effects are read.
-        let (user_items, user_diags) = parse_and_lower_with_diagnostics(source);
-        let user_effects: Vec<_> = user_items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Function(f) => Some((f.name.as_str().to_string(), f.effects)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            user_effects,
-            [
-                ("tagged".to_string(), Some(read_net)),
-                ("pure".to_string(), Some(EffectTags::NONE)),
-                ("untagged".to_string(), None),
-            ]
-        );
-        assert!(user_diags.is_empty(), "{user_diags:#?}");
-    }
-
-    #[test]
-    fn a_repeated_payload_directive_is_an_error() {
-        let (_, diags) = parse_and_lower_with_diagnostics(
-            r#"
-//baml:effects FsRead
-//baml:effects Net
-//rust:async
-rust function twice(path: string) -> string
-"#,
-        );
-        assert!(
-            diags.iter().any(|d| matches!(
-                d,
-                crate::LoweringDiagnostic::DuplicateDirective {
-                    directive: "effects",
-                    ..
-                }
-            )),
-            "{diags:#?}"
-        );
-    }
-
-    #[test]
-    fn a_native_that_can_call_back_declares_what_it_dispatches() {
-        let source = r#"
-//rust:allow_object_writes
-//rust:async
-//baml:dispatches hash eq
-rust function declared(x: int) -> int
-
-//rust:allow_object_writes
-//rust:async
-rust function undeclared(x: int) -> int
-
-//baml:dispatches to_string
-rust function cannot_call_back(x: int) -> string
-"#;
-
-        // Stdlib files require explicit `//baml:dispatches` on `//rust:allow_object_writes` + `//rust:async`.
-        let (items, diags) = parse_and_lower_stdlib_with_diagnostics(source);
-        let declared = item!(items, Function, "declared");
-        let methods: Vec<&str> = declared.dispatches.expect("declared").iter().collect();
-        assert_eq!(methods, ["eq", "hash"]);
-        let flagged: Vec<bool> = diags
-            .iter()
-            .filter_map(|d| match d {
-                crate::LoweringDiagnostic::MayYieldWithoutDispatches { may_yield, .. } => {
-                    Some(*may_yield)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(flagged, [true, false], "{diags:#?}");
-
-        // Non-stdlib files default omitted `//baml:dispatches` on `//rust:allow_object_writes` + `//rust:async`
-        // to all `DispatchMethods::NAMES`, while still rejecting `//baml:dispatches` on
-        // functions that cannot yield.
-        let (user_items, user_diags) = parse_and_lower_with_diagnostics(source);
-        let undeclared = item!(user_items, Function, "undeclared");
-        let all_methods: Vec<&str> = undeclared.dispatches.expect("defaulted").iter().collect();
-        assert_eq!(all_methods, crate::ast::DispatchMethods::NAMES);
-        let user_flagged: Vec<bool> = user_diags
-            .iter()
-            .filter_map(|d| match d {
-                crate::LoweringDiagnostic::MayYieldWithoutDispatches { may_yield, .. } => {
-                    Some(*may_yield)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(user_flagged, [false], "{user_diags:#?}");
-
-        assert_eq!(crate::ast::DispatchMethods::parse("hash hash"), None);
-        assert_eq!(crate::ast::DispatchMethods::parse("frobnicate"), None);
-        assert_eq!(
-            crate::ast::DispatchMethods::parse("none"),
-            Some(crate::ast::DispatchMethods::NONE)
-        );
-    }
-
-    #[test]
-    fn effect_directives_parse_known_tags_once() {
-        use crate::ast::{EffectTag, EffectTags};
-        assert_eq!(EffectTags::parse("none"), Some(EffectTags::NONE));
-        assert_eq!(
-            EffectTags::parse(" Clock  Random "),
-            Some(
-                EffectTags::NONE
-                    .with(EffectTag::Clock)
-                    .with(EffectTag::Random)
-            )
-        );
-        assert_eq!(EffectTags::parse(""), None);
-        assert_eq!(EffectTags::parse("Clock Clock"), None);
-        assert_eq!(EffectTags::parse("Disk"), None);
-        assert!(!EffectTags::IO.has(EffectTag::Suspend));
-        assert!(EffectTags::IO.has(EffectTag::Console));
-    }
-
-    #[test]
     fn function_body_rust_io_function_produces_builtin_io() {
         let source = r#"
-//baml:effects Env
 //rust:async
 rust function get(key: string) -> string?
 "#;
@@ -1363,11 +1197,9 @@ rust function get(key: string) -> string?
         let source = r#"
 //rust:allow_object_writes
 //rust:async
-//baml:dispatches none
 rust function f(a: int) -> int throws never
 
 class C {
-  //baml:effects none
   //rust:async
   rust function g(self) -> int
 }
@@ -1391,13 +1223,11 @@ class C {
         ));
         assert_eq!(func.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)));
         assert!(func.directives.has(crate::ast::RustDirective::ObjectWrites));
-        assert!(func.dispatches.is_some());
     }
 
     #[test]
     fn rust_crate_syntax_lowers_crate_name_and_directives() {
         let source = r#"
-//baml:effects none
 //rust:async
 rust "http" function get(url: string) -> string
 

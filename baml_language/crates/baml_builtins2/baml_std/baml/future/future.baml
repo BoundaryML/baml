@@ -129,7 +129,6 @@ class Future<T, E> {
 /// task, every task it waits on, directly or through others, and any deadlock
 /// among them, as the stuck-task report prints them. Empty when no task
 /// settles it. The engine answers it, pausing every task to read it.
-//baml:effects Env
 //baml:trust_me_bro(suspend)
 function _task_report(future_id: int) -> string throws never {
     `
@@ -144,7 +143,6 @@ function _task_report(future_id: int) -> string throws never {
 
 /// (internal) The stack of the task settling future `future_id`, or `null`
 /// when no task does. The engine answers it, pausing every task to read it.
-//baml:effects Env
 //baml:trust_me_bro(suspend)
 function _task_stack(future_id: int) -> root.errors.StackTrace? throws never {
     `
@@ -273,7 +271,6 @@ class AllFailed<E> {
 /// order. The inputs are already running, so this only decides *which* settled
 /// first; it never re-throws (callers `await futures[i]` to observe the value
 /// or error).
-//baml:dispatches none
 //baml:trust_me_bro(suspend)
 function __await_any<T, E>(futures: root.future.Future<T, E>[]) -> int throws never {
     `

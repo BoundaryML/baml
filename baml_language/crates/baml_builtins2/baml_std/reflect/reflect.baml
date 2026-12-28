@@ -459,14 +459,12 @@ class Package {
         Package._finish(artifact, packages)
     }
 
-    //baml:effects none
     //rust:async
     rust function _compile(
         files: map<string, string>,
         packages: map<string, Package>,
     ) -> CompileArtifact throws root.errors.CompilationError
 
-    //baml:dispatches none
     //rust:allow_object_writes
     //rust:async
     rust function _finish(artifact: CompileArtifact, packages: map<string, Package>) -> Package
@@ -680,7 +678,6 @@ class Package {
 /// (internal) Structural error rendering that keeps `reflect` a root
 /// package. This is the dependency-free counterpart of `string.from`: its VM
 /// implementation shares the same renderer without importing `baml`.
-//baml:dispatches to_string
 //rust:allow_object_writes
 //rust:async
 rust function _render_cause(value: unknown) -> string throws never
@@ -704,7 +701,6 @@ rust function signature(f: AnyFunction) -> Signature throws never
 /// results and an exhaustive catch; a bare `AnyFunction` returns `unknown`
 /// and throws `unknown` (which covers `InvalidArgumentError` and
 /// `reflect.errors.CompilationError`).
-//baml:dispatches none
 //rust:allow_object_writes
 //rust:async
 rust function call_any<R, E>(
