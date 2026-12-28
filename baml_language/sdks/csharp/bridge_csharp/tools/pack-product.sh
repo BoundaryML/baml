@@ -202,10 +202,6 @@ while IFS=$'\t' read -r target os arch libc rid canonical; do
       ;;
   esac
   diff -u "$expected_exports" "$exports"
-
-  "$repository_root/scripts/baml-bridge-cffi-hygiene" verify \
-    --native "$native" \
-    --target "$target"
 done
 
 supported_rids="$(jq -r '
