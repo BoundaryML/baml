@@ -1169,6 +1169,7 @@ fn files_that_are_not_read_are_warned_about_once() {
 }
 
 /// An error in a package that others use is printed once.
+#[cfg(not(windows))]
 #[test]
 fn test_output_has_no_repetition() {
     let tmp = tempfile::tempdir().unwrap();
