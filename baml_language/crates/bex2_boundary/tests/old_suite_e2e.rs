@@ -5084,6 +5084,23 @@ function pn_all(f: () -> int) -> string {
     };
     r
 }
+class PnKept { text: string }
+function pn_keep(f: () -> int) -> string {
+    let kept: string[] = ["none"];
+    let one = PnKept { text: "none" };
+    {
+        let x = f();
+        kept.push(`returned ${x}`);
+    } catch_all_panics (e) {
+        let s: string => {
+            kept.push(s);
+            kept[0] = s;
+            one.text = s;
+        },
+        _ => {},
+    };
+    `${kept[0]} ${kept[1]} ${one.text}`
+}
 function rt_lists(x: int[] | (int?)[]) -> int[] | (int?)[] throws never { x }
 function rt_maps(x: map<string, int> | map<string, int?>) -> map<string, int> | map<string, int?> throws never { x }
 function rt_built() -> int[] | (int?)[] throws never {
@@ -6517,6 +6534,12 @@ fn shared_host_function_panics() {
         h.run("pn_all", &host_fn_arg(W::new(), 1201).bytes()),
     );
     assert_eq!(v, json!("caught"));
+    // Once caught it is a string like any other, in an array and in a field.
+    let v = h.returned(
+        "pn_keep",
+        h.run("pn_keep", &host_fn_arg(W::new(), 1201).bytes()),
+    );
+    assert_eq!(v, json!("boom boom boom"));
     // A DivisionByZero passed on from a nested call (its dividend `int |
     // bigint` named with the member form), under `throws never`.
     let dbz = h.type_id("DivisionByZero");

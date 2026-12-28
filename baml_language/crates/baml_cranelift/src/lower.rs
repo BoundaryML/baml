@@ -959,12 +959,15 @@ mod gc_guard {
             };
             let hdr = self.builder.ins().iconst(types::I64, header.cast_signed());
             let mem = MemFlagsData::trusted();
-            // Compilers built for tests check the static type against the real header.
+            // Compilers built for tests check the static type against the real tag. The
+            // flags may differ: a host's panic may be a string, which is caught marked.
             if cfg!(debug_assertions) {
                 let real = self
                     .ins()
                     .load(types::I64, mem, addr, off(VALUE_HEADER_OFFSET));
-                let wrong = self.ins().icmp(IntCC::NotEqual, real, hdr);
+                let real = self.type_id(real);
+                let tag = self.type_id(hdr);
+                let wrong = self.ins().icmp(IntCC::NotEqual, real, tag);
                 self.ins().trapnz(wrong, ir::TrapCode::unwrap_user(1));
             }
             let pay = self

@@ -756,6 +756,11 @@ impl Heap {
     /// Proof-gated atomic publication of `(len, storage)` on a locked
     /// [`ArrayObject`], dirtying `arr`'s card so Minor GC observes both new
     /// backing pointers AND shrunk lengths (for STW dead-tail clearing).
+    ///
+    /// Compiled code reads the two words one at a time (`snapshot_array` in
+    /// `baml_cranelift`) and retries if the storage changed around the length. So
+    /// both words must be written at once, and the old storage of an array another
+    /// task can reach must not be reused before the next safepoint.
     #[inline]
     pub unsafe fn publish_array_len_and_storage(
         &self,
