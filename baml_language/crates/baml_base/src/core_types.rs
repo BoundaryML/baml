@@ -159,7 +159,7 @@ pub type Name = SmolStr;
 /// A path's first segment is ordinarily a NAME of the scope it is written in
 /// — a binding, a package the writer's package reaches, an item of its
 /// namespace — and resolution looks it up there. Syntax the compiler lowers
-/// to library calls (`spawn { .. }`, `env.X`, an LLM function's body) writes
+/// to library calls (`spawn { .. }`, `env.X`, a prompt template) writes
 /// paths into a language package, and those must mean that package whatever
 /// the surrounding scope binds: a parameter called `ai` must not capture the
 /// lowering of the function it belongs to. The compiler marks such a path
@@ -234,7 +234,7 @@ impl Path {
     }
 
     /// A path the compiler writes to an item of the writer's own namespace
-    /// (`Owner.Method@spec`): its first segment is that item, whatever the
+    /// (`Owner.Method`): its first segment is that item, whatever the
     /// surrounding scope binds.
     pub fn compiler_item(segments: Vec<Name>) -> Self {
         debug_assert!(

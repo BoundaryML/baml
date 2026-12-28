@@ -84,34 +84,54 @@ function EnvRefClientId() -> string {
     c.requested_model()
 }
 
-// An LLM function declared against the env-reading client. Never called — the
+// A spec whose default client is the env-reading client. Never called — the
 // point is that declaring it compiles and initializes.
-function EnvRefDesugarFn() -> string {
-    client: EnvRefDesugarClient
-    prompt: `hi`
+function EnvRefDesugarFn_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "EnvRefDesugarFn",
+        target_function: EnvRefDesugarFn,
+        args: {},
+        default_client: ai.clients.resolve(EnvRefDesugarClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`hi`,
+    }
 }
 
-// The client expression is resolved when the FUNCTION is called (at `@spec`
-// construction), not at `$init` — reading it back exercises that path.
+function EnvRefDesugarFn(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    EnvRefDesugarFn_spec().call(client = client, on_event = on_event)
+}
+
+// The client expression is resolved when the FUNCTION is called (when it builds
+// its spec), not at `$init` — reading it back exercises that path.
 function EnvRefDesugarFnClientId() -> string {
-    EnvRefDesugarFn@spec().default_client.requested_model()
+    EnvRefDesugarFn_spec().default_client.requested_model()
 }
 
 // ─── dynamic client selection ────────────────────────────────────────────────
 
 // A runtime `"provider/model"` string in `client:` position: not a literal, so
-// it takes the `ai.clients.resolve` path rather than the compile-time map.
+// `ai.clients.resolve` maps it to a client.
 function EnvRefDynSelector() -> string {
     "openai/gpt-4o-mini"
 }
 
-function EnvRefDynClientFn() -> string {
-    client: EnvRefDynSelector()
-    prompt: `hi`
+function EnvRefDynClientFn_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "EnvRefDynClientFn",
+        target_function: EnvRefDynClientFn,
+        args: {},
+        default_client: ai.clients.resolve(EnvRefDynSelector()),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`hi`,
+    }
+}
+
+function EnvRefDynClientFn(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    EnvRefDynClientFn_spec().call(client = client, on_event = on_event)
 }
 
 function EnvRefDynClientId() -> string {
-    EnvRefDynClientFn@spec().default_client.requested_model()
+    EnvRefDynClientFn_spec().default_client.requested_model()
 }
 
 // ─── evaluation timing: call time, not `$init` ───────────────────────────────
@@ -122,19 +142,29 @@ function EnvRefBadSelector() -> string {
     "no-such-provider/some-model"
 }
 
-function EnvRefBadClientFn() -> string {
-    client: EnvRefBadSelector()
-    prompt: `hi`
+function EnvRefBadClientFn_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "EnvRefBadClientFn",
+        target_function: EnvRefBadClientFn,
+        args: {},
+        default_client: ai.clients.resolve(EnvRefBadSelector()),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`hi`,
+    }
 }
 
-// THE TIMING PROOF. The client expression lives in the synthesized `<Fn>@spec`
-// companion body, so it runs when the function is CALLED, not during `$init`.
+function EnvRefBadClientFn(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    EnvRefBadClientFn_spec().call(client = client, on_event = on_event)
+}
+
+// THE TIMING PROOF. The client expression lives in the function that builds the
+// spec, so it runs when that function is CALLED, not during `$init`.
 // If it ran at `$init`, the throw above would abort this namespace's
 // initialization and take every other test in this file down with it. Instead
-// nothing happens until `@spec()` is invoked here.
+// nothing happens until `EnvRefBadClientFn_spec()` is called here.
 function EnvRefBadClientThrowsAtCallTime() -> string {
     {
-        EnvRefBadClientFn@spec();
+        EnvRefBadClientFn_spec();
         "resolved-unexpectedly"
     } catch (e) {
         ai.errors.InvalidRequest => "threw-at-call-time"

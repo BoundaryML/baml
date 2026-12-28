@@ -11,9 +11,19 @@ function normalized_kind(error: ai.errors.RaisedInClient) -> string {
     }
 }
 
-function TimeoutSpec() -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `Return one string. ${ctx.output_format()}`
+function TimeoutSpec_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "TimeoutSpec",
+        target_function: TimeoutSpec,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Return one string. ${ctx.output_format()}`,
+    }
+}
+
+function TimeoutSpec(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    TimeoutSpec_spec().call(client = client, on_event = on_event)
 }
 
 class TimeoutInvocationProbe {
@@ -51,7 +61,7 @@ class TimeoutInvokeClient {
 }
 
 function timeout_input() -> ai.ModelTurnInput {
-    let spec = TimeoutSpec@spec();
+    let spec = TimeoutSpec_spec();
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal.new(spec),
@@ -67,7 +77,7 @@ function capture_client_timeout(client: ai.Client) -> unknown {
 }
 
 function capture_agent_timeout(client: ai.Client) -> unknown {
-    ai.Agent.new(client = client).run(TimeoutSpec@spec()) catch_all (e) {
+    ai.Agent.new(client = client).run(TimeoutSpec_spec()) catch_all (e) {
         _ => e,
     }
 }

@@ -354,7 +354,7 @@ pub fn list_namespace_items(
 /// A listing is an ADDRESSING view: its output is meant to paste back into
 /// `baml describe`, so it keeps everything that resolves and drops only what
 /// cannot be named at all. That is why it is the one view that shows
-/// carriers and `@` companions.
+/// carriers.
 fn is_listed(
     db: &dyn baml_compiler2_hir::Db,
     item_name: &Name,
@@ -363,9 +363,7 @@ fn is_listed(
 ) -> bool {
     match crate::symbols::surface_of(db, item_name, def) {
         Surface::LanguageInternal => false,
-        // `Foo@spec` is written in real BAML source and resolves, so an
-        // addressing view lists it.
-        Surface::Companion => true,
+        Surface::Generated => true,
         // `baml.Int` resolves and has documentation worth reading, even
         // though `int` is how one writes it.
         Surface::AliasedCarrier => true,
@@ -671,54 +669,6 @@ test "identity" {
                 .all(|entry| entry.item_name.as_str() != internal_name.as_str())
         );
         assert!(resolve_target(&project.db, pkg_id, internal_name.as_str()).is_none());
-    }
-
-    /// The AST-level LLM companions stay visible in listings.
-    #[test]
-    fn llm_companions_remain_visible_in_listing() {
-        let mut builder = ProjectTest::builder();
-        builder.source(
-            "functions.baml",
-            r##"
-function summarize(input: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `summarize ${input}`
-}
-
-class Summary {
-    text string
-}
-
-function summarize_structured(input: string) -> Summary {
-    client: "openai/gpt-4o-mini"
-    prompt: `summarize ${input}`
-}
-"##,
-        );
-        let project = builder.build();
-        let pkg_id = project.package;
-        let entries = list_package_items(&project.db, project.package, pkg_id, Internals::Hide);
-
-        for name in [
-            "summarize@spec",
-            "summarize@render_prompt",
-            "summarize@build_request",
-            "summarize@parse",
-            "summarize@stream",
-        ] {
-            assert!(
-                entries.iter().any(|entry| entry.item_name.as_str() == name),
-                "expected `{name}` in describe listing; got {:?}",
-                entries
-                    .iter()
-                    .map(|entry| entry.item_name.as_str())
-                    .collect::<Vec<_>>()
-            );
-            assert!(matches!(
-                resolve_target(&project.db, pkg_id, name),
-                Some(ResolvedTarget::Item(_))
-            ));
-        }
     }
 
     // ── Namespace listing ────────────────────────────────────────────────────

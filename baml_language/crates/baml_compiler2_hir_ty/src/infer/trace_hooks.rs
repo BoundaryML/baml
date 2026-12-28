@@ -178,12 +178,7 @@ fn checked_declaration<'db>(
         .result
         .callee_resolution(callee)
         .and_then(|resolution| resolution.callable(db));
-    let is_llm = baml_compiler2_hir::item_data::function_llm_meta(db, function).is_some();
-    let params = signature
-        .params
-        .iter()
-        .filter(|param| !is_llm || !baml_compiler2_ast::is_injected_llm_param(&param.name))
-        .collect::<Vec<_>>();
+    let params = &signature.params;
     let callable_without_arguments = if let InferTy::Function {
         params: hook_params,
         ..

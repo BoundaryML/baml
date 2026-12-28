@@ -121,11 +121,7 @@ fn collect_interface_tys(ty: &Ty, out: &mut BTreeSet<Name>) {
 
 fn public_interface_tokens(pool: &SymbolPool) -> BTreeSet<Name> {
     fn collect_function(function: &Function, out: &mut BTreeSet<Name>) {
-        for argument in function
-            .arguments
-            .iter()
-            .filter(|argument| !argument.injected)
-        {
+        for argument in function.arguments.iter() {
             collect_interface_tys(&argument.ty, out);
         }
         collect_interface_tys(&function.return_type, out);
@@ -907,8 +903,7 @@ fn generated_functions<'a>(
                 option_type: (function
                     .arguments
                     .iter()
-                    .any(|argument| !argument.injected && argument.default.is_some())
-                    || is_stream_companion(function)
+                    .any(|argument| argument.default.is_some())
                     || !function.generic_params.is_empty())
                 .then(|| {
                     names
@@ -918,7 +913,6 @@ fn generated_functions<'a>(
                 arguments: function
                     .arguments
                     .iter()
-                    .filter(|argument| !argument.injected)
                     .map(|argument| GeneratedArgument {
                         argument,
                         go_name: names
@@ -1040,8 +1034,7 @@ fn generated_functions<'a>(
                 option_type: (method
                     .arguments
                     .iter()
-                    .any(|argument| !argument.injected && argument.default.is_some())
-                    || is_stream_companion(method)
+                    .any(|argument| argument.default.is_some())
                     || !class.generic_params.is_empty()
                     || !method.generic_params.is_empty())
                 .then(|| {
@@ -1056,7 +1049,6 @@ fn generated_functions<'a>(
                 arguments: method
                     .arguments
                     .iter()
-                    .filter(|argument| !argument.injected)
                     .map(|argument| GeneratedArgument {
                         argument,
                         go_name: names
@@ -1122,8 +1114,7 @@ fn generated_functions<'a>(
                 option_type: (method
                     .arguments
                     .iter()
-                    .any(|argument| !argument.injected && argument.default.is_some())
-                    || is_stream_companion(method)
+                    .any(|argument| argument.default.is_some())
                     || !class.generic_params.is_empty()
                     || !method.generic_params.is_empty())
                 .then(|| {
@@ -1138,7 +1129,6 @@ fn generated_functions<'a>(
                 arguments: method
                     .arguments
                     .iter()
-                    .filter(|argument| !argument.injected)
                     .map(|argument| GeneratedArgument {
                         argument,
                         go_name: names
@@ -1256,7 +1246,6 @@ fn implementation_methods<'a>(
                     .function
                     .arguments
                     .iter()
-                    .filter(|argument| !argument.injected)
                     .map(|argument| GeneratedArgument {
                         argument,
                         go_name: names
@@ -1289,10 +1278,6 @@ struct GeneratedFunction<'a> {
     /// A method of an `implements` block: the interface and its arguments
     /// (the library resolves it by class, name and interface).
     implements: Option<(&'a Name, &'a [Ty])>,
-}
-
-fn is_stream_companion(function: &Function) -> bool {
-    function.name.as_str().ends_with("@stream")
 }
 
 struct GeneratedReceiver<'a> {
@@ -1408,7 +1393,6 @@ impl WireCodecs {
                 .function
                 .arguments
                 .iter()
-                .filter(|argument| !argument.injected)
                 .map(|argument| &argument.ty)
                 .chain(std::iter::once(&routed.function.return_type))
             {
@@ -2363,11 +2347,7 @@ fn supported_function(
     projection: &GoTypeProjection<'_>,
     native: bool,
 ) -> Result<(), String> {
-    for argument in function
-        .arguments
-        .iter()
-        .filter(|argument| !argument.injected)
-    {
+    for argument in function.arguments.iter() {
         supported_signature_type(&argument.ty, wireable_classes, projection)
             .map_err(|reason| format!("parameter `{}`: {reason}", argument.name))?;
     }
@@ -2523,7 +2503,6 @@ fn render_functions(
             .function
             .arguments
             .iter()
-            .filter(|argument| !argument.injected)
             .map(|argument| &argument.ty)
         {
             add_function_surface_imports(
@@ -2551,12 +2530,7 @@ fn render_functions(
                 &mut imports,
             ),
         }
-        for argument in routed
-            .function
-            .arguments
-            .iter()
-            .filter(|argument| !argument.injected)
-        {
+        for argument in routed.function.arguments.iter() {
             add_input_encoder_imports(
                 &projection.project(&argument.ty),
                 current_baml_package,
@@ -3156,41 +3130,6 @@ fn render_function_options(
             input_expression(&argument.argument.ty, &value_parameter.to_string(), context,)
         );
         out.push_str("}\n");
-    }
-
-    if is_stream_companion(function.function) {
-        for (control, surface, encoder) in [
-            (
-                "client",
-                "any".to_string(),
-                format!("{runtime_package}.Any"),
-            ),
-            (
-                "on_event",
-                format!("{runtime_package}.EventCallback"),
-                format!("{runtime_package}.EventCallbackInput"),
-            ),
-        ] {
-            let control = BaseName::new(control);
-            let setter = context
-                .names
-                .project(
-                    &function.fqn.member(&control),
-                    GoNameKind::StreamControlOptionSetter,
-                    GoVisibility::Exported,
-                )
-                .identifier(context.current_package);
-            let _ = writeln!(
-                out,
-                "\nfunc {setter}({value_parameter} {surface}) {option_type} {{"
-            );
-            let _ = writeln!(
-                out,
-                "\treturn {runtime_package}.WithArgument({:?}, {encoder}({value_parameter}))",
-                control.as_str()
-            );
-            out.push_str("}\n");
-        }
     }
 }
 
@@ -5158,14 +5097,9 @@ fn method_references_type_var(
     parameter: &BaseName,
     projection: &GoTypeProjection<'_>,
 ) -> bool {
-    method
-        .arguments
-        .iter()
-        .filter(|argument| !argument.injected)
-        .any(|argument| {
-            projected_contains_named_type_var(&projection.project(&argument.ty), parameter)
-        })
-        || projected_contains_named_type_var(&projection.project(&method.return_type), parameter)
+    method.arguments.iter().any(|argument| {
+        projected_contains_named_type_var(&projection.project(&argument.ty), parameter)
+    }) || projected_contains_named_type_var(&projection.project(&method.return_type), parameter)
         || method.throws.as_ref().is_some_and(|throws| {
             projected_contains_named_type_var(&projection.project(throws), parameter)
         })
@@ -6763,11 +6697,7 @@ fn method_signature(
 ) -> Option<MethodSignature> {
     let supported = |ty: &GoTy| supported_go_type(ty, context.renderable) && in_scope(ty, scope);
     let mut params = Vec::new();
-    for argument in function
-        .arguments
-        .iter()
-        .filter(|argument| !argument.injected)
-    {
+    for argument in function.arguments.iter() {
         let ident = context
             .names
             .try_project(

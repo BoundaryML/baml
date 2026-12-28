@@ -29,7 +29,7 @@ This example uses a receipt. The same pattern works for screenshots, diagrams, a
 
 <BamlProject id="vision" file="baml_src/main.baml" regions={["ask-image"]} annotation="vision-ask" />
 
-- `Vision` configures an OpenAI Responses client. The examples below reuse it with `client: Vision`.
+- `Vision` configures an OpenAI Responses client. The examples below reuse it as their `default_client`.
 - `role("system")` starts a system message. Everything after a role marker belongs to that role until the next marker or the end of the prompt.
 - `question` supplies the user’s question.
 - `${photo}` inserts the image value. BAML serializes it as image content in the provider’s request.

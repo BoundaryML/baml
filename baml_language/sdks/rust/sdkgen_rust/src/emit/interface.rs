@@ -178,7 +178,7 @@ pub(crate) fn emit(
         let function = as_self(&method.function, &interface.self_param);
         // The native back end's own limits apply to the trait's methods too.
         let fqn = format!("{}.{}", name_text(name_of(interface)), method.function.name);
-        if crate::native::function_skip(&fqn, &function, true, true, false, analysis).is_some() {
+        if crate::native::function_skip(&function, true, true, false, analysis).is_some() {
             continue;
         }
         let sig = match signature(&function, method.is_instance, &trait_ctx) {
@@ -317,7 +317,7 @@ fn signature(
     {
         return Ok(None);
     }
-    let visible: Vec<_> = function.arguments.iter().filter(|a| !a.injected).collect();
+    let visible: Vec<_> = function.arguments.iter().collect();
     let param_names = ctx
         .analysis
         .names
@@ -460,16 +460,8 @@ fn trait_impl_methods(
                 None => continue,
             },
         };
-        let fqn = format!("{class}.{hidden}");
-        if crate::native::function_skip(
-            &fqn,
-            function,
-            true,
-            true,
-            !class_params.is_empty(),
-            analysis,
-        )
-        .is_some()
+        if crate::native::function_skip(function, true, true, !class_params.is_empty(), analysis)
+            .is_some()
         {
             continue;
         }

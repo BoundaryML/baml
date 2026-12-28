@@ -36,10 +36,19 @@ function tool_order_bravo(count: int) -> string {
     "bravo"
 }
 
-function ToolOrderAsk(question: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${question}`
-    tools: [tool_order_zulu, tool_order_alpha, tool_order_mike, tool_order_bravo]
+function ToolOrderAsk_spec(question: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ToolOrderAsk",
+        target_function: ToolOrderAsk,
+        args: { "question": question },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([ai.tools.tool(tool_order_zulu), ai.tools.tool(tool_order_alpha), ai.tools.tool(tool_order_mike), ai.tools.tool(tool_order_bravo)]),
+        prompt_template: root.spec_support.prompt_template`${question}`,
+    }
+}
+
+function ToolOrderAsk(question: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ToolOrderAsk_spec(question = question).call(client = client, on_event = on_event)
 }
 
 const ToolOrderResponses = openai.ResponsesClient.new(
@@ -102,7 +111,7 @@ function tool_order_seen(body: string, names: string[]) -> string {
 /// The order of the declared tools in the request `built_for` sends.
 function tool_order_for(built_for: ai.Client) -> string {
     tool_order_seen(
-        ToolOrderAsk@spec("hi").build_request(client = built_for).body,
+        ToolOrderAsk_spec("hi").build_request(client = built_for).body,
         ["tool_order_alpha", "tool_order_bravo", "tool_order_mike", "tool_order_zulu"],
     )
 }
@@ -126,7 +135,7 @@ test "every provider client lists the tools in declaration order" {
 // A toolbox built at run time is sent in the order of its list too.
 
 function tool_order_of_a_runtime_toolbox() -> string {
-    let spec = ToolOrderAsk@spec("hi");
+    let spec = ToolOrderAsk_spec("hi");
     spec.toolbox = ai.tools.Toolbox.new(
         [
             ai.tools.tool(tool_order_bravo),
@@ -196,8 +205,8 @@ test "a missing name is reported in place of an order" {
 // The same declaration renders the same bytes each time.
 
 function tool_order_renders_the_same_bytes() -> bool {
-    let first = ToolOrderAsk@spec("hi").build_request(client = ToolOrderAnthropic).body;
-    let second = ToolOrderAsk@spec("hi").build_request(client = ToolOrderAnthropic).body;
+    let first = ToolOrderAsk_spec("hi").build_request(client = ToolOrderAnthropic).body;
+    let second = ToolOrderAsk_spec("hi").build_request(client = ToolOrderAnthropic).body;
     first == second
 }
 

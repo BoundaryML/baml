@@ -692,13 +692,15 @@ pub mod sets {
         /// accepted and reported).
         LiteralTypeToken = Integer | Float | Bigint | True | False | String | RawString | ByteString
             | LegacyHashString | UnclosedString | UnclosedRawString | UnclosedByteString | UnclosedHashString;
-        /// `.` or the `$` member separator.
-        MemberDot = Dot | Dollar;
+        /// `.` or the `$` member separator; `@` is that of the removed
+        /// `F@spec`, kept only for its diagnostic.
+        MemberDot = Dot | Dollar | At;
         TupleDot = Dot | QuestionDot;
         /// The keyword of `value.upcast<Interface>()`; `as` is its removed
         /// spelling, kept only for its diagnostic.
         UpcastKw = Upcast | As;
-        /// The selector of `F@spec`, `F@stream`, ….
+        /// The selector of the removed `F@spec`, `F@stream`, …, kept only for
+        /// its diagnostic.
         SpecSelector = Spec | Stream | RenderPrompt | BuildRequest | Parse;
         EndTagKw = Endfor | Endif;
         /// A `///` line or a `//baml:` directive: what a declaration may own

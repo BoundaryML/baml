@@ -40,11 +40,21 @@ class GenericBox<T> {
 
 const Dummy = openai.ChatClient.new(model = "gpt-4")
 
-function GenericExtract<T>(text: string) -> GenericBox<T> {
-    client: Dummy
-    prompt: `x`
+function GenericExtract_spec<T>(text: string) -> ai.FunctionSpec<GenericBox<T>> {
+    ai.FunctionSpec<GenericBox<T>> {
+        spec_name: "GenericExtract",
+        target_function: GenericExtract<T>,
+        args: { "text": text },
+        default_client: ai.clients.resolve(Dummy),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`x`,
+    }
 }
 
-test "generic LLM function with a generic return compiles" {
+function GenericExtract<T>(text: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> GenericBox<T> {
+    GenericExtract_spec<T>(text = text).call(client = client, on_event = on_event)
+}
+
+test "generic spec with a generic output compiles" {
     assert.is_true(true)
 }

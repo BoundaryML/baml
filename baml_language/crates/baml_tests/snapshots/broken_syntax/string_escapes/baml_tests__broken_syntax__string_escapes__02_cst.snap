@@ -2,7 +2,7 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === main.baml ===
-SourceFile@366..976
+SourceFile@366..889
   items: ClassDef@366..443
     kw: Class "class" @366..371
     name: Name@372..378
@@ -263,55 +263,22 @@ SourceFile@366..976
         head: Name@849..850
           token: Word "s" @849..850
       r: RBrace "}" @851..852
-  items: FunctionDef@854..939
-    kw: Function "function" @854..862
-    name: Name@863..869
-      token: Word "Prompt" @863..869
-    params: ParamList@869..880
-      l: LParen "(" @869..870
-      params: Param@870..879
-        name: Name@870..871
-          token: Word "x" @870..871
-        ascription: TypeAscription@871..879
-          colon: Colon ":" @871..872
-          ty: PathType@873..879
-            head: Name@873..879
-              token: Word "string" @873..879
-      r: RParen ")" @879..880
-    ret: ReturnType@881..890
-      arrow: Arrow "->" @881..883
-      ty: PathType@884..890
-        head: Name@884..890
-          token: Word "string" @884..890
-    body: LlmBody@891..939
-      l: LBrace "{" @891..892
-      fields: ClientField@895..918
-        kw: Client "client" @895..901
-        colon: Colon ":" @901..902
-        value: StringLit@903..918
-          token: String "\"openai/gpt-4o\"" @903..918
-      fields: PromptField@921..937
-        kw: Prompt "prompt" @921..927
-        colon: Colon ":" @927..928
-        value: StringLit@929..937
-          token: String "\"hel\\lo\"" @929..937
-      r: RBrace "}" @938..939
-  items: TestDef@941..976
-    kw: Test "test" @941..945
-    name: StringLit@946..953
-      token: String "\"na\\me\"" @946..953
-    body: Block@954..976
-      l: LBrace "{" @954..955
-      stmts: LetStmt@958..974
-        introducer: Let "let" @958..961
-        pattern: BindingPattern@962..969
-          name: Name@962..969
-            token: Word "_unused" @962..969
-        eq: Equals "=" @970..971
-        init: LiteralExpr@972..973
-          token: Integer "1" @972..973
-        semi: Semicolon ";" @973..974
-      r: RBrace "}" @975..976
+  items: TestDef@854..889
+    kw: Test "test" @854..858
+    name: StringLit@859..866
+      token: String "\"na\\me\"" @859..866
+    body: Block@867..889
+      l: LBrace "{" @867..868
+      stmts: LetStmt@871..887
+        introducer: Let "let" @871..874
+        pattern: BindingPattern@875..882
+          name: Name@875..882
+            token: Word "_unused" @875..882
+        eq: Equals "=" @883..884
+        init: LiteralExpr@885..886
+          token: Integer "1" @885..886
+        semi: Semicolon ";" @886..887
+      r: RBrace "}" @888..889
 error @391..393: unknown escape sequence "\s" - did you mean "\\s" (escaped backslash)?
 error @415..417: unknown escape sequence "\d" - did you mean "\\d" (escaped backslash) or r"\d" (raw string)?
 error @435..437: unknown escape sequence "\g" - did you mean "\\g" (escaped backslash) or r"\g" (raw string)?
@@ -327,5 +294,4 @@ error @752..754: unknown escape sequence `\z` - did you mean `\\z` (escaped back
 error @777..779: invalid escape sequence `\x` - `\x` must be followed by exactly two hex digits
 error @798..800: unknown escape sequence "\d" - did you mean "\\d" (escaped backslash) or r"\d" (raw string)?
 error @837..839: unknown escape sequence "\y" - did you mean "\\y" (escaped backslash) or r"\y" (raw string)?
-error @933..935: unknown escape sequence "\l" - did you mean "\\l" (escaped backslash) or r"\l" (raw string)?
-error @949..951: unknown escape sequence "\m" - did you mean "\\m" (escaped backslash) or r"\m" (raw string)?
+error @862..864: unknown escape sequence "\m" - did you mean "\\m" (escaped backslash) or r"\m" (raw string)?

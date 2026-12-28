@@ -2,13 +2,31 @@
 // compilation. Host logger state and BexExternalValue layout remain Rust tests.
 
 const RpcTestClient = openai.ResponsesClient.new(
-    model = "unused-network-free-companions",
+    model = "unused-network-free",
     api_key = "unused",
 )
 
-function rpc_extract<T>(document: string) -> T {
-    client: RpcTestClient
-    prompt: `Extract the document using this schema:\n${ctx.output_format()}`
+function rpc_extract_spec<T>(document: string) -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "rpc_extract",
+        target_function: rpc_extract<T>,
+        args: { "document": document },
+        default_client: ai.clients.resolve(RpcTestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Extract the document using this schema:\n${ctx.output_format()}`,
+    }
+}
+
+function rpc_extract<T>(document: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    rpc_extract_spec<T>(document = document).call(client = client, on_event = on_event)
+}
+
+function rpc_extract_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
+}
+
+function rpc_extract_render_prompt<T>(document: string) -> ai.Prompt {
+    rpc_extract_spec<T>(document = document).prompt()
 }
 
 function rpc_compile_method_plugin() -> reflect.Package {
@@ -277,7 +295,7 @@ test "runtime schema compiles parses and encodes" {
     let pkg = rpc_schema_package();
     let record_t = pkg.get_class("root.ExtractedRecord");
     let type Record = record_t;
-    let record = rpc_extract@parse<Record>(`{"account":"AC-1","amount":42}`);
+    let record = rpc_extract_parse<Record>(`{"account":"AC-1","amount":42}`);
     assert.equal(baml.json.from(record), { "account": "AC-1", "amount": 42 })
 }
 
@@ -334,7 +352,7 @@ test "exact runtime types preserve static generic JSON calls" {
 test "render prompt uses the runtime package schema" {
     let record_t = rpc_schema_package().get_class("root.ExtractedRecord");
     let type Record = record_t;
-    let prompt = rpc_extract@render_prompt<Record>("sample document").text();
+    let prompt = rpc_extract_render_prompt<Record>("sample document").text();
     assert.contains(prompt, "account");
     assert.contains(prompt, "amount")
 }
@@ -426,13 +444,11 @@ function rpc_generic_package() -> reflect.Package {
     reflect.Package.compile(
         {
             "main.baml": `
-                const Dummy = openai.ResponsesClient.new(
-                    model = "unused-reflection-only",
-                    api_key = "unused",
-                )
                 function Extract<T>(document: string) -> T {
-                    client: Dummy
-                    prompt: "Extract document"
+                    sap.parse<T>(document)
+                }
+                function Describe<T>(document: string) -> ai.Prompt {
+                    ai.Prompt { _messages: [] }
                 }
             `,
         },
@@ -474,8 +490,8 @@ test "function listing omits unspecialized generics" {
     assert.is_true(functions.get("root.Present") != null)
 }
 
-test "generic function companion extraction reports the reflection limit" {
-    let result = rpc_generic_package().find_function<(string) -> ai.Prompt>("root.Extract@render_prompt") catch (e) {
+test "a second generic function's extraction reports the reflection limit" {
+    let result = rpc_generic_package().find_function<(string) -> ai.Prompt>("root.Describe") catch (e) {
         reflect.errors.CompilationError => e.diagnostics,
     };
     if (result is reflect.Diagnostic[]) {
@@ -488,12 +504,12 @@ test "generic function companion extraction reports the reflection limit" {
                 > 0,
         )
     } else {
-        throw "generic companion extraction did not throw"
+        throw "generic function extraction did not throw"
     }
 }
 
-test "generic function companion remains in function listing" {
-    assert.is_true(rpc_generic_package().functions().get("root.Extract@render_prompt") != null)
+test "generic function remains in function listing" {
+    assert.is_true(rpc_generic_package().functions().get("root.Describe") != null)
 }
 
 test "alias maps are order-independent and cannot shadow stdlib" {

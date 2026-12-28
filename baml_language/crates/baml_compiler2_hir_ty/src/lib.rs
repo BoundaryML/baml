@@ -38,7 +38,6 @@ pub mod inline_analysis;
 pub mod interfaces;
 pub mod json_attrs;
 pub mod layout;
-pub mod llm_output;
 pub mod lower;
 pub mod method_resolution;
 pub mod ops;

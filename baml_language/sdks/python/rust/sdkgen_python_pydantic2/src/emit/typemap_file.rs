@@ -107,8 +107,7 @@ pub(crate) fn render_typemap_module(
     out
 }
 
-/// Python variable an SDK root-level data module (`_typemap.py`,
-/// `_function_registry.py`) binds to its package's own name.
+/// Python variable the SDK root-level `_typemap.py` binds to its package's own name.
 pub(crate) const SDK_PACKAGE: &str = "_SDK_PACKAGE";
 
 /// Python expression for `leaf`'s module path, relative to [`SDK_PACKAGE`].

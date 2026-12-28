@@ -448,34 +448,8 @@ fn exported_and_left_out() {
         .into_iter()
         .collect();
         assert_eq!(names, want);
-        // LLM functions and their helpers are left out, with the reason.
-        let left: Vec<(String, String)> = d["not_exported"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|n| {
-                (
-                    n["name"].as_str().unwrap().to_string(),
-                    n["reason"].as_str().unwrap().to_string(),
-                )
-            })
-            .collect();
-        let left_names: Vec<&str> = left.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(
-            left_names,
-            [
-                "Llm",
-                "Llm@build_request",
-                "Llm@parse",
-                "Llm@render_prompt",
-                "Llm@spec",
-                "Llm@stream"
-            ]
-        );
-        assert!(left[0].1.contains("LLM function"), "{}", left[0].1);
-        assert!(left[1].1.contains("helper"), "{}", left[1].1);
     });
-    assert_eq!(p.plan["not_exported"].as_array().unwrap().len(), 6);
+    assert_eq!(p.plan["not_exported"].as_array().map_or(0, Vec::len), 0);
 }
 
 #[test]

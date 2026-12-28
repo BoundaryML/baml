@@ -5,8 +5,7 @@
 
 // `type_builder` inside an LLM function body.
 function LlmWithTypeBuilder(from_text: string) -> string {
-  client: "openai/gpt-4o-mini"
-  prompt: `Hello`
+  `Hello`
   type_builder {
     class LlmInner {
       foo string

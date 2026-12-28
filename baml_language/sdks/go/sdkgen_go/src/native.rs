@@ -82,18 +82,11 @@ pub(crate) fn route(
     skip_reason(routed, pool, projection).map_or(Ok(NativeRoute::Static), Err)
 }
 
-/// LLM functions, and functions the default back end answers from its own
-/// engine (`trace.current_context`).
+/// Functions the default back end answers from its own engine
+/// (`trace.current_context`).
 fn common_skip_reason(routed: &GeneratedFunction<'_>) -> Option<String> {
-    let function = routed.function;
     if routed.go_name.wire().to_string() == "trace.current_context" {
         return Some("trace functions are not implemented by the native runtime".to_string());
-    }
-    if function.name.as_str().contains('@') {
-        return Some("LLM spec and stream companions do not compile natively yet".to_string());
-    }
-    if function.arguments.iter().any(|argument| argument.injected) {
-        return Some("LLM functions do not compile natively yet".to_string());
     }
     None
 }
@@ -5156,7 +5149,6 @@ mod tests {
 
     fn argument(name: &str, ty: Ty) -> FunctionArgument {
         FunctionArgument {
-            injected: false,
             name: BaseName::new(name),
             docstring: None,
             ty,
@@ -5548,17 +5540,11 @@ mod tests {
 
     #[test]
     fn functions_the_library_cannot_run_are_skipped_with_a_reason() {
-        let mut llm = function(
+        let reflected = function(
             &user("extract"),
-            vec![argument("text", Ty::String)],
+            vec![argument("shape", Ty::Type)],
             Ty::String,
         );
-        if let Symbol::Function(function) = &mut llm.1 {
-            function.arguments.push(FunctionArgument {
-                injected: true,
-                ..argument("on_event", Ty::Null)
-            });
-        }
         let media = function(
             &user("describe_image"),
             vec![argument("img", Ty::Media(baml_base::MediaKind::Image))],
@@ -5589,12 +5575,12 @@ mod tests {
             ))
         };
         let keep = function(&user("keep"), vec![argument("j", json_ty())], Ty::Int);
-        let pool = SymbolPool::from([llm, media, literal, json, keep]);
+        let pool = SymbolPool::from([reflected, media, literal, json, keep]);
         let generated = native(&pool);
         let reason = |fqn: &str| -> Option<&SkipWarning> {
             generated.warnings.iter().find(|warning| warning.fqn == fqn)
         };
-        assert!(reason("user.extract").is_some_and(|w| w.reason.contains("LLM functions")));
+        assert!(reason("user.extract").is_some_and(|w| w.reason.contains("type")));
         assert!(
             reason("user.describe_image").is_some_and(|w| w.reason.contains("media")),
             "{:?}",

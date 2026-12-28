@@ -2150,7 +2150,7 @@ pub(crate) mod support {
 
         use baml_compiler2_hir::item_data::{
             class_data, enum_data, file_classes, file_enums, file_functions, file_type_aliases,
-            function_data, function_llm_meta, type_alias_data,
+            function_data, type_alias_data,
         };
 
         let mut local_type_names = std::collections::HashSet::new();
@@ -2232,14 +2232,10 @@ pub(crate) mod support {
                 .map(|id| type_ref_to_string(&func.type_refs, id, &prefix, &local_type_names))
                 .unwrap_or_else(|| "?".into());
             let func_body = baml_compiler2_hir::body::function_body(db, loc);
-            let body_kind = if function_llm_meta(db, loc).is_some() {
-                "llm"
-            } else {
-                match func_body.as_ref() {
-                    baml_compiler2_hir::body::FunctionBody::Expr(_) => "expr",
-                    baml_compiler2_hir::body::FunctionBody::Builtin(_) => "builtin",
-                    baml_compiler2_hir::body::FunctionBody::Missing => "missing",
-                }
+            let body_kind = match func_body.as_ref() {
+                baml_compiler2_hir::body::FunctionBody::Expr(_) => "expr",
+                baml_compiler2_hir::body::FunctionBody::Builtin(_) => "builtin",
+                baml_compiler2_hir::body::FunctionBody::Missing => "missing",
             };
             write!(
                 output,

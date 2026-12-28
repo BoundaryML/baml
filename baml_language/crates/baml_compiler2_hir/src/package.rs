@@ -199,7 +199,7 @@ pub enum PathHead {
     /// A plain name of the surrounding scope: an item of the file's own
     /// namespace, or a name only a lexical scope declares (a generic
     /// parameter). The rest of the path are members of what it names. Also
-    /// the head of an item the COMPILER named (`Owner.Method@spec`), which
+    /// the head of an item the COMPILER named (`Owner.Method`), which
     /// is the namespace's item and nothing a binding can shadow.
     Plain,
 }

@@ -254,36 +254,62 @@ test "prompt_interpolates_ctx_output_format" {
     assert.contains(pt_ctx_output_format_fn(), "age")
 }
 
-function PtRenderPerson() -> Person {
-    client: "openai/gpt-4o-mini"
-    prompt: `Make a person.${ctx.output_format()}`
+function PtRenderPerson_spec() -> ai.FunctionSpec<Person> {
+    ai.FunctionSpec<Person> {
+        spec_name: "PtRenderPerson",
+        target_function: PtRenderPerson,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Make a person.${ctx.output_format()}`,
+    }
+}
+
+function PtRenderPerson(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Person {
+    PtRenderPerson_spec().call(client = client, on_event = on_event)
+}
+
+function PtRenderPerson_render_prompt() -> ai.Prompt {
+    PtRenderPerson_spec().prompt()
 }
 
 function pt_render_prompt_companion_output_format_fn() -> string {
-    // `@render_prompt` returns the structural prompt; use `.text()` only when
+    // A spec's `.prompt()` returns the structural prompt; use `.text()` only when
     // this assertion intentionally wants its readable text projection.
-    PtRenderPerson@render_prompt().text()
+    PtRenderPerson_render_prompt().text()
 }
 
 test "render_prompt_companion_interpolates_ctx_output_format" {
     assert.contains(pt_render_prompt_companion_output_format_fn(), "Make a person.")
-    // The default prefix an LLM function's `ctx.output_format()` renders with.
+    // The default prefix a spec's `ctx.output_format()` renders with.
     assert.contains(pt_render_prompt_companion_output_format_fn(), "Answer in JSON using this schema:")
     assert.contains(pt_render_prompt_companion_output_format_fn(), "name")
     assert.contains(pt_render_prompt_companion_output_format_fn(), "age")
 }
 
-// Generated prompt closures use the same structural assembler as the
-// built-in `prompt` tag above. This exercises the real @spec path instead of
-// constructing a prompt tag by hand.
-function PtStructuredGreeting(name: string) -> string {
-    client: "openai/gpt-4o-mini"
-    tools: []
-    prompt: `${role("system")}Follow the rules.${role("user")}Hello ${name}.`
+// A spec's prompt template uses the same structural assembler as the built-in
+// `prompt` tag above.
+function PtStructuredGreeting_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "PtStructuredGreeting",
+        target_function: PtStructuredGreeting,
+        args: { "name": name },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}Follow the rules.${role("user")}Hello ${name}.`,
+    }
+}
+
+function PtStructuredGreeting(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    PtStructuredGreeting_spec(name = name).call(client = client, on_event = on_event)
+}
+
+function PtStructuredGreeting_render_prompt(name: string) -> ai.Prompt {
+    PtStructuredGreeting_spec(name = name).prompt()
 }
 
 function pt_spec_prompt_messages_fn() -> ai.PromptMessage[] {
-    PtStructuredGreeting@spec(name = "Ada").prompt().messages()
+    PtStructuredGreeting_spec(name = "Ada").prompt().messages()
 }
 
 test "spec_prompt_render_preserves_structural_messages" {
@@ -296,7 +322,7 @@ test "spec_prompt_render_preserves_structural_messages" {
 }
 
 function pt_render_prompt_messages_fn() -> ai.PromptMessage[] {
-    PtStructuredGreeting@render_prompt(name = "Ada").messages()
+    PtStructuredGreeting_render_prompt(name = "Ada").messages()
 }
 
 test "render_prompt_companion_returns_promptast_messages" {
@@ -310,7 +336,7 @@ test "render_prompt_companion_returns_promptast_messages" {
 
 function pt_render_prompt_media_fn() -> string {
     let photo = image.from_url("https://example.com/render-photo.png", "image/png")
-    PtStructuredImage@render_prompt(photo = photo).messages()[0].content
+    PtStructuredImage_render_prompt(photo = photo).messages()[0].content
 }
 
 test "render_prompt_companion_keeps_media_in_promptast" {
@@ -320,15 +346,28 @@ test "render_prompt_companion_keeps_media_in_promptast" {
     )
 }
 
-function PtStructuredImage(photo: image) -> string {
-    client: "openai/gpt-4o-mini"
-    tools: []
-    prompt: `${role("user")}Inspect ${photo}`
+function PtStructuredImage_spec(photo: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "PtStructuredImage",
+        target_function: PtStructuredImage,
+        args: { "photo": photo },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}Inspect ${photo}`,
+    }
+}
+
+function PtStructuredImage(photo: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    PtStructuredImage_spec(photo = photo).call(client = client, on_event = on_event)
+}
+
+function PtStructuredImage_render_prompt(photo: image) -> ai.Prompt {
+    PtStructuredImage_spec(photo = photo).prompt()
 }
 
 function pt_spec_prompt_media_fn() -> string {
     let photo = image.from_url("https://example.com/spec-photo.png", "image/png")
-    PtStructuredImage@spec(photo = photo).prompt().messages()[0].content
+    PtStructuredImage_spec(photo = photo).prompt().messages()[0].content
 }
 
 test "spec_prompt_render_keeps_media_in_promptast" {
@@ -403,16 +442,26 @@ test "prompt_output_format_can_render_null_as_omit" {
 // with no `api_key` renders its function's prompt offline.
 const PtNoKeyClient = openai.ResponsesClient.new(model = "gpt-4o-mini")
 
-function PtNoKeyExtract(raw: string) -> Person {
-    client: PtNoKeyClient
-    prompt: `
+function PtNoKeyExtract_spec(raw: string) -> ai.FunctionSpec<Person> {
+    ai.FunctionSpec<Person> {
+        spec_name: "PtNoKeyExtract",
+        target_function: PtNoKeyExtract,
+        args: { "raw": raw },
+        default_client: ai.clients.resolve(PtNoKeyClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Extract from ${raw}.
         ${ctx.output_format()}
-    `
+    `,
+    }
+}
+
+function PtNoKeyExtract(raw: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Person {
+    PtNoKeyExtract_spec(raw = raw).call(client = client, on_event = on_event)
 }
 
 function pt_no_key_prompt_fn() -> string {
-    PtNoKeyExtract@spec("hello").prompt().text()
+    PtNoKeyExtract_spec("hello").prompt().text()
 }
 
 test "declared_client_without_api_key_renders_offline" {
@@ -420,15 +469,25 @@ test "declared_client_without_api_key_renders_offline" {
     assert.contains(pt_no_key_prompt_fn(), "name: string")
 }
 
-// An LLM function's backtick prompt interpolates its arguments with their
+// A spec's prompt template interpolates its arguments with their
 // display forms: a string as-is, an int in base ten, an enum as its variant name.
-function PtGreetWithAge(name: string, age: int) -> string {
-    client: "openai/gpt-4o"
-    prompt: `Hello, ${name}! You are ${age} years old.`
+function PtGreetWithAge_spec(name: string, age: int) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "PtGreetWithAge",
+        target_function: PtGreetWithAge,
+        args: { "name": name, "age": age },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Hello, ${name}! You are ${age} years old.`,
+    }
+}
+
+function PtGreetWithAge(name: string, age: int, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    PtGreetWithAge_spec(name = name, age = age).call(client = client, on_event = on_event)
 }
 
 test "spec_prompt_interpolates_string_and_int_arguments" {
-    assert.equal(PtGreetWithAge@spec("Alice", 30).prompt().text(), "[system]\nHello, Alice! You are 30 years old.")
+    assert.equal(PtGreetWithAge_spec("Alice", 30).prompt().text(), "[system]\nHello, Alice! You are 30 years old.")
 }
 
 enum PtCategory {
@@ -436,28 +495,48 @@ enum PtCategory {
     TECH
 }
 
-function PtCategorize(category: PtCategory) -> string {
-    client: "openai/gpt-4o"
-    prompt: `Category: ${category}`
+function PtCategorize_spec(category: PtCategory) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "PtCategorize",
+        target_function: PtCategorize,
+        args: { "category": category },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Category: ${category}`,
+    }
+}
+
+function PtCategorize(category: PtCategory, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    PtCategorize_spec(category = category).call(client = client, on_event = on_event)
 }
 
 test "spec_prompt_interpolates_enum_argument_as_variant_name" {
-    assert.equal(PtCategorize@spec(PtCategory.SPORTS).prompt().text(), "[system]\nCategory: SPORTS")
+    assert.equal(PtCategorize_spec(PtCategory.SPORTS).prompt().text(), "[system]\nCategory: SPORTS")
 }
 
 // A `-> json` function asks for any valid JSON instead of spelling out every
 // arm of the `json` union.
-function PtExtractAnyJson() -> json {
-    client: "openai/gpt-4o"
-    prompt: `
+function PtExtractAnyJson_spec() -> ai.FunctionSpec<json> {
+    ai.FunctionSpec<json> {
+        spec_name: "PtExtractAnyJson",
+        target_function: PtExtractAnyJson,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Return whatever JSON you like.
 
         ${ctx.output_format()}
-    `
+    `,
+    }
+}
+
+function PtExtractAnyJson(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> json {
+    PtExtractAnyJson_spec().call(client = client, on_event = on_event)
 }
 
 function pt_any_json_prompt_fn() -> string {
-    PtExtractAnyJson@spec().prompt().text()
+    PtExtractAnyJson_spec().prompt().text()
 }
 
 test "json_return_output_format_asks_for_valid_json" {

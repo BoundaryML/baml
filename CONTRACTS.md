@@ -45,7 +45,7 @@ that code exists.
 | [x] | B-08 | 4 | Only checks that depend on a runtime slot are deferred; operands are still inferred and unrelated static bounds remain enforced. |
 | [x] | B-09 | 4, 7 | Exact `reflect.Package.get_function<F>` extraction uses its special type position and MIR consumes the solved plan without re-lowering syntax. |
 | [x] | B-10 | 4 | Argument binding enriches one call plan without erasing type slots; optional and ordinary calls use the same write path. |
-| [x] | B-11 | 4 | Uncontracted render/build helpers seed schema `T` from a named, non-generic LLM function return type. |
+| [x] | B-11 | 4 | (Removed with AI functions.) Uncontracted render/build helpers seeded schema `T` from a named, non-generic LLM function return type. |
 | [x] | B-12 | 2, 5 | Default and forward-reference traversal visits hidden operands exactly once and default inference cannot leak per-body external-call state. |
 | [x] | B-13 | 5 | A runtime type binding installs a statement-identity rigid parameter, validates its value, and cannot escape its lexical block. |
 | [x] | B-14 | 4 | Sealed reflection-kind classes cannot be object-constructed in inferred or expected-type paths. |

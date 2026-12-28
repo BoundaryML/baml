@@ -262,9 +262,8 @@ fn member_position_at(
 ) -> Option<MemberPosition<'_>> {
     let index = baml_compiler2_hir::file_semantic_index(db, file);
 
-    // Desugared expressions (a template's `string.from` concat, an llm
-    // function's `sap.parse` companion body) carry spans ALIASING the
-    // source they were synthesized from — template prose, prompt text. A
+    // Desugared expressions (a template's `string.from` concat)
+    // carry spans ALIASING the source they were synthesized from. A
     // span may claim only when the source at that span actually spells the
     // member's name; anything else is an alias, not an access.
     let text = file.text(db);
@@ -273,8 +272,8 @@ fn member_position_at(
 
     // Innermost claim wins (`a.b(c.d)` — the argument's member span nests
     // inside the call's expression span), searched across EVERY candidate
-    // function: an llm function's companions alias the prompt span, and the
-    // real interpolation expressions may live in any of the family.
+    // function: derived functions alias their parent's span, and the real
+    // expressions may live in any of the family.
     let mut claim: Option<Claim<'_>> = None;
     let mut seen: Vec<baml_compiler2_hir::body::BodyOwnerId<'_>> = Vec::new();
     for scope_id in scope_candidates_at(db, file, index, offset) {
@@ -818,8 +817,8 @@ pub fn object_literal_at<'db>(
 }
 
 /// The body a scope belongs to, with everything a position query reads from
-/// it. `seen` keeps a function's family (an llm function and its companions
-/// share spans) from being walked twice.
+/// it. `seen` keeps a function's family (derived functions share their
+/// parent's span) from being walked twice.
 fn body_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     index: &'db FileSemanticIndex<'db>,
@@ -904,7 +903,7 @@ fn local_in_scope<'db>(
 
 /// Every scope that can own code at `offset`: the position-derived pick
 /// first (the fast, unambiguous common case), then the body scope of every
-/// function whose span covers the offset. An llm function's companions
+/// function whose span covers the offset. Derived functions
 /// alias their parent's span — `scope_at_offset`'s single pick among that
 /// family is arbitrary, so position resolution must try them all.
 fn scope_candidates_at(
@@ -949,7 +948,7 @@ pub(crate) fn enclosing_body_scope(
 
 /// The body owner of `owner_scope` (as [`enclosing_body_scope`] returns it):
 /// a function, or a global variable. The recorded item↔scope link, not a
-/// span match — a span cannot tell a function from its companions (they
+/// span match — a span cannot tell derived functions apart (they
 /// share one declaration span).
 pub(crate) fn scope_body_owner<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -1124,8 +1123,8 @@ pub(crate) fn template_position_at(
     let hit = |span: TextRange| span.contains(offset) || span.end() == offset;
 
     // The innermost template across every function whose span holds the
-    // cursor — scope lookup alone is ambiguous here, because an llm
-    // function's synthesized companions alias the prompt's spans.
+    // cursor — scope lookup alone is ambiguous here, because derived
+    // functions alias their parent's span.
     let mut innermost: Option<(
         baml_compiler2_hir::loc::FunctionLoc<'_>,
         baml_compiler2_ast::ExprId,
@@ -1156,17 +1155,8 @@ pub(crate) fn template_position_at(
             }
         }
     }
-    // No `Expr::Template` at the cursor: check the SPEC-LOWERED prompt form.
-    // An llm function's `prompt:` never becomes a template expression — the
-    // backtick flattens straight into the `@spec` companion ("both lower
-    // through the same prompt`…` tagged template", lower_cst) — but the
-    // synthesized prompt lambda opens a scope MARKED `is_template_body`
-    // whose range is exactly the literal. Inside it, code regions are the
-    // NON-synthetic nodes (interpolations, `${for}` headers — original
-    // spans); everything else is prompt prose, addressed to the `ai.prompt`
-    // driver the flattening mirrors.
     let Some((func_loc, template_id, _)) = innermost else {
-        return llm_prompt_position_at(db, file, offset);
+        return None;
     };
 
     let body = baml_compiler2_hir::body::function_body(db, func_loc);
@@ -1214,22 +1204,6 @@ pub(crate) fn template_driver_at(
     use baml_compiler2_ast::{Expr, TemplateTag};
 
     let hit = |span: TextRange| span.contains(offset) || span.end() == offset;
-    // The llm `prompt:` form — recorded geometry, driver is `ai.prompt`.
-    if item_data::file_functions(db, file).iter().any(|func| {
-        item_data::llm_prompt_spans(db, *func)
-            .as_ref()
-            .is_some_and(|spans| hit(spans.literal))
-    }) {
-        if let Some(package) =
-            baml_compiler2_hir::package::lang_roots(db).get(baml_base::LangPackage::Ai)
-            && let Some(Definition::Function(func)) =
-                baml_compiler2_hir::package::package_items(db, package)
-                    .lookup_value(&[], &Name::new("prompt"))
-        {
-            return Some(func);
-        }
-        return None;
-    }
     // A tagged template expression: the recorded tag resolution.
     for func in item_data::file_functions(db, file) {
         if !hit(item_data::function_source_map(db, *func).span) {
@@ -1264,42 +1238,6 @@ pub(crate) fn template_driver_at(
         }
     }
     None
-}
-
-/// The spec-lowered llm-prompt arm of [`template_position_at`]: an llm
-/// function's `prompt:` never becomes a template expression (the backtick
-/// flattens straight into the `@spec` companion, whose spans alias the
-/// literal), so prose-vs-code comes from the RECORDED prompt geometry
-/// (`llm_prompt_spans`, captured at CST lowering). Prose addresses the
-/// `ai.prompt` driver — the documented lowering contract ("both lower
-/// through the same prompt`…` tagged template").
-fn llm_prompt_position_at(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    offset: TextSize,
-) -> Option<TemplatePosition<'_>> {
-    let hit = |span: TextRange| span.contains(offset) || span.end() == offset;
-    let spans = item_data::file_functions(db, file)
-        .iter()
-        .find_map(|func| {
-            item_data::llm_prompt_spans(db, *func)
-                .as_ref()
-                .filter(|spans| hit(spans.literal))
-        })?;
-    if spans.code.iter().any(|&span| hit(span)) {
-        // `${…}` interpolations and block tags are code — normal rules.
-        return None;
-    }
-
-    match baml_compiler2_hir::package::lang_roots(db)
-        .get(baml_base::LangPackage::Ai)
-        .and_then(|package| {
-            baml_compiler2_hir::package::package_items(db, package)
-                .lookup_value(&[], &Name::new("prompt"))
-        }) {
-        Some(Definition::Function(func)) => Some(TemplatePosition::Driver(func)),
-        _ => Some(TemplatePosition::DefaultText),
-    }
 }
 
 /// The first token of the adjacency-joined operator `token` is part of

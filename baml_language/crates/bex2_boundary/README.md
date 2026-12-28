@@ -86,8 +86,6 @@ class in a signature carries its type arguments, so the library builds an
 instance of it with them. It leaves out, and lists with the reason in
 `describe`'s `"not_exported"`:
 
-- LLM functions and their synthetic helpers (the native runtime does not run
-  LLM calls yet);
 - `rust function` declarations that have no compiler-generated callable value wrapper (`CompiledFuncKey::RustValue`);
 - functions that surely reach a builtin the native runtime does not
   implement (they would panic when called);

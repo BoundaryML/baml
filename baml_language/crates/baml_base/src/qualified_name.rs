@@ -27,7 +27,7 @@ pub const BAML_JSON_JSON: &str = "baml.json.json";
 /// independent string literals.
 pub const AI_STREAM_STREAM: &str = "ai.stream.Stream";
 
-/// Canonical bound LLM function specification capability.
+/// Canonical bound LLM call specification capability.
 pub const AI_FUNCTION_SPEC: &str = "ai.FunctionSpec";
 
 /// Canonical nominal end-of-stream marker used by AI streams.

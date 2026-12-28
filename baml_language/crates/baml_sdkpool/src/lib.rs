@@ -598,7 +598,6 @@ impl Scope<'_, '_, '_> {
                     docstring: None,
                     ty: self.convert(&param.ty),
                     default: param_default(param.mode),
-                    injected: false,
                 })
                 .collect(),
             return_type: self.convert(&row.return_type),
@@ -735,7 +734,7 @@ impl Scope<'_, '_, '_> {
                 row_index += 1;
                 if row.is_language_internal
                     || row.origin == FunctionOrigin::Internal
-                    || self.hidden(name, namespace)
+                    || self.hidden(namespace)
                     || row
                         .builtin_kind
                         .is_some_and(BuiltinKind::lowers_at_call_site)
@@ -760,7 +759,7 @@ impl Scope<'_, '_, '_> {
         for (idx, row) in rows.iter().enumerate() {
             if row.is_language_internal
                 || row.origin == FunctionOrigin::AutoDerive
-                || self.hidden(&row.name, class.namespace())
+                || self.hidden(class.namespace())
                 || row
                     .builtin_kind
                     .is_some_and(BuiltinKind::lowers_at_call_site)
@@ -778,17 +777,11 @@ impl Scope<'_, '_, '_> {
         (static_methods, instance_methods)
     }
 
-    /// Whether a function or method is kept out of every SDK by its name and
-    /// namespace: a companion other than `@spec` / `@stream`, or anything in
-    /// `baml.sync`, which has no host surface.
-    fn hidden(&self, name: &Name, namespace: &[Name]) -> bool {
-        let companion_hidden = name
-            .as_str()
-            .split_once('@')
-            .is_some_and(|(_, suffix)| !matches!(suffix, "spec" | "stream"));
-        let in_sync = matches!(self.label(), Package::Dep(label) if label.as_str() == "baml")
-            && matches!(namespace, [ns] if ns.as_str() == "sync");
-        companion_hidden || in_sync
+    /// Whether a function or method is kept out of every SDK by its namespace:
+    /// anything in `baml.sync`, which has no host surface.
+    fn hidden(&self, namespace: &[Name]) -> bool {
+        matches!(self.label(), Package::Dep(label) if label.as_str() == "baml")
+            && matches!(namespace, [ns] if ns.as_str() == "sync")
     }
 
     fn function(
@@ -799,23 +792,14 @@ impl Scope<'_, '_, '_> {
         row_index: usize,
     ) -> cg::Function {
         let _scope = self.in_scope(row.generic_params.iter().map(ParamTy::name));
-        let injects_client = row.is_llm
-            || name.as_str().ends_with("@stream")
-            || name.as_str().ends_with("@build_request");
         let arguments = row
             .params
             .iter()
             .skip(usize::from(skip_self))
-            .filter(|param| {
-                !(injects_client && param.name.as_ref().is_some_and(|n| n.as_str() == "client"))
-            })
             .map(|param| {
                 let ty = self.convert(&param.ty);
                 let name = param.name.clone().unwrap_or_else(|| Name::new(""));
                 cg::FunctionArgument {
-                    injected: injects_client
-                        && name.as_str() == "on_event"
-                        && is_function_shaped(&ty),
                     name,
                     docstring: None,
                     ty,
@@ -1411,14 +1395,5 @@ fn prune_unreachable_prelude_internals(pool: &mut SymbolPool, prelude_packages: 
                     .all(|n| !is_prelude_internal(n, prelude_packages) || reachable.contains(n))
             });
         }
-    }
-}
-
-/// Whether a type is function-shaped, directly or through a union arm.
-fn is_function_shaped(ty: &cg::Ty) -> bool {
-    match ty {
-        cg::Ty::Function { .. } => true,
-        cg::Ty::Union(members) => members.iter().any(is_function_shaped),
-        _ => false,
     }
 }

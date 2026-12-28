@@ -6,14 +6,13 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyFunctionBody, AnyImplMember, AnyInterfaceMember,
-        AnyItem, AnyLlmField, AnyStringLike, ArgList, AssocBound, AssocDefault, AssocTypeDecl,
-        AssocTypeDef, Attribute, BacktickString, BlockAttr, BoundArm, ClassDef, ClientField,
-        DefaultValue, Directive, DirectiveKind, DocLine, DottedName, EnumDef, EnumVariant, Field,
-        FunctionDef, GenericParam, GenericParamBounds, GenericParamList, ImplementsBlock,
-        ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, LlmBody, MethodSig, Name, Param,
-        ParamList, PathSegment, PromptField, RemovedItem, RequiresClause, ReturnType, SourceFile,
-        StringLit, TestDef, ThrowsClause, ToolsField, TypeAliasDef, TypeAscription,
-        TypeBindingStmt,
+        AnyItem, ArgList, AssocBound, AssocDefault, AssocTypeDecl, AssocTypeDef, Attribute,
+        BacktickString, BlockAttr, BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind,
+        DocLine, DottedName, EnumDef, EnumVariant, Field, FunctionDef, GenericParam,
+        GenericParamBounds, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
+        InterfaceFieldLink, LetItem, MethodSig, Name, Param, ParamList, PathSegment, RemovedItem,
+        RequiresClause, ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef,
+        TypeAscription, TypeBindingStmt,
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, lit, punct,
@@ -36,6 +35,8 @@ use crate::{
 };
 
 const HASH_STRING_REMOVED: &str = "Hash string literals like `#\"...\"#` are no longer supported. Use quoted strings or backtick strings instead.";
+const AI_FUNCTION_REMOVED: &str = "`client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`";
+
 const TYPE_BUILDER_REMOVED: &str =
     "`type_builder` blocks were removed; runtime type construction is `reflect` (BEP-066)";
 
@@ -255,10 +256,6 @@ pub(crate) enum StringSite {
     /// A type, a pattern or an attribute argument, where a raw string does
     /// not parse: everything is reported, with no raw-string fix.
     Literal,
-    /// An LLM prompt: a raw string is a fix, but a removed `#"…"#` here keeps
-    /// the prompt-specific migration diagnostic lowering emits instead of
-    /// also getting the general one.
-    Prompt,
     /// The body of a removed construct: only an unclosed literal is reported;
     /// the removal diagnostic covers the rest.
     Removed,
@@ -269,7 +266,7 @@ impl StringSite {
     fn reports_removed_hash(self) -> bool {
         match self {
             StringSite::Expr | StringSite::Literal => true,
-            StringSite::Prompt | StringSite::Removed => false,
+            StringSite::Removed => false,
         }
     }
 
@@ -277,7 +274,7 @@ impl StringSite {
     /// unknown escape's message offers `r"…"` as the fix.
     fn escape_check(self) -> Option<RawStringFix> {
         match self {
-            StringSite::Expr | StringSite::Prompt => Some(RawStringFix::Offered),
+            StringSite::Expr => Some(RawStringFix::Offered),
             StringSite::Literal => Some(RawStringFix::Unavailable),
             StringSite::Removed => None,
         }
@@ -381,16 +378,6 @@ pub(crate) fn string_lit(p: &mut Parser<'_, '_>, site: StringSite) -> Option<Id<
     let token = p.cur.eat_in::<StringToken>()?;
     string_token_diagnostics(p, token.idx, site);
     Some(p.alloc(Mark::of(token), StringLit { token }))
-}
-
-/// A string literal or a backtick template.
-fn any_string_like(p: &mut Parser<'_, '_>, site: StringSite) -> Option<AnyStringLike> {
-    if let Some(lit) = string_lit(p, site) {
-        return Some(AnyStringLike::String(lit));
-    }
-    p.cur
-        .eat::<lit::BacktickStart>()
-        .map(|open| AnyStringLike::Backtick(BacktickString::parse(p, open)))
 }
 
 // ----- attributes --------------------------------------------------------------------
@@ -882,10 +869,9 @@ struct Signature {
     params: Result<Id<ParamList>, Missing>,
     ret: Result<Id<ReturnType>, Missing>,
     throws: Option<Id<ThrowsClause>>,
-    /// Whether a `{` body may be an LLM body: not after `-> {` (the brace
-    /// is the body, and `client` text inside must not masquerade as an LLM
-    /// field) nor after a missing return type.
-    allow_llm_body: bool,
+    /// Whether a `{` body may be a removed `client`/`prompt` body: not after
+    /// `-> {` nor after a missing return type, whose own report covers it.
+    allow_removed_body: bool,
 }
 
 impl Signature {
@@ -932,7 +918,7 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
             params: Err(missing),
             ret: Err(missing),
             throws: None,
-            allow_llm_body: false,
+            allow_removed_body: false,
         };
     }
 
@@ -942,16 +928,16 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
     };
 
     // `=>` is accepted in place of `->`; the formatter canonicalizes.
-    let mut allow_llm_body = true;
+    let mut allow_removed_body = true;
     let ret = if let Some(arrow) = p.cur.eat_in::<baml_syntax::token::sets::AnyArrow>() {
         if p.cur.at(TokenKind::LBrace) {
-            allow_llm_body = false;
+            allow_removed_body = false;
         }
         let ty = any_type(p);
         reject_unmatched_greater(p);
         Ok(p.alloc(Mark::of(arrow), ReturnType { arrow, ty }))
     } else {
-        allow_llm_body = false;
+        allow_removed_body = false;
         Err(p.missing("return type (->)"))
     };
 
@@ -967,7 +953,7 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
         params,
         ret,
         throws,
-        allow_llm_body,
+        allow_removed_body,
     }
 }
 
@@ -987,7 +973,7 @@ fn function_def(
     let sig = signature(p, kw);
     let docs = sig.function_docs(p, docs);
     let body = match (p.cur.eat::<punct::LBrace>(), modifier) {
-        (Some(l), _) => Some(Ok(function_body(p, l, sig.allow_llm_body))),
+        (Some(l), _) => Some(Ok(function_body(p, l, sig.allow_removed_body))),
         (None, Some(_)) => None,
         (None, None) => Some(Err(p.missing("function body"))),
     };
@@ -1030,7 +1016,7 @@ fn interface_method(
     let sig = signature(p, kw);
     if let Some(l) = p.cur.eat::<punct::LBrace>() {
         let docs = sig.function_docs(p, docs);
-        let body = Some(Ok(function_body(p, l, sig.allow_llm_body)));
+        let body = Some(Ok(function_body(p, l, sig.allow_removed_body)));
         return AnyInterfaceMember::Method(p.alloc(
             mark,
             FunctionDef {
@@ -1068,136 +1054,27 @@ fn interface_method(
     ))
 }
 
-/// After the body's `{`: an LLM body when allowed and its first member says
-/// so, otherwise an expression body.
-fn function_body(p: &mut Parser<'_, '_>, l: Token!["{"], allow_llm_body: bool) -> AnyFunctionBody {
-    if allow_llm_body
+/// After the body's `{`: an expression body, or a removed `client`/`prompt`
+/// body, skipped with its one report.
+fn function_body(
+    p: &mut Parser<'_, '_>,
+    l: Token!["{"],
+    allow_removed_body: bool,
+) -> AnyFunctionBody {
+    if allow_removed_body
         && p.cur
-            .looks_like_llm_function_body_from(p.cur.sig_index(l.idx))
+            .looks_like_removed_ai_function_body(p.cur.sig_index(l.idx))
     {
-        AnyFunctionBody::Llm(LlmBody::parse(p, l))
+        let error = ParseError::RemovedFeature {
+            message: AI_FUNCTION_REMOVED.to_string(),
+            range: p.cur.error_range(),
+        };
+        if !p.cur.skip_open_braces(at_item_head) {
+            p.unexpected("'}'");
+        }
+        AnyFunctionBody::Bogus(p.bogus_since(Mark::of(l), error))
     } else {
         AnyFunctionBody::Expr(block(p, l))
-    }
-}
-
-impl Parse for LlmBody {
-    type Head = Token!["{"];
-    fn parse(p: &mut Parser<'_, '_>, l: Self::Head) -> Id<Self> {
-        let mark = Mark::of(l);
-        let mut fields = Vec::new();
-        let (mut has_client, mut has_prompt, mut has_tools) = (false, false, false);
-        while !p.cur.at(TokenKind::RBrace) && !p.cur.at_end() {
-            // A top-level keyword means a `}` is missing.
-            if p.cur.at_set(TOP_LEVEL_KEYWORD) {
-                break;
-            }
-            if p.cur.at(TokenKind::Client) && has_client {
-                p.unexpected("Duplicate 'client' field");
-            } else if p.cur.at(TokenKind::Prompt) && has_prompt {
-                p.unexpected("Duplicate 'prompt' field");
-            } else if p.cur.at(TokenKind::Tools) && has_tools {
-                p.unexpected("Duplicate 'tools' field");
-            }
-            if let Some(kw) = p.cur.eat::<ctx::Client>() {
-                has_client = true;
-                fields.push(AnyLlmField::Client(ClientField::parse(p, kw)));
-            } else if let Some(kw) = p.cur.eat::<ctx::Prompt>() {
-                has_prompt = true;
-                fields.push(AnyLlmField::Prompt(PromptField::parse(p, kw)));
-            } else if let Some(kw) = p.cur.eat::<ctx::Tools>() {
-                has_tools = true;
-                fields.push(AnyLlmField::Tools(ToolsField::parse(p, kw)));
-            } else if at_removed_type_builder(p.cur)
-                && let Some(kw) = p.cur.eat::<ctx::TypeBuilder>()
-            {
-                fields.push(AnyLlmField::Bogus(skip_removed_type_builder(p, kw)));
-            } else if p.cur.at(TokenKind::Comma) || p.cur.at(TokenKind::Semicolon) {
-                // Fields are separated by a newline; name the real requirement
-                // instead of letting the value scanner swallow the separator
-                // and misreport `prompt` as missing.
-                let sep = p.cur.text_at(0).unwrap_or_default();
-                let error = ParseError::InvalidSyntax {
-                    message: format!(
-                        "unexpected `{sep}` between LLM function fields; separate `client` and `prompt` with a newline"
-                    ),
-                    range: p.cur.error_range(),
-                };
-                let sep_mark = p.cur.mark();
-                p.cur.skip();
-                fields.push(AnyLlmField::Bogus(p.bogus_since(sep_mark, error)));
-            } else {
-                // A name is quoted as written; anything else by its kind, so
-                // the message never embeds a whole string literal.
-                let found = match p.cur.kind(0) {
-                    Some(kind) if Ident::KINDS.contains(kind) => {
-                        p.cur.text_at(0).unwrap_or_default().to_string()
-                    }
-                    Some(kind) => crate::parser::found_name(kind),
-                    None => "EOF".to_string(),
-                };
-                let expected = format!(
-                    "Only 'client', 'tools' and 'prompt' allowed in LLM function, found '{found}'"
-                );
-                fields.push(AnyLlmField::Bogus(p.bogus_one(expected)));
-            }
-        }
-        if !has_client {
-            p.unexpected("LLM function missing 'client' field");
-        }
-        if !has_prompt {
-            p.unexpected("LLM function missing 'prompt' field");
-        }
-        let fields = p.out.alloc_list(fields);
-        let r = p.expect::<punct::RBrace>();
-        p.alloc(mark, LlmBody { l, fields, r })
-    }
-}
-
-/// `client: "provider/model"` or `client: <expr>`. The legacy unquoted
-/// `openai/gpt-4o` is an expression here (a division) that lowering rejects
-/// with a migration error.
-impl Parse for ClientField {
-    type Head = Token!["client"];
-    fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
-        let mark = Mark::of(kw);
-        let colon = p.expect::<punct::Colon>();
-        let value = if p.cur.at(TokenKind::RBrace) || p.cur.has_newline_ahead() || p.cur.at_end() {
-            Err(p.missing("client value"))
-        } else if at_expression_start(p.cur) {
-            expr(p, Restrictions::STATEMENT)
-        } else {
-            Err(p.missing("expression"))
-        };
-        p.alloc(mark, ClientField { kw, colon, value })
-    }
-}
-
-impl Parse for ToolsField {
-    type Head = Token!["tools"];
-    fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
-        let mark = Mark::of(kw);
-        let colon = p.expect::<punct::Colon>();
-        let value = if at_expression_start(p.cur) {
-            expr(p, Restrictions::STATEMENT)
-        } else {
-            Err(p.missing("expression"))
-        };
-        p.alloc(mark, ToolsField { kw, colon, value })
-    }
-}
-
-/// `prompt: "…"` or a backtick template. A removed hash string here keeps the
-/// prompt-specific migration diagnostic lowering emits instead of also
-/// reporting the general one.
-impl Parse for PromptField {
-    type Head = Token!["prompt"];
-    fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
-        let mark = Mark::of(kw);
-        let colon = p.expect::<punct::Colon>();
-        let value =
-            any_string_like(p, StringSite::Prompt).ok_or_else(|| p.missing("prompt string"));
-        p.alloc(mark, PromptField { kw, colon, value })
     }
 }
 
@@ -2079,15 +1956,6 @@ fn type_builder_removed_error(p: &Parser<'_, '_>, kw: TokenIdx) -> ParseError {
         message: TYPE_BUILDER_REMOVED.to_string(),
         range: p.cur.token_range(kw),
     }
-}
-
-/// E0098 for the legacy `type_builder` block inside a body, after its
-/// keyword, and the block consumed.
-fn skip_removed_type_builder(p: &mut Parser<'_, '_>, kw: Token!["type_builder"]) -> Id<Bogus> {
-    let error = type_builder_removed_error(p, kw.idx);
-    p.cur.eat::<punct::Colon>();
-    skip_removed_body(p, |_| false);
-    p.bogus_since(Mark::of(kw), error)
 }
 
 fn removed_type_builder(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<RemovedItem> {

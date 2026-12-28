@@ -103,8 +103,7 @@ function NestedControlFlow(x: int) -> string {
 const TestClient = openai.ResponsesClient.new(model = "gpt-4");
 
 function LlmFunction(input: string) -> string {
-    client: TestClient
-    prompt: `
+    `
         Echo: ${input}
     `
 }

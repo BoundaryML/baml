@@ -98,35 +98,18 @@ fn root_reserved_types(convention: NamingConvention) -> Vec<String> {
 pub(crate) enum Binding {
     Sync,
     Async,
-    /// `@stream` companions only: the sync call taking `CallOptions`.
-    StreamWith,
-    /// `@stream` companions only: the async call taking `CallOptions`.
-    StreamWithAsync,
     SyncWithOptions,
     AsyncWithOptions,
 }
 
 impl Binding {
     /// The bindings of a callable, the direct (async) one first.
-    fn of(raw: &str) -> &'static [Self] {
-        if raw.ends_with("@stream") {
-            &[
-                Self::Async,
-                Self::Sync,
-                Self::StreamWithAsync,
-                Self::StreamWith,
-                Self::AsyncWithOptions,
-                Self::SyncWithOptions,
-            ]
-        } else {
-            &[
-                Self::Async,
-                Self::Sync,
-                Self::AsyncWithOptions,
-                Self::SyncWithOptions,
-            ]
-        }
-    }
+    const ALL: [Self; 4] = [
+        Self::Async,
+        Self::Sync,
+        Self::AsyncWithOptions,
+        Self::SyncWithOptions,
+    ];
 
     /// The plain name is the async binding; each blocking twin carries
     /// `_sync`.
@@ -134,8 +117,6 @@ impl Binding {
         match self {
             Self::Async => "",
             Self::Sync => "_sync",
-            Self::StreamWithAsync => "_with",
-            Self::StreamWith => "_with_sync",
             Self::AsyncWithOptions => "_with_options",
             Self::SyncWithOptions => "_sync_with_options",
         }
@@ -450,7 +431,7 @@ impl RustNames {
                     class: name.clone(),
                     method: method.name.clone(),
                 };
-                Binding::of(method.name.as_str())
+                Binding::ALL
                     .iter()
                     .map(move |&binding| (id.clone(), binding))
             })
@@ -484,9 +465,9 @@ impl RustNames {
             .cloned()
             .chain(reserved.iter().map(|name| (*name).to_string()))
             .collect();
-        for (id, raw, function) in &callables {
+        for (id, _, function) in &callables {
             let base = &direct[id];
-            for &binding in Binding::of(raw) {
+            for binding in Binding::ALL {
                 let spelling = match binding {
                     Binding::Async => base.clone(),
                     _ => allocate_one(&format!("{base}{}", binding.suffix()), &mut used),
@@ -622,7 +603,6 @@ mod tests {
             arguments: params
                 .iter()
                 .map(|param| FunctionArgument {
-                    injected: false,
                     name: baml_base::Name::new(*param),
                     docstring: None,
                     ty: Ty::String,

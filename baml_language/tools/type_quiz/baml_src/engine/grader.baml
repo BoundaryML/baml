@@ -195,20 +195,51 @@ function asked_sentence(said: Said?) -> string throws never {
     }
 }
 
+/// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
+function from_prompt(
+    render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
+) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
+    (output_format: ai.OutputFormat) -> {
+        render(ai.Context {
+            client: ai.ContextClient {
+                name: "",
+                provider: "",
+                default_role: "user",
+                allowed_roles: ["system", "user", "assistant"],
+            },
+            tags: {},
+            _output_format: output_format,
+        })
+    }
+}
+
 /// Mark `reasoning` against the rubric. The client named here is a
 /// placeholder the compiler requires; every call overrides it with the
 /// learner's. The programs are delimited by tags rather than a code fence: a
 /// prompt is a template, and a fence's backticks would end it.
-function grade(
+function grade_spec(
     programs: string[],
     compiles: bool[],
     claims: string[],
     said: string,
     asked: string,
     reasoning: string,
-) -> Grade {
-    client: "anthropic/claude-sonnet-4-5"
-    prompt: `
+) -> ai.FunctionSpec<Grade> {
+    ai.FunctionSpec<Grade> {
+        spec_name: "grade",
+        target_function: grade,
+        args: {
+            "programs": programs,
+            "compiles": compiles,
+            "claims": claims,
+            "said": said,
+            "asked": asked,
+            "reasoning": reasoning,
+        },
+        default_client: anthropic.Client.new(model = "claude-sonnet-4-5"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: from_prompt(
+            prompt`
         You are marking a learner's reasoning about the BAML type system.
 
         They were shown ${programs.length()} program(s) and asked what the
@@ -246,7 +277,29 @@ function grade(
         """
         ${reasoning}
         """
-    `
+    `,
+        ),
+    }
+}
+
+function grade(
+    programs: string[],
+    compiles: bool[],
+    claims: string[],
+    said: string,
+    asked: string,
+    reasoning: string,
+    client: ai.Client? = null,
+) -> Grade {
+    grade_spec(
+        programs = programs,
+        compiles = compiles,
+        claims = claims,
+        said = said,
+        asked = asked,
+        reasoning = reasoning,
+    )
+    .call(client = client)
 }
 
 /// Mark `reasoning` with the learner's own key and chosen model.
@@ -275,7 +328,7 @@ function judge_reasoning(
     let programs = revealed.programs.map((program) -> { source_of(program.files) });
     let compiles = revealed.programs.map((program) -> { program.compiles });
     let claims = rubric(revealed, answer).map((claim) -> { claim.instance });
-    grade@spec(
+    grade_spec(
         programs,
         compiles,
         claims,

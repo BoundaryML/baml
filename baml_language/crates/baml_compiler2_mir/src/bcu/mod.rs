@@ -58,7 +58,6 @@ pub(super) fn bcu_function_origin(
     } else {
         match origin {
             baml_compiler2_ast::FunctionOrigin::UserDefined => bcu_mir::FunctionOrigin::UserDefined,
-            baml_compiler2_ast::FunctionOrigin::Companion => bcu_mir::FunctionOrigin::Companion,
             baml_compiler2_ast::FunctionOrigin::Internal
             | baml_compiler2_ast::FunctionOrigin::TestInitializer => {
                 bcu_mir::FunctionOrigin::Internal

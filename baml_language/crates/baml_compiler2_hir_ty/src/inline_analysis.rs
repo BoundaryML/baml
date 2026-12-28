@@ -1,6 +1,6 @@
 //! BEP-105 static analysis for `inline function`s:
 //! - Declaration validity (forbidding `inline` on interface methods, `implements`
-//!   methods, `rust function`, `builtin function`, LLM functions, and trace hooks).
+//!   methods, `rust function`, `builtin function`, and trace hooks).
 //! - Intra-package `inline` call graph construction, cycle detection (forbidding
 //!   direct or mutual recursion among `inline` functions), and topological order
 //!   for pre-flattening `inline -> inline` chains.
@@ -15,7 +15,7 @@ use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, body, body_source_map, function_body},
     item_data::{
         MethodOwner, file_classes, file_enums, file_functions, file_lets, function_data,
-        function_llm_meta, function_source_map, function_trace_hook, method_owner,
+        function_source_map, function_trace_hook, method_owner,
     },
     loc::{DeclRef, FunctionLoc},
 };
@@ -56,9 +56,6 @@ pub fn inline_target_violation<'db>(
             return Some("`inline` is not allowed on `builtin function` declarations".to_string());
         }
         FunctionBody::Expr(_) | FunctionBody::Missing => {}
-    }
-    if function_llm_meta(db, function).is_some() {
-        return Some("`inline` is not allowed on LLM (`client` + `prompt`) functions".to_string());
     }
     if function_trace_hook(db, function).is_some() {
         return Some("`inline` is not allowed on trace-hooked functions".to_string());

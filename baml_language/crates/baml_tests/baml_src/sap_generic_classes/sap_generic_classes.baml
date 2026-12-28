@@ -117,11 +117,21 @@ test "a class whose instantiations never close cannot be modeled" {
     )
 }
 
-// An LLM function returning a generic class, driven by an offline client.
+// A spec returning a generic class, driven by an offline client.
 
-function ExtractBoxedNote(input: string) -> Box<Note> {
-    client: "openai/gpt-4o-mini"
-    prompt: `Summarize ${input}. ${ctx.output_format()}`
+function ExtractBoxedNote_spec(input: string) -> ai.FunctionSpec<Box<Note>> {
+    ai.FunctionSpec<Box<Note>> {
+        spec_name: "ExtractBoxedNote",
+        target_function: ExtractBoxedNote,
+        args: { "input": input },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Summarize ${input}. ${ctx.output_format()}`,
+    }
+}
+
+function ExtractBoxedNote(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Box<Note> {
+    ExtractBoxedNote_spec(input = input).call(client = client, on_event = on_event)
 }
 
 class CannedClient {
@@ -164,15 +174,15 @@ class CannedClient {
     }
 }
 
-test "an LLM function returning a generic class parses its reply" {
+test "a spec returning a generic class parses its reply" {
     let canned = CannedClient { chunks: [`{"item": {"title": "Hi"}}`] };
-    let boxed = ai.Agent.new(client = canned).run(ExtractBoxedNote@spec("x")).value;
+    let boxed = ai.Agent.new(client = canned).run(ExtractBoxedNote_spec("x")).value;
     assert.equal(boxed.item.title, "Hi")
 }
 
 function stream_boxed_note(chunks: string[]) -> string {
     let stream = ai.stream.from_spec<Box<Note>>(
-        ExtractBoxedNote@spec("x"),
+        ExtractBoxedNote_spec("x"),
         client = CannedClient { chunks: chunks },
     );
     let partials = 0;
@@ -345,14 +355,24 @@ test "a mutual recursion whose arguments grow cannot be modeled" {
     )
 }
 
-function ExtractOptNote(input: string) -> Opt<string> {
-    client: "openai/gpt-4o-mini"
-    prompt: `Summarize ${input}. ${ctx.output_format()}`
+function ExtractOptNote_spec(input: string) -> ai.FunctionSpec<Opt<string>> {
+    ai.FunctionSpec<Opt<string>> {
+        spec_name: "ExtractOptNote",
+        target_function: ExtractOptNote,
+        args: { "input": input },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Summarize ${input}. ${ctx.output_format()}`,
+    }
 }
 
-test "an LLM function returning a recursion through optionals renders and parses" {
+function ExtractOptNote(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Opt<string> {
+    ExtractOptNote_spec(input = input).call(client = client, on_event = on_event)
+}
+
+test "a spec returning a recursion through optionals renders and parses" {
     let canned = CannedClient { chunks: [`{"value": "a", "inner": {"value": null, "inner": null}}`] };
-    let parsed = ai.Agent.new(client = canned).run(ExtractOptNote@spec("x")).value;
+    let parsed = ai.Agent.new(client = canned).run(ExtractOptNote_spec("x")).value;
     assert.equal(parsed.value, "a");
     assert.equal(parsed.inner?.value, null)
 }

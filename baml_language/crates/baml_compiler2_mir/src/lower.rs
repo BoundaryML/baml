@@ -2146,8 +2146,8 @@ struct LoweringContext<'a, 'db> {
     func_loc: Option<FunctionLoc<'db>>,
     let_loc: Option<LetLoc<'db>>,
     source_param_scope: Option<FileScopeId>,
-    /// Raw function name from the item tree (e.g. `"Foo@render_prompt"`).
-    /// Used to disambiguate companion scopes that share the same span.
+    /// Raw function name from the item tree (e.g. `"Foo.to_json"`).
+    /// Used to disambiguate derived scopes that share the same span.
     scope_func_name: Option<Name>,
     /// True when lowering an `inline function` (including its default parameter
     /// expressions and nested lambdas): site tokens (`__FILE__`, ...) emit
@@ -6163,9 +6163,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// scope when the body has no source map, `None` when no scope is
     /// registered there.
     ///
-    /// Two functions can carry a closure at the *same* source span — an LLM
-    /// function and its synthesized companions (e.g. the `@spec` companion's
-    /// prompt closure) share the parent's ranges. A bare range match would
+    /// Two functions can carry a closure at the *same* source span — derived
+    /// functions share the parent's ranges. A bare range match would
     /// pick whichever lambda scope appears first in the file, binding the
     /// closure to the *other* function's captures, so a scope nested within
     /// the function being lowered is preferred.

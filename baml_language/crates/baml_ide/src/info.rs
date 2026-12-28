@@ -3126,14 +3126,11 @@ function example(name: string) -> string {
     }
 
     #[test]
-    fn llm_prompt_text_hovers_the_prompt_driver() {
-        // The screenshot case: prose inside an llm function's prompt used
-        // to hover `sap.parse` (a companion whose desugared spans
-        // alias the prompt). It addresses the prompt DRIVER now.
+    fn prompt_text_hovers_the_prompt_driver() {
+        // Prose inside a `prompt` template addresses the prompt DRIVER.
         let test = CursorTest::new(
-            r#"function chat(message: string) -> string {
-    client "openai/gpt-4o-mini"
-    prompt `Respond help<[CURSOR]fully to ${message}.`
+            r#"function chat(message: string) -> (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError {
+    prompt`Respond help<[CURSOR]fully to ${message}.`
 }"#,
         );
         let info = info_at(&test);
@@ -3144,43 +3141,10 @@ function example(name: string) -> string {
     }
 
     #[test]
-    fn llm_prompt_hover_survives_companion_span_aliasing() {
-        // The demo-project crash: llm companions are synthesized items whose
-        // spans alias the prompt text; resolving through a pre-expansion body
-        // query panicked "no entry found for key". All body reads go through
-        // HIR's canonical accessors now.
+    fn prompt_interpolation_resolves_the_parameter() {
         let test = CursorTest::new(
-            r#"const Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
-
-function helpful_turn(username: string, history: string[]) -> string {
-    client: Terra
-    prompt: `
-        Respond to discord user ${username}'s mes<[CURSOR]sage helpfully.
-
-        # History
-        ${for (let h in history)}
-            ${h}
-        ${endfor}
-
-        ${ctx.output_format()}
-    `
-}"#,
-        );
-        let info = info_at(&test);
-        let TypeInfo::Function { name, .. } = &info else {
-            panic!("prompt prose hovers the driver, got: {info:?}");
-        };
-        assert_eq!(name, "prompt");
-    }
-
-    #[test]
-    fn llm_prompt_interpolation_resolves_the_parameter() {
-        let test = CursorTest::new(
-            r#"const Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
-
-function helpful_turn(username: string, history: string[]) -> string {
-    client: Terra
-    prompt: `
+            r#"function helpful_turn(username: string, history: string[]) -> (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError {
+    prompt`
         Respond to ${user<[CURSOR]name} helpfully.
         ${ctx.output_format()}
     `
@@ -3200,11 +3164,8 @@ function helpful_turn(username: string, history: string[]) -> string {
         // `ai.prompt`'s `body` callback signature, and hover reads the same
         // slot.
         let test = CursorTest::new(
-            r#"const Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
-
-function helpful_turn(username: string) -> string {
-    client: Terra
-    prompt: `
+            r#"function helpful_turn(username: string) -> (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError {
+    prompt`
         Respond to ${username}.
         ${ct<[CURSOR]x.output_format}
     `

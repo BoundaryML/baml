@@ -450,9 +450,19 @@ class ProbeClient {
     }
 }
 
-function DynamicOutput<T>() -> T {
-    client: DefaultClient
-    prompt: `${ctx.output_format()}`
+function DynamicOutput_spec<T>() -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "DynamicOutput",
+        target_function: DynamicOutput<T>,
+        args: {},
+        default_client: ai.clients.resolve(DefaultClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function DynamicOutput<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    DynamicOutput_spec<T>().call(client = client, on_event = on_event)
 }
 
 test "an agent spec takes a scoped runtime type" {
@@ -462,7 +472,7 @@ test "an agent spec takes a scoped runtime type" {
     let type Out = output_type;
     let run = ai.Agent.new(
         client = ProbeClient { reply: `{"name":"Pixel"}` },
-    ).run(DynamicOutput@spec<Out>())
+    ).run(DynamicOutput_spec<Out>())
     assert.equal(reflect.Class.get_field<string>(run.value, "name"), "Pixel")
 }
 

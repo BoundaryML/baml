@@ -2,20 +2,56 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
-  [parse] E0098
+  [type] E0029
 
-  × removed language feature
-    ╭─[removed_type_builder.baml:10:3]
- 10 │   type_builder {
-    ·   ──────┬─────
-    ·         ╰── `type_builder` blocks were removed; runtime type construction is `reflect` (BEP-066)
+  × missing value
+   ╭─[removed_type_builder.baml:7:58]
+ 7 │ ╭─▶ function LlmWithTypeBuilder(from_text: string) -> string {
+ 8 │ │     `Hello`
+ 9 │ ├─▶   type_builder {
+   · ╰──── expected `string`, but this block ends without a value
+   ╰────
+
+  [type] E0003
+
+  × unresolved name: `type_builder`
+   ╭─[removed_type_builder.baml:9:3]
+ 9 │   type_builder {
+   ·   ────────────
+   ╰────
+
+  [parse] E0010
+
+  × unexpected token
+    ╭─[removed_type_builder.baml:10:5]
+ 10 │     class LlmInner {
+    ·     ──┬──
+    ·       ╰── expected `'}'`, found `class`
     ╰────
 
   [parse] E0098
 
   × removed language feature
-    ╭─[removed_type_builder.baml:21:1]
- 21 │ type_builder {
+    ╭─[removed_type_builder.baml:13:5]
+ 13 │     dynamic class LlmDynamic {
+    ·     ───┬───
+    ·        ╰── `dynamic class` definitions were removed; runtime type construction is `reflect` (BEP-066)
+    ╰────
+
+  [parse] E0010
+
+  × unexpected token
+    ╭─[removed_type_builder.baml:16:3]
+ 16 │   }
+    ·   ┬
+    ·   ╰── expected `top-level declaration`, found `'}'`
+    ╰────
+
+  [parse] E0098
+
+  × removed language feature
+    ╭─[removed_type_builder.baml:20:1]
+ 20 │ type_builder {
     · ──────┬─────
     ·       ╰── `type_builder` blocks were removed; runtime type construction is `reflect` (BEP-066)
     ╰────
@@ -23,8 +59,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0098
 
   × removed language feature
-    ╭─[removed_type_builder.baml:28:1]
- 28 │ dynamic class TopLevelDynamic {
+    ╭─[removed_type_builder.baml:27:1]
+ 27 │ dynamic class TopLevelDynamic {
     · ───┬───
     ·    ╰── `dynamic class` definitions were removed; runtime type construction is `reflect` (BEP-066)
     ╰────

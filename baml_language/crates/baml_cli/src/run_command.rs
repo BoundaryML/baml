@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use baml_bcu::mir::{FunctionMeta, FunctionOrigin};
+use baml_bcu::mir::FunctionOrigin;
 use baml_db::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot};
 use clap::Args;
 
@@ -74,7 +74,6 @@ struct ListedFunction {
     display_type_params: Vec<String>,
     display_param_types: Vec<String>,
     display_return_type: String,
-    is_llm: bool,
 }
 
 fn listed_functions(linked: &baml_mir_linker::LinkedMirProgram) -> Vec<ListedFunction> {
@@ -149,7 +148,6 @@ fn listed_functions(linked: &baml_mir_linker::LinkedMirProgram) -> Vec<ListedFun
                 display_return_type: sig
                     .map(|s| s.display_return_type.clone())
                     .unwrap_or_else(|| "void".to_string()),
-                is_llm: matches!(lf.body.body_meta, Some(FunctionMeta::Llm)),
             });
         }
     }
@@ -1118,14 +1116,9 @@ impl RunArgs {
                 } else {
                     format!("<{}>", func.display_type_params.join(", "))
                 };
-                let suffix = if func.is_llm {
-                    format!("  {}", style.dim("[llm]"))
-                } else {
-                    String::new()
-                };
                 writeln!(
                     out,
-                    "  {}{}({}) -> {}{suffix}",
+                    "  {}{}({}) -> {}",
                     func.display_name,
                     generic_suffix,
                     params.join(", "),
@@ -2138,7 +2131,6 @@ mod tests {
             display_type_params: Vec::new(),
             display_param_types: Vec::new(),
             display_return_type: "string".to_string(),
-            is_llm: false,
         };
         let functions = vec![
             function("main", FunctionOrigin::UserDefined),

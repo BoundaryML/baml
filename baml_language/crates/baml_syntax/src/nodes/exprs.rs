@@ -24,7 +24,6 @@ pub enum AnyExpr {
     OptionalFieldAccess(Id<OptionalFieldAccessExpr>),
     Upcast(Id<UpcastExpr>),
     QualifiedPath(Id<QualifiedPath>),
-    Spec(Id<SpecExpr>),
     EnvAccess(Id<EnvAccessExpr>),
     Call(Id<CallExpr>),
     OptionalCall(Id<OptionalCallExpr>),
@@ -136,14 +135,6 @@ pub struct UpcastExpr {
     pub upcast_kw: Token![UpcastKw],
     pub args: Result<Id<GenericArgs>, Missing>,
     pub call: Option<Id<ArgList>>,
-}
-
-/// `F@spec`, `F@stream`, …
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SpecExpr {
-    pub base: AnyExpr,
-    pub at: Token!["@"],
-    pub selector: Result<Token![SpecSelector], Missing>,
 }
 
 /// `env.NAME`

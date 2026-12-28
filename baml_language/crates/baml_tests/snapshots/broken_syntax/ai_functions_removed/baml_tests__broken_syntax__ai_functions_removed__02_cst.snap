@@ -1,0 +1,393 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== main.baml ===
+SourceFile@189..1193
+  items: FunctionDef@189..313
+    kw: Function "function" @189..197
+    name: Name@198..206
+      token: Word "Declared" @198..206
+    params: ParamList@206..220
+      l: LParen "(" @206..207
+      params: Param@207..219
+        name: Name@207..211
+          token: Word "name" @207..211
+        ascription: TypeAscription@211..219
+          colon: Colon ":" @211..212
+          ty: PathType@213..219
+            head: Name@213..219
+              token: Word "string" @213..219
+      r: RParen ")" @219..220
+    ret: ReturnType@221..230
+      arrow: Arrow "->" @221..223
+      ty: PathType@224..230
+        head: Name@224..230
+          token: Word "string" @224..230
+    body: Bogus@231..313
+      tokens: LBrace "{" @231..232
+      tokens: Newline "\n" @232..233
+      tokens: Whitespace "    " @233..237
+      tokens: Client "client" @237..243
+      tokens: Colon ":" @243..244
+      tokens: Whitespace " " @244..245
+      tokens: String "\"openai/gpt-4o\"" @245..260
+      tokens: Newline "\n" @260..261
+      tokens: Whitespace "    " @261..265
+      tokens: Prompt "prompt" @265..271
+      tokens: Colon ":" @271..272
+      tokens: Whitespace " " @272..273
+      tokens: BacktickStart "`" @273..274
+      tokens: TemplateChunk "Hello " @274..280
+      tokens: DollarLBrace "${" @280..282
+      tokens: Word "name" @282..286
+      tokens: RBrace "}" @286..287
+      tokens: TemplateChunk " " @287..288
+      tokens: DollarLBrace "${" @288..290
+      tokens: Word "ctx" @290..293
+      tokens: Dot "." @293..294
+      tokens: Word "output_format" @294..307
+      tokens: LParen "(" @307..308
+      tokens: RParen ")" @308..309
+      tokens: RBrace "}" @309..310
+      tokens: BacktickEnd "`" @310..311
+      tokens: Newline "\n" @311..312
+      tokens: RBrace "}" @312..313
+  items: FunctionDef@315..437
+    kw: Function "function" @315..323
+    name: Name@324..333
+      token: Word "WithTools" @324..333
+    params: ParamList@333..347
+      l: LParen "(" @333..334
+      params: Param@334..346
+        name: Name@334..338
+          token: Word "name" @334..338
+        ascription: TypeAscription@338..346
+          colon: Colon ":" @338..339
+          ty: PathType@340..346
+            head: Name@340..346
+              token: Word "string" @340..346
+      r: RParen ")" @346..347
+    ret: ReturnType@348..357
+      arrow: Arrow "->" @348..350
+      ty: PathType@351..357
+        head: Name@351..357
+          token: Word "string" @351..357
+    body: Bogus@358..437
+      tokens: LBrace "{" @358..359
+      tokens: Newline "\n" @359..360
+      tokens: Whitespace "    " @360..364
+      tokens: Client "client" @364..370
+      tokens: Colon ":" @370..371
+      tokens: Whitespace " " @371..372
+      tokens: String "\"openai/gpt-4o\"" @372..387
+      tokens: Newline "\n" @387..388
+      tokens: Whitespace "    " @388..392
+      tokens: Tools "tools" @392..397
+      tokens: Colon ":" @397..398
+      tokens: Whitespace " " @398..399
+      tokens: LBracket "[" @399..400
+      tokens: Word "Helper" @400..406
+      tokens: RBracket "]" @406..407
+      tokens: Newline "\n" @407..408
+      tokens: Whitespace "    " @408..412
+      tokens: Prompt "prompt" @412..418
+      tokens: Colon ":" @418..419
+      tokens: Whitespace " " @419..420
+      tokens: BacktickStart "`" @420..421
+      tokens: TemplateChunk "Hello " @421..427
+      tokens: DollarLBrace "${" @427..429
+      tokens: Word "name" @429..433
+      tokens: RBrace "}" @433..434
+      tokens: BacktickEnd "`" @434..435
+      tokens: Newline "\n" @435..436
+      tokens: RBrace "}" @436..437
+  items: FunctionDef@439..548
+    kw: Function "function" @439..447
+    name: Name@448..459
+      token: Word "PromptFirst" @448..459
+    params: ParamList@459..473
+      l: LParen "(" @459..460
+      params: Param@460..472
+        name: Name@460..464
+          token: Word "name" @460..464
+        ascription: TypeAscription@464..472
+          colon: Colon ":" @464..465
+          ty: PathType@466..472
+            head: Name@466..472
+              token: Word "string" @466..472
+      r: RParen ")" @472..473
+    ret: ReturnType@474..483
+      arrow: Arrow "->" @474..476
+      ty: PathType@477..483
+        head: Name@477..483
+          token: Word "string" @477..483
+    body: Bogus@484..548
+      tokens: LBrace "{" @484..485
+      tokens: Newline "\n" @485..486
+      tokens: Whitespace "    " @486..490
+      tokens: Prompt "prompt" @490..496
+      tokens: Colon ":" @496..497
+      tokens: Whitespace " " @497..498
+      tokens: LegacyHashString "#\"Hello {{ name }}\"#" @498..518
+      tokens: Newline "\n" @518..519
+      tokens: Whitespace "    " @519..523
+      tokens: Client "client" @523..529
+      tokens: Colon ":" @529..530
+      tokens: Whitespace " " @530..531
+      tokens: String "\"openai/gpt-4o\"" @531..546
+      tokens: Newline "\n" @546..547
+      tokens: RBrace "}" @547..548
+  items: FunctionDef@550..602
+    kw: Function "function" @550..558
+    name: Name@559..565
+      token: Word "Helper" @559..565
+    params: ParamList@565..579
+      l: LParen "(" @565..566
+      params: Param@566..578
+        name: Name@566..570
+          token: Word "name" @566..570
+        ascription: TypeAscription@570..578
+          colon: Colon ":" @570..571
+          ty: PathType@572..578
+            head: Name@572..578
+              token: Word "string" @572..578
+      r: RParen ")" @578..579
+    ret: ReturnType@580..589
+      arrow: Arrow "->" @580..582
+      ty: PathType@583..589
+        head: Name@583..589
+          token: Word "string" @583..589
+    body: Block@590..602
+      l: LBrace "{" @590..591
+      tail: PathExpr@596..600
+        head: Name@596..600
+          token: Word "name" @596..600
+      r: RBrace "}" @601..602
+  items: ClassDef@604..742
+    kw: Class "class" @604..609
+    name: Name@610..617
+      token: Word "Greeter" @610..617
+    l: LBrace "{" @618..619
+    members: FunctionDef@624..740
+      kw: Function "function" @624..632
+      name: Name@633..638
+        token: Word "Greet" @633..638
+      params: ParamList@638..658
+        l: LParen "(" @638..639
+        params: Param@639..643
+          name: Name@639..643
+            token: SelfValue "self" @639..643
+        params: Comma "," @643..644
+        params: Param@645..657
+          name: Name@645..649
+            token: Word "name" @645..649
+          ascription: TypeAscription@649..657
+            colon: Colon ":" @649..650
+            ty: PathType@651..657
+              head: Name@651..657
+                token: Word "string" @651..657
+        r: RParen ")" @657..658
+      ret: ReturnType@659..668
+        arrow: Arrow "->" @659..661
+        ty: PathType@662..668
+          head: Name@662..668
+            token: Word "string" @662..668
+      body: Bogus@669..740
+        tokens: LBrace "{" @669..670
+        tokens: Newline "\n" @670..671
+        tokens: Whitespace "        " @671..679
+        tokens: Client "client" @679..685
+        tokens: Colon ":" @685..686
+        tokens: Whitespace " " @686..687
+        tokens: String "\"openai/gpt-4o\"" @687..702
+        tokens: Newline "\n" @702..703
+        tokens: Whitespace "        " @703..711
+        tokens: Prompt "prompt" @711..717
+        tokens: Colon ":" @717..718
+        tokens: Whitespace " " @718..719
+        tokens: BacktickStart "`" @719..720
+        tokens: TemplateChunk "Hello " @720..726
+        tokens: DollarLBrace "${" @726..728
+        tokens: Word "name" @728..732
+        tokens: RBrace "}" @732..733
+        tokens: BacktickEnd "`" @733..734
+        tokens: Newline "\n" @734..735
+        tokens: Whitespace "    " @735..739
+        tokens: RBrace "}" @739..740
+    r: RBrace "}" @741..742
+  items: FunctionDef@798..851
+    kw: Function "function" @798..806
+    name: Name@807..815
+      token: Word "CallsOne" @807..815
+    params: ParamList@815..817
+      l: LParen "(" @815..816
+      r: RParen ")" @816..817
+    ret: ReturnType@818..827
+      arrow: Arrow "->" @818..820
+      ty: PathType@821..827
+        head: Name@821..827
+          token: Word "string" @821..827
+    body: Block@828..851
+      l: LBrace "{" @828..829
+      tail: CallExpr@834..849
+        callee: PathExpr@834..842
+          head: Name@834..842
+            token: Word "Declared" @834..842
+        args: ArgList@842..849
+          l: LParen "(" @842..843
+          args: Arg@843..848
+            value: StringLit@843..848
+              token: String "\"Ada\"" @843..848
+          r: RParen ")" @848..849
+      r: RBrace "}" @850..851
+  items: FunctionDef@853..1014
+    kw: Function "function" @853..861
+    name: Name@862..872
+      token: Word "Companions" @862..872
+    params: ParamList@872..874
+      l: LParen "(" @872..873
+      r: RParen ")" @873..874
+    ret: ReturnType@875..881
+      arrow: Arrow "->" @875..877
+      ty: PathType@878..881
+        head: Name@878..881
+          token: Word "int" @878..881
+    body: Block@882..1014
+      l: LBrace "{" @882..883
+      stmts: LetStmt@888..921
+        introducer: Let "let" @888..891
+        pattern: BindingPattern@892..897
+          name: Name@892..897
+            token: Word "_spec" @892..897
+        eq: Equals "=" @898..899
+        init: CallExpr@900..920
+          callee: FieldAccessExpr@900..913
+            base: PathExpr@900..908
+              head: Name@900..908
+                token: Word "Declared" @900..908
+            dot: At "@" @908..909
+            name: <missing @908>
+          args: ArgList@913..920
+            l: LParen "(" @913..914
+            args: Arg@914..919
+              value: StringLit@914..919
+                token: String "\"Ada\"" @914..919
+            r: RParen ")" @919..920
+        semi: Semicolon ";" @920..921
+      stmts: LetStmt@926..963
+        introducer: Let "let" @926..929
+        pattern: BindingPattern@930..937
+          name: Name@930..937
+            token: Word "_stream" @930..937
+        eq: Equals "=" @938..939
+        init: CallExpr@940..962
+          callee: FieldAccessExpr@940..955
+            base: PathExpr@940..948
+              head: Name@940..948
+                token: Word "Declared" @940..948
+            dot: At "@" @948..949
+            name: <missing @948>
+          args: ArgList@955..962
+            l: LParen "(" @955..956
+            args: Arg@956..961
+              value: StringLit@956..961
+                token: String "\"Ada\"" @956..961
+            r: RParen ")" @961..962
+        semi: Semicolon ";" @962..963
+      stmts: LetStmt@968..1006
+        introducer: Let "let" @968..971
+        pattern: BindingPattern@972..979
+          name: Name@972..979
+            token: Word "_parsed" @972..979
+        eq: Equals "=" @980..981
+        init: CallExpr@982..1005
+          callee: FieldAccessExpr@982..996
+            base: PathExpr@982..990
+              head: Name@982..990
+                token: Word "Declared" @982..990
+            dot: At "@" @990..991
+            name: <missing @990>
+          args: ArgList@996..1005
+            l: LParen "(" @996..997
+            args: Arg@997..1004
+              value: StringLit@997..1004
+                token: String "\"hello\"" @997..1004
+            r: RParen ")" @1004..1005
+        semi: Semicolon ";" @1005..1006
+      tail: LiteralExpr@1011..1012
+        token: Integer "0" @1011..1012
+      r: RBrace "}" @1013..1014
+  items: FunctionDef@1070..1193
+    kw: Function "function" @1070..1078
+    name: Name@1079..1092
+      token: Word "OrdinaryNames" @1079..1092
+    params: ParamList@1092..1141
+      l: LParen "(" @1092..1093
+      params: Param@1093..1107
+        name: Name@1093..1099
+          token: Client "client" @1093..1099
+        ascription: TypeAscription@1099..1107
+          colon: Colon ":" @1099..1100
+          ty: PathType@1101..1107
+            head: Name@1101..1107
+              token: Word "string" @1101..1107
+      params: Comma "," @1107..1108
+      params: Param@1109..1123
+        name: Name@1109..1115
+          token: Prompt "prompt" @1109..1115
+        ascription: TypeAscription@1115..1123
+          colon: Colon ":" @1115..1116
+          ty: PathType@1117..1123
+            head: Name@1117..1123
+              token: Word "string" @1117..1123
+      params: Comma "," @1123..1124
+      params: Param@1125..1140
+        name: Name@1125..1130
+          token: Tools "tools" @1125..1130
+        ascription: TypeAscription@1130..1140
+          colon: Colon ":" @1130..1131
+          ty: ArrayType@1132..1140
+            inner: PathType@1132..1138
+              head: Name@1132..1138
+                token: Word "string" @1132..1138
+            l: LBracket "[" @1138..1139
+            r: RBracket "]" @1139..1140
+      r: RParen ")" @1140..1141
+    ret: ReturnType@1142..1151
+      arrow: Arrow "->" @1142..1144
+      ty: PathType@1145..1151
+        head: Name@1145..1151
+          token: Word "string" @1145..1151
+    body: Block@1152..1193
+      l: LBrace "{" @1152..1153
+      tail: BinaryExpr@1158..1191
+        lhs: BinaryExpr@1158..1173
+          lhs: PathExpr@1158..1164
+            head: Name@1158..1164
+              token: Client "client" @1158..1164
+          op: Plus "+" @1165..1166
+          rhs: PathExpr@1167..1173
+            head: Name@1167..1173
+              token: Prompt "prompt" @1167..1173
+        op: Plus "+" @1174..1175
+        rhs: CallExpr@1176..1191
+          callee: PathExpr@1176..1186
+            head: Name@1176..1181
+              token: Tools "tools" @1176..1181
+            dot: Dot "." @1181..1182
+            name: Name@1182..1186
+              token: Word "join" @1182..1186
+          args: ArgList@1186..1191
+            l: LParen "(" @1186..1187
+            args: Arg@1187..1190
+              value: StringLit@1187..1190
+                token: String "\",\"" @1187..1190
+            r: RParen ")" @1190..1191
+      r: RBrace "}" @1192..1193
+error @237..243: `client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`
+error @364..370: `client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`
+error @490..496: `client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`
+error @679..685: `client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`
+error @908..909: `@spec`, `@stream` and the other function companions were removed; write a function that returns an `ai.FunctionSpec`
+error @948..949: `@spec`, `@stream` and the other function companions were removed; write a function that returns an `ai.FunctionSpec`
+error @990..991: `@spec`, `@stream` and the other function companions were removed; write a function that returns an `ai.FunctionSpec`

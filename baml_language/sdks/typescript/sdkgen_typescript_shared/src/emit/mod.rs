@@ -540,54 +540,24 @@ fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String,
 
 /// Allocate one scope's callables in a single pass, keyed by BAML name:
 /// `(async name, blocking name)`. Authored names keep their spelling;
-/// synthesized names (`@spec`/`@stream` companions, then every `_sync`
-/// twin) take trailing underscores when they would collide with an
-/// authored name, another synthesized name, or a `reserved` name. Without
-/// this, sibling `foo` and `foo_sync` would both export `foo_sync`.
+/// each `_sync` twin takes trailing underscores when it would collide with an
+/// authored name, another twin, or a `reserved` name. Without this, sibling `foo` and `foo_sync` would both export `foo_sync`.
 pub(crate) fn allocate_callable_pairs<'a>(
     raw_names: impl IntoIterator<Item = &'a str>,
     reserved: impl IntoIterator<Item = String>,
 ) -> HashMap<String, (String, String)> {
     let mut raw_names: Vec<&str> = raw_names.into_iter().collect();
-    raw_names.sort_by_key(|raw| (raw.contains('@'), *raw));
+    raw_names.sort_unstable();
     raw_names.dedup();
     let mut used: HashSet<String> = reserved.into_iter().collect();
-    for raw in raw_names.iter().filter(|raw| !raw.contains('@')) {
-        used.insert(bare_callable_name(raw));
-    }
-    let plain: Vec<(&str, String)> = raw_names
-        .iter()
-        .map(|raw| {
-            let bare = bare_callable_name(raw);
-            let name = if raw.contains('@') {
-                allocate_one(&bare, &mut used)
-            } else {
-                bare
-            };
-            (*raw, name)
-        })
-        .collect();
-    plain
+    used.extend(raw_names.iter().map(|raw| (*raw).to_string()));
+    raw_names
         .into_iter()
-        .map(|(raw, name)| {
-            let sync = allocate_one(&format!("{name}_sync"), &mut used);
-            (raw.to_string(), (name, sync))
+        .map(|raw| {
+            let sync = allocate_one(&format!("{raw}_sync"), &mut used);
+            (raw.to_string(), (raw.to_string(), sync))
         })
         .collect()
-}
-
-/// The TS-side bare identifier for a callable's BAML name, used as the LHS
-/// of the async binding (the blocking sibling appends `_sync`).
-///
-/// A `@stream` companion becomes `$stream` (`$` is a valid TypeScript
-/// identifier character), and every other `@` becomes `_`. Thus `foo` stays
-/// `foo`, `foo@stream` becomes `foo$stream`, and `foo@spec` becomes `foo_spec`.
-fn bare_callable_name(name: &str) -> String {
-    if let Some(base) = name.strip_suffix("@stream") {
-        format!("{base}$stream")
-    } else {
-        name.replace('@', "_")
-    }
 }
 
 /// Shared fan-out for free functions. Calls `emit` twice: once for the async
@@ -640,16 +610,4 @@ fn expand_callable<F>(
 
 fn origin_key(origin: &baml_sdkgen_types::Origin) -> SortKey {
     (origin.source_file_path.clone(), origin.span_start)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::bare_callable_name;
-
-    #[test]
-    fn bare_callable_name_maps_companion_suffixes() {
-        assert_eq!(bare_callable_name("foo"), "foo");
-        assert_eq!(bare_callable_name("foo@stream"), "foo$stream");
-        assert_eq!(bare_callable_name("foo@spec"), "foo_spec");
-    }
 }

@@ -2346,7 +2346,6 @@ function greet(name: string, excited: bool = false) -> string {
         .lookup_function(&[], &Name::new("greet"))
         .expect("greet function");
     assert_eq!(greet.docstring.as_deref(), Some("A documented helper."));
-    assert!(!greet.is_llm);
     assert!(!greet.is_language_internal);
     assert_eq!(greet.origin, baml_bcu::mir::FunctionOrigin::UserDefined);
     assert_eq!(greet.params[1].mode, baml_type::FunctionParamMode::Optional);

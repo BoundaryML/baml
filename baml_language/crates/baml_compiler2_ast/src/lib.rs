@@ -8,7 +8,6 @@
 //! can be constructed directly in tests without parsing.
 
 pub mod ast;
-pub(crate) mod companions;
 pub(crate) mod lower_cst;
 pub(crate) mod lower_expr_body;
 pub mod lower_tree;
@@ -22,7 +21,6 @@ pub use ast::*;
 /// Re-exported from [`baml_base::escape::unescape_string_literal`] so existing
 /// callers don't need to change their import path.
 pub use baml_base::escape::unescape_string_literal;
-pub use companions::is_injected_llm_param;
 pub use lower_cst::{
     SHORTHAND_PROVIDERS, init_test_key_from_path, is_init_test_function, synthesize_test_list_let,
     test_file_global_name, test_site_key,
@@ -410,6 +408,25 @@ mod tests {
     }
 
     #[test]
+    fn removed_ai_functions_and_companions_add_no_second_diagnostic() {
+        // The parser reports each removed body and companion (E0098). The
+        // function itself is still declared, with only its written parameters.
+        let items = lower_removed_syntax(
+            "function Ask(q: string) -> string {\n  client: \"openai/gpt-4o\"\n  \
+             tools: [f]\n  prompt: `${q} ${ctx.output_format()}`\n}\n\
+             function main() -> int {\n  Ask@spec(\"a\");\n  Ask@stream(\"a\");\n  0\n}\n",
+        );
+        let ask = item!(items, Function, "Ask");
+        let params: Vec<&str> = ask.params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(params, ["q"]);
+        let functions = items
+            .iter()
+            .filter(|item| matches!(item, Item::Function(_)))
+            .count();
+        assert_eq!(functions, 2, "no companions are generated");
+    }
+
+    #[test]
     fn removed_unreflect_lowers_to_the_error_type_without_a_second_diagnostic() {
         // The parser reports every `unreflect` (E0098); lowering only turns
         // each position into the error sentinel.
@@ -420,44 +437,6 @@ mod tests {
              0\n\
              }";
         lower_removed_syntax(source);
-    }
-
-    #[test]
-    fn llm_function_user_client_param_is_reserved() {
-        let source = r##"
-function Extract(client: string, text: string) -> string {
-  client: "openai/gpt-4o"
-  prompt: `${text} ${ctx.output_format()}`
-}
-"##;
-
-        let (items, diags) = parse_and_lower_with_diagnostics(source);
-        assert!(
-            diags.iter().any(|diag| matches!(
-                diag,
-                crate::LoweringDiagnostic::ReservedLlmParam {
-                    function_name,
-                    param_name,
-                    ..
-                } if function_name == "Extract" && param_name == "client"
-            )),
-            "expected reserved LLM client param diagnostic, got: {diags:#?}"
-        );
-
-        let function = item!(items, Function, "Extract");
-        let param_names: Vec<&str> = function.params.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(param_names, vec!["text", "client", "on_event"]);
-        for injected in [&function.params[1], &function.params[2]] {
-            let default_id = injected
-                .default
-                .unwrap_or_else(|| panic!("expected {} default", injected.name.as_str()));
-            let default_expr = &function.defaults.exprs.exprs[default_id.expr()];
-            assert!(
-                matches!(default_expr, Expr::Null),
-                "the injected {} override defaults to null, got {default_expr:#?}",
-                injected.name.as_str()
-            );
-        }
     }
 
     #[test]

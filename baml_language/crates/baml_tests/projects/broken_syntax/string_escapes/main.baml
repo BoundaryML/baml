@@ -33,11 +33,6 @@ function expressions(x: string) -> string {
   s
 }
 
-function Prompt(x: string) -> string {
-  client: "openai/gpt-4o"
-  prompt: "hel\lo"
-}
-
 test "na\me" {
   let _unused = 1;
 }

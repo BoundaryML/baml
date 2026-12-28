@@ -1,4 +1,4 @@
-// Compiler-corpus coverage for generated `@stream` companions. This pins both
+// Compiler-corpus coverage for functions that return a stream. This pins both
 // primitive and namespaced class return types to the canonical
 // `ai.stream.Stream<T>` surface. Runnable provider/SSE and host
 // bridge coverage lives in the SDK replay tests; provider-wire prompt coverage
@@ -18,12 +18,32 @@ class Doc {
     word_count int
 }
 
-function ExtractDoc(input: string) -> Doc {
-    client: StreamParseClient
-    prompt: `Say hello to ${input}`
+function ExtractDoc_spec(input: string) -> ai.FunctionSpec<Doc> {
+    ai.FunctionSpec<Doc> {
+        spec_name: "ExtractDoc",
+        target_function: ExtractDoc,
+        args: { "input": input },
+        default_client: ai.clients.resolve(StreamParseClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Say hello to ${input}`,
+    }
 }
 
-function SayHello(input: string) -> string {
-    client: StreamParseClient
-    prompt: `Say hello to ${input}`
+function ExtractDoc(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Doc {
+    ExtractDoc_spec(input = input).call(client = client, on_event = on_event)
+}
+
+function SayHello_spec(input: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "SayHello",
+        target_function: SayHello,
+        args: { "input": input },
+        default_client: ai.clients.resolve(StreamParseClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Say hello to ${input}`,
+    }
+}
+
+function SayHello(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    SayHello_spec(input = input).call(client = client, on_event = on_event)
 }

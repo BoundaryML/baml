@@ -437,19 +437,11 @@ source: crates/baml_tests/src/generated_tests.rs
     · ╰──── retry composes at the client boundary now
     ╰────
 
-  [type] E0003
-
-  × unresolved name: `BasicClient`
-    ╭─[config_decls.baml:53:13]
- 53 │     client: BasicClient
-    ·             ───────────
-    ╰────
-
   [type] E0001
 
   × mismatched types
-    ╭─[config_decls.baml:58:5]
- 58 │     TestTarget()
+    ╭─[config_decls.baml:57:5]
+ 57 │     TestTarget()
     ·     ──────┬─────
     ·           ╰── expected `null`, found `string`; end this with `;` to discard the value
     ╰────
@@ -457,8 +449,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
-    ╭─[config_decls.baml:69:5]
- 69 │     TestTarget() // 8 body trailing
+    ╭─[config_decls.baml:68:5]
+ 68 │     TestTarget() // 8 body trailing
     ·     ──────┬─────
     ·           ╰── expected `null`, found `string`; end this with `;` to discard the value
     ╰────
@@ -466,8 +458,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
-    ╭─[config_decls.baml:81:5]
- 81 │     TestTarget() /* 8 body trailing */
+    ╭─[config_decls.baml:80:5]
+ 80 │     TestTarget() /* 8 body trailing */
     ·     ──────┬─────
     ·           ╰── expected `null`, found `string`; end this with `;` to discard the value
     ╰────
@@ -475,20 +467,20 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0010
 
   × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`R` has no effect)
-    ╭─[config_decls.baml:85:1]
- 85 │ ╭─▶ retry_policy R {
- 86 │ │       max_retries 1
- 87 │ ├─▶ }
+    ╭─[config_decls.baml:84:1]
+ 84 │ ╭─▶ retry_policy R {
+ 85 │ │       max_retries 1
+ 86 │ ├─▶ }
     · ╰──── retry composes at the client boundary now
     ╰────
 
   [hir] E0010
 
   × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`ExtraWhitespaceRetry` has no effect)
-    ╭─[config_decls.baml:89:1]
- 89 │ ╭─▶ retry_policy    ExtraWhitespaceRetry    {
- 90 │ │       max_retries    3
- 91 │ ├─▶ }
+    ╭─[config_decls.baml:88:1]
+ 88 │ ╭─▶ retry_policy    ExtraWhitespaceRetry    {
+ 89 │ │       max_retries    3
+ 90 │ ├─▶ }
     · ╰──── retry composes at the client boundary now
     ╰────
 
@@ -618,8 +610,8 @@ source: crates/baml_tests/src/generated_tests.rs
   │        ·          ───────────────
   │        ╰────
   ├─▶   ☞ duplicate function definition
-  │        ╭─[function_decls.baml:497:13]
-  │    497 │ function    ExtraWhitespace   (   a   :   int   ,   b   :   int   )   ->   int   {
+  │        ╭─[function_decls.baml:492:13]
+  │    492 │ function    ExtraWhitespace   (   a   :   int   ,   b   :   int   )   ->   int   {
   │        ·             ───────────────
   │        ╰────
   ╰─▶   ☞ duplicate type definition
@@ -667,38 +659,6 @@ source: crates/baml_tests/src/generated_tests.rs
  74 │ ├─▶ }
     · ╰──── expected `(x: int) -> ((y: int) -> ((z: int) -> ((w: int) -> map<string, int | string | bool> throws never) throws never) throws never) throws never`, found `1`
     ╰────
-
-  [type] E0003
-
-  × unresolved name: `GPT4`
-     ╭─[function_decls.baml:454:13]
- 454 │     client: GPT4
-     ·             ────
-     ╰────
-
-  [type] E0003
-
-  × unresolved name: `GPT4`
-     ╭─[function_decls.baml:465:13]
- 465 │     client: GPT4
-     ·             ────
-     ╰────
-
-  [type] E0003
-
-  × unresolved name: `GPT4`
-     ╭─[function_decls.baml:482:13]
- 482 │     client: GPT4
-     ·             ────
-     ╰────
-
-  [type] E0003
-
-  × unresolved name: `GPT4`
-     ╭─[function_decls.baml:489:13]
- 489 │     client: GPT4
-     ·             ────
-     ╰────
 
   [type] E0146
 

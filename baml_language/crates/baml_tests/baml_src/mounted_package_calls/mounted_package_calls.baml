@@ -165,11 +165,6 @@ function mpc_consumer() -> reflect.Package {
     reflect.Package.compile(
         {
             "main.baml": `
-                const Dummy = openai.ResponsesClient.new(
-                    model = "gpt-4o",
-                    api_key = "test",
-                )
-
                 class Mine {
                     v int
                 }
@@ -193,13 +188,6 @@ function mpc_consumer() -> reflect.Package {
 
                 function combine<T extends app.Mergeable>(a: T, b: T) -> T throws never {
                     a.merge(b)
-                }
-
-                // Compiling this declaration proves the mounted package's return
-                // type resolves in the consumer's generated streaming companion.
-                function Ask() -> app.Widget {
-                    client: Dummy
-                    prompt: "Return a widget"
                 }
 
                 function exercise() -> string {

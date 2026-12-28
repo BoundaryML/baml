@@ -295,8 +295,6 @@ mod tests {
             ("_privateField", "_private_field"),
             ("__dunder", "__dunder"),
             ("a__b", "a_b"),
-            ("extract@stream", "extract_stream"),
-            ("Extract@stream", "extract_stream"),
             ("ClassifySentiment", "classify_sentiment"),
             ("_", "_"),
         ] {

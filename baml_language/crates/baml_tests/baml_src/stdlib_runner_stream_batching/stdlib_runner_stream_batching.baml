@@ -1,9 +1,19 @@
 // Native regression coverage for ai.Runner dispatch and TurnStream batching.
 
-// This LLM function only mints a spec; the tests never call the provider.
-function SpecDonor(x: int) -> int {
-    client: "openai/gpt-4o-mini"
-    prompt: `Echo ${x}. ${ctx.output_format()}`
+// This function only mints a spec; the tests never call the provider.
+function SpecDonor_spec(x: int) -> ai.FunctionSpec<int> {
+    ai.FunctionSpec<int> {
+        spec_name: "SpecDonor",
+        target_function: SpecDonor,
+        args: { "x": x },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Echo ${x}. ${ctx.output_format()}`,
+    }
+}
+
+function SpecDonor(x: int, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> int {
+    SpecDonor_spec(x = x).call(client = client, on_event = on_event)
 }
 
 class CannedRunner {
@@ -65,7 +75,7 @@ function make_backlog(n: int) -> ai.stream.TurnStream {
 }
 
 test "agent_implements_runner_and_custom_runners_dispatch" {
-    let out = drive(CannedRunner { payload: "7" }, SpecDonor@spec(x = 1));
+    let out = drive(CannedRunner { payload: "7" }, SpecDonor_spec(x = 1));
     assert.equal(out, 7);
 
     // Static conformance: the default Agent is assignable to Runner.

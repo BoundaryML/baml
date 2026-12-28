@@ -34,19 +34,6 @@ impl<T> TelemetryPolicy<T> {
         capture_error: false,
     };
 }
-/// **Observability semantics.** Default entry input capture for AI invocations.
-/// It is a policy request: a call-site `false` adds no request and does not
-/// veto it.
-pub const AI_CAPTURE_INPUTS: bool = true;
-/// **Observability semantics.** Sticky default output capture for AI invocations.
-/// It is a policy request: a call-site `false` adds no request and does not
-/// veto it.
-pub const AI_CAPTURE_OUTPUT: bool = true;
-/// **Observability semantics.** Sticky default error capture for AI invocations.
-/// It is a policy request: a call-site `false` adds no request and does not
-/// veto it.
-pub const AI_CAPTURE_ERROR: bool = true;
-
 /// **Observability semantics.** The innermost span a thrown error or a panic
 /// escapes records that error, whatever its function's capture settings: a
 /// failed span without its error says that something failed and not what. The

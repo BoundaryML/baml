@@ -34,15 +34,12 @@ pub use baml_sdkgen_types::{NamingConvention, OutputType};
 pub use names::{IdentifierRename, IdentifierRenameReason};
 
 use crate::{
-    emit::{
-        build_emitted,
-        typemap_file::{SDK_PACKAGE, module_path_expression, render_typemap_module},
-    },
+    emit::{build_emitted, typemap_file::render_typemap_module},
     leaf::{
         LeafBody, group_and_sort_with_names, render_leaf_body, render_leaf_body_pyi,
         render_runtime_reexports_pyi,
     },
-    names::{BindingRole, PythonNames},
+    names::PythonNames,
     routing::LeafPath,
 };
 
@@ -521,10 +518,6 @@ fn to_source_code_internal(
             ),
         );
     }
-    out.insert(
-        PathBuf::from("_function_registry.py"),
-        render_function_registry(pool, &names),
-    );
 
     // Emit PEP 561 marker. Stays empty — type checkers only check for
     // the file's existence, and the banner would defeat that contract.
@@ -562,80 +555,6 @@ fn to_source_code_internal(
         renames: names.renames().to_vec(),
         skipped,
     }
-}
-
-/// Data-only discovery table for authored LLM functions and their public
-/// spec/stream bindings.
-///
-/// Consumers such as request snapshotters must not infer capabilities by
-/// scanning generated suffixes: authored names can collide with projected
-/// bindings, and target allocation may append underscores. The registry keeps
-/// raw BAML identity separate from the resolved Python module/attribute names.
-fn render_function_registry(pool: &SymbolPool, names: &PythonNames) -> String {
-    let mut functions: Vec<_> = pool
-        .iter()
-        .filter_map(|(name, symbol)| match symbol {
-            Symbol::Function(function)
-                if !name.name().as_str().contains('@')
-                    && pool.contains_key(&Name::new(
-                        name.package().clone(),
-                        name.namespace().clone(),
-                        baml_base::Name::new(format!("{}@spec", name.name())),
-                    )) =>
-            {
-                Some((name, function))
-            }
-            _ => None,
-        })
-        .collect();
-    functions.sort_by_key(|(name, _)| *name);
-
-    let mut out = format!(
-        "from __future__ import annotations\n\n{SDK_PACKAGE} = __name__.rpartition(\".\")[0]\n\nFUNCTIONS: dict[str, dict[str, object]] = {{\n",
-    );
-    for (name, function) in functions {
-        let fqn = name.to_string();
-        let module = module_path_expression(&names.route(name));
-        let _ = writeln!(out, "    {}: {{", py_string(&fqn));
-        let _ = writeln!(out, "        \"module\": {module},");
-        out.push_str("        \"type_params\": (");
-        for param in &function.generic_params {
-            let _ = write!(out, "{}, ", py_string(param.as_str()));
-        }
-        out.push_str("),\n");
-        for role in [BindingRole::Direct, BindingRole::DirectSync] {
-            let binding = names.callable(&fqn, role);
-            let _ = writeln!(
-                out,
-                "        {}: {},",
-                py_string(role.registry_key()),
-                py_string(&binding),
-            );
-        }
-        for suffix in ["spec", "stream"] {
-            let companion = Name::new(
-                name.package().clone(),
-                name.namespace().clone(),
-                baml_base::Name::new(format!("{}@{suffix}", name.name())),
-            );
-            let Some(Symbol::Function(_)) = pool.get(&companion) else {
-                continue;
-            };
-            let companion_fqn = companion.to_string();
-            for role in [BindingRole::Direct, BindingRole::DirectSync] {
-                let key = if role.is_async() {
-                    suffix.to_string()
-                } else {
-                    format!("{suffix}_sync")
-                };
-                let binding = names.callable(&companion_fqn, role);
-                let _ = writeln!(out, "        {}: {},", py_string(&key), py_string(&binding));
-            }
-        }
-        out.push_str("    },\n");
-    }
-    out.push_str("}\n");
-    out
 }
 
 fn init_py_path(dir: &[String]) -> PathBuf {
@@ -1024,7 +943,6 @@ mod tests {
             name: BaseName::new(bare),
             docstring: None,
             arguments: vec![FunctionArgument {
-                injected: false,
                 name: BaseName::new("x"),
                 docstring: None,
                 ty: Ty::Int,
@@ -1075,16 +993,8 @@ mod tests {
                 Some(func_sym("run", "x.baml", 2)),
             ),
             (
-                cg_name("user", &[], "run@spec"),
-                Some(func_sym("run@spec", "x.baml", 3)),
-            ),
-            (
                 cg_name("user", &["lorem"], "extract"),
                 Some(func_sym("extract", "x.baml", 4)),
-            ),
-            (
-                cg_name("user", &["lorem"], "extract@spec"),
-                Some(func_sym("extract@spec", "x.baml", 5)),
             ),
         ] {
             let symbol = symbol.unwrap_or_else(|| class(name.clone()));
@@ -1125,20 +1035,6 @@ mod tests {
         );
         // One constant per module, however many entries share it.
         assert_eq!(typemap.matches("= _SDK_PACKAGE + \".lorem\"\n").count(), 1);
-
-        let registry = &out[&PathBuf::from("_function_registry.py")];
-        assert!(
-            registry.contains("\n_SDK_PACKAGE = __name__.rpartition(\".\")[0]\n"),
-            "{registry}"
-        );
-        assert!(
-            registry.contains("        \"module\": _SDK_PACKAGE,\n"),
-            "{registry}"
-        );
-        assert!(
-            registry.contains("        \"module\": _SDK_PACKAGE + \".lorem\",\n"),
-            "{registry}"
-        );
 
         let root = &out[&PathBuf::from("__init__.py")];
         assert!(
@@ -1884,7 +1780,6 @@ mod tests {
         let mut method = bare_func("summarize", "x.baml", 100);
         method.docstring = Some("Summarize the resume.".to_string());
         method.arguments = vec![FunctionArgument {
-            injected: false,
             name: BaseName::new("self"),
             docstring: None,
             ty: class_ty(n.clone(), vec![]),
@@ -1966,34 +1861,6 @@ mod tests {
             "def extract_resume_stream(x: int, *, _baml: _BamlOptions | None = None) -> _BamlStream[typing.Union[int, _BamlStreamDone], int, int]:"
         ));
         assert!(!stub.contains("ai.stream.Stream"));
-    }
-
-    #[test]
-    fn function_does_not_emit_removed_utility_companions() {
-        let mut pool: SymbolPool = HashMap::new();
-        pool.insert(
-            cg_name("user", &["lorem"], "extract_resume"),
-            func_sym("extract_resume", "x.baml", 0),
-        );
-        pool.insert(
-            cg_name("user", &["lorem"], "extract_resume@spec"),
-            func_sym("extract_resume@spec", "x.baml", 1),
-        );
-
-        let out = to_source_code(&pool, &[], NamingConvention::PreserveCase);
-        let leaf = &out[&PathBuf::from("lorem/__init__.py")];
-        for removed in ["build_request", "render_prompt", "__parse"] {
-            assert!(
-                !leaf.contains(removed),
-                "found removed {removed} binding:\n{leaf}"
-            );
-        }
-        assert!(leaf.contains("extract_resume_spec_sync ="), "{leaf}");
-        assert!(
-            leaf.contains("\"user.lorem.extract_resume@spec\""),
-            "{leaf}"
-        );
-        assert!(!leaf.contains("user.lorem.extract_resume$spec"), "{leaf}");
     }
 
     #[test]
@@ -2581,7 +2448,6 @@ mod tests {
             arguments: args
                 .iter()
                 .map(|n| FunctionArgument {
-                    injected: false,
                     name: BaseName::new(*n),
                     docstring: None,
                     ty: Ty::String,
@@ -2653,14 +2519,12 @@ mod tests {
                 docstring: None,
                 arguments: vec![
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("query"),
                         docstring: None,
                         ty: Ty::String,
                         default: None,
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("max_results"),
                         docstring: None,
                         ty: Ty::Int,
@@ -2669,7 +2533,6 @@ mod tests {
                         ))),
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("filter"),
                         docstring: None,
                         ty: Ty::String,
@@ -2678,14 +2541,12 @@ mod tests {
                         }),
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("tags"),
                         docstring: None,
                         ty: list(Box::new(Ty::String)),
                         default: Some(FunctionArgumentDefault::Literal(DefaultLiteral::EmptyList)),
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("metadata"),
                         docstring: None,
                         ty: Ty::Map {
@@ -2695,7 +2556,6 @@ mod tests {
                         default: Some(FunctionArgumentDefault::Literal(DefaultLiteral::EmptyMap)),
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("fallback"),
                         docstring: None,
                         ty: union(vec![Ty::String, Ty::Null]),
@@ -2743,14 +2603,12 @@ mod tests {
                 docstring: None,
                 arguments: vec![
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("tags"),
                         docstring: None,
                         ty: list(Box::new(Ty::String)),
                         default: Some(FunctionArgumentDefault::Literal(DefaultLiteral::EmptyList)),
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("metadata"),
                         docstring: None,
                         ty: Ty::Map {
@@ -2760,7 +2618,6 @@ mod tests {
                         default: Some(FunctionArgumentDefault::Literal(DefaultLiteral::EmptyMap)),
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("fallback"),
                         docstring: None,
                         ty: union(vec![Ty::String, Ty::Null]),
@@ -2875,7 +2732,6 @@ mod tests {
             arguments: args
                 .iter()
                 .map(|n| FunctionArgument {
-                    injected: false,
                     name: BaseName::new(*n),
                     docstring: None,
                     ty: Ty::Int,
@@ -3253,7 +3109,6 @@ mod tests {
                 name: BaseName::new("extract_resume"),
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("text"),
                     docstring: None,
                     ty: Ty::String,
@@ -3819,7 +3674,6 @@ mod tests {
                 name: BaseName::new("classify"),
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("text"),
                     docstring: None,
                     ty: Ty::String,
@@ -3978,7 +3832,6 @@ mod tests {
                 generic_params: vec![BaseName::new("T")],
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("value"),
                     docstring: None,
                     ty: type_var(BaseName::new("T")),
@@ -4040,7 +3893,6 @@ mod tests {
     fn generic_function_types_kwarg_tracks_engine_inference_sources() {
         let mut pool: SymbolPool = HashMap::new();
         let default_label = || FunctionArgument {
-            injected: false,
             name: BaseName::new("label"),
             docstring: None,
             ty: Ty::String,
@@ -4057,7 +3909,6 @@ mod tests {
                 docstring: None,
                 arguments: vec![
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("value"),
                         docstring: None,
                         ty: type_var(BaseName::new("T")),
@@ -4078,7 +3929,6 @@ mod tests {
                 generic_params: vec![BaseName::new("T")],
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("value"),
                     docstring: None,
                     ty: union(vec![type_var(BaseName::new("T")), Ty::Null]),
@@ -4098,7 +3948,6 @@ mod tests {
                 docstring: None,
                 arguments: vec![
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("callback"),
                         docstring: None,
                         ty: Ty::Function {
@@ -4112,7 +3961,6 @@ mod tests {
                         default: None,
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("value"),
                         docstring: None,
                         ty: type_var(BaseName::new("T")),
@@ -4132,7 +3980,6 @@ mod tests {
                 generic_params: vec![BaseName::new("T"), BaseName::new("U")],
                 docstring: None,
                 arguments: vec![FunctionArgument {
-                    injected: false,
                     name: BaseName::new("value"),
                     docstring: None,
                     ty: union(vec![
@@ -4156,7 +4003,6 @@ mod tests {
                 docstring: None,
                 arguments: vec![
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("ambiguous"),
                         docstring: None,
                         ty: union(vec![
@@ -4167,14 +4013,12 @@ mod tests {
                         default: None,
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("left"),
                         docstring: None,
                         ty: type_var(BaseName::new("T")),
                         default: None,
                     },
                     FunctionArgument {
-                        injected: false,
                         name: BaseName::new("right"),
                         docstring: None,
                         ty: type_var(BaseName::new("U")),
@@ -4251,7 +4095,6 @@ mod tests {
             generic_params: vec![BaseName::new("U")],
             docstring: None,
             arguments: vec![FunctionArgument {
-                injected: false,
                 name: BaseName::new("other"),
                 docstring: None,
                 ty: type_var(BaseName::new("U")),
@@ -4268,14 +4111,12 @@ mod tests {
             docstring: None,
             arguments: vec![
                 FunctionArgument {
-                    injected: false,
                     name: BaseName::new("other"),
                     docstring: None,
                     ty: type_var(BaseName::new("U")),
                     default: None,
                 },
                 FunctionArgument {
-                    injected: false,
                     name: BaseName::new("label"),
                     docstring: None,
                     ty: Ty::String,
@@ -4305,14 +4146,12 @@ mod tests {
             docstring: None,
             arguments: vec![
                 FunctionArgument {
-                    injected: false,
                     name: BaseName::new("value"),
                     docstring: None,
                     ty: type_var(BaseName::new("V")),
                     default: None,
                 },
                 FunctionArgument {
-                    injected: false,
                     name: BaseName::new("label"),
                     docstring: None,
                     ty: Ty::String,
@@ -4481,7 +4320,6 @@ mod tests {
         function.arguments = ["groupId", "Class"]
             .into_iter()
             .map(|name| FunctionArgument {
-                injected: false,
                 name: BaseName::new(name),
                 docstring: None,
                 ty: Ty::String,
@@ -4637,7 +4475,6 @@ mod tests {
         function.arguments = ["class", "class_", "_types"]
             .into_iter()
             .map(|name| FunctionArgument {
-                injected: false,
                 name: BaseName::new(name),
                 docstring: None,
                 ty: class_ty(keyword_name.clone(), Vec::new()),

@@ -89,13 +89,21 @@ export async function classify(input: string): Promise<Category> {
 
 ## Streaming
 
-For an LLM function, the generator also exports a `$stream` function. Read partial values with `next()` until it returns `ai.stream.Done`, then call `final()` for the complete result:
+A BAML function that returns an `ai.stream.Stream<T>` streams to TypeScript. Add one beside `classify_message`:
+
+```baml
+function stream_category(input: string) -> ai.stream.Stream<Category> {
+    ai.stream.from_spec<Category>(classify_message_spec(input))
+}
+```
+
+Read partial values with `next()` until it returns `ai.stream.Done`, then call `final()` for the complete result:
 
 ```typescript
-import { ai, classify_message$stream } from "./baml_sdk/index.js"
+import { ai, stream_category } from "./baml_sdk/index.js"
 
 export async function streamCategory(input: string) {
-  const stream = await classify_message$stream(input)
+  const stream = await stream_category(input)
   while (true) {
     const partial: unknown = await stream.next()
     if (partial instanceof ai.stream.Done) break
@@ -105,7 +113,7 @@ export async function streamCategory(input: string) {
 }
 ```
 
-The blocking twins are `classify_message$stream_sync`, `stream.nextSync()` and `stream.finalSync()`.
+The blocking twins are `stream_category_sync`, `stream.nextSync()` and `stream.finalSync()`.
 
 Canary’s generated stream type currently omits the `Done` sentinel from `next()`’s return type. The example narrows from `unknown` to check the runtime sentinel.
 

@@ -436,13 +436,6 @@ pub enum DiagnosticId {
     /// (a warning). An uncaught throw in `$init` stops the engine from being
     /// created at all.
     InitThrowNotHandled,
-    /// A member of an LLM function's return type that a model's JSON answer
-    /// can never be, such as `uint8array` in `uint8array | string` (a
-    /// warning). The runtime drops it from the output schema.
-    LlmOutputMemberDropped,
-    /// An optional field of an LLM output class that a model's JSON answer
-    /// can never fill, so it is always `null` (a warning).
-    LlmOutputFieldAlwaysNull,
     /// `@json` attributes that cannot hold: on a class with a `baml.ToJson` or
     /// `baml.FromJson` override, on the wrong field, or on a union whose
     /// `@json.fallback` member another member would shadow.
@@ -487,7 +480,7 @@ pub enum DiagnosticId {
     /// `default implements` interface method (E0199, BEP-104).
     InherentMethodCollidesWithDefaultImpl,
     /// `inline` was placed on an unsupported function kind (interface method,
-    /// `implements` method, `rust function`, `builtin function`, LLM function,
+    /// `implements` method, `rust function`, `builtin function`,
     /// or trace-hooked function) (E0200, BEP-105).
     InvalidInlineTarget,
     /// Direct or mutual recursion among `inline function`s (E0201, BEP-105).
@@ -696,8 +689,6 @@ impl DiagnosticId {
             DiagnosticId::GlobalInitializationCycle => "E0181",
             DiagnosticId::InitSuspendNotAllowed => "E0182",
             DiagnosticId::InitThrowNotHandled => "E0183",
-            DiagnosticId::LlmOutputMemberDropped => "E0184",
-            DiagnosticId::LlmOutputFieldAlwaysNull => "E0185",
             DiagnosticId::InvalidJsonAttribute => "E0186",
             DiagnosticId::LoopControlOutsideLoop => "E0187",
             DiagnosticId::LoopControlInLoopHeader => "E0188",

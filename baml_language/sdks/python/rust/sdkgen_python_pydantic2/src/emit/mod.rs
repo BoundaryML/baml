@@ -109,8 +109,7 @@ pub(crate) fn build_emitted(
                 };
                 // The class's pool key Display form is already the
                 // method-FQN root (`<pkg>.<ns…>.<ClassName>`). Methods
-                // append `.<method_bare>`; companions further append
-                // `$<suffix>` per the existing free-function rule.
+                // append `.<method_bare>`.
                 let class_fqn_root = key.to_string();
                 let static_methods = expand_methods(
                     &c.static_methods,
@@ -217,7 +216,6 @@ fn expand_function(
     names: &PythonNames,
     out: &mut Vec<(LeafPath, EmittedSymbol, SortKey)>,
 ) {
-    // Companion symbols already carry their exact `@spec`/`@stream` suffix.
     let fqn_root = key.to_string();
     let func_generic_params: Vec<String> = f
         .generic_params

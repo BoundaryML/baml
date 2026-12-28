@@ -318,7 +318,7 @@ struct Candidate {
 /// alike in one place.
 fn is_searchable(db: &dyn baml_compiler2_hir::Db, name: &Name, def: Definition<'_>) -> bool {
     match surface_of(db, name, def) {
-        Surface::LanguageInternal | Surface::Companion => false,
+        Surface::LanguageInternal | Surface::Generated => false,
         Surface::AliasedCarrier | Surface::StdlibInternal | Surface::Public => true,
     }
 }
@@ -626,13 +626,12 @@ enum Mood {
             "variant name match leads, got: {hits:?}"
         );
 
-        // Companions synthesized from LoadFile (`@parse`, etc.) must not
-        // duplicate its docstring hits.
+        // One docstring is one hit.
         let hits = search_ranked(&test.db, test.package, &packages, "read a file", 20);
         let load_hits = hits
             .iter()
             .filter(|hit| hit.path.contains("load_file"))
             .count();
-        assert_eq!(load_hits, 1, "companions excluded, got: {hits:?}");
+        assert_eq!(load_hits, 1, "{hits:?}");
     }
 }

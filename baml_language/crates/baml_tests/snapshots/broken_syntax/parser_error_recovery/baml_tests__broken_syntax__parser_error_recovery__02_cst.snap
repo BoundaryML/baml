@@ -2,7 +2,7 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === invalid_syntax.baml ===
-SourceFile@0..192
+SourceFile@0..181
   items: ClassDef@0..5
     kw: Class "class" @0..5
     name: <missing @6>
@@ -37,7 +37,7 @@ SourceFile@0..192
       name: Name@94..101
         token: Word "PENDING" @94..101
     r: RBrace "}" @129..130
-  items: FunctionDef@132..192
+  items: FunctionDef@132..181
     kw: Function "function" @132..140
     name: Name@141..144
       token: Word "Foo" @141..144
@@ -47,23 +47,15 @@ SourceFile@0..192
     ret: ReturnType@147..149
       arrow: Arrow "->" @147..149
       ty: <missing @150>
-    body: Block@150..192
+    body: Block@150..181
       l: LBrace "{" @150..151
-      stmts: ExprStmt@178..184
-        expr: PathExpr@178..184
-          head: Name@178..184
-            token: Client "client" @178..184
-      stmts: Bogus@184..185
-        tokens: Colon ":" @184..185
-      tail: PathExpr@186..190
-        head: Name@186..190
-          token: Word "GPT4" @186..190
-      r: RBrace "}" @191..192
+      tail: LiteralExpr@178..179
+        token: Integer "1" @178..179
+      r: RBrace "}" @180..181
 error @6..9: expected class name, found integer
 error @6..9: expected '{', found integer
 error @6..9: expected top-level declaration, found integer
 error @150..151: expected type, found '{'
-error @184..185: expected expression, found ':'
 === missing_braces.baml ===
 SourceFile@0..118
   items: ClassDef@0..26

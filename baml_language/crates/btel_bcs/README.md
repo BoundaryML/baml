@@ -22,8 +22,7 @@ call declined it with `error = false` (as `trace.empty_span` does); then the
 next span out records it. The spans the error unwinds through after that
 record only that they failed, unless they request error capture: the error's
 context holds the whole stack trace, so recording it at every frame of a deep
-unwind would cost the square of its depth. An LLM function's default policy
-requests its error, which `error = false` does not decline. A cancelled span
+unwind would cost the square of its depth. A cancelled span
 records only that it was cancelled. An artifact that sets `http_bodies = false`
 records no error value on any span, requested or not, since an error can quote
 a response body; the setting overrides the program's trace options and

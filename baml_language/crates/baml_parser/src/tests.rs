@@ -48,9 +48,9 @@ fn dump() {
 }
 
 #[test]
-fn function_with_llm_body_and_attributes() {
+fn function_with_attributes() {
     insta::assert_snapshot!(tree(
-        "@@trace(\"x\")\nfunction Classify(text: string, n: int = 3) -> Category throws Err {\n  client: \"openai/gpt-4o\"\n  prompt: \"Hello\"\n}\n"
+        "@@trace(\"x\")\nfunction Classify(text: string, n: int = 3) -> Category throws Err {\n  \"Hello\"\n}\n"
     ));
 }
 
@@ -98,7 +98,7 @@ fn missing_pieces_are_reported_once() {
 #[test]
 fn hash_line_comments_parse_as_ordinary_comments() {
     let parsed = parse(
-        "//# before function\nfunction f() -> int {\n  //# inside block\n  1\n}\n//# before class\nclass C {\n  //# inside class\n  a: int\n}\n//# before LLM function\nfunction g() -> int {\n  //# inside LLM function\n  client: \"x\"\n  prompt: \"y\"\n}\n",
+        "//# before function\nfunction f() -> int {\n  //# inside block\n  1\n}\n//# before class\nclass C {\n  //# inside class\n  a: int\n}\n//# before second function\nfunction g() -> int {\n  //# inside second function\n  \"y\"\n}\n",
     );
     assert!(
         parsed.errors.is_empty(),

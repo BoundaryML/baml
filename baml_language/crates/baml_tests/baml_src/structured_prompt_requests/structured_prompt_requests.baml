@@ -1,6 +1,6 @@
 // Provider request builders consume the structural `ai.Prompt` produced by an
-// LLM spec. These tests stay offline and inspect only the serialized request:
-// every assertion runs against `@build_request` / `render` previews, never an
+// `ai.FunctionSpec`. These tests stay offline and inspect only the serialized request:
+// every assertion runs against `build_request` / `render` previews, never an
 // invocation. Ported from the Rust `structured_prompt_requests.rs` suite; the
 // one env-isolation test (Vertex late-bound project id) remains in Rust.
 
@@ -72,32 +72,68 @@ function _input_for(spec: ai.FunctionSpec<string>) -> ai.ModelTurnInput {
     }
 }
 
-// ── build_request companion basics ───────────────────────────────────────────
+// ── build_request basics ───────────────────────────────────────────
 
-function RequestShape(input: string) -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${input} ${ctx.output_format()}`
+function RequestShape_spec(input: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "RequestShape",
+        target_function: RequestShape,
+        args: { "input": input },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${input} ${ctx.output_format()}`,
+    }
 }
 
-test "generated build_request companion is network-free and overridable" {
+function RequestShape(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    RequestShape_spec(input = input).call(client = client, on_event = on_event)
+}
+
+function RequestShape_build_request(input: string, client: ai.Client? = null) -> baml.http.Request {
+    RequestShape_spec(input = input).build_request(client = client)
+}
+
+test "build_request is network-free and overridable" {
     assert.equal(
-        RequestShape@build_request("hello", client = PreviewResponses).url,
+        RequestShape_build_request("hello", client = PreviewResponses).url,
         "http://localhost:1234/v1/responses",
     )
 }
 
-function Greet(name: string, suffix: string = "!") -> string {
-    client: PreviewResponses
-    prompt: `Hello ${name}${suffix}`
+function Greet_spec(name: string, suffix: string = "!") -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "Greet",
+        target_function: Greet,
+        args: { "name": name, "suffix": suffix },
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Hello ${name}${suffix}`,
+    }
 }
 
-test "generated companions apply defaulted llm arguments" {
-    let prompt = Greet@render_prompt("Ada").text();
+function Greet(name: string, suffix: string = "!", client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    Greet_spec(name = name, suffix = suffix).call(client = client, on_event = on_event)
+}
+
+function Greet_stream(name: string, suffix: string = "!", client: ai.stream.StreamingClient? = null, on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<string> {
+    ai.stream.from_spec<string>(Greet_spec(name = name, suffix = suffix), client = client, on_event = on_event)
+}
+
+function Greet_render_prompt(name: string, suffix: string = "!") -> ai.Prompt {
+    Greet_spec(name = name, suffix = suffix).prompt()
+}
+
+function Greet_build_request(name: string, suffix: string = "!", client: ai.Client? = null) -> baml.http.Request {
+    Greet_spec(name = name, suffix = suffix).build_request(client = client)
+}
+
+test "specs apply defaulted arguments" {
+    let prompt = Greet_render_prompt("Ada").text();
     assert.is_true(prompt.starts_with("[system]\nHello Ada!"));
-    assert.is_true(Greet@build_request("Ada").body.includes("Hello Ada!"))
+    assert.is_true(Greet_build_request("Ada").body.includes("Hello Ada!"))
 }
 
-test "generated build_request companion is reflection-visible" {
+test "a build_request function is reflection-visible" {
     let f: reflect.AnyFunction<
         Returns = baml.http.Request,
         Throws = ai.errors.Failure
@@ -108,7 +144,7 @@ test "generated build_request companion is reflection-visible" {
             | baml.errors.UnknownError
             | baml.panics.Cancelled
             | reflect.errors.CompilationError
-    > = RequestShape@build_request;
+    > = RequestShape_build_request;
     let request = reflect.call_any(f, { "input": "hello", "client": PreviewResponses });
     assert.equal(request.url, "http://localhost:1234/v1/responses")
 }
@@ -134,13 +170,27 @@ test "generic nested output format uses concrete class arguments" {
     assert.is_true(!rendered.includes("T[]"))
 }
 
-function GenericShape<T>() -> Outer<T> {
-    client: PreviewResponses
-    prompt: `${ctx.output_format()}`
+function GenericShape_spec<T>() -> ai.FunctionSpec<Outer<T>> {
+    ai.FunctionSpec<Outer<T>> {
+        spec_name: "GenericShape",
+        target_function: GenericShape<T>,
+        args: {},
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function GenericShape<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Outer<T> {
+    GenericShape_spec<T>().call(client = client, on_event = on_event)
+}
+
+function GenericShape_build_request<T>(client: ai.Client? = null) -> baml.http.Request {
+    GenericShape_spec<T>().build_request(client = client)
 }
 
 test "generic build_request specializes nested output format" {
-    let body = GenericShape@build_request<Choice>().body;
+    let body = GenericShape_build_request<Choice>().body;
     assert.is_true(body.includes("'Empty'"));
     assert.is_true(!body.includes("TypeVar"));
     assert.is_true(!body.includes("T[]"))
@@ -148,13 +198,23 @@ test "generic build_request specializes nested output format" {
 
 // ── composite-client rendering is pure ───────────────────────────────────────
 
-function FirstShape() -> string {
-    client: PreviewResponses
-    prompt: `hello ${ctx.output_format()}`
+function FirstShape_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "FirstShape",
+        target_function: FirstShape,
+        args: {},
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`hello ${ctx.output_format()}`,
+    }
+}
+
+function FirstShape(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    FirstShape_spec().call(client = client, on_event = on_event)
 }
 
 test "client wrapper rendering is pure and deterministic" {
-    let input = _input_for(FirstShape@spec());
+    let input = _input_for(FirstShape_spec());
     let retry = ai.clients.Retry.new(PreviewResponses);
     let fallback = ai.clients.Fallback { members: [PreviewResponses, SecondResponses] };
     let round_robin = ai.clients.RoundRobin.new([PreviewResponses, SecondResponses]);
@@ -166,7 +226,7 @@ test "client wrapper rendering is pure and deterministic" {
 }
 
 test "client render smoke covers non-responses providers" {
-    let input = _input_for(FirstShape@spec());
+    let input = _input_for(FirstShape_spec());
     let a: ai.Client = PreviewAnthropic;
     let g: ai.Client = PreviewGemini;
     let b: ai.Client = PreviewBedrock;
@@ -181,43 +241,71 @@ test "client render smoke covers non-responses providers" {
 
 // ── preview media purity ──────────────────────────────────────────────────────
 
-function MediaShape(photo: image) -> string {
-    client: UnroutableResponses
-    prompt: `${role("user")}Inspect:${photo}`
+function MediaShape_spec(photo: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "MediaShape",
+        target_function: MediaShape,
+        args: { "photo": photo },
+        default_client: ai.clients.resolve(UnroutableResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}Inspect:${photo}`,
+    }
+}
+
+function MediaShape(photo: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    MediaShape_spec(photo = photo).call(client = client, on_event = on_event)
+}
+
+function MediaShape_build_request(photo: image, client: ai.Client? = null) -> baml.http.Request {
+    MediaShape_spec(photo = photo).build_request(client = client)
 }
 
 test "preview media never fetches urls" {
     // Content read from a file is already in the value: a preview sends it.
     assert.is_true(
-        (MediaShape@build_request(image.from_file_content("/photos/cat.png", "aGk=", null)).body catch_all (e) {
+        (MediaShape_build_request(image.from_file_content("/photos/cat.png", "aGk=", null)).body catch_all (e) {
             _ => `wrong:${e.to_string()}`,
         }).includes("data:image/png;base64,aGk="),
     );
     assert.is_true(
-        (MediaShape@build_request(image.from_url("http://127.0.0.1:9/image.png", "image/png")).body catch_all (e) {
+        (MediaShape_build_request(image.from_url("http://127.0.0.1:9/image.png", "image/png")).body catch_all (e) {
             _ => `wrong:${e.to_string()}`,
         }).includes("http://127.0.0.1:9/image.png"),
     );
     assert.is_true(
-        !(MediaShape@build_request(image.from_url("http://127.0.0.1:9/image.png", "image/png")).body catch_all (e) {
+        !(MediaShape_build_request(image.from_url("http://127.0.0.1:9/image.png", "image/png")).body catch_all (e) {
             _ => `wrong:${e.to_string()}`,
         }).includes("wrong:"),
     )
 }
 
-function ChatMediaShape(photo: image) -> string {
-    client: UnroutableChat
-    prompt: `${role("user")}Inspect:${photo}`
+function ChatMediaShape_spec(photo: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ChatMediaShape",
+        target_function: ChatMediaShape,
+        args: { "photo": photo },
+        default_client: ai.clients.resolve(UnroutableChat),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}Inspect:${photo}`,
+    }
+}
+
+function ChatMediaShape(photo: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ChatMediaShape_spec(photo = photo).call(client = client, on_event = on_event)
+}
+
+function ChatMediaShape_build_request(photo: image, client: ai.Client? = null) -> baml.http.Request {
+    ChatMediaShape_spec(photo = photo).build_request(client = client)
 }
 
 test "chat preview preserves urls unless invoke would inline them" {
     let photo = image.from_url("http://127.0.0.1:9/image.png", "image/png");
-    let chat = ChatMediaShape@build_request(photo).body;
+    let chat = ChatMediaShape_build_request(photo).body;
     assert.is_true(chat.includes("http://127.0.0.1:9/image.png"));
     // Ollama inlines image URLs at invoke time, so its preview must refuse the
     // URL rather than silently building a request invoke would not send.
     assert.equal(
-        ChatMediaShape@build_request(photo, client = UnroutableOllama).body catch_all (e) {
+        ChatMediaShape_build_request(photo, client = UnroutableOllama).body catch_all (e) {
             ai.errors.PreviewUnsupported => "unsupported",
             _ => `wrong:${e.to_string()}`,
         },
@@ -227,9 +315,19 @@ test "chat preview preserves urls unless invoke would inline them" {
 
 // ── provider prompt lowering: roles ──────────────────────────────────────────
 
-function RoledShape() -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `${role("system")}Follow the rules.${role("user")}Answer this.${ctx.output_format()}`
+function RoledShape_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "RoledShape",
+        target_function: RoledShape,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}Follow the rules.${role("user")}Answer this.${ctx.output_format()}`,
+    }
+}
+
+function RoledShape(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    RoledShape_spec().call(client = client, on_event = on_event)
 }
 
 function _roled_body(request: baml.http.Request) -> baml.json.json {
@@ -237,7 +335,7 @@ function _roled_body(request: baml.http.Request) -> baml.json.json {
 }
 
 test "openai preserves prompt message roles" {
-    let input = _input_for(RoledShape@spec());
+    let input = _input_for(RoledShape_spec());
     let body = _roled_body(
         openai.internal.render(
             openai.ResponsesClient.new(model = "gpt-test", api_key = "test-key"),
@@ -255,7 +353,7 @@ test "openai preserves prompt message roles" {
 }
 
 test "anthropic splits system from prompt messages" {
-    let input = _input_for(RoledShape@spec());
+    let input = _input_for(RoledShape_spec());
     let body = _roled_body(
         anthropic.internal._request(
             anthropic.Client.new(model = "claude-test", api_key = "test-key"),
@@ -272,7 +370,7 @@ test "anthropic splits system from prompt messages" {
 }
 
 test "google splits system and maps user prompt" {
-    let input = _input_for(RoledShape@spec());
+    let input = _input_for(RoledShape_spec());
     let body = _roled_body(
         google.internal.render(
             google.GeminiClient.new(model = "gemini-test", api_key = "test-key"),
@@ -291,25 +389,53 @@ test "google splits system and maps user prompt" {
 
 // ── the compiler-generated `prompt:` role defaults (assemble_llm_prompt) ─────
 
-function RolelessShape() -> string {
-    client: PreviewResponses
-    prompt: `Answer briefly.`
+function RolelessShape_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "RolelessShape",
+        target_function: RolelessShape,
+        args: {},
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Answer briefly.`,
+    }
+}
+
+function RolelessShape(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    RolelessShape_spec().call(client = client, on_event = on_event)
+}
+
+function RolelessShape_build_request(client: ai.Client? = null) -> baml.http.Request {
+    RolelessShape_spec().build_request(client = client)
 }
 
 test "openai build_request defaults roleless llm prompt to system" {
-    let body = baml.json.parse(RolelessShape@build_request().body);
+    let body = baml.json.parse(RolelessShape_build_request().body);
     assert.equal(baml.json.path<string>(body, ".input[0].role"), "system");
     assert.equal(baml.json.path<string>(body, ".input[0].content[0].text"), "Answer briefly.")
 }
 
-function RolelessImageShape(photo: image) -> string {
-    client: PreviewResponses
-    prompt: `Inspect the image: ${photo}`
+function RolelessImageShape_spec(photo: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "RolelessImageShape",
+        target_function: RolelessImageShape,
+        args: { "photo": photo },
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`Inspect the image: ${photo}`,
+    }
+}
+
+function RolelessImageShape(photo: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    RolelessImageShape_spec(photo = photo).call(client = client, on_event = on_event)
+}
+
+function RolelessImageShape_build_request(photo: image, client: ai.Client? = null) -> baml.http.Request {
+    RolelessImageShape_spec(photo = photo).build_request(client = client)
 }
 
 test "openai build_request allows image in roleless system prompt" {
     let body = baml.json.parse(
-        RolelessImageShape@build_request(image.from_base64("image-data", "image/png")).body,
+        RolelessImageShape_build_request(image.from_base64("image-data", "image/png")).body,
     );
     assert.equal(baml.json.path<string>(body, ".input[0].role"), "system");
     assert.equal(baml.json.path<string>(body, ".input[0].content[0].type"), "input_text");
@@ -320,26 +446,54 @@ test "openai build_request allows image in roleless system prompt" {
     )
 }
 
-function ExplicitRolesShape() -> string {
-    client: PreviewResponses
-    prompt: `${role("user")}Answer this.${role("system")}Follow the rules.`
+function ExplicitRolesShape_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "ExplicitRolesShape",
+        target_function: ExplicitRolesShape,
+        args: {},
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}Answer this.${role("system")}Follow the rules.`,
+    }
+}
+
+function ExplicitRolesShape(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    ExplicitRolesShape_spec().call(client = client, on_event = on_event)
+}
+
+function ExplicitRolesShape_build_request(client: ai.Client? = null) -> baml.http.Request {
+    ExplicitRolesShape_spec().build_request(client = client)
 }
 
 test "openai build_request preserves explicit llm prompt roles" {
-    let body = baml.json.parse(ExplicitRolesShape@build_request().body);
+    let body = baml.json.parse(ExplicitRolesShape_build_request().body);
     assert.equal(baml.json.path<string>(body, ".input[0].role"), "user");
     assert.equal(baml.json.path<string>(body, ".input[0].content[0].text"), "Answer this.");
     assert.equal(baml.json.path<string>(body, ".input[1].role"), "system");
     assert.equal(baml.json.path<string>(body, ".input[1].content[0].text"), "Follow the rules.")
 }
 
-function PreludeShape() -> string {
-    client: PreviewResponses
-    prompt: `You are a differential assistant.\n${role("user")}Answer this.`
+function PreludeShape_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "PreludeShape",
+        target_function: PreludeShape,
+        args: {},
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`You are a differential assistant.\n${role("user")}Answer this.`,
+    }
+}
+
+function PreludeShape(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    PreludeShape_spec().call(client = client, on_event = on_event)
+}
+
+function PreludeShape_build_request(client: ai.Client? = null) -> baml.http.Request {
+    PreludeShape_spec().build_request(client = client)
 }
 
 test "openai build_request defaults leading llm prelude to system" {
-    let body = baml.json.parse(PreludeShape@build_request().body);
+    let body = baml.json.parse(PreludeShape_build_request().body);
     assert.equal(baml.json.path<string>(body, ".input[0].role"), "system");
     assert.equal(
         baml.json.path<string>(body, ".input[0].content[0].text"),
@@ -349,41 +503,82 @@ test "openai build_request defaults leading llm prelude to system" {
     assert.equal(baml.json.path<string>(body, ".input[1].content[0].text"), "Answer this.")
 }
 
-function WhitespaceShape() -> string {
-    client: PreviewResponses
-    prompt: `
+function WhitespaceShape_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "WhitespaceShape",
+        target_function: WhitespaceShape,
+        args: {},
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}Answer this.
-    `
+    `,
+    }
+}
+
+function WhitespaceShape(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    WhitespaceShape_spec().call(client = client, on_event = on_event)
+}
+
+function WhitespaceShape_build_request(client: ai.Client? = null) -> baml.http.Request {
+    WhitespaceShape_spec().build_request(client = client)
 }
 
 test "openai build_request ignores formatting whitespace before first role" {
-    let body = baml.json.parse(WhitespaceShape@build_request().body);
+    let body = baml.json.parse(WhitespaceShape_build_request().body);
     assert.equal(baml.json.path<baml.json.json[]>(body, ".input").length(), 1);
     assert.equal(baml.json.path<string>(body, ".input[0].role"), "user")
 }
 
 // ── provider media lowering ──────────────────────────────────────────────────
 
-function MediaAll(photo: image, sound: audio, document: pdf, movie: video) -> string {
-    client: "google/gemini-2.5-flash"
-    tools: []
-    prompt: `${role("user")}Inspect:${photo}:${sound}:${document}:${movie}`
+function MediaAll_spec(photo: image, sound: audio, document: pdf, movie: video) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "MediaAll",
+        target_function: MediaAll,
+        args: { "photo": photo, "sound": sound, "document": document, "movie": movie },
+        default_client: google.GeminiClient.new(model = "gemini-2.5-flash"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}Inspect:${photo}:${sound}:${document}:${movie}`,
+    }
 }
 
-function MediaImageAudioPdf(photo: image, sound: audio, document: pdf) -> string {
-    client: "google/gemini-2.5-flash"
-    tools: []
-    prompt: `${role("user")}Inspect:${photo}:${sound}:${document}:`
+function MediaAll(photo: image, sound: audio, document: pdf, movie: video, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    MediaAll_spec(photo = photo, sound = sound, document = document, movie = movie).call(client = client, on_event = on_event)
 }
 
-function MediaImagePdf(photo: image, document: pdf) -> string {
-    client: "google/gemini-2.5-flash"
-    tools: []
-    prompt: `${role("user")}Inspect:${photo}:${document}:`
+function MediaImageAudioPdf_spec(photo: image, sound: audio, document: pdf) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "MediaImageAudioPdf",
+        target_function: MediaImageAudioPdf,
+        args: { "photo": photo, "sound": sound, "document": document },
+        default_client: google.GeminiClient.new(model = "gemini-2.5-flash"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}Inspect:${photo}:${sound}:${document}:`,
+    }
+}
+
+function MediaImageAudioPdf(photo: image, sound: audio, document: pdf, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    MediaImageAudioPdf_spec(photo = photo, sound = sound, document = document).call(client = client, on_event = on_event)
+}
+
+function MediaImagePdf_spec(photo: image, document: pdf) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "MediaImagePdf",
+        target_function: MediaImagePdf,
+        args: { "photo": photo, "document": document },
+        default_client: google.GeminiClient.new(model = "gemini-2.5-flash"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}Inspect:${photo}:${document}:`,
+    }
+}
+
+function MediaImagePdf(photo: image, document: pdf, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    MediaImagePdf_spec(photo = photo, document = document).call(client = client, on_event = on_event)
 }
 
 test "openai lowers image audio and pdf parts" {
-    let spec = MediaImageAudioPdf@spec(
+    let spec = MediaImageAudioPdf_spec(
         image.from_base64("image-data", "image/png"),
         audio.from_base64("audio-data", "audio/mpeg"),
         pdf.from_base64("pdf-data", "application/pdf"),
@@ -418,7 +613,7 @@ test "openai lowers image audio and pdf parts" {
 }
 
 test "anthropic lowers image and pdf parts" {
-    let spec = MediaImagePdf@spec(image.from_base64("image-data", "image/png"), pdf.from_base64("pdf-data", "application/pdf"));
+    let spec = MediaImagePdf_spec(image.from_base64("image-data", "image/png"), pdf.from_base64("pdf-data", "application/pdf"));
     let body = baml.json.parse(
         anthropic.internal
             ._request(
@@ -444,14 +639,23 @@ test "anthropic lowers image and pdf parts" {
 
 // The Messages API has no audio input content block; the lowering rejects it
 // with a typed error instead of inventing a wire shape.
-function AudioShape(sound: audio) -> string {
-    client: "google/gemini-2.5-flash"
-    tools: []
-    prompt: `${role("user")}Listen:${sound}`
+function AudioShape_spec(sound: audio) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "AudioShape",
+        target_function: AudioShape,
+        args: { "sound": sound },
+        default_client: google.GeminiClient.new(model = "gemini-2.5-flash"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("user")}Listen:${sound}`,
+    }
+}
+
+function AudioShape(sound: audio, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    AudioShape_spec(sound = sound).call(client = client, on_event = on_event)
 }
 
 test "anthropic rejects audio parts" {
-    let spec = AudioShape@spec(audio.from_base64("audio-data", "audio/mpeg"));
+    let spec = AudioShape_spec(audio.from_base64("audio-data", "audio/mpeg"));
     let message = anthropic.internal
         ._request(
             anthropic.Client.new(model = "claude-test", api_key = "test-key"),
@@ -465,7 +669,7 @@ test "anthropic rejects audio parts" {
 }
 
 test "google lowers every supported media part" {
-    let spec = MediaAll@spec(
+    let spec = MediaAll_spec(
         image.from_base64("image-data", "image/png"),
         audio.from_base64("audio-data", "audio/mpeg"),
         pdf.from_base64("pdf-data", "application/pdf"),
@@ -499,7 +703,7 @@ test "google lowers every supported media part" {
 
 // ── cache delimiters ─────────────────────────────────────────────────────────
 //
-// `${cache(args)}` marks a position. A client with no cache marker for it sends
+// `${cache(args = args)}` marks a position. A client with no cache marker for it sends
 // exactly the request it would send for the same prompt without the delimiter:
 // same text, same parts, same string-versus-array content shape.
 
@@ -514,20 +718,48 @@ const PreviewOpenRouter = openai.OpenRouterClient.new(
     base_url = "http://localhost:1234/v1",
 );
 
-function CacheMarked(name: string, picture: image) -> string {
-    client: PreviewResponses
-    prompt: `${role("system")}You greet people.${cache({ "type": "default" })}${role("user")}Long stable document. ${cache({ "type": "default", "ttl": "1h" })}Greet ${name}.${role("user")}Look at ${picture} closely.${cache({ "type": "default" })}`
+function CacheMarked_spec(name: string, picture: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CacheMarked",
+        target_function: CacheMarked,
+        args: { "name": name, "picture": picture },
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}You greet people.${cache(args = { "type": "default" })}${role("user")}Long stable document. ${cache(args = { "type": "default", "ttl": "1h" })}Greet ${name}.${role("user")}Look at ${picture} closely.${cache(args = { "type": "default" })}`,
+    }
 }
 
-function CachePlain(name: string, picture: image) -> string {
-    client: PreviewResponses
-    prompt: `${role("system")}You greet people.${role("user")}Long stable document. Greet ${name}.${role("user")}Look at ${picture} closely.`
+function CacheMarked(name: string, picture: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CacheMarked_spec(name = name, picture = picture).call(client = client, on_event = on_event)
+}
+
+function CacheMarked_build_request(name: string, picture: image, client: ai.Client? = null) -> baml.http.Request {
+    CacheMarked_spec(name = name, picture = picture).build_request(client = client)
+}
+
+function CachePlain_spec(name: string, picture: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CachePlain",
+        target_function: CachePlain,
+        args: { "name": name, "picture": picture },
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}You greet people.${role("user")}Long stable document. Greet ${name}.${role("user")}Look at ${picture} closely.`,
+    }
+}
+
+function CachePlain(name: string, picture: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CachePlain_spec(name = name, picture = picture).call(client = client, on_event = on_event)
+}
+
+function CachePlain_build_request(name: string, picture: image, client: ai.Client? = null) -> baml.http.Request {
+    CachePlain_spec(name = name, picture = picture).build_request(client = client)
 }
 
 function _cache_delimiter_is_dropped_by(target: ai.Client) -> bool {
     let picture = image.from_base64("image-data", "image/png");
-    let marked = CacheMarked@build_request("Ada", picture, client = target).body;
-    let plain = CachePlain@build_request("Ada", picture, client = target).body;
+    let marked = CacheMarked_build_request("Ada", picture, client = target).body;
+    let plain = CachePlain_build_request("Ada", picture, client = target).body;
     marked == plain
 }
 
@@ -549,7 +781,7 @@ test "clients with a cache marker send one for a cache delimiter" {
 
 test "bedrock sends a cachePoint for a cache delimiter" {
     let picture = image.from_base64("image-data", "image/png");
-    let body = baml.json.parse(CacheMarked@build_request("Ada", picture, client = PreviewBedrock).body);
+    let body = baml.json.parse(CacheMarked_build_request("Ada", picture, client = PreviewBedrock).body);
     let system: json = [{ "text": "You greet people." }, { "cachePoint": { "type": "default" } }];
     assert.equal(baml.json.path<json>(body, ".system"), system);
     let checkpoint: json = { "cachePoint": { "type": "default", "ttl": "1h" } };
@@ -603,23 +835,65 @@ const OldAzure = openai.AzureClient.new(
     base_url = "http://localhost:1234/openai/deployments/gpt-5.5",
 );
 
-function CacheDefault(name: string) -> string {
-    client: PreviewResponses
-    prompt: `${role("system")}You greet people.${cache()}${role("user")}Long stable document. ${cache()}Greet ${name}.`
+function CacheDefault_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CacheDefault",
+        target_function: CacheDefault,
+        args: { "name": name },
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}You greet people.${cache()}${role("user")}Long stable document. ${cache()}Greet ${name}.`,
+    }
 }
 
-function CacheNull(name: string) -> string {
-    client: PreviewResponses
-    prompt: `${role("system")}You greet people.${cache(null)}${role("user")}Long stable document. ${cache(null)}Greet ${name}.`
+function CacheDefault(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CacheDefault_spec(name = name).call(client = client, on_event = on_event)
 }
 
-function CacheUnmarked(name: string) -> string {
-    client: PreviewResponses
-    prompt: `${role("system")}You greet people.${role("user")}Long stable document. Greet ${name}.`
+function CacheDefault_build_request(name: string, client: ai.Client? = null) -> baml.http.Request {
+    CacheDefault_spec(name = name).build_request(client = client)
+}
+
+function CacheNull_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CacheNull",
+        target_function: CacheNull,
+        args: { "name": name },
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}You greet people.${cache(args = null)}${role("user")}Long stable document. ${cache(args = null)}Greet ${name}.`,
+    }
+}
+
+function CacheNull(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CacheNull_spec(name = name).call(client = client, on_event = on_event)
+}
+
+function CacheNull_build_request(name: string, client: ai.Client? = null) -> baml.http.Request {
+    CacheNull_spec(name = name).build_request(client = client)
+}
+
+function CacheUnmarked_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CacheUnmarked",
+        target_function: CacheUnmarked,
+        args: { "name": name },
+        default_client: ai.clients.resolve(PreviewResponses),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${role("system")}You greet people.${role("user")}Long stable document. Greet ${name}.`,
+    }
+}
+
+function CacheUnmarked(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CacheUnmarked_spec(name = name).call(client = client, on_event = on_event)
+}
+
+function CacheUnmarked_build_request(name: string, client: ai.Client? = null) -> baml.http.Request {
+    CacheUnmarked_spec(name = name).build_request(client = client)
 }
 
 function _default_cache_body(target: ai.Client) -> string {
-    CacheDefault@build_request("Ada", client = target).body
+    CacheDefault_build_request("Ada", client = target).body
 }
 
 // One value out of the request a `${cache()}` prompt produces on `target`.
@@ -628,7 +902,7 @@ function _default_cache_at(target: ai.Client, selector: string) -> json {
 }
 
 function _default_cache_sends_nothing(target: ai.Client) -> bool {
-    _default_cache_body(target) == CacheUnmarked@build_request("Ada", client = target).body
+    _default_cache_body(target) == CacheUnmarked_build_request("Ada", client = target).body
 }
 
 test "cache() sends each client's own default marker" {
@@ -680,7 +954,7 @@ test "cache() sends nothing where the client has no default" {
 }
 
 function _null_is_default(target: ai.Client) -> bool {
-    CacheNull@build_request("Ada", client = target).body == _default_cache_body(target)
+    CacheNull_build_request("Ada", client = target).body == _default_cache_body(target)
 }
 
 test "cache(null) is cache()" {
@@ -699,7 +973,7 @@ test "cache(args) is sent where the default is withheld" {
     assert.is_true(_cache_delimiter_is_dropped_by(OldResponses) == false);
     assert.is_true(_cache_delimiter_is_dropped_by(OldChat) == false);
     assert.is_true(_cache_delimiter_is_dropped_by(OldAzure) == false);
-    let body = baml.json.parse(CacheMarked@build_request("Ada", picture, client = OldResponses).body);
+    let body = baml.json.parse(CacheMarked_build_request("Ada", picture, client = OldResponses).body);
     let system: json = [
         { "type": "input_text", "text": "You greet people.", "prompt_cache_breakpoint": { "type": "default" } },
     ];
@@ -811,7 +1085,7 @@ test "each fallback member resolves its own default" {
 // `ai.wire.prompt_parts` is where a null `args` takes the default: the caller
 // sees the resolved delimiter, or none at all when there is no default.
 function _resolved_parts(default_cache_args: json) -> ai.PromptPart[] {
-    let message = CacheDefault@spec("Ada").prompt().messages()[1];
+    let message = CacheDefault_spec("Ada").prompt().messages()[1];
     ai.wire.prompt_parts(message, default_cache_args = default_cache_args)
 }
 
@@ -825,7 +1099,7 @@ test "prompt_parts gives a null-args delimiter the default" {
     let joined: ai.PromptPart[] = ["Long stable document. Greet Ada."];
     assert.equal(_resolved_parts(null), joined);
     // the message itself still carries the unresolved delimiter
-    let raw = CacheDefault@spec("Ada").prompt().messages()[1].parts[1];
+    let raw = CacheDefault_spec("Ada").prompt().messages()[1].parts[1];
     assert.is_true(raw is ai.CacheDelimiter)
 }
 
@@ -842,16 +1116,26 @@ class SprBoxPair {
     string_box: SprBox<string>,
 }
 
-function SprBoxes(input: string) -> SprBoxPair {
-    client: "openai/gpt-4o"
-    prompt: `
+function SprBoxes_spec(input: string) -> ai.FunctionSpec<SprBoxPair> {
+    ai.FunctionSpec<SprBoxPair> {
+        spec_name: "SprBoxes",
+        target_function: SprBoxes,
+        args: { "input": input },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${input}
         ${ctx.output_format()}
-    `
+    `,
+    }
+}
+
+function SprBoxes(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> SprBoxPair {
+    SprBoxes_spec(input = input).call(client = client, on_event = on_event)
 }
 
 function spr_boxes_prompt_fn() -> string {
-    SprBoxes@spec("test").prompt().text()
+    SprBoxes_spec("test").prompt().text()
 }
 
 test "output format renders each generic instantiation with its own argument" {

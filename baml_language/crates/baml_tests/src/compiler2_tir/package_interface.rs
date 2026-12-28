@@ -1446,29 +1446,4 @@ implement app.Taggable for Mine {
         assert_error_containing(&db, "overlapping interface implementations");
         assert_error_containing(&db, "mounted dependency");
     }
-
-    #[test]
-    fn llm_companions_of_mounted_return_type_resolve_in_consumer_expansion() {
-        // A consumer-side declarative LLM function's companions (`@spec`,
-        // `@stream`, ...) name the mounted return type, which must resolve
-        // with no dependency source.
-        let db = consumer_db(
-            lib_blob(),
-            &[(
-                "main.baml",
-                r##"
-const Dummy = openai.ResponsesClient.new(
-    model = "gpt-4o",
-    api_key = "test",
-);
-
-function Ask() -> app.Widget {
-    client Dummy
-    prompt `Return a widget`
-}
-"##,
-            )],
-        );
-        assert_clean(&db);
-    }
 }

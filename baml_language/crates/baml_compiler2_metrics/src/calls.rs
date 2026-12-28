@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use baml_base::{Name, SourceRoot};
-use baml_compiler2_ast::{BodyNode, Expr, ExprBody, ExprId, TemplateSegment};
+use baml_compiler2_ast::{Expr, ExprBody, ExprId};
 use baml_compiler2_hir::{
     body::BodyOwnerId,
     item_data::{function_data, impl_block_data},
@@ -33,91 +33,6 @@ pub(crate) fn body_callees<'db>(
         body,
         body.exprs.iter().map(|(id, _)| id),
     )
-}
-
-/// The calls in an LLM function's prompt, read through its `@spec` companion,
-/// whose body the prompt's `ExprId`s index.
-pub(crate) fn prompt_callees<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    spec: FunctionLoc<'db>,
-    body: &ExprBody,
-    segments: &[TemplateSegment],
-) -> Callees<'db> {
-    let mut seeds = Vec::new();
-    segment_nodes(segments, &mut seeds);
-    let exprs = reachable_with_lambdas(body, seeds);
-    let inference = infer_body(db, BodyOwnerId::Function(spec));
-    let viewer = spec.file(db).source_root(db);
-    collect(db, viewer, inference, body, exprs.into_iter())
-}
-
-/// Every expression reachable from `seeds`, nested lambda bodies included:
-/// a lambda the author wrote is their code too, as in `body_callees`.
-fn reachable_with_lambdas(body: &ExprBody, mut seeds: Vec<BodyNode>) -> HashSet<ExprId> {
-    let mut exprs = HashSet::new();
-    let mut children = Vec::new();
-    while let Some(node) = seeds.pop() {
-        match node {
-            BodyNode::Expr(id) => {
-                for node in body.reachable_excluding_lambdas(id) {
-                    let BodyNode::Expr(id) = node else { continue };
-                    if let Expr::Lambda(lambda) = &body.exprs[id]
-                        && let Some(inner) = lambda.body
-                    {
-                        seeds.push(BodyNode::Expr(inner));
-                    }
-                    exprs.insert(id);
-                }
-            }
-            BodyNode::Stmt(id) => {
-                children.clear();
-                body.stmt_children(id, &mut children);
-                seeds.extend(children.iter().copied());
-            }
-        }
-    }
-    exprs
-}
-
-fn segment_nodes(segments: &[TemplateSegment], out: &mut Vec<BodyNode>) {
-    for segment in segments {
-        match segment {
-            TemplateSegment::Text(_) => {}
-            TemplateSegment::Interp(expr) => out.push(BodyNode::Expr(*expr)),
-            TemplateSegment::Effect { stmts, .. } => {
-                out.extend(stmts.iter().copied().map(BodyNode::Stmt));
-            }
-            TemplateSegment::For {
-                collection, body, ..
-            } => {
-                out.push(BodyNode::Expr(*collection));
-                segment_nodes(body, out);
-            }
-            TemplateSegment::CStyleFor {
-                init,
-                cond,
-                step,
-                body,
-            } => {
-                out.push(BodyNode::Stmt(*init));
-                out.push(BodyNode::Expr(*cond));
-                out.extend(step.map(BodyNode::Stmt));
-                segment_nodes(body, out);
-            }
-            TemplateSegment::If {
-                branches,
-                else_body,
-            } => {
-                for branch in branches {
-                    out.push(BodyNode::Expr(branch.condition));
-                    segment_nodes(&branch.body, out);
-                }
-                if let Some(else_body) = else_body {
-                    segment_nodes(else_body, out);
-                }
-            }
-        }
-    }
 }
 
 fn collect<'db>(

@@ -14,10 +14,14 @@ class OfOptionResult {
     nullable string?
 }
 
-function OfAllLegacyOptions() -> OfOptionResult {
-    client: "openai/gpt-4o-mini"
-    tools: []
-    prompt: `${ctx.output_format(
+function OfAllLegacyOptions_spec() -> ai.FunctionSpec<OfOptionResult> {
+    ai.FunctionSpec<OfOptionResult> {
+        spec_name: "OfAllLegacyOptions",
+        target_function: OfAllLegacyOptions,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format(
         prefix = null,
         or_splitter = " / ",
         enum_value_prefix = "* ",
@@ -27,11 +31,20 @@ function OfAllLegacyOptions() -> OfOptionResult {
         hoist_classes = true,
         map_style = "angle",
         render_null_as = "nil",
-    )}`
+    )}`,
+    }
+}
+
+function OfAllLegacyOptions(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> OfOptionResult {
+    OfAllLegacyOptions_spec().call(client = client, on_event = on_event)
+}
+
+function OfAllLegacyOptions_render_prompt() -> ai.Prompt {
+    OfAllLegacyOptions_spec().prompt()
 }
 
 test "declarative output format supports every legacy option" {
-    let rendered = OfAllLegacyOptions@render_prompt().text()
+    let rendered = OfAllLegacyOptions_render_prompt().text()
     assert.contains(rendered, "output_format_options.OfOptionChoice\n----\n* First\n* Second")
     assert.contains(rendered, "type output_format_options.OfOptionChild {")
     assert.contains(rendered, "type output_format_options.OfOptionResult {")

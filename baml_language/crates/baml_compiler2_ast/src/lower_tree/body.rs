@@ -820,27 +820,6 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
                 span,
             )
         }
-        // `F@spec`: the companion's own name, `F@spec`, as a path.
-        AnyExpr::Spec(id) => {
-            let node = *v.node(id);
-            let (AnyExpr::Path(base), Ok(selector)) = (node.base, node.selector) else {
-                ctx.diags
-                    .push(LoweringDiagnostic::SpecTargetNotFunctionName { span });
-                return ctx.alloc_expr(Expr::Missing, span);
-            };
-            let base = *v.node(base);
-            let mut segments = vec![v.name(base.head)];
-            for segment in v.tree.list(base.segments) {
-                let Ok(name) = segment.name else { break };
-                segments.push(v.name(name));
-            }
-            let last = segments
-                .pop()
-                .unwrap_or_else(|| unreachable!("a path has a head"));
-            let suffix = v.text(selector.idx);
-            segments.push(Name::new(format!("{}@{suffix}", last.as_str())));
-            ctx.alloc_expr(Expr::Path(baml_base::Path::new(segments)), span)
-        }
         AnyExpr::Lambda(id) => lambda_expr(ctx, v, id),
         AnyExpr::Object(id) => object_literal(ctx, v, id),
         AnyExpr::Catch(id) => catch_expr(ctx, v, id),

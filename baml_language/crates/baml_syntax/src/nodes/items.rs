@@ -82,46 +82,7 @@ pub struct ThrowsClause {
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyFunctionBody {
     Expr(Id<Block>),
-    Llm(Id<LlmBody>),
     Bogus(Id<Bogus>),
-}
-
-/// `{ client: …  prompt: …  tools: … }`, in any order (duplicates are a
-/// lowering diagnostic).
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LlmBody {
-    pub l: Token!["{"],
-    pub fields: List<AnyLlmField>,
-    pub r: Result<Token!["}"], Missing>,
-}
-
-#[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AnyLlmField {
-    Client(Id<ClientField>),
-    Prompt(Id<PromptField>),
-    Tools(Id<ToolsField>),
-    Bogus(Id<Bogus>),
-}
-
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ClientField {
-    pub kw: Token!["client"],
-    pub colon: Result<Token![":"], Missing>,
-    pub value: Result<AnyExpr, Missing>,
-}
-
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PromptField {
-    pub kw: Token!["prompt"],
-    pub colon: Result<Token![":"], Missing>,
-    pub value: Result<AnyStringLike, Missing>,
-}
-
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ToolsField {
-    pub kw: Token!["tools"],
-    pub colon: Result<Token![":"], Missing>,
-    pub value: Result<AnyExpr, Missing>,
 }
 
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]

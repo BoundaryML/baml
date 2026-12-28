@@ -3,15 +3,37 @@ const TestClient = openai.ResponsesClient.new(
     api_key = "test-key",
 );
 
-function Classify<T>(input: string) -> T {
-    client: TestClient
-    prompt: `${input} ${ctx.output_format()}`
+function Classify_spec<T>(input: string) -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "Classify",
+        target_function: Classify<T>,
+        args: { "input": input },
+        default_client: ai.clients.resolve(TestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${input} ${ctx.output_format()}`,
+    }
+}
+
+function Classify<T>(input: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    Classify_spec<T>(input = input).call(client = client, on_event = on_event)
+}
+
+function Classify_stream<T>(input: string, client: ai.stream.StreamingClient? = null, on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<T> {
+    ai.stream.from_spec<T>(Classify_spec<T>(input = input), client = client, on_event = on_event)
+}
+
+function Classify_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
+}
+
+function Classify_render_prompt<T>(input: string) -> ai.Prompt {
+    Classify_spec<T>(input = input).prompt()
 }
 
 function main() -> null {
     let t = reflect.Enum.new("Category", ["RED"]);
     let type T = t;
-    Classify@stream<T>("sample");
+    Classify_stream<T>("sample");
     return null;
 }
 

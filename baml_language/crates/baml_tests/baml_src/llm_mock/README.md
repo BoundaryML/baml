@@ -174,19 +174,18 @@ one event), or null at end of stream — see
 The mock's port is ephemeral and only known at runtime, and BAML has no
 `env.set`, so a `const Foo = openai.ResponsesClient.new(base_url = …)`
 *declaration* (evaluated during `$init`) can never point at it. Construct the
-client inside the test function and pass it to the runner explicitly — which is
-exactly what a direct `Fn(args)` call desugars to
-(`crates/baml_compiler2_ast/src/lower_expr_body.rs:729`, `:819`):
+client inside the test function and pass it to the runner explicitly
+(`MockEcho_spec` builds an `ai.FunctionSpec`):
 
 ```baml
 // non-streaming
 let cl = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "test-key",
                                     base_url = mock.base_url());
-let result = ai.Agent<string>.new(client = cl).run(MockEcho@spec("Say pong."));
+let result = ai.Agent<string>.new(client = cl).run(MockEcho_spec("Say pong."));
 result.value      // also: result.journal, result.usage
 
 // streaming (from_spec cannot infer its two type params — write them out)
-let stream = ai.stream.from_spec<string, string>(MockEcho@spec("hi"), client = cl);
+let stream = ai.stream.from_spec<string, string>(MockEcho_spec("hi"), client = cl);
 stream.final()
 ```
 
@@ -206,69 +205,37 @@ any server at all.
    top-level `function`, keep the `test` block to `assert.*` on its return value.
    Same rule as `../http_server/http_server.baml:3-5`.
 
-2. **~~The word `client` (or `prompt`) inside a string literal can turn your
-   function into an LLM function.~~ FIXED — kept as history.** The parser
-   decides "is this an LLM function" with a raw token pre-scan of the body
-   (`looks_like_llm_function_body_from` in the old rowan parser, since
-   deleted), and that lexer emitted no string
-   token, so string *contents* used to arrive in that scan as ordinary tokens
-   (`client` even lexes as `KW_CLIENT` inside quotes). A body whose first
-   `client`/`prompt` token was not followed by `=`, `,`, `)`, `.` or `(`
-   classified as an LLM function, producing a cascade of
-   `Only 'client', 'tools' and 'prompt' allowed in LLM function`:
-
-   ```baml
-   function f() -> string { "the client sent nothing" }   // used to ERROR
-   ```
-
-   The pre-scan is now string-aware: it steps over `"…"`, `` `…` `` (including
-   `${…}` interpolations and nested literals), `#"…"#` and `b"…"` spans via
-   `skip_string_literal_from`, so prose is never read as syntax and a literal
-   containing an unbalanced `{`/`}` no longer desynchronizes brace depth. Real
-   LLM bodies still classify on their `client:`/`prompt:` fields. The full
-   matrix is pinned in `../llm_classifier_strings/` plus the parser unit
-   tests `string_contents_never_classify_a_body_as_llm` and
-   `real_llm_bodies_still_classify_with_string_aware_scan`.
-
-   The old workarounds still read fine and stay valid, but are no longer
-   required:
-
-   ```baml
-   function f() -> string { let msg = "the client sent nothing"; msg }   // ok
-   function f() -> string { "no request was captured" }                  // ok
-   ```
-
-3. **`Array.push` and `Map.set` return a value**; consume it (`let _ = xs.push(x)`)
+2. **`Array.push` and `Map.set` return a value**; consume it (`let _ = xs.push(x)`)
    or the statement is a type error.
 
-4. **Cross-namespace references need `root.`-absolute paths.** No imports, no
+3. **Cross-namespace references need `root.`-absolute paths.** No imports, no
    aliases: `root.llm_mock.MockResponse.ok(...)`. Within `llm_mock` itself the
    short names work.
 
-5. **An empty selection passes without running anything.** If a whole
+4. **An empty selection passes without running anything.** If a whole
    group can be gated off (missing key), keep one always-registered leaf in it —
    see `preconditions` in `../llm_live_smoke/live_smoke.baml`.
 
-6. **Testsets run children in parallel by default** (`registry.baml:483-492`).
+5. **Testsets run children in parallel by default** (`registry.baml:483-492`).
    Anything that can trip a rate limit or a port collision wants
    `testset "…" with testing.Sequential()`. Per-leaf runners exist too:
    `testing.Retry(n)`, `testing.Quorum(n, m)`, `testing.PassRate(p)`.
 
-7. **There is no "skipped" outcome** — `Outcome = pass | fail | error`. A test is
+6. **There is no "skipped" outcome** — `Outcome = pass | fail | error`. A test is
    skipped by not being registered (env gate) or not being selected (profile).
    Use `log.warn` in the `else` branch; it needs `--logs warn` to be visible.
 
-8. **Never put `test` blocks in `crates/baml_builtins2/baml_std/`.** `baml test`
+7. **Never put `test` blocks in `crates/baml_builtins2/baml_std/`.** `baml test`
    collects only the `user` package (`test_command.rs:584`,
    `bex_engine/src/lib.rs:3897-3906`), so stdlib tests compile and never run. All
    native provider tests belong here.
 
-9. **New namespace directories add bytecode snapshots.** `tests/baml_src.rs`
+8. **New namespace directories add bytecode snapshots.** `tests/baml_src.rs`
    snapshots each namespace dir separately; a new namespace needs
    `cargo insta test -p baml_tests --accept` once, and CI fails on any
    uncommitted `.snap`/`.snap.new`.
 
-10. **Live tests must stay under a `::live::` testset** and be registered only
+9. **Live tests must stay under a `::live::` testset** and be registered only
     when their key is present. Anything else breaks CI, which runs
     `-p baml_tests` with no Infisical step and no provider keys.
 
