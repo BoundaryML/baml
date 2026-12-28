@@ -1861,8 +1861,8 @@ fn resolve_member_type(
             let resolved_fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
             resolved_fields
                 .iter()
-                .find(|(field_name, _, _)| field_name.as_str() == sym.name)
-                .map(|(_, ty, _)| render::display_ty_for_viewer(db, viewer, ty))
+                .find(|(field_name, _)| field_name.as_str() == sym.name)
+                .map(|(_, ty)| render::display_ty_for_viewer(db, viewer, ty))
         }
         (DefinitionKind::Variant, baml_compiler2_hir::contributions::Definition::Enum(_)) => {
             // Enum variants don't have a meaningful type beyond the enum itself.
@@ -2053,7 +2053,7 @@ fn find_dependencies(
         }
         baml_compiler2_hir::contributions::Definition::Class(class_loc) => {
             let resolved = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
-            for (_field_name, ty, _attrs) in resolved {
+            for (_field_name, ty) in resolved {
                 collect_ty_deps(db, viewer, files, ty, &mut deps, &mut seen);
             }
             // Types referenced in method signatures (params/return/throws) are

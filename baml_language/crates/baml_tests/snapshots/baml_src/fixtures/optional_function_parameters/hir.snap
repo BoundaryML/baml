@@ -14,7 +14,7 @@ function user.fixtures.optional_function_parameters.AskDocs@build_request(query:
   AskDocs@spec(query, max_results, filter).build_request(client = client)
 }
 function user.fixtures.optional_function_parameters.AskDocs@parse(json: string) -> string  [expr] {
-  baml.sap.parse(json)
+  sap.parse(json)
 }
 function user.fixtures.optional_function_parameters.AskDocs@render_prompt(query: string, max_results: int, filter: string) -> ai.Prompt  [expr] {
   AskDocs@spec(query, max_results, filter).prompt()

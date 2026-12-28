@@ -247,10 +247,10 @@ pub enum ConvertError {
     /// Something like `type A = B; type B = A;` is invalid.
     #[error("Recursive type alias without indirection: {0}")]
     DirectRecursiveTypeAlias(DefKey),
-    /// A `baml.FromLlmOutput` shape that reaches its own type with no class
+    /// A `sap.FromLlmOutput` shape that reaches its own type with no class
     /// in between, such as `type Shape = Self | string`: reading it would
     /// read it again, forever. The output format refuses it the same way.
-    #[error("The baml.FromLlmOutput shape of '{0}' holds '{0}' itself")]
+    #[error("The sap.FromLlmOutput shape of '{0}' holds '{0}' itself")]
     ShapeHoldsItself(Box<ParseTy>),
     #[error("Internal error (please report): {0}")]
     InternalError(&'static str),
@@ -266,7 +266,7 @@ const MAX_RECURSION_DEPTH: usize = 16;
 /// A class appears once per instantiation the target reaches, as its [`ParseClass`]: the
 /// converter never sees a type parameter. Each interface the target reaches is named too,
 /// as a type nothing parses as. A class instantiation or enum that implements
-/// `baml.FromLlmOutput` appears as its shape instead ([`ShapedTy`]), and its fields or
+/// `sap.FromLlmOutput` appears as its shape instead ([`ShapedTy`]), and its fields or
 /// variants are not needed.
 ///
 /// ## Representation
@@ -288,7 +288,7 @@ pub struct TypeCtx {
     type_alias_definitions: HashMap<DefKey, ParseTy>,
     interfaces: IndexSet<NamedTy>,
     /// Each class instantiation or enum a model writes as another type, its
-    /// `baml.FromLlmOutput` shape, keyed by [`NamedTy::class`] or
+    /// `sap.FromLlmOutput` shape, keyed by [`NamedTy::class`] or
     /// [`NamedTy::enumeration`].
     shapes: IndexMap<NamedTy, ParseTy>,
     /// Which of the types the definitions and the target name a parse can

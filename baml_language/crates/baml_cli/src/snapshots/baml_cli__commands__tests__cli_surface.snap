@@ -86,7 +86,9 @@ baml run
   <target>
   <target_args>
 baml build
+  --boundary-lib <PATH> (hidden)
   --embed-telemetry [default: false]
+  --export-packages <SPEC>
   --file <PATH>
   --host-binary <PATH>
   --locked [default: false]
@@ -110,10 +112,12 @@ baml build
   <target>
 baml bridge
 baml bridge build
+  --backend <BACKEND>
   --destination <PATH>
   --embed-telemetry [default: false]
   --language <LANGUAGE>
   --sdk-import-path <IMPORT_PATH>
+  --sdk-only [default: false]
   --show-all-skips [default: false]
   -F, --features <FEATURES>
   -p, --package <NAME>

@@ -364,7 +364,7 @@ fn extract_from_class(
 
         // Always set receiver for class methods — even static methods (no `self`)
         // need it for dispatch routing. The runtime path is
-        // "baml.sap._ParseCache._new" which dispatches via class name.
+        // "sap._ParseCache._new" which dispatches via class name.
         let receiver_type = if has_self {
             ReceiverType::RefSelf
         } else {
@@ -1009,8 +1009,8 @@ mod tests {
         // method, url, headers, body, timeout, connect_timeout
         assert_eq!(request.fields().len(), 6);
 
-        // The structural prompt lives in the ai package as a pure-BAML class,
-        // while `ai.OutputFormat` remains a rust class.
+        // Both `ai.Prompt` and `ai.OutputFormat` live in the ai package as
+        // pure-BAML classes.
         let (_ai_vm, _ai_io, ai_class_defs) = extract_native_builtins_for("ai").unwrap();
         let prompt = ai_class_defs
             .iter()
@@ -1025,11 +1025,8 @@ mod tests {
             .find(|c| c.name == "OutputFormat")
             .expect("missing ai.OutputFormat");
         assert_eq!(output_format.namespace_prefix, "ai");
-        assert!(output_format.fields().is_empty());
-        assert!(matches!(
-            output_format.body,
-            crate::types::NativeClassBody::RustType(baml_base::RustPayloadKind::OutputFormat)
-        ));
+        assert_eq!(output_format.fields().len(), 1);
+        assert_eq!(output_format.fields()[0].name, "_content");
     }
 
     #[test]
@@ -1187,17 +1184,22 @@ mod tests {
         assert_eq!(http_fetch.throws, throws(&["Io", "Timeout"]));
     }
 
-    /// Schema-aligned parsing does no IO, so its entry points are VM natives.
+    /// Schema-aligned parsing does no IO, so its 2 Rust helpers are sync VM natives.
     #[test]
     fn test_sap_parse_is_a_vm_builtin() {
-        let (vm_builtins, io_builtins, _class_defs) = extract_native_builtins().unwrap();
+        let (vm_builtins, io_builtins, _class_defs) = extract_native_builtins_for("sap").unwrap();
 
-        assert!(!io_builtins.iter().any(|b| b.path.starts_with("baml.sap.")));
-        let sap_final = vm_builtins
+        assert!(io_builtins.is_empty());
+        let jsonish_parse = vm_builtins
             .iter()
-            .find(|b| b.path == "baml.sap._ParseCache._parse_final")
+            .find(|b| b.path == "sap._jsonish_parse")
             .unwrap();
-        assert_eq!(sap_final.throws, throws(&["LlmClient"]));
+        assert!(jsonish_parse.throws.is_empty());
+        let remove_accents = vm_builtins
+            .iter()
+            .find(|b| b.path == "sap._remove_accents")
+            .unwrap();
+        assert!(remove_accents.throws.is_empty());
     }
 
     /// Keys and glue names derive from the path by `.`/`$` → `_` +

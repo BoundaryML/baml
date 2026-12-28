@@ -65,7 +65,7 @@ const PROGRAM: &str = r#"
         let view = IntView {};
         let built = reflect.Class.new(
             "Built",
-            { "n": view, "m": string.type().meta(description = "m") },
+            { "n": view, "m": string.type() },
         );
         let extended = reflect.Class.extends<Named>("Extended", { "n": view });
         let node = reflect.Class.builder("Node");

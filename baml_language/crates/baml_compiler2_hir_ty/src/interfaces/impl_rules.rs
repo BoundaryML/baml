@@ -449,7 +449,7 @@ pub fn impl_data<'db>(
             let class_fields = crate::lower::resolve_class_fields(db, class);
             let is_iface_field =
                 |name: &Name| iface_data.fields.iter().any(|fld| fld.name == *name);
-            let is_class_field = |name: &Name| class_fields.iter().any(|(n, _, _)| n == name);
+            let is_class_field = |name: &Name| class_fields.iter().any(|(n, _)| n == name);
 
             // Interface-field side of each link, deduped by interface-field name.
             // E0130: linked more than once. E0128: unknown interface field.
@@ -1184,8 +1184,8 @@ pub fn validate_impl_signatures<'db>(
                         .iter()
                         .find(|l| l.interface_field == *iface_field_name)
                         .map_or(iface_field_name, |l| &l.class_field);
-                    let Some((_, class_field_ty, _)) =
-                        class_fields.iter().find(|(n, _, _)| n == class_field_name)
+                    let Some((_, class_field_ty)) =
+                        class_fields.iter().find(|(n, _)| n == class_field_name)
                     else {
                         continue;
                     };
@@ -1309,9 +1309,9 @@ pub fn validate_impl_signatures<'db>(
                 .iter()
                 .find(|fl| fl.interface_field == iface_field.name)
                 .map_or(&iface_field.name, |fl| &fl.class_field);
-            let Some((_, class_field_ty, _)) = class_fields
+            let Some((_, class_field_ty)) = class_fields
                 .iter()
-                .find(|(name, _, _)| name == class_field_name)
+                .find(|(name, _)| name == class_field_name)
             else {
                 continue;
             };

@@ -9,52 +9,67 @@ import (
 	"baml.local/sdk/baml_sdk"
 )
 
+// A union of more than three members is a typed union too (one type per
+// union, any size): each member has its constructor and its As method.
 func Test_dynamic_union_candidates_round_trip_as_concrete_go_values(t *testing.T) {
 	ctx := context.Background()
-	cases := []any{int64(7), "seven", 7.5, true}
+	cases := []baml_sdk.BoolOrFloatOrIntOrString{
+		baml_sdk.NewBoolOrFloatOrIntOrStringFromInt(7),
+		baml_sdk.NewBoolOrFloatOrIntOrStringFromString("seven"),
+		baml_sdk.NewBoolOrFloatOrIntOrStringFromFloat(7.5),
+		baml_sdk.NewBoolOrFloatOrIntOrStringFromBool(true),
+	}
 	for _, want := range cases {
 		got, err := baml_sdk.GoCodegenUnionEdgesRoundTripLargeUnion(ctx, want)
 		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("%T(%v) -> %T(%v), %v", want, want, got, got, err)
+			t.Fatalf("%#v -> %#v, %v", want, got, err)
 		}
 	}
 }
 
 func Test_dynamic_union_accepts_natural_go_integers(t *testing.T) {
-	got, err := baml_sdk.GoCodegenUnionEdgesRoundTripLargeUnion(context.Background(), 7)
-	if err != nil || got != int64(7) {
-		t.Fatalf("got %T(%v), %v", got, got, err)
+	got, err := baml_sdk.GoCodegenUnionEdgesRoundTripLargeUnion(context.Background(), baml_sdk.NewBoolOrFloatOrIntOrStringFromInt(7))
+	if value, ok := got.AsInt(); err != nil || !ok || value != 7 {
+		t.Fatalf("got %#v, %v", got, err)
 	}
 }
 
+// A zero union value names no member: the call refuses it before BAML runs.
 func Test_dynamic_union_delegates_semantic_validation_to_baml(t *testing.T) {
-	_, err := baml_sdk.GoCodegenUnionEdgesRoundTripLargeUnion(context.Background(), []string{"not", "an", "arm"})
-	if err == nil {
-		t.Fatal("expected BAML argument type-mismatch error")
-	}
-	if !strings.Contains(err.Error(), "BAML error") || !strings.Contains(err.Error(), "baml.errors.TypeMismatch") {
+	var zero baml_sdk.BoolOrFloatOrIntOrString
+	_, err := baml_sdk.GoCodegenUnionEdgesRoundTripLargeUnion(context.Background(), zero)
+	if err == nil || !strings.Contains(err.Error(), "zero or invalid") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
 func Test_dynamic_union_rejects_unserializable_go_values_in_bridge(t *testing.T) {
-	_, err := baml_sdk.GoCodegenUnionEdgesRoundTripLargeUnion(context.Background(), func(_ context.Context) {})
-	if err == nil || !strings.Contains(err.Error(), "unsupported Go value") {
+	var zero baml_sdk.IntListOrStringListOrStringToIntMapOrStringToStringMap
+	_, err := baml_sdk.GoCodegenUnionEdgesRoundTripUnionOfContainers(context.Background(), zero)
+	if err == nil || !strings.Contains(err.Error(), "zero or invalid") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
 func Test_dynamic_union_nested_containers_round_trip(t *testing.T) {
-	values := []any{int64(1), "two", 3.5, false}
+	values := []baml_sdk.BoolOrFloatOrIntOrString{
+		baml_sdk.NewBoolOrFloatOrIntOrStringFromInt(1),
+		baml_sdk.NewBoolOrFloatOrIntOrStringFromString("two"),
+		baml_sdk.NewBoolOrFloatOrIntOrStringFromFloat(3.5),
+		baml_sdk.NewBoolOrFloatOrIntOrStringFromBool(false),
+	}
 	gotValues, err := baml_sdk.GoCodegenUnionEdgesRoundTripLargeUnionList(context.Background(), values)
 	if err != nil || !reflect.DeepEqual(gotValues, values) {
 		t.Fatalf("list = %#v, %v", gotValues, err)
 	}
 
 	container := baml_sdk.GoCodegenUnionEdgesDynamicUnionContainer{
-		Value:  "top",
+		Value:  baml_sdk.NewBoolOrFloatOrIntOrStringFromString("top"),
 		Values: values,
-		Lookup: map[string]any{"integer": int64(1), "boolean": true},
+		Lookup: map[string]baml_sdk.BoolOrFloatOrIntOrString{
+			"integer": baml_sdk.NewBoolOrFloatOrIntOrStringFromInt(1),
+			"boolean": baml_sdk.NewBoolOrFloatOrIntOrStringFromBool(true),
+		},
 	}
 	gotContainer, err := baml_sdk.GoCodegenUnionEdgesRoundTripDynamicUnionContainer(context.Background(), container)
 	if err != nil || !reflect.DeepEqual(gotContainer, container) {
@@ -63,42 +78,46 @@ func Test_dynamic_union_nested_containers_round_trip(t *testing.T) {
 }
 
 func Test_dynamic_union_of_containers_uses_selected_type_metadata(t *testing.T) {
-	cases := []any{
-		[]int64{},
-		[]string{},
-		map[string]int64{},
-		map[string]string{},
+	cases := []baml_sdk.IntListOrStringListOrStringToIntMapOrStringToStringMap{
+		baml_sdk.NewIntListOrStringListOrStringToIntMapOrStringToStringMapFromIntList([]int64{}),
+		baml_sdk.NewIntListOrStringListOrStringToIntMapOrStringToStringMapFromStringList([]string{}),
+		baml_sdk.NewIntListOrStringListOrStringToIntMapOrStringToStringMapFromStringToIntMap(map[string]int64{}),
+		baml_sdk.NewIntListOrStringListOrStringToIntMapOrStringToStringMapFromStringToStringMap(map[string]string{}),
 	}
 	for _, want := range cases {
 		got, err := baml_sdk.GoCodegenUnionEdgesRoundTripUnionOfContainers(context.Background(), want)
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("%T -> %T(%#v), %v", want, got, got, err)
+		if err != nil || got.Kind() != want.Kind() {
+			t.Fatalf("%q -> %q, %v", want.Kind(), got.Kind(), err)
 		}
 	}
 }
 
 func Test_union_aliases_are_transparent_and_flatten_before_thresholding(t *testing.T) {
 	ctx := context.Background()
-	small := baml_sdk.NewStringOrIntFromInt(9)
+	small := baml_sdk.NewIntOrStringFromInt(9)
 	gotSmall, err := baml_sdk.GoCodegenUnionEdgesRoundTripSmallAlias(ctx, small)
 	if err != nil || gotSmall.Kind() != small.Kind() {
 		t.Fatalf("small alias = %#v, %v", gotSmall, err)
 	}
 
-	composed := baml_sdk.NewStringOrIntOrBoolFromBool(true)
+	composed := baml_sdk.NewBoolOrIntOrStringFromBool(true)
 	gotComposed, err := baml_sdk.GoCodegenUnionEdgesRoundTripComposedAlias(ctx, composed)
 	if err != nil || gotComposed.Kind() != composed.Kind() {
 		t.Fatalf("composed alias = %#v, %v", gotComposed, err)
 	}
 
-	gotLarge, err := baml_sdk.GoCodegenUnionEdgesRoundTripLargeAlias(ctx, "alias")
-	if err != nil || gotLarge != "alias" {
-		t.Fatalf("large alias = %T(%#v), %v", gotLarge, gotLarge, err)
+	large := baml_sdk.NewBoolOrFloatOrIntOrStringFromString("alias")
+	gotLarge, err := baml_sdk.GoCodegenUnionEdgesRoundTripLargeAlias(ctx, large)
+	if err != nil || gotLarge == nil {
+		t.Fatalf("large alias = %#v, %v", gotLarge, err)
+	}
+	if value, ok := gotLarge.AsString(); !ok || value != "alias" {
+		t.Fatalf("large alias = %#v, %v", gotLarge, err)
 	}
 
 	gotNull, err := baml_sdk.GoCodegenUnionEdgesRoundTripNullableLargeUnion(ctx, nil)
 	if err != nil || gotNull != nil {
-		t.Fatalf("nullable large alias = %T(%#v), %v", gotNull, gotNull, err)
+		t.Fatalf("nullable large alias = %#v, %v", gotNull, err)
 	}
 }
 
@@ -217,18 +236,18 @@ func Test_primitive_literal_union_constructors_round_trip_with_exact_kind_and_va
 	}
 }
 
-// A union of four classes projects to `any` in Go. Whichever way the SDK
+// A union of four classes is a typed union in Go. Whichever way the SDK
 // decodes a class into that field (a typed return or a generic `T`), the value
-// must be the generated struct, so it encodes back under the declared union.
-// SDK_PARITY_LINT(skip): Go-only generic decoding of any-typed class unions.
+// must be the generated union, so it encodes back under the declared union.
+// SDK_PARITY_LINT(skip): Go-only generic decoding of class unions.
 func Test_dynamic_class_union_field_round_trips_through_typed_decode(t *testing.T) {
 	ctx := context.Background()
 	holder, err := baml_sdk.GoCodegenUnionEdgesMakeClassUnionHolder(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := baml_sdk.GoCodegenUnionEdgesClassArmAws{RoleArn: "arn", Platform: "aws"}
-	if !reflect.DeepEqual(holder.Config, want) {
+	want := baml_sdk.NewClassArmAwsOrClassArmAzureOrClassArmGcpOrClassArmOtherFromClassArmAws(baml_sdk.GoCodegenUnionEdgesClassArmAws{RoleArn: "arn", Platform: "aws"})
+	if holder.Config == nil || !reflect.DeepEqual(*holder.Config, want) {
 		t.Fatalf("config = %#v, want %#v", holder.Config, want)
 	}
 	got, err := baml_sdk.GoCodegenUnionEdgesRoundTripClassUnionHolder(ctx, holder)
@@ -237,7 +256,7 @@ func Test_dynamic_class_union_field_round_trips_through_typed_decode(t *testing.
 	}
 }
 
-// SDK_PARITY_LINT(skip): Go-only generic decoding of any-typed class unions.
+// SDK_PARITY_LINT(skip): Go-only generic decoding of class unions.
 func Test_dynamic_class_union_field_round_trips_through_generic_decode(t *testing.T) {
 	ctx := context.Background()
 	source := `{"config": {"role_arn": "arn", "platform": "aws"}}`
@@ -245,9 +264,9 @@ func Test_dynamic_class_union_field_round_trips_through_generic_decode(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := baml_sdk.GoCodegenUnionEdgesClassArmAws{RoleArn: "arn", Platform: "aws"}
-	if !reflect.DeepEqual(holder.Config, want) {
-		t.Fatalf("config = %T(%#v), want %#v", holder.Config, holder.Config, want)
+	want := baml_sdk.NewClassArmAwsOrClassArmAzureOrClassArmGcpOrClassArmOtherFromClassArmAws(baml_sdk.GoCodegenUnionEdgesClassArmAws{RoleArn: "arn", Platform: "aws"})
+	if holder.Config == nil || !reflect.DeepEqual(*holder.Config, want) {
+		t.Fatalf("config = %#v, want %#v", holder.Config, want)
 	}
 	encoded, err := baml_sdk.GoCodegenUnionEdgesClassUnionHolderToJson(ctx, holder)
 	if err != nil {
@@ -259,7 +278,7 @@ func Test_dynamic_class_union_field_round_trips_through_generic_decode(t *testin
 	}
 }
 
-// SDK_PARITY_LINT(skip): Go-only generic decoding of any-typed class unions.
+// SDK_PARITY_LINT(skip): Go-only generic decoding of class unions.
 func Test_dynamic_class_union_field_round_trips_through_generic_list_decode(t *testing.T) {
 	ctx := context.Background()
 	source := `[{"config": {"note": "n", "platform": "other"}}, {"config": null}]`
@@ -267,8 +286,9 @@ func Test_dynamic_class_union_field_round_trips_through_generic_list_decode(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
+	other := baml_sdk.NewClassArmAwsOrClassArmAzureOrClassArmGcpOrClassArmOtherFromClassArmOther(baml_sdk.GoCodegenUnionEdgesClassArmOther{Note: "n", Platform: "other"})
 	want := []baml_sdk.GoCodegenUnionEdgesClassUnionHolder{
-		{Config: baml_sdk.GoCodegenUnionEdgesClassArmOther{Note: "n", Platform: "other"}},
+		{Config: &other},
 		{Config: nil},
 	}
 	if !reflect.DeepEqual(holders, want) {

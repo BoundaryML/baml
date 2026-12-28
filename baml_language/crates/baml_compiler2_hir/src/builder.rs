@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use baml_base::{AttributePosition, Name, SourceFile};
-use baml_compiler_diagnostics::{diagnostic::DiagnosticId, runtime_type::SerializedKeyContainer};
+use baml_compiler_diagnostics::diagnostic::DiagnosticId;
 use baml_compiler2_ast::{self as ast, LoweringDiagnostic};
 use rustc_hash::FxHashMap;
 use text_size::{TextRange, TextSize};
@@ -366,6 +366,26 @@ impl<'db> SemanticIndexBuilder<'db> {
         for param in params {
             if let Some(default) = param.default {
                 self.walk_expr(default.expr(), &defaults.exprs, &defaults.source_map, true);
+            }
+        }
+        let popped = self.expr_metadata_scope_stack.pop();
+        debug_assert_eq!(popped, Some(metadata_scope));
+    }
+
+    /// Walk all tag argument expressions attached to a class/enum and its
+    /// fields/variants, recording expression ownership and path resolutions
+    /// under `ExprMetadataScope::TagArg` at the item's scope.
+    fn walk_tag_exprs<'a>(
+        &mut self,
+        item_tags: &'a [ast::TagAttr],
+        member_tags: impl IntoIterator<Item = &'a [ast::TagAttr]>,
+        tag_exprs: &ast::TagExprs,
+    ) {
+        let metadata_scope = ExprMetadataScope::TagArg(self.current_scope_id());
+        self.expr_metadata_scope_stack.push(metadata_scope);
+        for tag in item_tags.iter().chain(member_tags.into_iter().flatten()) {
+            for arg in &tag.args {
+                self.walk_expr(arg.expr, &tag_exprs.exprs, &tag_exprs.source_map, true);
             }
         }
         let popped = self.expr_metadata_scope_stack.pop();
@@ -1299,8 +1319,6 @@ impl<'db> SemanticIndexBuilder<'db> {
     }
 
     fn lower_class(&mut self, c: &ast::ClassDef) {
-        let attrs: crate::item_tree::ClassAttrs =
-            crate::attrs::lower_attributes(&c.attributes, &mut self.diagnostics);
         if c.is_rust {
             if let Some(ref crate_name) = c.rust_crate {
                 self.validate_rust_crate_name(crate_name, c.rust_crate_span.unwrap_or(c.span));
@@ -1311,7 +1329,14 @@ impl<'db> SemanticIndexBuilder<'db> {
                     span: first.name_span,
                 });
             }
-            let class_crate = c.rust_crate.as_deref().unwrap_or("default");
+            let root = file_package(self.db, self.file).root;
+            let default_crate = (root.kind(self.db) == baml_base::SourceRootKind::Stdlib)
+                .then(|| root.self_name(self.db))
+                .flatten()
+                .and_then(|name| baml_base::LangPackage::from_manifest_name(name.as_str()))
+                .and_then(baml_base::LangPackage::default_rust_crate)
+                .unwrap_or("default");
+            let class_crate = c.rust_crate.as_deref().unwrap_or(default_crate);
             for method in &c.methods {
                 let is_self_method = method
                     .params
@@ -1332,30 +1357,7 @@ impl<'db> SemanticIndexBuilder<'db> {
                 }
             }
         }
-        let field_attrs: Vec<crate::item_tree::ClassFieldAttrs> = c
-            .fields
-            .iter()
-            .map(|f| crate::attrs::lower_attributes(&f.attributes, &mut self.diagnostics))
-            .collect();
-        let members: Vec<_> = c
-            .fields
-            .iter()
-            .zip(&field_attrs)
-            .map(|(f, attrs)| crate::attrs::SerializedMember {
-                name: &f.name,
-                name_span: f.name_span,
-                alias: attrs.schema.alias.as_deref(),
-                skip: attrs.skip,
-                json_rename: attrs.json_rename.as_deref(),
-                has_json_key: !attrs.json_flatten && !attrs.json_fallback,
-            })
-            .collect();
-        crate::attrs::check_member_keys(
-            &members,
-            SerializedKeyContainer::Class,
-            &mut self.diagnostics,
-        );
-        let local_id = self.item_tree.alloc_class(c, attrs, field_attrs);
+        let local_id = self.item_tree.alloc_class(c);
         self.last_class = Some(local_id);
         let loc = ClassLoc::new(self.db, self.file, local_id);
         self.reject_root_name(&c.name, c.name_span);
@@ -1371,6 +1373,11 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.push_scope(ScopeKind::Class, Some(c.name.clone()), c.span);
         let class_scope = self.current_scope_id();
         self.record_scope_owner(class_scope, ItemScopeOwner::Class(local_id));
+        self.walk_tag_exprs(
+            &c.attributes,
+            c.fields.iter().map(|f| f.attributes.as_slice()),
+            &c.tag_exprs,
+        );
 
         for method in &c.methods {
             // `to_string` / `to_json` are not magic methods: each must be provided
@@ -1563,31 +1570,7 @@ impl<'db> SemanticIndexBuilder<'db> {
     }
 
     fn lower_enum(&mut self, e: &ast::EnumDef) {
-        let attrs = crate::attrs::lower_attributes(&e.attributes, &mut self.diagnostics);
-        let variant_attrs: Vec<crate::item_tree::EnumVariantAttrs> = e
-            .variants
-            .iter()
-            .map(|v| crate::attrs::lower_attributes(&v.attributes, &mut self.diagnostics))
-            .collect();
-        let members: Vec<_> = e
-            .variants
-            .iter()
-            .zip(&variant_attrs)
-            .map(|(v, attrs)| crate::attrs::SerializedMember {
-                name: &v.name,
-                name_span: v.name_span,
-                alias: attrs.schema.alias.as_deref(),
-                skip: attrs.skip,
-                json_rename: attrs.json_rename.as_deref(),
-                has_json_key: true,
-            })
-            .collect();
-        crate::attrs::check_member_keys(
-            &members,
-            SerializedKeyContainer::Enum,
-            &mut self.diagnostics,
-        );
-        let local_id = self.item_tree.alloc_enum(e, attrs, variant_attrs);
+        let local_id = self.item_tree.alloc_enum(e);
         let loc = EnumLoc::new(self.db, self.file, local_id);
         self.reject_root_name(&e.name, e.name_span);
         self.type_contributions.push((
@@ -1601,6 +1584,11 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.push_scope(ScopeKind::Enum, Some(e.name.clone()), e.span);
         let scope = self.current_scope_id();
         self.record_scope_owner(scope, ItemScopeOwner::Enum(local_id));
+        self.walk_tag_exprs(
+            &e.attributes,
+            e.variants.iter().map(|v| v.attributes.as_slice()),
+            &e.tag_exprs,
+        );
 
         self.emit_duplicate_diagnostics(
             e.variants

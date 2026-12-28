@@ -688,13 +688,14 @@ impl crate::BcuModuleTables {
                     v.check(ctx.clone(), |v| v.global(*global, Locality::Any))?;
                     foreign(self.globals.is_local(*global), &ctx)?;
                 }
-                FuncKey::PackageInit | FuncKey::TestInit => {
+                FuncKey::PackageInit | FuncKey::TestInit | FuncKey::TagThunk { .. } => {
                     return Err(BcuValidationError::InvalidImportedFuncKey {
                         context: ctx,
-                        kind: if matches!(key, FuncKey::PackageInit) {
-                            "PackageInit"
-                        } else {
-                            "TestInit"
+                        kind: match key {
+                            FuncKey::PackageInit => "PackageInit",
+                            FuncKey::TestInit => "TestInit",
+                            FuncKey::TagThunk { .. } => "TagThunk",
+                            _ => unreachable!(),
                         },
                     });
                 }

@@ -18,7 +18,7 @@ async fn call_any_inferred_class_return_crosses_sys_op_and_host_boundaries() {
         }
 
         function main() -> Result throws never {
-            reflect.call_any(baml.sap.parse<Result>, { "text": `{"value":"hello"}` }) catch (e) {
+            reflect.call_any(sap.parse<Result>, { "text": `{"value":"hello"}` }) catch (e) {
                 _ => Result { value: "error" }
             }
         }

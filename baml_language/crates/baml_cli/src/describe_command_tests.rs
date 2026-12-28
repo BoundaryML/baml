@@ -1798,9 +1798,9 @@ fn dispatch_schema_attributes_and_intrinsic_types_resolve_to_topics() {
 #[test]
 fn render_schema_attribute_topic() {
     let output = capture_keyword("alias");
-    assert!(output.contains("Overrides the serialized and parsed name"));
-    assert!(output.contains(r#"@alias("name")"#));
-    assert!(output.contains(r#"@@alias("name")"#));
+    assert!(output.contains("Overrides the prompt and parsed name"));
+    assert!(output.contains(r#"@sap.Alias(name = "...")"#));
+    assert!(output.contains(r#"@@sap.Alias(name = "...")"#));
 }
 
 #[test]

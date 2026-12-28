@@ -148,6 +148,7 @@ fn atom(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyPattern, Missing> 
             WildcardPattern {
                 introducer: None,
                 underscore,
+                ascription: None,
             },
         )));
     }
@@ -188,11 +189,16 @@ fn introduced(
         return atom(p, r);
     }
     if let Some(underscore) = p.cur.eat::<ctx::Underscore>() {
+        let ascription = p.cur.eat::<punct::Colon>().map(|colon| {
+            let pattern = pattern(p, r);
+            PatternAscription { colon, pattern }
+        });
         return Ok(AnyPattern::Wildcard(p.alloc(
             mark,
             WildcardPattern {
                 introducer,
                 underscore,
+                ascription,
             },
         )));
     }

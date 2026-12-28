@@ -1421,10 +1421,29 @@ fn relocate(
             if let Some(cleanup) = &mut class.cleanup {
                 cleanup.function_ptr = image.objects[cleanup.function.raw()];
             }
+            for tag in &mut class.tags {
+                tag.builder.function_ptr = image.objects[tag.builder.function.raw()];
+            }
+            if let bex_vm_types::ClassBody::Fields(fields) = &mut class.body {
+                for field in fields {
+                    for tag in &mut field.tags {
+                        tag.builder.function_ptr = image.objects[tag.builder.function.raw()];
+                    }
+                }
+            }
+        }
+        Object::Enum(enm) => {
+            for tag in &mut enm.tags {
+                tag.builder.function_ptr = image.objects[tag.builder.function.raw()];
+            }
+            for variant in &mut enm.variants {
+                for tag in &mut variant.tags {
+                    tag.builder.function_ptr = image.objects[tag.builder.function.raw()];
+                }
+            }
         }
         // No pointers to bind beyond the operand and head walks above.
-        Object::Enum(_)
-        | Object::TypeAlias(_)
+        Object::TypeAlias(_)
         | Object::GenericFunction(_)
         | Object::String(_)
         | Object::Bigint(_)

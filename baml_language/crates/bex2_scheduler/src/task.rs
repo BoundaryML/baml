@@ -21,7 +21,9 @@ use std::{
 
 #[cfg(not(stackless))]
 use bex2_abi::STACK_MAP_VALUE;
-use bex2_abi::{AnchorSegment, VALUE_SIZE, WORD_SIZE, value_from_parts, value_to_parts};
+use bex2_abi::{
+    AnchorSegment, OSWorker, TrampolineFn, VALUE_SIZE, WORD_SIZE, value_from_parts, value_to_parts,
+};
 use bex2_heap::{RootVisitor, StackMaps};
 use bex2_heap_types::Value;
 
@@ -1090,6 +1092,65 @@ pub enum ActiveWait {
 unsafe impl Send for ActiveWait {}
 
 // ============================================================================
+// Zero-Rust-Frame Embedder Root Calls & Per-Task Embedder Data
+// ============================================================================
+
+/// Task-owned GC-rooted argument and type-argument buffers filled by
+/// [`RootCall::prepare`] on the worker thread before entering compiled BAML.
+pub struct BootSlots<'a> {
+    pub args: &'a mut Vec<Value>,
+    pub type_args: &'a mut Vec<Value>,
+}
+
+/// Terminal outcome passed to [`RootCall::complete`] on the worker's scheduler
+/// stack after a concurrent root call finishes or is cancelled before start.
+pub enum RootCallEnd {
+    Returned(Value),
+    Threw { value: Value, cancelled: bool },
+    NotStarted,
+    CancelledBeforeStart,
+}
+
+/// Zero-Rust-frame concurrent root call submitted via
+/// [`crate::BexScheduler::spawn_root_call`].
+///
+/// Only host bytes cross threads inside `Self`; [`Self::prepare`] decodes
+/// arguments on the worker's scheduler stack before `enter_task`, and
+/// [`Self::complete`] encodes the result on the worker's scheduler stack after
+/// `PARK_OP_COMPLETE` (neither may park).
+pub trait RootCall: Send + 'static {
+    fn prepare(&mut self, worker: &mut OSWorker, boot: &mut BootSlots<'_>) -> Option<TrampolineFn>;
+    fn complete(self: Box<Self>, worker: &mut OSWorker, end: RootCallEnd);
+}
+
+/// One word of embedder data carried by `worker`'s current task, or `None` when
+/// `worker` is not running a task.
+pub unsafe fn task_embedder_data(worker: *const OSWorker) -> Option<u64> {
+    if worker.is_null() {
+        return None;
+    }
+    let task = unsafe { (&*worker).ext.current_task.cast::<BexTask>() };
+    if task.is_null() {
+        return None;
+    }
+    Some(unsafe { (*task).embedder_data() })
+}
+
+/// Sets the embedder data word of `worker`'s current task. Returns `false` when
+/// `worker` is not running a task.
+pub unsafe fn set_task_embedder_data(worker: *const OSWorker, value: u64) -> bool {
+    if worker.is_null() {
+        return false;
+    }
+    let task = unsafe { (&*worker).ext.current_task.cast::<BexTask>() };
+    if task.is_null() {
+        return false;
+    }
+    unsafe { (*task).set_embedder_data(value) };
+    true
+}
+
+// ============================================================================
 // BexTask (128-byte aligned, non-moving slab entry)
 // ============================================================================
 
@@ -1140,6 +1201,9 @@ pub struct BexTask {
     pub slab_index: u32,
     /// Lazily assigned unique monotonic `baml.spawn.TaskId` (`0` = unassigned, reset on slab reuse).
     pub task_id: AtomicU64,
+    /// One uninterpreted word of embedder state per task, inherited by child spawns
+    /// and reset to `0` on slab slot activation/reuse.
+    pub embedder_data: AtomicU64,
     /// Set to `true` when an external BEP-092 async waker wakes this task.
     pub io_notified: AtomicBool,
     /// `true` once `enter_task` has run at least once (for cancel-before-start semantics).
@@ -1179,9 +1243,14 @@ pub struct BexTask {
     /// Entry callable `Value` (`ClosureObject`, `RawFunctionObject`, `BoundMethodObject`).
     /// Null for a task started by [`crate::BexScheduler::spawn_call`].
     pub entry: Value,
-    /// Arguments, then type arguments, of a task started by
-    /// [`crate::BexScheduler::spawn_call`] (GC-traced).
-    pub boot_args: Box<[Value]>,
+    /// Arguments of a task started by [`crate::BexScheduler::spawn_call`] or
+    /// [`crate::BexScheduler::spawn_root_call`] (GC-traced).
+    pub boot_args: Vec<Value>,
+    /// Type arguments of a task started by [`crate::BexScheduler::spawn_call`] or
+    /// [`crate::BexScheduler::spawn_root_call`] (GC-traced).
+    pub boot_type_args: Vec<Value>,
+    /// Optional zero-Rust-frame embedder call hooks (`prepare` / `complete`).
+    pub root_call: Option<Box<dyn RootCall>>,
     /// Saved exception value while suspended (or final uncaught exception for root task).
     pub thrown_value: Value,
     /// Saved exception context while suspended.
@@ -1295,6 +1364,7 @@ impl BexTask {
             state_and_gen: AtomicU64::new(pack_state_gen(TASK_FREE, 1)),
             slab_index,
             task_id: AtomicU64::new(0),
+            embedder_data: AtomicU64::new(0),
             io_notified: AtomicBool::new(false),
             has_started: false,
             has_switch_frame: false,
@@ -1312,7 +1382,9 @@ impl BexTask {
             stack: None,
             future: Value::NULL,
             entry: Value::NULL,
-            boot_args: Box::default(),
+            boot_args: Vec::new(),
+            boot_type_args: Vec::new(),
+            root_call: None,
             thrown_value: Value::NULL,
             thrown_context: Value::NULL,
             has_exception: 0,
@@ -1373,6 +1445,27 @@ impl BexTask {
     #[inline]
     pub fn is_cancelled(&self) -> bool {
         self.cancel.is_cancelled()
+    }
+
+    /// Reads this task's uninterpreted embedder data word (`0` if unset).
+    #[inline]
+    pub fn embedder_data(&self) -> u64 {
+        self.embedder_data.load(Ordering::Relaxed)
+    }
+
+    /// Sets this task's uninterpreted embedder data word.
+    #[inline]
+    pub fn set_embedder_data(&self, value: u64) {
+        self.embedder_data.store(value, Ordering::Relaxed);
+    }
+
+    /// Copies the embedder data word from `parent` if non-null.
+    #[inline]
+    pub unsafe fn inherit_embedder_data(&self, parent: *const Self) {
+        if !parent.is_null() {
+            let val = unsafe { (*parent).embedder_data() };
+            self.set_embedder_data(val);
+        }
     }
 
     /// Writes `val` as the result the suspended call returns when this task
@@ -1480,6 +1573,7 @@ impl BexTask {
         self.boot_type_arg_count = 0;
         self.sched_next.store(ptr::null_mut(), Ordering::Relaxed);
         self.task_id.store(0, Ordering::Relaxed);
+        self.embedder_data.store(0, Ordering::Relaxed);
         self.io_notified.store(false, Ordering::Relaxed);
         self.has_started = false;
         self.has_switch_frame = false;
@@ -1496,7 +1590,9 @@ impl BexTask {
         self.stack_limit = ptr::null_mut();
         self.future = Value::NULL;
         self.entry = Value::NULL;
-        self.boot_args = Box::default();
+        self.boot_args.clear();
+        self.boot_type_args.clear();
+        self.root_call = None;
         self.thrown_value = Value::NULL;
         self.thrown_context = Value::NULL;
         self.has_exception = 0;
@@ -1630,6 +1726,7 @@ impl BexTaskSlab {
         unsafe {
             (*task_ptr).next_free = ptr::null_mut();
             (*task_ptr).task_id.store(0, Ordering::Relaxed);
+            (*task_ptr).embedder_data.store(0, Ordering::Relaxed);
             let (_, prev_gen) = (*task_ptr).state_and_gen(Ordering::Relaxed);
             let next_gen = prev_gen.wrapping_add(1).max(1);
             (*task_ptr).cancel.activate(next_gen);
@@ -1838,6 +1935,25 @@ impl BexTaskSlab {
         }
     }
 
+    /// Drops any unfinished [`RootCall`] boxes still stored in slab slots after
+    /// all workers have stopped (e.g. during embedder shutdown).
+    ///
+    /// # Safety
+    /// Must only be called when no scheduler worker is executing tasks concurrently.
+    pub unsafe fn drop_pending_root_calls(&self) {
+        let count = self.chunk_count.load(Ordering::Acquire);
+        for c in 0..count {
+            let chunk_ptr = self.chunks[c].load(Ordering::Acquire);
+            if chunk_ptr.is_null() {
+                continue;
+            }
+            for i in 0..TASKS_PER_SLAB {
+                let task = unsafe { &raw mut (*chunk_ptr)[i] };
+                let _ = unsafe { (*task).root_call.take() };
+            }
+        }
+    }
+
     /// Drops any BEP-092 `active_async_op` chains still attached to non-free
     /// tasks during scheduler teardown so boxed Rust futures run their `Drop`.
     ///
@@ -1908,6 +2024,9 @@ unsafe fn visit_single_task_roots(
         visitor.visit_value(&raw mut (*task).entry, false);
         for arg in &mut (*task).boot_args {
             visitor.visit_value(ptr::from_mut(arg), false);
+        }
+        for ty_arg in &mut (*task).boot_type_args {
+            visitor.visit_value(ptr::from_mut(ty_arg), false);
         }
         visitor.visit_value(&raw mut (*task).park_val0, false);
         visitor.visit_value(&raw mut (*task).boot_out, false);

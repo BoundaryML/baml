@@ -226,7 +226,7 @@ mod tests {
             "`ai/` can't be a namespace: generated clients have a module of their own called \
              `ai`. Rename it, or call it `_ai/` if it shouldn't be a namespace"
         );
-        for name in ["baml", "ai", "reflect", "vendor"] {
+        for name in ["baml", "ai", "reflect", "sap", "vendor"] {
             assert!(message(name, name, true).is_some(), "{name}");
             assert_eq!(message(name, name, false), None, "{name}");
         }

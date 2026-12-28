@@ -20,10 +20,11 @@ SourceFile@0..245
         path: DottedName@34..45
           head: Name@34..45
             token: Word "description" @34..45
-        args: AttrArgs@45..69
+        args: ArgList@45..69
           l: LParen "(" @45..46
-          args: StringLit@46..68
-            token: LegacyHashString "#\"legacy description\"#" @46..68
+          args: Arg@46..68
+            value: StringLit@46..68
+              token: LegacyHashString "#\"legacy description\"#" @46..68
           r: RParen ")" @68..69
     r: RBrace "}" @70..71
   items: FunctionDef@73..245

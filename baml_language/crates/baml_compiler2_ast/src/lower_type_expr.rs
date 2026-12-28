@@ -64,10 +64,12 @@ pub(crate) fn lower_from_type_name_with_generic_args(
                     value: Box::new(value),
                 }
             }
-            // `json` names its alias and `image` its class, each by the
-            // declaration's path in the language package.
-            AliasTarget::Json | AliasTarget::Media(_) => {
-                let definition = alias.definition.expect("json and media have declarations");
+            // `json` names its alias and `image` / `set` name their classes,
+            // each by the declaration's path in the language package.
+            AliasTarget::Json | AliasTarget::Media(_) | AliasTarget::Set => {
+                let definition = alias
+                    .definition
+                    .expect("json, media, and set have declarations");
                 TypeExprKind::Path {
                     path: definition.source_path(),
                     generic_args,

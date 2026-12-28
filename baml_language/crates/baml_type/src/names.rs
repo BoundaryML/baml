@@ -343,10 +343,15 @@ impl QualifiedTypeName<Package> {
 
     /// The user-facing display name (legacy `TypeName::display_name`): the
     /// artifact's own package is elided, dependency packages are kept. A
-    /// `baml.media` class shows as the keyword that names it (`image`).
+    /// `baml.media` class or `baml.Set` shows as the keyword that names it
+    /// (`image`, `set`).
     pub fn display_name(&self) -> Name {
         if let Some(alias) = crate::compiler_aliases::by_type_name(self)
-            && matches!(alias.target, crate::compiler_aliases::AliasTarget::Media(_))
+            && matches!(
+                alias.target,
+                crate::compiler_aliases::AliasTarget::Media(_)
+                    | crate::compiler_aliases::AliasTarget::Set
+            )
         {
             return Name::new(alias.display_name());
         }

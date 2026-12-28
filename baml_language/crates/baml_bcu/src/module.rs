@@ -265,6 +265,23 @@ pub enum FuncKey {
     PackageInit,
     /// This package's test initializer (`pkg.tests()`).
     TestInit,
+    /// Zero-arg pure thunk synthesizing a fresh typed tag instance attached to
+    /// `owner` (a local class or enum), optional member index (field/variant),
+    /// and tag index in declaration order.
+    TagThunk {
+        owner: TypeDefId,
+        member: Option<u32>,
+        index: u32,
+    },
+}
+
+/// One typed tag attached to a class, class field, enum, or enum variant.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct LocalTagEntry {
+    /// Concrete tag class (`ClassObject` head).
+    pub tag_class: TypeDefId,
+    /// Zero-arg pure thunk returning a fresh instance of `tag_class`.
+    pub thunk: FuncId,
 }
 
 /// A module-local nominal type definition with its runtime declaration metadata.
@@ -322,6 +339,8 @@ pub struct LocalClassDecl {
     pub methods: Vec<(Name, FuncId)>,
     /// Optional BEP-042 `cleanup` finalizer method.
     pub cleanup: Option<FuncId>,
+    /// Typed `@@` tags attached to this class, in declaration order.
+    pub tags: Vec<LocalTagEntry>,
 }
 
 /// Runtime metadata for one field of a locally-declared class.
@@ -344,6 +363,8 @@ pub struct LocalClassField {
     pub json_fallback: bool,
     pub json_omit_null: bool,
     pub redact: bool,
+    /// Typed `@` tags attached to this field, in declaration order.
+    pub tags: Vec<LocalTagEntry>,
 }
 
 /// Runtime metadata for a locally-declared enum.
@@ -354,6 +375,8 @@ pub struct LocalEnumDecl {
     pub description: Option<String>,
     pub alias: Option<String>,
     pub docstring: Option<String>,
+    /// Typed `@@` tags attached to this enum, in declaration order.
+    pub tags: Vec<LocalTagEntry>,
 }
 
 /// Runtime metadata for one variant of a locally-declared enum.
@@ -365,6 +388,8 @@ pub struct LocalEnumVariant {
     pub docstring: Option<String>,
     pub skip: bool,
     pub json_rename: Option<String>,
+    /// Typed `@` tags attached to this variant, in declaration order.
+    pub tags: Vec<LocalTagEntry>,
 }
 
 /// Runtime metadata for a locally-declared interface.

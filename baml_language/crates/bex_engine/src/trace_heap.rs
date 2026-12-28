@@ -450,7 +450,6 @@ impl TraceSnapshotBuilder {
                 | bex_vm_types::RustPayload::ReservedSpan(_)
                 | bex_vm_types::RustPayload::File(_)
                 | bex_vm_types::RustPayload::Glob(_)
-                | bex_vm_types::RustPayload::OutputFormat(_)
                 | bex_vm_types::RustPayload::Lock(_)
                 | bex_vm_types::RustPayload::TcpStream(_)
                 | bex_vm_types::RustPayload::TcpListener(_)
@@ -861,6 +860,7 @@ mod tests {
                 owner: bex_vm_types::types::Owner::anonymous(),
                 telemetry_definition: bex_vm_types::DefinitionCell::default(),
                 redact: false,
+                tags: Vec::new(),
             })));
         let host_owned =
             permit
@@ -930,6 +930,7 @@ mod tests {
             json_rename: None,
             json_omit_null: false,
             redact: false,
+            tags: Vec::new(),
         };
         let class = bex_vm_types::Class {
             media: Some(baml_type::MediaKind::Image),
@@ -954,6 +955,7 @@ mod tests {
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
             redact: false,
+            tags: Vec::new(),
         };
         let names = bex_vm::package_baml::media::field_names(&class);
         let class = permit.tlab_mut().alloc(Object::Class(Box::new(class)));

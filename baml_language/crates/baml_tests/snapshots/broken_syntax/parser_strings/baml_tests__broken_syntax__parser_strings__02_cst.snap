@@ -19,10 +19,11 @@ SourceFile@41..547
         path: DottedName@89..94
           head: Name@89..94
             token: Word "alias" @89..94
-        args: AttrArgs@94..113
+        args: ArgList@94..113
           l: LParen "(" @94..95
-          args: StringLit@95..112
-            token: String "\"He said 'hello'\"" @95..112
+          args: Arg@95..112
+            value: StringLit@95..112
+              token: String "\"He said 'hello'\"" @95..112
           r: RParen ")" @112..113
     members: Field@116..166
       name: Name@116..132
@@ -35,7 +36,7 @@ SourceFile@41..547
         path: DottedName@141..146
           head: Name@141..146
             token: Word "alias" @141..146
-        args: AttrArgs@146..166
+        args: ArgList@146..166
           l: LParen "(" @146..147
           r: RParen ")" @165..166
     members: Field@169..226
@@ -49,10 +50,11 @@ SourceFile@41..547
         path: DottedName@196..201
           head: Name@196..201
             token: Word "alias" @196..201
-        args: AttrArgs@201..226
+        args: ArgList@201..226
           l: LParen "(" @201..202
-          args: StringLit@202..225
-            token: String "\"The \\\"quote\\\" is here\"" @202..225
+          args: Arg@202..225
+            value: StringLit@202..225
+              token: String "\"The \\\"quote\\\" is here\"" @202..225
           r: RParen ")" @225..226
     members: Field@229..293
       name: Name@229..244
@@ -65,10 +67,11 @@ SourceFile@41..547
         path: DottedName@253..264
           head: Name@253..264
             token: Word "description" @253..264
-        args: AttrArgs@264..293
+        args: ArgList@264..293
           l: LParen "(" @264..265
-          args: StringLit@265..292
-            token: String "\"It's \\\"really\\\" 'complex'\"" @265..292
+          args: Arg@265..292
+            value: StringLit@265..292
+              token: String "\"It's \\\"really\\\" 'complex'\"" @265..292
           r: RParen ")" @292..293
     members: Field@296..343
       name: Name@296..305
@@ -81,10 +84,11 @@ SourceFile@41..547
         path: DottedName@314..319
           head: Name@314..319
             token: Word "alias" @314..319
-        args: AttrArgs@319..343
+        args: ArgList@319..343
           l: LParen "(" @319..320
-          args: StringLit@320..342
-            token: String "\"{\\\"key\\\": \\\"value\\\"}\"" @320..342
+          args: Arg@320..342
+            value: StringLit@320..342
+              token: String "\"{\\\"key\\\": \\\"value\\\"}\"" @320..342
           r: RParen ")" @342..343
     r: RBrace "}" @344..345
   items: FunctionDef@382..547
@@ -137,7 +141,7 @@ SourceFile@41..547
           parts: TemplateChunk "'!\"\n  " @538..544
           close: BacktickEnd "`" @544..545
       r: RBrace "}" @546..547
-error @147..148: expected attribute argument, found error
+error @147..148: expected expression, found error
 === raw_strings.baml ===
 SourceFile@55..529
   items: ClassDef@55..364
@@ -156,10 +160,11 @@ SourceFile@55..529
         path: DottedName@91..102
           head: Name@91..102
             token: Word "description" @91..102
-        args: AttrArgs@102..118
+        args: ArgList@102..118
           l: LParen "(" @102..103
-          args: StringLit@103..117
-            token: LegacyHashString "#\"raw string\"#" @103..117
+          args: Arg@103..117
+            value: StringLit@103..117
+              token: LegacyHashString "#\"raw string\"#" @103..117
           r: RParen ")" @117..118
     members: Field@121..182
       name: Name@121..132
@@ -172,10 +177,11 @@ SourceFile@55..529
         path: DottedName@141..152
           head: Name@141..152
             token: Word "description" @141..152
-        args: AttrArgs@152..182
+        args: ArgList@152..182
           l: LParen "(" @152..153
-          args: StringLit@153..181
-            token: LegacyHashString "#\"contains \"quotes\" easily\"#" @153..181
+          args: Arg@153..181
+            value: StringLit@153..181
+              token: LegacyHashString "#\"contains \"quotes\" easily\"#" @153..181
           r: RParen ")" @181..182
     members: Field@185..247
       name: Name@185..195
@@ -188,10 +194,11 @@ SourceFile@55..529
         path: DottedName@204..215
           head: Name@204..215
             token: Word "description" @204..215
-        args: AttrArgs@215..247
+        args: ArgList@215..247
           l: LParen "(" @215..216
-          args: StringLit@216..246
-            token: LegacyHashString "##\"contains #\"hash\"# inside\"##" @216..246
+          args: Arg@216..246
+            value: StringLit@216..246
+              token: LegacyHashString "##\"contains #\"hash\"# inside\"##" @216..246
           r: RParen ")" @246..247
     members: Field@250..362
       name: Name@250..259
@@ -204,10 +211,11 @@ SourceFile@55..529
         path: DottedName@268..279
           head: Name@268..279
             token: Word "description" @268..279
-        args: AttrArgs@279..362
+        args: ArgList@279..362
           l: LParen "(" @279..280
-          args: StringLit@280..361
-            token: LegacyHashString "###\"\n    This is a multiline\n    raw string with \"quotes\"\n    and #hashes#\n  \"###" @280..361
+          args: Arg@280..361
+            value: StringLit@280..361
+              token: LegacyHashString "###\"\n    This is a multiline\n    raw string with \"quotes\"\n    and #hashes#\n  \"###" @280..361
           r: RParen ")" @361..362
     r: RBrace "}" @363..364
   items: FunctionDef@366..529
@@ -275,10 +283,11 @@ SourceFile@53..387
         path: DottedName@89..94
           head: Name@89..94
             token: Word "alias" @89..94
-        args: AttrArgs@94..103
+        args: ArgList@94..103
           l: LParen "(" @94..95
-          args: StringLit@95..102
-            token: String "\"hello\"" @95..102
+          args: Arg@95..102
+            value: StringLit@95..102
+              token: String "\"hello\"" @95..102
           r: RParen ")" @102..103
     members: Field@106..135
       name: Name@106..111
@@ -291,10 +300,11 @@ SourceFile@53..387
         path: DottedName@120..131
           head: Name@120..131
             token: Word "description" @120..131
-        args: AttrArgs@131..135
+        args: ArgList@131..135
           l: LParen "(" @131..132
-          args: StringLit@132..134
-            token: String "\"\"" @132..134
+          args: Arg@132..134
+            value: StringLit@132..134
+              token: String "\"\"" @132..134
           r: RParen ")" @134..135
     members: Field@138..178
       name: Name@138..149
@@ -307,10 +317,11 @@ SourceFile@53..387
         path: DottedName@158..163
           head: Name@158..163
             token: Word "alias" @158..163
-        args: AttrArgs@163..178
+        args: ArgList@163..178
           l: LParen "(" @163..164
-          args: StringLit@164..177
-            token: String "\"hello world\"" @164..177
+          args: Arg@164..177
+            value: StringLit@164..177
+              token: String "\"hello world\"" @164..177
           r: RParen ")" @177..178
     members: Field@181..234
       name: Name@181..193
@@ -323,10 +334,11 @@ SourceFile@53..387
         path: DottedName@202..213
           head: Name@202..213
             token: Word "description" @202..213
-        args: AttrArgs@213..234
+        args: ArgList@213..234
           l: LParen "(" @213..214
-          args: StringLit@214..233
-            token: String "\"line1\\nline2\\ttab\"" @214..233
+          args: Arg@214..233
+            value: StringLit@214..233
+              token: String "\"line1\\nline2\\ttab\"" @214..233
           r: RParen ")" @233..234
     members: Field@237..284
       name: Name@237..248
@@ -339,10 +351,11 @@ SourceFile@53..387
         path: DottedName@257..262
           head: Name@257..262
             token: Word "alias" @257..262
-        args: AttrArgs@262..284
+        args: ArgList@262..284
           l: LParen "(" @262..263
-          args: StringLit@263..283
-            token: String "\"She said \\\"hello\\\"\"" @263..283
+          args: Arg@263..283
+            value: StringLit@263..283
+              token: String "\"She said \\\"hello\\\"\"" @263..283
           r: RParen ")" @283..284
     r: RBrace "}" @285..286
   items: FunctionDef@318..387
@@ -390,10 +403,11 @@ SourceFile@47..1038
         path: DottedName@111..116
           head: Name@111..116
             token: Word "alias" @111..116
-        args: AttrArgs@116..124
+        args: ArgList@116..124
           l: LParen "(" @116..117
-          args: StringLit@117..123
-            token: String "\"🎉\"" @117..123
+          args: Arg@117..123
+            value: StringLit@117..123
+              token: String "\"🎉\"" @117..123
           r: RParen ")" @123..124
     members: Field@127..171
       name: Name@127..141
@@ -406,10 +420,11 @@ SourceFile@47..1038
         path: DottedName@150..155
           head: Name@150..155
             token: Word "alias" @150..155
-        args: AttrArgs@155..171
+        args: ArgList@155..171
           l: LParen "(" @155..156
-          args: StringLit@156..170
-            token: String "\"🎉🎊🎈\"" @156..170
+          args: Arg@156..170
+            value: StringLit@156..170
+              token: String "\"🎉🎊🎈\"" @156..170
           r: RParen ")" @170..171
     members: Field@174..232
       name: Name@174..187
@@ -422,10 +437,11 @@ SourceFile@47..1038
         path: DottedName@196..207
           head: Name@196..207
             token: Word "description" @196..207
-        args: AttrArgs@207..232
+        args: ArgList@207..232
           l: LParen "(" @207..208
-          args: StringLit@208..231
-            token: String "\"Hello 👋 World 🌍\"" @208..231
+          args: Arg@208..231
+            value: StringLit@208..231
+              token: String "\"Hello 👋 World 🌍\"" @208..231
           r: RParen ")" @231..232
     members: Field@263..300
       name: Name@263..270
@@ -438,10 +454,11 @@ SourceFile@47..1038
         path: DottedName@279..284
           head: Name@279..284
             token: Word "alias" @279..284
-        args: AttrArgs@284..300
+        args: ArgList@284..300
           l: LParen "(" @284..285
-          args: StringLit@285..299
-            token: String "\"你好世界\"" @285..299
+          args: Arg@285..299
+            value: StringLit@285..299
+              token: String "\"你好世界\"" @285..299
           r: RParen ")" @299..300
     members: Field@303..352
       name: Name@303..309
@@ -454,10 +471,11 @@ SourceFile@47..1038
         path: DottedName@318..323
           head: Name@318..323
             token: Word "alias" @318..323
-        args: AttrArgs@323..352
+        args: ArgList@323..352
           l: LParen "(" @323..324
-          args: StringLit@324..351
-            token: String "\"مرحبا بالعالم\"" @324..351
+          args: Arg@324..351
+            value: StringLit@324..351
+              token: String "\"مرحبا بالعالم\"" @324..351
           r: RParen ")" @351..352
     members: Field@355..402
       name: Name@355..363
@@ -470,10 +488,11 @@ SourceFile@47..1038
         path: DottedName@372..377
           head: Name@372..377
             token: Word "alias" @372..377
-        args: AttrArgs@377..402
+        args: ArgList@377..402
           l: LParen "(" @377..378
-          args: StringLit@378..401
-            token: String "\"こんにちは世界\"" @378..401
+          args: Arg@378..401
+            value: StringLit@378..401
+              token: String "\"こんにちは世界\"" @378..401
           r: RParen ")" @401..402
     members: Field@405..449
       name: Name@405..412
@@ -486,10 +505,11 @@ SourceFile@47..1038
         path: DottedName@421..426
           head: Name@421..426
             token: Word "alias" @421..426
-        args: AttrArgs@426..449
+        args: ArgList@426..449
           l: LParen "(" @426..427
-          args: StringLit@427..448
-            token: String "\"Привет мир\"" @427..448
+          args: Arg@427..448
+            value: StringLit@427..448
+              token: String "\"Привет мир\"" @427..448
           r: RParen ")" @448..449
     members: Field@479..527
       name: Name@479..491
@@ -502,10 +522,11 @@ SourceFile@47..1038
         path: DottedName@500..511
           head: Name@500..511
             token: Word "description" @500..511
-        args: AttrArgs@511..527
+        args: ArgList@511..527
           l: LParen "(" @511..512
-          args: StringLit@512..526
-            token: String "\"α + β = γ\"" @512..526
+          args: Arg@512..526
+            value: StringLit@512..526
+              token: String "\"α + β = γ\"" @512..526
           r: RParen ")" @526..527
     members: Field@530..587
       name: Name@530..538
@@ -518,10 +539,11 @@ SourceFile@47..1038
         path: DottedName@547..552
           head: Name@547..552
             token: Word "alias" @547..552
-        args: AttrArgs@552..587
+        args: ArgList@552..587
           l: LParen "(" @552..553
-          args: StringLit@553..586
-            token: String "\"Price: €100 or $120 or ¥1000\"" @553..586
+          args: Arg@553..586
+            value: StringLit@553..586
+              token: String "\"Price: €100 or $120 or ¥1000\"" @553..586
           r: RParen ")" @586..587
     members: Field@590..643
       name: Name@590..596
@@ -534,10 +556,11 @@ SourceFile@47..1038
         path: DottedName@605..616
           head: Name@605..616
             token: Word "description" @605..616
-        args: AttrArgs@616..643
+        args: ArgList@616..643
           l: LParen "(" @616..617
-          args: StringLit@617..642
-            token: String "\"→ ← ↑ ↓ ⇒ ⇐\"" @617..642
+          args: Arg@617..642
+            value: StringLit@617..642
+              token: String "\"→ ← ↑ ↓ ⇒ ⇐\"" @617..642
           r: RParen ")" @642..643
     members: Field@685..726
       name: Name@685..695
@@ -550,10 +573,11 @@ SourceFile@47..1038
         path: DottedName@704..709
           head: Name@704..709
             token: Word "alias" @704..709
-        args: AttrArgs@709..726
+        args: ArgList@709..726
           l: LParen "(" @709..710
-          args: StringLit@710..725
-            token: String "\"Hello\u{200b}World\"" @710..725
+          args: Arg@710..725
+            value: StringLit@710..725
+              token: String "\"Hello\u{200b}World\"" @710..725
           r: RParen ")" @725..726
     members: Field@758..805
       name: Name@758..770
@@ -566,10 +590,11 @@ SourceFile@47..1038
         path: DottedName@779..784
           head: Name@779..784
             token: Word "alias" @779..784
-        args: AttrArgs@784..805
+        args: ArgList@784..805
           l: LParen "(" @784..785
-          args: StringLit@785..804
-            token: String "\"\u{200f}Hello World\u{200f}\"" @785..804
+          args: Arg@785..804
+            value: StringLit@785..804
+              token: String "\"\u{200f}Hello World\u{200f}\"" @785..804
           r: RParen ")" @804..805
     r: RBrace "}" @833..834
   items: FunctionDef@882..1038

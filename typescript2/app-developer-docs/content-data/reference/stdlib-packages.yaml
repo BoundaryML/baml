@@ -2,6 +2,7 @@ packages:
   - baml
   - reflect
   - trace
+  - sap
   - testing
   - assert
   - log

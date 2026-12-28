@@ -27,7 +27,7 @@ use std::{
 use bex2_heap_types::ValueHeaderFlags;
 use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CellObject,
-    ClassObject, ClosureObject, EnumVariantObject, FutureObject, HostClosureObject,
+    ClassObject, ClosureObject, EnumVariantObject, FutureFlags, FutureObject, HostClosureObject,
     ImplRuleTableObject, InstanceObject, MapEntriesObject, MapEntry, MapIndexObject, MapObject,
     Object, ObjectHeader, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject,
     RustInstanceData, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
@@ -137,6 +137,21 @@ const _: () = {
 /// Dropped post-STW inside `Mutator::in_native` by [`PendingEntombs::entomb_all`],
 /// allowing the dead object's Nursery slot, Immix block, or LOS extent to be
 /// reclaimed immediately during STW.
+struct WatchedCallback {
+    func: unsafe extern "C" fn(*mut c_void),
+    data: *mut c_void,
+}
+
+// SAFETY: Embedder callbacks run once after STW resumes with owned `data`.
+unsafe impl Send for WatchedCallback {}
+
+impl Drop for WatchedCallback {
+    fn drop(&mut self) {
+        // SAFETY: Embedder callback contract from `Heap::watch_future`.
+        unsafe { (self.func)(self.data) };
+    }
+}
+
 #[allow(dead_code)]
 enum DeferredDrop {
     String(StringObject),
@@ -146,6 +161,7 @@ enum DeferredDrop {
     Type(TypeObject),
     RustInstance(RustInstanceData),
     HostClosureHandle(ThinArc<()>),
+    WatchedFuture(WatchedCallback),
 }
 
 // SAFETY: Every variant holds thread-safe owned resources (`SharedStr`/`ThinArc`,
@@ -1023,7 +1039,8 @@ fn deferred_drop_external_backing(deferred: &DeferredDrop) -> Option<usize> {
         DeferredDrop::BytesArc(a) => (!a.is_empty()).then_some(a.as_ptr() as usize),
         DeferredDrop::Type(_)
         | DeferredDrop::RustInstance(_)
-        | DeferredDrop::HostClosureHandle(_) => None,
+        | DeferredDrop::HostClosureHandle(_)
+        | DeferredDrop::WatchedFuture(_) => None,
     }
 }
 
@@ -1648,6 +1665,35 @@ fn collect_minor_stw(
         *young_drops = surviving_young;
     }
 
+    // 5b. Sweep watched futures residing in Nursery (`from_start..from_end`).
+    {
+        let mut guard = heap.watched_futures.lock().unwrap();
+        let mut surviving = Vec::with_capacity(guard.len());
+        for mut w in guard.drain(..) {
+            let addr = w.future.addr().as_ptr() as usize;
+            if addr >= from_start && addr < from_end {
+                if let Some(fwd) = unsafe { read_forwarded(addr) } {
+                    w.future = unsafe { fwd.cast::<FutureObject>() };
+                    surviving.push(w);
+                } else {
+                    let flags = unsafe { w.future.as_ref().flags.load(Ordering::Acquire) };
+                    let func = if flags & FutureFlags::OBSERVED.bits() == 0 {
+                        w.on_unobserved
+                    } else {
+                        w.on_observed
+                    };
+                    deferred_drops.push(DeferredDrop::WatchedFuture(WatchedCallback {
+                        func,
+                        data: w.data,
+                    }));
+                }
+            } else {
+                surviving.push(w);
+            }
+        }
+        *guard = surviving;
+    }
+
     // All young droppables were just swept: clear young pressure counters,
     // record surviving young external bytes for external-byte cap enforcement,
     // and charge droppables promoted into Old-Gen/LOS toward Major escalation.
@@ -2071,6 +2117,49 @@ fn collect_major_stw(
     let mut live_owned = 0usize;
     let mut seen_live_backings = std::collections::HashMap::new();
     let mut deferred_drops = Vec::new();
+    // 4a. Sweep watched futures across Nursery, Old-Gen, and LOS before defrag.
+    {
+        let mut guard = heap.watched_futures.lock().unwrap();
+        let mut surviving = Vec::with_capacity(guard.len());
+        for mut w in guard.drain(..) {
+            let addr = w.future.addr().as_ptr() as usize;
+            let live_ptr = if addr >= from_start && addr < from_end {
+                unsafe { read_forwarded(addr) }.map(|fwd| unsafe { fwd.cast::<FutureObject>() })
+            } else if heap.in_old(addr) {
+                let spaces = unsafe { &*heap.spaces.get() };
+                let blk_idx = spaces.immix.block_index(addr);
+                spaces
+                    .immix
+                    .block(blk_idx)
+                    .is_marked(addr)
+                    .then_some(w.future)
+            } else if heap.in_large_object_space(addr) {
+                let los = heap.large_object_space.lock().unwrap();
+                los.objects
+                    .get(&addr)
+                    .is_some_and(|entry| entry.marked)
+                    .then_some(w.future)
+            } else {
+                Some(w.future)
+            };
+            if let Some(new_ptr) = live_ptr {
+                w.future = new_ptr;
+                surviving.push(w);
+            } else {
+                let flags = unsafe { w.future.as_ref().flags.load(Ordering::Acquire) };
+                let func = if flags & FutureFlags::OBSERVED.bits() == 0 {
+                    w.on_unobserved
+                } else {
+                    w.on_observed
+                };
+                deferred_drops.push(DeferredDrop::WatchedFuture(WatchedCallback {
+                    func,
+                    data: w.data,
+                }));
+            }
+        }
+        *guard = surviving;
+    }
     {
         let mut young_drops = heap.young_droppables.lock().unwrap();
         let mut old_drops = heap.old_droppables.lock().unwrap();
@@ -2246,6 +2335,9 @@ fn collect_major_stw(
         }
         for p in heap.old_cleanup_instances.lock().unwrap().iter_mut() {
             unsafe { fixup.fixup_word((&raw mut *p).cast::<usize>()) };
+        }
+        for w in heap.watched_futures.lock().unwrap().iter_mut() {
+            unsafe { fixup.fixup_word((&raw mut w.future).cast::<usize>()) };
         }
 
         // Fixup all marked objects in non-evacuating `scan_blocks` & live non-`noscan` LOS.

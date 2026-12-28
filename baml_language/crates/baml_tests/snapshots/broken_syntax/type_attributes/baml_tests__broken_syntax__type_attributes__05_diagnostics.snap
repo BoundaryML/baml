@@ -47,6 +47,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                  ╰── expected `'>'`, found `'@'`
     ╰────
 
+  [type] E0015
+
+  × unknown tag `alias`
+    ╭─[nested.baml:16:19]
+ 16 │   field map<NFoo @alias("key"), NBar>
+    ·                   ─────
+    ╰────
+
   [parse] E0010
 
   × invalid syntax
@@ -81,6 +89,14 @@ source: crates/baml_tests/src/generated_tests.rs
  20 │   field map<NFoo @stream.done, NBar>
     ·                  ┬
     ·                  ╰── expected `'>'`, found `'@'`
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `stream.done`
+    ╭─[nested.baml:20:19]
+ 20 │   field map<NFoo @stream.done, NBar>
+    ·                   ───────────
     ╰────
 
   [parse] E0010
@@ -119,6 +135,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·               ╰── Unexpected '@' in type expression
     ╰────
 
+  [type] E0015
+
+  × unknown tag `stream.done`
+    ╭─[nested.baml:28:35]
+ 28 │   field (NFoo @alias("inner"))[] @stream.done
+    ·                                   ───────────
+    ╰────
+
   [parse] E0010
 
   × invalid syntax
@@ -126,6 +150,14 @@ source: crates/baml_tests/src/generated_tests.rs
  32 │   field (NFoo @alias("inner")) @alias("outer")
     ·               ┬
     ·               ╰── Unexpected '@' in type expression
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+    ╭─[nested.baml:32:33]
+ 32 │   field (NFoo @alias("inner")) @alias("outer")
+    ·                                 ─────
     ╰────
 
   [hir] E0171
@@ -144,6 +176,14 @@ source: crates/baml_tests/src/generated_tests.rs
  36 │   field map<string, map<NFoo @alias("key"), NBar>>
     ·                              ┬
     ·                              ╰── expected `'>'`, found `'@'`
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+    ╭─[nested.baml:36:31]
+ 36 │   field map<string, map<NFoo @alias("key"), NBar>>
+    ·                               ─────
     ╰────
 
   [parse] E0010
@@ -236,6 +276,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                                 ╰── expected `function body`, found `'@'`
     ╰────
 
+  [type] E0015
+
+  × unknown tag `stream.done`
+   ╭─[unions.baml:9:18]
+ 9 │   field UA | UB @stream.done | UC
+   ·                  ───────────
+   ╰────
+
   [parse] E0010
 
   × unexpected token
@@ -253,6 +301,14 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                                ─┬
    ·                                 ╰── field 'UC' is missing a type annotation
    ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+    ╭─[unions.baml:13:13]
+ 13 │   field UA @alias("first") | UB | UC
+    ·             ─────
+    ╰────
 
   [parse] E0010
 
@@ -290,6 +346,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                                    ╰── field 'UC' is missing a type annotation
     ╰────
 
+  [type] E0015
+
+  × unknown tag `stream.done`
+    ╭─[unions.baml:17:18]
+ 17 │   field UA | UB @stream.done | UC @alias("trailing")
+    ·                  ───────────
+    ╰────
+
   [parse] E0010
 
   × unexpected token
@@ -306,6 +370,14 @@ source: crates/baml_tests/src/generated_tests.rs
  17 │   field UA | UB @stream.done | UC @alias("trailing")
     ·                                ─┬
     ·                                 ╰── field 'UC' is missing a type annotation
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+    ╭─[unions.baml:17:36]
+ 17 │   field UA | UB @stream.done | UC @alias("trailing")
+    ·                                    ─────
     ╰────
 
   [parse] E0010

@@ -9,7 +9,7 @@
 //! generator-specific: transparent alias expansion, attribute-free structural
 //! identity, order-independent union interning, and the typed/dynamic threshold.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use baml_base::{ConcreteMediaKind, Literal, Name as BaseName, qualified_name::BAML_JSON_JSON};
 use baml_sdkgen_types::{
@@ -55,6 +55,11 @@ pub(crate) enum GoTy {
     Opaque(Name, Box<[Self]>),
     /// A Go type parameter projected from the compiler-owned BAML `TypeVar`.
     TypeVar(BaseName),
+    /// A reference to a recursive type alias (`type RecList = int |
+    /// RecList[]`), the alias's own Go type: a union-bodied alias is an
+    /// alias of its union's struct, any other a defined type
+    /// (`type Nested []Nested`), so the cycle goes through a named type.
+    RecursiveAlias(Name),
     Literal(GoLiteral),
     Class(Name, Box<[Self]>),
     Enum(Name),
@@ -92,6 +97,13 @@ pub(crate) enum GoLiteral {
 pub(crate) struct GoUnionKey(Box<[GoTy]>);
 
 impl GoUnionKey {
+    /// The key of a union of `members` (in the key's own order).
+    pub(crate) fn from_members(members: &[GoTy]) -> Self {
+        Self(members.to_vec().into_boxed_slice())
+    }
+}
+
+impl GoUnionKey {
     pub(crate) fn members(&self) -> &[GoTy] {
         &self.0
     }
@@ -101,6 +113,10 @@ impl GoUnionKey {
 pub(crate) struct GoTupleKey(Box<[GoTy]>);
 
 impl GoTupleKey {
+    pub(crate) fn from_slots(slots: Vec<GoTy>) -> Self {
+        Self(slots.into_boxed_slice())
+    }
+
     pub(crate) fn slots(&self) -> &[GoTy] {
         &self.0
     }
@@ -270,9 +286,34 @@ pub(crate) struct GoTypeProjection<'a> {
     typed_unions: BTreeMap<BaseName, BTreeSet<GoUnionKey>>,
     typed_tuples: BTreeMap<BaseName, BTreeSet<GoTupleKey>>,
     callback_options: BTreeMap<BaseName, BTreeSet<GoFunctionKey>>,
+    /// A BAML type each union key was projected from (the first seen): the
+    /// shared union rules (`baml_sdkgen_types::UnionNamer`) work on it.
+    union_sources: std::cell::RefCell<HashMap<GoUnionKey, Vec<Ty>>>,
 }
 
 impl<'a> GoTypeProjection<'a> {
+    /// The symbol pool the types come from.
+    pub(crate) fn pool(&self) -> &'a SymbolPool {
+        self.pool
+    }
+
+    /// A BAML type `key` was projected from.
+    pub(crate) fn union_source(&self, key: &GoUnionKey) -> Option<Ty> {
+        self.union_sources
+            .borrow()
+            .get(key)
+            .and_then(|sources| sources.first().cloned())
+    }
+
+    /// Every BAML type `key` was projected from (each way it is written).
+    pub(crate) fn union_sources(&self, key: &GoUnionKey) -> Vec<Ty> {
+        self.union_sources
+            .borrow()
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     pub(crate) fn new(pool: &'a SymbolPool, max_typed_union_arity: usize) -> Self {
         let mut projection = Self {
             pool,
@@ -280,6 +321,7 @@ impl<'a> GoTypeProjection<'a> {
             typed_unions: BTreeMap::new(),
             typed_tuples: BTreeMap::new(),
             callback_options: BTreeMap::new(),
+            union_sources: std::cell::RefCell::new(HashMap::new()),
         };
         projection.collect();
         projection
@@ -329,6 +371,53 @@ impl<'a> GoTypeProjection<'a> {
             .iter()
             .map(|(name, symbol)| (name.clone(), symbol))
             .collect::<Vec<_>>();
+        // An interface table's types: its view's methods in its own
+        // package, each implementation's methods (the view struct on the
+        // class) in the class's package.
+        let mut by_package: Vec<(BaseName, Vec<&Ty>)> = Vec::new();
+        for (name, symbol) in &symbols {
+            if let Symbol::Interface(interface) = symbol {
+                let mut tys = Vec::new();
+                for method in &interface.methods {
+                    tys.extend(function_tys(&method.function));
+                }
+                by_package.push((name.package().clone(), tys));
+                for implementation in &interface.implementations {
+                    let Ty::Class(class, _) = &implementation.for_ty else {
+                        continue;
+                    };
+                    let mut tys = implementation.interface_args.iter().collect::<Vec<_>>();
+                    tys.extend(implementation.associated_types.iter().map(|(_, ty)| ty));
+                    for method in &implementation.methods {
+                        tys.extend(function_tys(&method.function));
+                    }
+                    by_package.push((class.package().clone(), tys));
+                }
+            }
+        }
+        for (package, tys) in by_package {
+            let mut found = BTreeSet::new();
+            let mut tuples = BTreeSet::new();
+            let mut callbacks = BTreeSet::new();
+            for ty in tys {
+                let projected = self.project(ty);
+                collect_typed_unions(&projected, &mut found);
+                collect_typed_tuples(&projected, &mut tuples);
+                collect_callback_options(&projected, &mut callbacks);
+            }
+            self.typed_unions
+                .entry(package.clone())
+                .or_default()
+                .extend(found);
+            self.typed_tuples
+                .entry(package.clone())
+                .or_default()
+                .extend(tuples);
+            self.callback_options
+                .entry(package)
+                .or_default()
+                .extend(callbacks);
+        }
         for (name, symbol) in symbols {
             let tys: Vec<&Ty> = match &symbol {
                 Symbol::Function(function) => function_tys(function),
@@ -344,7 +433,7 @@ impl<'a> GoTypeProjection<'a> {
                     tys
                 }
                 Symbol::TypeAlias(alias) => vec![&alias.resolves_to],
-                Symbol::Enum(_) => Vec::new(),
+                Symbol::Enum(_) | Symbol::Interface(_) => Vec::new(),
             };
             let mut found = BTreeSet::new();
             let mut tuples = BTreeSet::new();
@@ -376,9 +465,10 @@ impl<'a> GoTypeProjection<'a> {
     fn crossing(&self, name: &Name) -> ClassCrossing {
         match self.pool.get(name) {
             Some(Symbol::Class(class)) => class.crossing,
-            Some(Symbol::Enum(_) | Symbol::Function(_) | Symbol::TypeAlias(_)) | None => {
-                ClassCrossing::Fields
-            }
+            Some(
+                Symbol::Enum(_) | Symbol::Function(_) | Symbol::TypeAlias(_) | Symbol::Interface(_),
+            )
+            | None => ClassCrossing::Fields,
         }
     }
 
@@ -402,6 +492,9 @@ impl<'a> GoTypeProjection<'a> {
                 Literal::Bool(value) => GoLiteral::Bool(*value),
             }),
             Ty::TypeVar(param) => GoTy::TypeVar(param.name().clone()),
+            // `T.Item`, kept only where Go types it (`projections`): the Go
+            // type parameter named after the associated type.
+            Ty::AssociatedTypeProjection { member, .. } => GoTy::TypeVar(member.clone()),
             Ty::Class(name, arguments) if is_reflect_kind_type(name) => match arguments.as_ref() {
                 [] => GoTy::ReflectedType,
                 [_, ..] => GoTy::Unsupported,
@@ -462,6 +555,7 @@ impl<'a> GoTypeProjection<'a> {
                     Symbol::TypeAlias(alias) if !alias.recursive => {
                         self.project_inner(&alias.resolves_to, aliases)
                     }
+                    Symbol::TypeAlias(_) => GoTy::RecursiveAlias(name.clone()),
                     _ => GoTy::Unsupported,
                 };
                 aliases.remove(name);
@@ -643,6 +737,14 @@ impl<'a> GoTypeProjection<'a> {
                 nullable,
             },
         };
+        if let GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } = &inner {
+            let source = Ty::Union(members.to_vec().into());
+            let mut sources = self.union_sources.borrow_mut();
+            let written = sources.entry(key.clone()).or_default();
+            if !written.contains(&source) {
+                written.push(source);
+            }
+        }
 
         if !nullable || matches!(inner, GoTy::DynamicUnion { .. } | GoTy::Null) {
             inner
@@ -688,6 +790,9 @@ impl<'a> GoTypeProjection<'a> {
                             projected.push(GoTy::Unsupported);
                         }
                     }
+                    // A recursive alias is a member of its own: it is what
+                    // breaks the cycle.
+                    Symbol::TypeAlias(_) => projected.push(GoTy::RecursiveAlias(name.clone())),
                     _ => projected.push(GoTy::Unsupported),
                 }
                 aliases.remove(name);
@@ -727,7 +832,7 @@ fn is_host_callable_error(name: &Name) -> bool {
     )
 }
 
-fn is_baml_json(name: &Name) -> bool {
+pub(crate) fn is_baml_json(name: &Name) -> bool {
     // Parse the canonical compiler-owned FQN into the typed identity rather
     // than recognizing arbitrary recursive aliases by their expansion.
     name == &Name::from_dotted_path(BAML_JSON_JSON)
@@ -1140,9 +1245,10 @@ mod tests {
         }
         let projection = GoTypeProjection::new(&pool, 3);
         assert_eq!(projection.project(&Ty::TypeAlias(canonical)), GoTy::Json);
+        // Another alias named `json` is a recursive alias of its own.
         assert_eq!(
-            projection.project(&Ty::TypeAlias(lookalike)),
-            GoTy::Unsupported
+            projection.project(&Ty::TypeAlias(lookalike.clone())),
+            GoTy::RecursiveAlias(lookalike)
         );
     }
 
@@ -1461,7 +1567,7 @@ mod tests {
         };
         let pool = SymbolPool::from([
             declared("reflect.Package", ClassCrossing::Opaque),
-            declared("baml.sap._ParseCache", ClassCrossing::Opaque),
+            declared("sap._ParseCache", ClassCrossing::Opaque),
             declared("ai.Prompt", ClassCrossing::Prompt),
             declared("ai.FunctionSpec", ClassCrossing::FunctionSpec),
             declared("user.Plain", ClassCrossing::Fields),
@@ -1478,9 +1584,9 @@ mod tests {
             GoTy::Opaque(Name::from_dotted_path("reflect.Package"), Box::new([]))
         );
         assert_eq!(
-            class("baml.sap._ParseCache", vec![Ty::Int]),
+            class("sap._ParseCache", vec![Ty::Int]),
             GoTy::Opaque(
-                Name::from_dotted_path("baml.sap._ParseCache"),
+                Name::from_dotted_path("sap._ParseCache"),
                 Box::new([GoTy::Int])
             )
         );

@@ -590,6 +590,9 @@ pub enum IntrinsicOp {
     ApplyTraceHook,
     /// Apply a standard mode hook directly, without a callable or Options value.
     BuiltinTraceHook(BuiltinTraceHook),
+    /// Keep the operand's GC root alive in stack maps until this program point
+    /// (lexical scope exit for locals that may hold a `baml.Cleanup` instance).
+    KeepAlive,
 }
 
 /// One operand an intrinsic takes: its name and the type of every value it may be.
@@ -611,6 +614,7 @@ impl IntrinsicOp {
             IntrinsicOp::BindType { .. } => vec![param("type", RuntimeTy::Type)],
             IntrinsicOp::ApplyTraceHook => vec![param("hook_result", RuntimeTy::Unknown)],
             IntrinsicOp::BuiltinTraceHook(_) => Vec::new(),
+            IntrinsicOp::KeepAlive => vec![param("value", RuntimeTy::Unknown)],
         }
     }
 }

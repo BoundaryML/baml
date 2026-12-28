@@ -602,7 +602,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        ClassAttributesRecipe, ClassObject, ClassObjectRecipe, EdgeRecipe, EnumVariantAttributes,
+        ClassObject, ClassObjectRecipe, EdgeRecipe, EnumVariantAttributes,
         EnumVariantAttributesRecipe, EnumVariantObject, EnumVariantObjectRecipe, FunctionIdentity,
         FunctionIdentityRecipe, ImageSection, ImageTextId, LocalNameRecipe, PackageKind,
         PackageKindRecipe, PackageObject, PackageObjectRecipe, RawFunctionObject,
@@ -774,12 +774,11 @@ mod tests {
                 name: "Red".to_owned(),
                 docstring: None,
                 attrs: EnumVariantAttributesRecipe {
-                    description: Some("a colour".to_owned()),
                     alias: Some("Red".to_owned()),
                     skip: true,
                     json_rename: None,
-                    other: (),
                 },
+                tags: Vec::new(),
             },
             &mut arena,
         );
@@ -805,13 +804,10 @@ mod tests {
         assert_eq!(&*read.name, "Red");
         assert!(read.docstring.is_none());
         let EnumVariantAttributes {
-            description,
             alias,
             skip,
             json_rename,
-            other: (),
         } = &read.attrs;
-        assert_eq!(description.as_deref(), Some("a colour"));
         assert_eq!(alias.as_deref(), Some("Red"));
         assert!(*skip);
         assert!(json_rename.is_none());
@@ -875,13 +871,7 @@ mod tests {
                     value: method_at.into(),
                 }],
                 cleanup: Some(7),
-                attrs: ClassAttributesRecipe {
-                    description: None,
-                    alias: Some("sq".to_owned()),
-                    stream_done: false,
-                    redact: true,
-                    other: (),
-                },
+                tags: Vec::new(),
                 rust_payload: RustPayloadKind::None,
                 fields: Vec::new(),
             },
@@ -963,8 +953,6 @@ mod tests {
             Some(memory.address(package_at))
         );
         assert_eq!(class.cleanup().get(), Some(7));
-        assert_eq!(class.attrs().alias.as_deref(), Some("sq"));
-        assert!(class.attrs().redact && !class.attrs().stream_done);
         // SAFETY: as above.
         let methods = unsafe { class.methods().as_slice_unchecked() };
         assert_eq!(methods.len(), 1);

@@ -5,15 +5,15 @@
 use baml_syntax::{
     Token,
     nodes::{
-        AnyAttrArg, AnyClassMember, AnyDoc, AnyEnumMember, AnyFunctionBody, AnyImplMember,
-        AnyInterfaceMember, AnyItem, AnyLlmField, AnyStringLike, AssocBound, AssocDefault,
-        AssocTypeDecl, AssocTypeDef, AttrArgs, Attribute, BacktickString, BlockAttr, BoundArm,
-        ClassDef, ClientField, DefaultValue, Directive, DirectiveKind, DocLine, DottedName,
-        EnumDef, EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds,
-        GenericParamList, HeaderLine, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, JinjaArg, LetItem, LlmBody, MethodSig, Name, Param, ParamList,
-        PathSegment, PromptField, RemovedItem, RequiresClause, ReturnType, SourceFile, StringLit,
-        TestDef, ThrowsClause, ToolsField, TypeAliasDef, TypeAscription, TypeBindingStmt,
+        AnyClassMember, AnyDoc, AnyEnumMember, AnyFunctionBody, AnyImplMember, AnyInterfaceMember,
+        AnyItem, AnyLlmField, AnyStringLike, ArgList, AssocBound, AssocDefault, AssocTypeDecl,
+        AssocTypeDef, Attribute, BacktickString, BlockAttr, BoundArm, ClassDef, ClientField,
+        DefaultValue, Directive, DirectiveKind, DocLine, DottedName, EnumDef, EnumVariant, Field,
+        FunctionDef, GenericParam, GenericParamBounds, GenericParamList, HeaderLine,
+        ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, LlmBody,
+        MethodSig, Name, Param, ParamList, PathSegment, PromptField, RemovedItem, RequiresClause,
+        ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, ToolsField, TypeAliasDef,
+        TypeAscription, TypeBindingStmt,
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, lit, punct,
@@ -377,12 +377,12 @@ impl Parse for Attribute {
     }
 }
 
-/// The `(args)` of an attribute whose name is there.
-fn attr_args(p: &mut Parser<'_, '_>, named: bool) -> Option<Id<AttrArgs>> {
+/// The `(args)` of an attribute whose name is there, parsed with normal call arguments.
+fn attr_args(p: &mut Parser<'_, '_>, named: bool) -> Option<Id<ArgList>> {
     if !named {
         return None;
     }
-    p.cur.eat::<punct::LParen>().map(|l| AttrArgs::parse(p, l))
+    p.cur.eat::<punct::LParen>().map(|l| ArgList::parse(p, l))
 }
 
 /// The `@attr`s trailing a field or enum variant. Attributes attach to
@@ -733,63 +733,6 @@ pub(crate) fn path_segments(
         }
     }
     segments
-}
-
-impl Parse for AttrArgs {
-    type Head = Token!["("];
-    fn parse(p: &mut Parser<'_, '_>, l: Self::Head) -> Id<Self> {
-        let args = p.sep_list(TokenKind::RParen, |p| attribute_arg(p));
-        let r = p.expect::<punct::RParen>();
-        p.alloc(Mark::of(l), AttrArgs { l, args, r })
-    }
-}
-
-/// `"text"`, a backtick template, `{{ jinja }}`, or one bare word.
-fn attribute_arg(p: &mut Parser<'_, '_>) -> Option<AnyAttrArg> {
-    if let Some(lit) = string_lit(p, StringSite::Literal) {
-        return Some(AnyAttrArg::String(lit));
-    }
-    if let Some(open) = p.cur.eat::<lit::BacktickStart>() {
-        return Some(AnyAttrArg::Backtick(BacktickString::parse(p, open)));
-    }
-    if p.cur.at(TokenKind::LBrace)
-        && p.cur.nth_is(1, TokenKind::LBrace)
-        && let Some(l1) = p.cur.eat::<punct::LBrace>()
-        && let Some(l2) = p.cur.eat::<punct::LBrace>()
-    {
-        return Some(AnyAttrArg::Jinja(JinjaArg::parse(p, (l1, l2))));
-    }
-    if let Some(name) = p.eat_name(Ident::KINDS) {
-        return Some(AnyAttrArg::Unquoted(name));
-    }
-    p.unexpected("attribute argument");
-    None
-}
-
-/// `… }}` after the `{{`, kept as its tokens.
-impl Parse for JinjaArg {
-    type Head = (Token!["{"], Token!["{"]);
-    fn parse(p: &mut Parser<'_, '_>, (l1, l2): Self::Head) -> Id<Self> {
-        let mark = Mark::of(l1);
-        let body = p.cur.mark();
-        while !(p.cur.at_end() || p.cur.at(TokenKind::RBrace) && p.cur.nth_is(1, TokenKind::RBrace))
-        {
-            p.cur.skip();
-        }
-        let tokens = p.cur.range_from(body);
-        let r1 = p.expect::<punct::RBrace>();
-        let r2 = p.expect::<punct::RBrace>();
-        p.alloc(
-            mark,
-            JinjaArg {
-                l1,
-                l2,
-                tokens,
-                r1,
-                r2,
-            },
-        )
-    }
 }
 
 // ----- generics and parameters ---------------------------------------------------------

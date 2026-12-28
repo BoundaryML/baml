@@ -64,13 +64,6 @@ pub fn package_address(
     }
 }
 
-/// A compile-time head packed into a wire name for the symbol pool
-/// ([`Viewpoint::wire_head`]): the viewer's own package `Local`, by identity,
-/// every other package under [`package_label`]. Never an identity.
-pub fn wire_head(db: &dyn baml_compiler2_hir::Db, viewer: SourceRoot, decl: &DeclName) -> TypeName {
-    Viewpoint::user_facing(db, viewer).wire_head(decl)
-}
-
 /// A compile-time head with its package always spelled under
 /// [`package_label`] ([`Viewpoint::labelled_head`]), for the export, whose
 /// ids name every package. Never an identity.
@@ -80,21 +73,6 @@ pub fn labelled_head(
     decl: &DeclName,
 ) -> TypeName {
     Viewpoint::user_facing(db, viewer).labelled_head(decl)
-}
-
-/// The wire package of `root` for a symbol pool keyed from `viewer`: `Local`
-/// for the viewer itself, by identity, else a dependency under
-/// [`package_label`] — the rule [`wire_head`] applies to a head.
-pub fn pool_package(
-    db: &dyn baml_compiler2_hir::Db,
-    viewer: SourceRoot,
-    root: SourceRoot,
-) -> baml_type::Package {
-    if root == viewer {
-        baml_type::Package::Local
-    } else {
-        baml_type::Package::Dep(package_label(db, viewer, root))
-    }
 }
 
 // ── Readers ──────────────────────────────────────────────────────────────────

@@ -146,11 +146,11 @@ func Test_reflected_type_closed_dynamic_unions_and_callback(t *testing.T) {
 		t.Fatalf("closed union = %#v, %v", gotClosed, ok)
 	}
 
-	gotDynamic, err := baml_sdk.GoTypeTestsRoundTripDynamicTypeUnion(ctx, integer)
+	gotDynamic, err := baml_sdk.GoTypeTestsRoundTripDynamicTypeUnion(ctx, baml_sdk.NewBoolOrIntOrStringOrTypeFromType(integer))
 	if err != nil {
 		t.Fatal(err)
 	}
-	dynamicType, ok := gotDynamic.(baml_go.BAMLType)
+	dynamicType, ok := gotDynamic.AsType()
 	if !ok || !dynamicType.Equal(integer) {
 		t.Fatalf("dynamic union = %#v (%T)", gotDynamic, gotDynamic)
 	}

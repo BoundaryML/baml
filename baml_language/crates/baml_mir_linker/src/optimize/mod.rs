@@ -192,29 +192,146 @@ pub fn prune_inactive_function_bodies(
     pruned
 }
 
+/// Whether a value of linked `RuntimeTy` may be (or transitively hold) an
+/// instance of a class with a `baml.Cleanup` finalizer.
+fn linked_ty_may_contain_cleanup(
+    type_defs: &[(PackageIdx, LocalTypeDef)],
+    ty: &baml_bcu::mir::RuntimeTy,
+    type_vars_clean: bool,
+    visited: &mut rustc_hash::FxHashSet<usize>,
+) -> bool {
+    use baml_bcu::mir::RuntimeTy;
+    match ty {
+        RuntimeTy::Int
+        | RuntimeTy::Bigint
+        | RuntimeTy::Float
+        | RuntimeTy::String
+        | RuntimeTy::Bool
+        | RuntimeTy::Null
+        | RuntimeTy::Uint8Array
+        | RuntimeTy::Literal(..)
+        | RuntimeTy::Enum(_)
+        | RuntimeTy::EnumVariant(..)
+        | RuntimeTy::Type
+        | RuntimeTy::Resource
+        | RuntimeTy::PromptAst
+        | RuntimeTy::Never => false,
+        RuntimeTy::Function { .. } => true,
+        RuntimeTy::Future(val, err) => {
+            linked_ty_may_contain_cleanup(type_defs, val, type_vars_clean, visited)
+                || linked_ty_may_contain_cleanup(type_defs, err, type_vars_clean, visited)
+        }
+        RuntimeTy::Class(id, args) => {
+            if args
+                .iter()
+                .any(|a| linked_ty_may_contain_cleanup(type_defs, a, type_vars_clean, visited))
+            {
+                return true;
+            }
+            let Some((_, td)) = type_defs.get(id.as_usize()) else {
+                return true;
+            };
+            let LocalTypeDecl::Class(cls) = &td.decl else {
+                return true;
+            };
+            if args.len() < cls.generic_param_count as usize {
+                return true;
+            }
+            if !visited.insert(id.as_usize()) {
+                return false;
+            }
+            if cls.cleanup.is_some() {
+                return true;
+            }
+            // All type arguments in `args` were checked above and cannot hold
+            // `baml.Cleanup`, so any `TypeVar` in `cls.fields` referring to
+            // this class's own type parameters is cleanup-free.
+            cls.fields
+                .iter()
+                .any(|f| linked_ty_may_contain_cleanup(type_defs, &f.ty, true, visited))
+        }
+        RuntimeTy::List(elem) => {
+            linked_ty_may_contain_cleanup(type_defs, elem, type_vars_clean, visited)
+        }
+        RuntimeTy::Map { key, value } => {
+            linked_ty_may_contain_cleanup(type_defs, key, type_vars_clean, visited)
+                || linked_ty_may_contain_cleanup(type_defs, value, type_vars_clean, visited)
+        }
+        RuntimeTy::Tuple(elems) | RuntimeTy::Union(elems) => elems
+            .iter()
+            .any(|e| linked_ty_may_contain_cleanup(type_defs, e, type_vars_clean, visited)),
+        RuntimeTy::TypeVar(_) => !type_vars_clean,
+        RuntimeTy::Interface(..)
+        | RuntimeTy::TypeAlias(_)
+        | RuntimeTy::AssociatedTypeProjection { .. }
+        | RuntimeTy::Unknown => true,
+    }
+}
+
 /// Reconcile pre-link conservative `AggregateKind::Class::finalizable` flags
-/// against the authoritative linked `LocalClassDecl::cleanup` table so dead
-/// non-finalizable cross-package allocations can be discarded accurately.
+/// and `IntrinsicOp::KeepAlive` barriers against the authoritative linked
+/// `LocalClassDecl::cleanup` table so dead non-finalizable allocations and
+/// unneeded keep-alives can be discarded accurately.
 fn refine_finalizable_flags(type_defs: &[(PackageIdx, LocalTypeDef)], body: &mut MirFunctionBody) {
+    let any_cleanup = type_defs
+        .iter()
+        .any(|(_, td)| matches!(&td.decl, LocalTypeDecl::Class(cls) if cls.cleanup.is_some()));
+
     for block in &mut body.blocks {
         for stmt in &mut block.statements {
-            if let StatementKind::Assign {
-                value:
-                    Rvalue::Aggregate {
-                        kind:
-                            AggregateKind::Class {
-                                class, finalizable, ..
-                            },
-                        ..
-                    },
-                ..
-            } = &mut stmt.kind
-                && *finalizable
-                && let Some((_, td)) = type_defs.get(class.as_usize())
-                && let LocalTypeDecl::Class(cls) = &td.decl
-                && cls.cleanup.is_none()
-            {
-                *finalizable = false;
+            match &mut stmt.kind {
+                StatementKind::Assign {
+                    value:
+                        Rvalue::Aggregate {
+                            kind:
+                                AggregateKind::Class {
+                                    class, finalizable, ..
+                                },
+                            ..
+                        },
+                    ..
+                } if *finalizable => {
+                    if let Some((_, td)) = type_defs.get(class.as_usize())
+                        && let LocalTypeDecl::Class(cls) = &td.decl
+                        && cls.cleanup.is_none()
+                    {
+                        *finalizable = false;
+                    }
+                }
+                StatementKind::Intrinsic {
+                    op: baml_bcu::mir::IntrinsicOp::KeepAlive,
+                    args,
+                } => {
+                    let drop_keep_alive = if !any_cleanup {
+                        true
+                    } else if let [
+                        baml_bcu::mir::Operand::Copy(place) | baml_bcu::mir::Operand::Move(place),
+                    ] = args.as_slice()
+                    {
+                        let local = match place {
+                            Place::Local(l) => Some(*l),
+                            Place::Deref(cell) => cell.local(),
+                            _ => None,
+                        };
+                        if let Some(local) = local {
+                            let mut visited = rustc_hash::FxHashSet::default();
+                            !linked_ty_may_contain_cleanup(
+                                type_defs,
+                                &body.locals[local.0].ty,
+                                false,
+                                &mut visited,
+                            )
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if drop_keep_alive {
+                        stmt.kind = StatementKind::Nop;
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -251,14 +368,19 @@ fn optimize_function(
             .as_ref()
             .map_or(&[][..], |s| &s.type_param_names[..]);
         type_tests::decide_by_declared_type(body, frame);
-        optimize_body(o2, body, func.arity);
+        optimize_body(type_defs, o2, body, func.arity);
     }
     for lambda in &mut func.lambdas {
         optimize_function(type_defs, o2, lambda);
     }
 }
 
-fn optimize_body(o2: Option<&O2Env<'_>>, body: &mut MirFunctionBody, arity: usize) {
+fn optimize_body(
+    type_defs: &[(PackageIdx, LocalTypeDef)],
+    o2: Option<&O2Env<'_>>,
+    body: &mut MirFunctionBody,
+    arity: usize,
+) {
     if body.blocks.is_empty() {
         return;
     }
@@ -283,6 +405,9 @@ fn optimize_body(o2: Option<&O2Env<'_>>, body: &mut MirFunctionBody, arity: usiz
         effects::remove_trivial_drops(body);
         values::eliminate_dead_stores(body, arity, opt);
         cleanup::propagate_copies(body, arity);
+        cleanup::simplify_keep_alives(body, arity);
+        refine_finalizable_flags(type_defs, body);
+        cleanup::strip_nops(body);
         if let Some(o2) = o2 {
             changed |= scalar_replace::settle_type_changes(&o2.types, body);
         }

@@ -38,15 +38,13 @@ if [ "$(uname -s)" = "Darwin" ]; then
 fi
 
 # Hawk performs closed-world analysis. These crates expose supported APIs at
-# bridge, WebAssembly, cloud-fork, or signing boundaries outside the native
-# production binaries configured in hawk.toml.
+# bridge or WebAssembly boundaries outside the native production binaries
+# configured in hawk.toml.
 external_crates=(
-  aws_sigv4
   baml_bridge
   baml_native_rt
   bridge_cffi
   bridge_ctypes
-  forked_google_cloud_auth
   sys_wasm
 )
 

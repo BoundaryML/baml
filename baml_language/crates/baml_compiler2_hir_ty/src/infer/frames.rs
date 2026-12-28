@@ -212,6 +212,9 @@ impl InferenceContext<'_> {
                 BodyOwnerId::ParameterDefaults(_) => {
                     Some(ReturnEscape::Outside(ReturnContext::ParameterDefault))
                 }
+                BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) => {
+                    Some(ReturnEscape::Outside(ReturnContext::TagArgument))
+                }
                 BodyOwnerId::Let(_) => self
                     .global_initializer()
                     .map(|name| ReturnEscape::Outside(ReturnContext::GlobalInitializer { name })),

@@ -1,11 +1,11 @@
-//! A generic class the runtime keeps to itself (`baml.sap._ParseCache<T>`):
+//! A generic class the runtime keeps to itself (`sap._ParseCache<T>`):
 //! an instance crosses as a reference at its type arguments, so its methods
 //! bind `T` from the receiver, and two references to one engine instance are
 //! equal.
 
 use baml_bridge::baml_value::internal::__BamlValuePrivate;
 use baml_sdk::baml::errors::ParseError;
-use baml_sdk::baml::sap::{_ParseCache, _new_parse_cache, _new_parse_cache_sync};
+use baml_sdk::sap::{_ParseCache, _new_parse_cache, _new_parse_cache_sync};
 use baml_sdk::generic_tests::identity_sync;
 
 #[tokio::test]
@@ -24,7 +24,7 @@ fn test_generic_references_reference_carries_its_type_arguments() {
     // that argument.
     let _ = _new_parse_cache_sync::<String>().unwrap(); // loads the program
     let strings = baml_bridge::runtime::invoke_sync::<_ParseCache<String>, ParseError>(
-        "baml.sap._new_parse_cache",
+        "sap._new_parse_cache",
         |_| {
             Ok(baml_bridge::encode::type_args(vec![(
                 "T",

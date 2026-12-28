@@ -2,11 +2,10 @@ function main() -> string throws never {
     let bad_name = reflect.Class.new("bad name", {}) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code
     };
-    let duplicate_wire_key = reflect.Class.new(
-        "Collision",
+    let bad_field = reflect.Class.new(
+        "BadField",
         {
-            "wire": string.type(),
-            "internal": int.type().meta(alias = "wire"),
+            "bad field": string.type(),
         },
     ) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code
@@ -15,13 +14,13 @@ function main() -> string throws never {
     if (bad_name is string) {
         name_code = bad_name
     }
-    let key_code = "key did not throw";
-    if (duplicate_wire_key is string) {
-        key_code = duplicate_wire_key
+    let field_code = "field did not throw";
+    if (bad_field is string) {
+        field_code = bad_field
     }
-    return name_code + "|" + key_code;
+    return name_code + "|" + field_code;
 }
 
 test "runtime_class_validation_is_eager_and_uses_compiler_diagnostics" {
-    assert.equal(main(), "E0010|E0149")
+    assert.equal(main(), "E0010|E0010")
 }

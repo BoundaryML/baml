@@ -1406,6 +1406,11 @@ fn body_cost<'db>(
         for statement in &block.statements {
             match &statement.kind {
                 kind if kind.is_hidden_trace_hook() => {}
+                // `KeepAlive` is an inlining-safe GC liveness barrier.
+                StatementKind::Intrinsic {
+                    op: crate::IntrinsicOp::KeepAlive,
+                    ..
+                } => {}
                 // Logging, trace hooks and `BindType` act on the running frame.
                 StatementKind::Intrinsic { .. } | StatementKind::FreshCell { .. } => return None,
                 StatementKind::Assign { value, .. } => {
@@ -1485,6 +1490,9 @@ fn body_cost<'db>(
                         statement.kind,
                         StatementKind::Assign {
                             value: Rvalue::Narrow(_) | Rvalue::Widen(_),
+                            ..
+                        } | StatementKind::Intrinsic {
+                            op: crate::IntrinsicOp::KeepAlive,
                             ..
                         }
                     ) || statement.kind.is_hidden_trace_hook()

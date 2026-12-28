@@ -91,6 +91,8 @@ pub enum FuncUse {
     StructuralDefault,
     /// A method an `implements` block provides.
     ImplMethod,
+    /// A typed tag's zero-arg pure builder thunk.
+    TagThunk,
 }
 
 /// Where a [`GlobalId`] is mentioned.
@@ -791,9 +793,9 @@ macro_rules! make_mir_visitor {
             fn super_func_key(&mut self, key: &$($lt)? $($mut)? FuncKey) -> $Out {
                 match key {
                     FuncKey::Free(_) | FuncKey::PackageInit | FuncKey::TestInit => $done,
-                    FuncKey::Method { class: id, .. } | FuncKey::InterfaceDefault { interface: id, .. } => {
-                        self.visit_type_def(id)
-                    }
+                    FuncKey::Method { class: id, .. }
+                    | FuncKey::InterfaceDefault { interface: id, .. }
+                    | FuncKey::TagThunk { owner: id, .. } => self.visit_type_def(id),
                     FuncKey::ImplMethod { impl_key, .. } => self.visit_impl_key(impl_key),
                     FuncKey::GlobalInit(global) => self.visit_global(global, GlobalUse::Init),
                 }
@@ -855,6 +857,10 @@ macro_rules! make_mir_visitor {
                         for field in &$($mut)? class.fields {
                             flow!($mode, self.visit_runtime_ty(&$($mut)? field.ty));
                             flow!($mode, self.visit_template(&$($mut)? field.template));
+                            for tag in &$($mut)? field.tags {
+                                flow!($mode, self.visit_type_def(&$($mut)? tag.tag_class));
+                                flow!($mode, self.visit_func(&$($mut)? tag.thunk, FuncUse::TagThunk));
+                            }
                         }
                         for (_, func) in &$($mut)? class.methods {
                             flow!($mode, self.visit_func(func, FuncUse::ClassMethod));
@@ -862,8 +868,23 @@ macro_rules! make_mir_visitor {
                         if let Some(func) = &$($mut)? class.cleanup {
                             flow!($mode, self.visit_func(func, FuncUse::Cleanup));
                         }
+                        for tag in &$($mut)? class.tags {
+                            flow!($mode, self.visit_type_def(&$($mut)? tag.tag_class));
+                            flow!($mode, self.visit_func(&$($mut)? tag.thunk, FuncUse::TagThunk));
+                        }
                     }
-                    LocalTypeDecl::Enum(_) => {}
+                    LocalTypeDecl::Enum(enm) => {
+                        for variant in &$($mut)? enm.variants {
+                            for tag in &$($mut)? variant.tags {
+                                flow!($mode, self.visit_type_def(&$($mut)? tag.tag_class));
+                                flow!($mode, self.visit_func(&$($mut)? tag.thunk, FuncUse::TagThunk));
+                            }
+                        }
+                        for tag in &$($mut)? enm.tags {
+                            flow!($mode, self.visit_type_def(&$($mut)? tag.tag_class));
+                            flow!($mode, self.visit_func(&$($mut)? tag.thunk, FuncUse::TagThunk));
+                        }
+                    }
                     LocalTypeDecl::Interface(iface) => {
                         for (_, bounds) in &$($mut)? iface.args {
                             for bound in bounds {

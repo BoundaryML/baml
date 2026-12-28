@@ -521,6 +521,7 @@ mod tests {
             Name::new("Show"),
             ExportedType::Interface {
                 qtn: own_show.clone(),
+                docstring: None,
                 self_param,
                 generic_params: Vec::new(),
                 param_bounds: Vec::new(),
@@ -533,6 +534,7 @@ mod tests {
                 fields: Vec::new(),
                 required_methods: vec![ExportedFunction {
                     name: Name::new("show"),
+                    docstring: None,
                     params: vec![FunctionParamTy {
                         name: Some(Name::new("self")),
                         ty: Ty::TypeVar(ParamTy::new(0, Name::new("Self"))),
@@ -549,6 +551,9 @@ mod tests {
                     },
                     linkability: ExternalLinkability::Linkable,
                     effects: ExportedEffects::default(),
+                    is_llm: false,
+                    is_language_internal: false,
+                    origin: crate::mir::FunctionOrigin::UserDefined,
                 }],
                 default_methods: Vec::new(),
                 in_class_only: false,
@@ -558,6 +563,7 @@ mod tests {
             Name::new("User"),
             ExportedType::Class {
                 qtn: own_user.clone(),
+                docstring: None,
                 body: ExportedClassBody::Fields(vec![
                     (Name::new("name"), Ty::String, ExportedFieldAttrs::default()),
                     (
@@ -578,6 +584,7 @@ mod tests {
                 ]),
                 methods: vec![ExportedFunction {
                     name: Name::new("id"),
+                    docstring: None,
                     params: vec![FunctionParamTy {
                         name: Some(Name::new("self")),
                         ty: Ty::Class(own_user.clone(), Box::new([Ty::TypeVar(t_param.clone())])),
@@ -594,10 +601,15 @@ mod tests {
                     },
                     linkability: ExternalLinkability::Linkable,
                     effects: ExportedEffects::default(),
+                    is_llm: false,
+                    is_language_internal: false,
+                    origin: crate::mir::FunctionOrigin::UserDefined,
                 }],
                 generic_params: vec![t_param],
                 generic_param_bounds: vec![vec![show_iface.clone()]],
                 is_panic: false,
+                crossing: baml_type::ClassCrossing::Fields,
+                json_omit_nulls: false,
             },
         );
         root_types.insert(
@@ -613,7 +625,12 @@ mod tests {
             Name::new("Color"),
             ExportedType::Enum {
                 qtn: own_color,
+                docstring: None,
                 variants: vec![Name::new("Red"), Name::new("Blue")],
+                variant_attrs: vec![
+                    crate::ExportedEnumVariantAttrs::default(),
+                    crate::ExportedEnumVariantAttrs::default(),
+                ],
             },
         );
 
@@ -634,6 +651,7 @@ mod tests {
             Name::new("parse"),
             ExportedFunction {
                 name: Name::new("parse"),
+                docstring: None,
                 params: vec![
                     FunctionParamTy {
                         name: Some(Name::new("raw")),
@@ -654,6 +672,9 @@ mod tests {
                 target: ExternalCallTarget::Free { function: parse_fn },
                 linkability: ExternalLinkability::ReservedBuiltin,
                 effects: ExportedEffects::default(),
+                is_llm: false,
+                is_language_internal: false,
+                origin: crate::mir::FunctionOrigin::UserDefined,
             },
         );
 
@@ -674,6 +695,7 @@ mod tests {
             origin: ExportedImplOrigin::OutOfBody,
             methods: vec![ExportedFunction {
                 name: Name::new("show"),
+                docstring: None,
                 params: vec![FunctionParamTy {
                     name: Some(Name::new("self")),
                     ty: Ty::Int,
@@ -690,6 +712,9 @@ mod tests {
                 },
                 linkability: ExternalLinkability::Linkable,
                 effects: ExportedEffects::default(),
+                is_llm: false,
+                is_language_internal: false,
+                origin: crate::mir::FunctionOrigin::UserDefined,
             }],
         }];
 

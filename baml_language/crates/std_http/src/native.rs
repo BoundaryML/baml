@@ -53,7 +53,7 @@ use crate::{
     collect_response_headers, duration_to_owned,
     messages::SSE_ERROR_BODY_LIMIT,
     optional_timeout_from_le_bytes,
-    sse::{SseEvent, SseParser},
+    sse::{SseEvent, StreamDecoder},
 };
 
 /// Validates and parses an HTTP method for `baml.http.{op}`.
@@ -148,10 +148,17 @@ pub struct Natives;
 
 pub(crate) enum ResponseBodyState {
     Live(Incoming),
+    /// A response body streamed from a native host sysop override (`HostDelegated`).
+    Host(crate::fetch::BodyState),
     Buffered(Vec<u8>),
     /// A server response built with `Response.new_streaming`.
     Streaming(StreamingBody),
     Consumed,
+}
+
+pub(crate) enum SseBackend {
+    Native(Arc<Mutex<SseInner>>),
+    Host(Arc<Mutex<crate::fetch::SseInner>>),
 }
 
 /// Backs a [`ResponseBodyState::Streaming`] body, as `StreamingBody` backs
@@ -181,13 +188,27 @@ pub mod http {
     pub struct _ResponseBody {
         pub(crate) state: Arc<Mutex<ResponseBodyState>>,
         pub(crate) deadline: Option<Instant>,
+        pub(crate) total_timeout: Option<std::time::Duration>,
     }
 
     impl _ResponseBody {
-        pub(crate) fn from_live(body: Incoming, deadline: Option<Instant>) -> Self {
+        pub(crate) fn from_live(
+            body: Incoming,
+            deadline: Option<Instant>,
+            total_timeout: Option<std::time::Duration>,
+        ) -> Self {
             Self {
                 state: Arc::new(Mutex::new(ResponseBodyState::Live(body))),
                 deadline,
+                total_timeout,
+            }
+        }
+
+        pub(crate) fn from_host(body: crate::fetch::BodyState) -> Self {
+            Self {
+                state: Arc::new(Mutex::new(ResponseBodyState::Host(body))),
+                deadline: None,
+                total_timeout: None,
             }
         }
 
@@ -195,12 +216,13 @@ pub mod http {
             Self {
                 state: Arc::new(Mutex::new(ResponseBodyState::Buffered(bytes))),
                 deadline: None,
+                total_timeout: None,
             }
         }
     }
 
     pub struct _SseState {
-        pub(crate) inner: Arc<Mutex<super::SseInner>>,
+        pub(crate) inner: super::SseBackend,
     }
 
     pub struct _ServerState {
@@ -226,6 +248,7 @@ pub mod http {
                     },
                 ))),
                 deadline: None,
+                total_timeout: None,
             }
         }
     }
@@ -245,6 +268,21 @@ enum HttpRequestError {
         duration: Option<Duration>,
         timeout_type: &'static str,
     },
+}
+
+fn from_fetch_error(err: crate::fetch::HttpRequestError) -> HttpRequestError {
+    match err {
+        crate::fetch::HttpRequestError::Io(message) => HttpRequestError::Io(message),
+        crate::fetch::HttpRequestError::Timeout {
+            message,
+            duration,
+            timeout_type,
+        } => HttpRequestError::Timeout {
+            message,
+            duration,
+            timeout_type,
+        },
+    }
 }
 
 fn origin_key(u: &url::Url) -> (String, Option<String>, Option<u16>) {
@@ -972,6 +1010,32 @@ async fn execute_http_request_with_options(
     connect_timeout: Option<Duration>,
     transport: &RequestTransportOptions,
 ) -> Result<CompletedHttpResponse, HttpRequestError> {
+    match baml_native_rt::sysop::policy(baml_native_rt::sysop::HTTP) {
+        baml_native_rt::sysop::Policy::Native => {}
+        baml_native_rt::sysop::Policy::HostDelegated => {
+            let resp = crate::fetch::execute_http_request(
+                method.as_str(),
+                url_str,
+                headers,
+                body,
+                total_timeout,
+                connect_timeout,
+            )
+            .await
+            .map_err(from_fetch_error)?;
+            return Ok(CompletedHttpResponse {
+                status_code: resp.status_code,
+                headers: resp.headers,
+                url: resp.url,
+                body: crate::http::_ResponseBody::from_host(resp.body),
+            });
+        }
+        baml_native_rt::sysop::Policy::Denied => {
+            return Err(HttpRequestError::Io(
+                "sysop 'http' is disabled by host policy".to_string(),
+            ));
+        }
+    }
     let mut current_url = validate_http_url(&url_str).map_err(HttpRequestError::Io)?;
     let requested = without_credentials(&current_url);
 
@@ -1087,7 +1151,8 @@ async fn execute_http_request_with_options(
                     .iter()
                     .map(|(n, v)| (n.as_str(), v.to_str().unwrap_or(""))),
             );
-            let body_handle = crate::http::_ResponseBody::from_live(resp.into_body(), deadline);
+            let body_handle =
+                crate::http::_ResponseBody::from_live(resp.into_body(), deadline, total_timeout);
 
             return Ok(CompletedHttpResponse {
                 status_code,
@@ -1132,6 +1197,7 @@ fn alloc_http_response<'s>(
 async fn consume_response_bytes(
     state_arc: Arc<Mutex<ResponseBodyState>>,
     deadline: Option<Instant>,
+    total_timeout: Option<Duration>,
 ) -> Result<(Vec<u8>, bool), HttpRequestError> {
     let state = {
         let mut guard = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1152,6 +1218,11 @@ async fn consume_response_bytes(
         ResponseBodyState::Consumed | ResponseBodyState::Streaming(_) => Err(HttpRequestError::Io(
             crate::messages::BODY_CONSUMED.to_string(),
         )),
+        ResponseBodyState::Host(body_state) => {
+            crate::fetch::consume_response_bytes(Arc::new(Mutex::new(body_state)))
+                .await
+                .map_err(from_fetch_error)
+        }
         ResponseBodyState::Live(incoming) => {
             let collect_fut = incoming.collect();
             let collected = if let Some(deadline) = deadline {
@@ -1159,7 +1230,7 @@ async fn consume_response_bytes(
                 if remaining.is_zero() {
                     return Err(HttpRequestError::Timeout {
                         message: "HTTP response body read timed out".to_string(),
-                        duration: None,
+                        duration: total_timeout,
                         timeout_type: "timeout",
                     });
                 }
@@ -1173,7 +1244,7 @@ async fn consume_response_bytes(
                     Err(_) => {
                         return Err(HttpRequestError::Timeout {
                             message: "HTTP response body read timed out".to_string(),
-                            duration: None,
+                            duration: total_timeout,
                             timeout_type: "timeout",
                         });
                     }
@@ -1440,21 +1511,21 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
     async fn text(&self) -> Result<String, TextError> {
         let state_arc = Arc::clone(&self.state);
         let deadline = self.deadline;
-        let (bytes, is_buffered) =
-            consume_response_bytes(state_arc, deadline)
-                .await
-                .map_err(|err| match err {
-                    HttpRequestError::Io(message) => TextError::Io(Io::Owned { message }),
-                    HttpRequestError::Timeout {
-                        message,
-                        duration,
-                        timeout_type,
-                    } => TextError::Timeout(Timeout::Owned {
-                        message,
-                        duration: duration.map(duration_to_owned),
-                        timeout_type: timeout_type.to_string(),
-                    }),
-                })?;
+        let total_timeout = self.total_timeout;
+        let (bytes, is_buffered) = consume_response_bytes(state_arc, deadline, total_timeout)
+            .await
+            .map_err(|err| match err {
+                HttpRequestError::Io(message) => TextError::Io(Io::Owned { message }),
+                HttpRequestError::Timeout {
+                    message,
+                    duration,
+                    timeout_type,
+                } => TextError::Timeout(Timeout::Owned {
+                    message,
+                    duration: duration.map(duration_to_owned),
+                    timeout_type: timeout_type.to_string(),
+                }),
+            })?;
 
         if is_buffered {
             String::from_utf8(bytes).map_err(|e| {
@@ -1471,21 +1542,21 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
     async fn bytes(&self) -> Result<Vec<u8>, BytesError> {
         let state_arc = Arc::clone(&self.state);
         let deadline = self.deadline;
-        let (bytes, _) =
-            consume_response_bytes(state_arc, deadline)
-                .await
-                .map_err(|err| match err {
-                    HttpRequestError::Io(message) => BytesError::Io(Io::Owned { message }),
-                    HttpRequestError::Timeout {
-                        message,
-                        duration,
-                        timeout_type,
-                    } => BytesError::Timeout(Timeout::Owned {
-                        message,
-                        duration: duration.map(duration_to_owned),
-                        timeout_type: timeout_type.to_string(),
-                    }),
-                })?;
+        let total_timeout = self.total_timeout;
+        let (bytes, _) = consume_response_bytes(state_arc, deadline, total_timeout)
+            .await
+            .map_err(|err| match err {
+                HttpRequestError::Io(message) => BytesError::Io(Io::Owned { message }),
+                HttpRequestError::Timeout {
+                    message,
+                    duration,
+                    timeout_type,
+                } => BytesError::Timeout(Timeout::Owned {
+                    message,
+                    duration: duration.map(duration_to_owned),
+                    timeout_type: timeout_type.to_string(),
+                }),
+            })?;
         Ok(bytes)
     }
 
@@ -1529,7 +1600,13 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
 
 impl crate::bindings::http::_SseState::Rust for crate::http::_SseState {
     async fn next(&self) -> Result<Option<String>, NextError> {
-        next_sse_batch(&self.inner).await.map_err(|err| match err {
+        let res = match &self.inner {
+            SseBackend::Native(inner) => next_sse_batch(inner).await,
+            SseBackend::Host(inner) => crate::fetch::next_sse_batch(inner)
+                .await
+                .map_err(from_fetch_error),
+        };
+        res.map_err(|err| match err {
             HttpRequestError::Io(message) => NextError::Io(Io::Owned { message }),
             HttpRequestError::Timeout {
                 message,
@@ -1544,13 +1621,20 @@ impl crate::bindings::http::_SseState::Rust for crate::http::_SseState {
     }
 
     async fn close(&self) {
-        let closed = {
-            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            inner.close();
-            inner.closed.clone()
-        };
-        // Dropping the body is not guaranteed to wake a `next` parked on it.
-        closed.cancel();
+        match &self.inner {
+            SseBackend::Native(inner) => {
+                let closed = {
+                    let mut guard = inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.close();
+                    guard.closed.clone()
+                };
+                // Dropping the body is not guaranteed to wake a `next` parked on it.
+                closed.cancel();
+            }
+            SseBackend::Host(inner) => {
+                inner.lock().unwrap_or_else(PoisonError::into_inner).close();
+            }
+        }
     }
 }
 
@@ -1574,7 +1658,7 @@ pub(crate) struct SseInner {
     deadline: Option<Instant>,
     total_timeout: Option<Duration>,
     phase: SsePhase,
-    parser: SseParser,
+    parser: StreamDecoder,
     pending: Vec<SseEvent>,
     error: Option<HttpRequestError>,
     /// Held by the `next` that reads the body. hyper's body wakes only the
@@ -1585,13 +1669,18 @@ pub(crate) struct SseInner {
 }
 
 impl SseInner {
-    fn new(body: Incoming, deadline: Option<Instant>, total_timeout: Option<Duration>) -> Self {
+    fn new(
+        body: Incoming,
+        content_type: Option<&str>,
+        deadline: Option<Instant>,
+        total_timeout: Option<Duration>,
+    ) -> Self {
         Self {
             body: Some(body),
             deadline,
             total_timeout,
             phase: SsePhase::Live { has_more: false },
-            parser: SseParser::default(),
+            parser: StreamDecoder::for_content_type(content_type),
             pending: Vec::new(),
             error: None,
             reader: Arc::default(),
@@ -1798,8 +1887,14 @@ async fn read_body_preview(
         &mut *body.state.lock().unwrap_or_else(PoisonError::into_inner),
         ResponseBodyState::Consumed,
     );
-    let ResponseBodyState::Live(mut incoming) = state else {
-        return Ok((Vec::new(), false));
+    let mut incoming = match state {
+        ResponseBodyState::Live(incoming) => incoming,
+        ResponseBodyState::Host(body_state) => {
+            return crate::fetch::consume_response_preview(body_state, limit)
+                .await
+                .map_err(from_fetch_error);
+        }
+        _ => return Ok((Vec::new(), false)),
     };
     let read = async {
         let mut out = Vec::new();
@@ -1830,7 +1925,7 @@ async fn read_body_preview(
             timeout(remaining, read).await.unwrap_or_else(|_| {
                 Err(HttpRequestError::Timeout {
                     message: "HTTP response body read timed out".to_string(),
-                    duration: None,
+                    duration: body.total_timeout,
                     timeout_type: "timeout",
                 })
             })
@@ -1855,35 +1950,36 @@ fn alloc_sse_stream<'s>(
     let r_headers = builder.finish();
     let r_url = gc.alloc_str(&resp.url);
     let deadline = resp.body.deadline;
-    let incoming = match std::mem::replace(
+    let body_state = std::mem::replace(
         &mut *resp
             .body
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner),
         ResponseBodyState::Consumed,
-    ) {
-        ResponseBodyState::Live(incoming) => Some(incoming),
-        _ => None,
-    };
-    let inner = match incoming {
-        Some(incoming) => SseInner::new(incoming, deadline, total_timeout),
-        // `open_sse` only returns live bodies; an empty stream otherwise.
-        None => SseInner {
+    );
+    let content_type = crate::sse::content_type_header(&resp.headers);
+    let inner = match body_state {
+        ResponseBodyState::Live(incoming) => SseBackend::Native(Arc::new(Mutex::new(
+            SseInner::new(incoming, content_type, deadline, total_timeout),
+        ))),
+        ResponseBodyState::Host(host_body) => SseBackend::Host(Arc::new(Mutex::new(
+            crate::fetch::SseInner::new(host_body, content_type),
+        ))),
+        // `open_sse` only returns live or host bodies; an empty stream otherwise.
+        _ => SseBackend::Native(Arc::new(Mutex::new(SseInner {
             body: None,
             deadline: None,
             total_timeout: None,
             phase: SsePhase::Done,
-            parser: SseParser::default(),
+            parser: StreamDecoder::for_content_type(None),
             pending: Vec::new(),
             error: None,
             reader: Arc::default(),
             closed: CancellationToken::new(),
-        },
+        }))),
     };
-    let state = crate::http::_SseState {
-        inner: Arc::new(Mutex::new(inner)),
-    };
+    let state = crate::http::_SseState { inner };
     let r_state = SseStateBindings::instance(gc, state);
     let local = SseStream::alloc(gc, r_url, resp.status_code, r_headers, r_state);
     gc.promote(local)
@@ -3039,7 +3135,13 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         let ResponseBodyState::Live(body) = state else {
             panic!("a live body");
         };
-        Arc::new(Mutex::new(SseInner::new(body, deadline, total_timeout)))
+        let content_type = crate::sse::content_type_header(&resp.headers);
+        Arc::new(Mutex::new(SseInner::new(
+            body,
+            content_type,
+            deadline,
+            total_timeout,
+        )))
     }
 
     /// Starts `count` concurrent `next` calls, each reporting its result.
@@ -3090,7 +3192,11 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             bex2_async_io::sleep(Duration::from_millis(100)).await;
             assert!(results.lock().unwrap().is_empty());
 
-            crate::http::_SseState { inner }.close().await;
+            crate::http::_SseState {
+                inner: SseBackend::Native(inner),
+            }
+            .close()
+            .await;
             let seen = wait_for_results(&results, 3).await;
             release.store(true, Ordering::Release);
             seen
@@ -3254,5 +3360,79 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 "expected redirect from {base} to external HTTP host to be refused"
             );
         }
+    }
+
+    #[test]
+    fn sse_native_decodes_chunked_aws_eventstream() {
+        const EVENTSTREAM_HEAD: &str = concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "Content-Type: application/vnd.amazon.eventstream\r\n",
+            "Transfer-Encoding: chunked\r\n",
+            "\r\n"
+        );
+        let f1 = crate::sse::encode_test_eventstream_frame(
+            &[
+                (":event-type", "contentBlockDelta"),
+                (":content-type", "application/json"),
+                (":message-type", "event"),
+            ],
+            br#"{"delta":{"text":"hello"}}"#,
+        );
+        let f2 = crate::sse::encode_test_eventstream_frame(
+            &[(":event-type", "messageStop"), (":message-type", "event")],
+            br#"{"stopReason":"end_turn"}"#,
+        );
+        let mut combined = f1.clone();
+        combined.extend_from_slice(&f2);
+        // Split right inside the first frame's prelude and mid-payload.
+        let split1 = 7;
+        let split2 = f1.len() + 10;
+
+        let batches = run_on_bex_scheduler(2, async move {
+            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let _server = spawn_native(async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let _ = read_headers(&mut s).await;
+                s.write_all(EVENTSTREAM_HEAD.as_bytes()).await.unwrap();
+                for part in [
+                    &combined[..split1],
+                    &combined[split1..split2],
+                    &combined[split2..],
+                ] {
+                    let mut framed = format!("{:x}\r\n", part.len()).into_bytes();
+                    framed.extend_from_slice(part);
+                    framed.extend_from_slice(b"\r\n");
+                    s.write_all(&framed).await.unwrap();
+                    bex2_async_io::sleep(Duration::from_millis(5)).await;
+                }
+                s.write_all(b"0\r\n\r\n").await.unwrap();
+            });
+
+            let inner = open_test_sse(addr, Some(Duration::from_secs(5))).await;
+            let mut out = Vec::new();
+            loop {
+                match next_sse_batch(&inner).await {
+                    Ok(Some(batch)) => out.push(batch),
+                    Ok(None) => break,
+                    Err(err) => panic!("unexpected SSE error: {}", describe_sse(&Err(err))),
+                }
+            }
+            out
+        });
+
+        let joined = batches.join("");
+        assert!(
+            joined.contains(r#""event":"contentBlockDelta""#),
+            "missing delta event: {joined}"
+        );
+        assert!(
+            joined.contains(r#"\"text\":\"hello\""#),
+            "missing delta payload: {joined}"
+        );
+        assert!(
+            joined.contains(r#""event":"messageStop""#),
+            "missing stop event: {joined}"
+        );
     }
 }

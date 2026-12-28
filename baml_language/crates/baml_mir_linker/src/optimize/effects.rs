@@ -372,11 +372,16 @@ impl Facts {
                 }
             }
             StatementKind::FreshCell { local, .. } => self.forget(*local),
+            StatementKind::Intrinsic {
+                op: baml_bcu::mir::IntrinsicOp::KeepAlive,
+                ..
+            }
+            | StatementKind::Drop(_)
+            | StatementKind::Nop => {}
             StatementKind::Assign { .. }
             | StatementKind::VirtualFieldStore { .. }
             | StatementKind::StoreGlobal { .. }
             | StatementKind::Intrinsic { .. } => *self = Self::default(),
-            StatementKind::Drop(_) | StatementKind::Nop => {}
         }
     }
 

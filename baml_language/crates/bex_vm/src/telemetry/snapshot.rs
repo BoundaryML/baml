@@ -272,7 +272,6 @@ impl Scratch {
                                 | bex_vm_types::RustPayload::ReservedSpan(_)
                                 | bex_vm_types::RustPayload::File(_)
                                 | bex_vm_types::RustPayload::Glob(_)
-                                | bex_vm_types::RustPayload::OutputFormat(_)
                                 | bex_vm_types::RustPayload::Lock(_)
                                 | bex_vm_types::RustPayload::TcpStream(_)
                                 | bex_vm_types::RustPayload::TcpListener(_)
@@ -700,6 +699,7 @@ mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         })));
         vm.alloc_rust_instance(
@@ -729,6 +729,7 @@ mod tests {
             stream_done: false,
             must_exist: false,
             runtime_type: None,
+            tags: Vec::new(),
             json_fallback: false,
             json_flatten: false,
             json_rename: None,
@@ -757,6 +758,7 @@ mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact,
         };
         let names = crate::package_baml::media::field_names(&class);
@@ -1095,6 +1097,7 @@ mod tests {
                     other: indexmap::IndexMap::default(),
                     skip: false,
                     runtime_type: None,
+                    tags: Vec::new(),
                     json_fallback: false,
                     json_flatten: false,
                     json_rename: None,
@@ -1113,6 +1116,7 @@ mod tests {
                     other: indexmap::IndexMap::default(),
                     skip: false,
                     runtime_type: None,
+                    tags: Vec::new(),
                     json_fallback: false,
                     json_flatten: false,
                     json_rename: None,
@@ -1131,6 +1135,7 @@ mod tests {
             generic_param_count: 1,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         })));
         let enum_ptr = vm.tlab.alloc(Object::Enum(Box::new(bex_vm_types::Enum {
@@ -1145,6 +1150,7 @@ mod tests {
                     other: indexmap::IndexMap::default(),
                     skip: false,
                     json_rename: None,
+                    tags: Vec::new(),
                 },
                 bex_vm_types::EnumVariant {
                     name: "Green".to_string(),
@@ -1154,6 +1160,7 @@ mod tests {
                     other: indexmap::IndexMap::default(),
                     skip: false,
                     json_rename: None,
+                    tags: Vec::new(),
                 },
                 bex_vm_types::EnumVariant {
                     name: "Blue".to_string(),
@@ -1163,6 +1170,7 @@ mod tests {
                     other: indexmap::IndexMap::default(),
                     skip: false,
                     json_rename: None,
+                    tags: Vec::new(),
                 },
             ],
             description: None,
@@ -1171,6 +1179,7 @@ mod tests {
             other: indexmap::IndexMap::default(),
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             shared_variants: Box::default(),
         })));
         let instance = vm.tlab.alloc_instance_with_type_args(
@@ -1279,6 +1288,7 @@ mod tests {
                 json_fallback: false,
                 json_omit_null: false,
                 runtime_type: None,
+                tags: Vec::new(),
                 redact,
             })
             .collect();
@@ -1299,6 +1309,7 @@ mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact,
         })))
     }

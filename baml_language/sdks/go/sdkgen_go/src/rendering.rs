@@ -392,16 +392,19 @@ pub(crate) enum ReferenceWrapperMethod {
     Equal,
     Type,
     Decode,
+    ReferenceKey,
 }
 
 impl ReferenceWrapperMethod {
-    pub(crate) const ALL: &'static [Self] = &[Self::Equal, Self::Type, Self::Decode];
+    pub(crate) const ALL: &'static [Self] =
+        &[Self::Equal, Self::Type, Self::Decode, Self::ReferenceKey];
 
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Equal => "Equal",
             Self::Type => "BAMLType",
             Self::Decode => "BAMLDecode",
+            Self::ReferenceKey => "ReferenceKey",
         }
     }
 }

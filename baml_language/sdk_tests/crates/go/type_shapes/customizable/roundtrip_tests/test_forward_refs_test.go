@@ -32,3 +32,18 @@ func Test_round_trip_forward_ref_g_node_int(t *testing.T) {
 }
 
 // Python recursive-alias tests remain deferred with recursive unions.
+
+// RecListWithOther = int | Other | RecListWithOther[].
+func Test_forward_refs_round_trip_rec_list_with_other(t *testing.T) {
+	ctx := context.Background()
+	value := baml_sdk.NewForwardRefsRecListWithOtherFromRecListWithOtherList([]baml_sdk.ForwardRefsRecListWithOther{
+		baml_sdk.NewForwardRefsRecListWithOtherFromInt(1),
+		baml_sdk.NewForwardRefsRecListWithOtherFromRecListWithOtherList([]baml_sdk.ForwardRefsRecListWithOther{
+			baml_sdk.NewForwardRefsRecListWithOtherFromInt(2),
+		}),
+	})
+	got, err := baml_sdk.ForwardRefsRoundTripRecListWithOther(ctx, value)
+	if err != nil || !reflect.DeepEqual(got, value) {
+		t.Fatalf("rec list with other = %#v, %v", got, err)
+	}
+}

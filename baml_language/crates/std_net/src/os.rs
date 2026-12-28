@@ -301,6 +301,7 @@ pub unsafe extern "C" fn baml_std_net_tcp_write_some_fast(
 
 impl crate::bindings::net::TcpListener::Rust for crate::net::TcpListener {
     async fn bind(addr: String) -> Result<Self, OwnedThrow<Io::Owned>> {
+        baml_native_rt::sysop::require(baml_native_rt::sysop::NET, "net").map_err(io_owned)?;
         let listener = AsyncTcpListener::bind(&addr)
             .await
             .map_err(|e| io_owned(format!("Failed to bind TCP listener '{addr}': {e}")))?;
@@ -341,6 +342,8 @@ impl crate::bindings::net::TcpListener::Rust for crate::net::TcpListener {
 
 impl crate::bindings::net::TcpStream::Rust for crate::net::TcpStream {
     async fn _connect(addr: String, timeout_nanos: BigInt) -> Result<Self, ConnectError> {
+        baml_native_rt::sysop::require(baml_native_rt::sysop::NET, "net")
+            .map_err(|message| ConnectError::Io(Io::Owned { message }))?;
         let limit_opt = optional_timeout_from_nanos(&timeout_nanos);
         let stream = if let Some(limit) = limit_opt {
             match timeout(limit, AsyncTcpStream::connect(&addr)).await {
@@ -444,6 +447,7 @@ impl crate::bindings::net::TcpStream::Rust for crate::net::TcpStream {
 
 impl crate::bindings::net::UdpSocket::Rust for crate::net::UdpSocket {
     async fn bind(addr: String) -> Result<Self, OwnedThrow<Io::Owned>> {
+        baml_native_rt::sysop::require(baml_native_rt::sysop::NET, "net").map_err(io_owned)?;
         let sock = AsyncUdpSocket::bind(&addr)
             .await
             .map_err(|e| io_owned(format!("Failed to bind UDP socket '{addr}': {e}")))?;

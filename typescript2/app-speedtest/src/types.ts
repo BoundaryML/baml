@@ -45,10 +45,10 @@ export interface RunData {
 }
 
 export interface RefEntry {
-  ref: string;       // e.g. "canary/latest"
-  branch: string;    // e.g. "canary"
-  tag: string;       // e.g. "latest", "fast-concat"
-  run_id: string;    // which run this points to
+  ref: string; // e.g. "main/latest"
+  branch: string; // e.g. "main"
+  tag: string; // e.g. "latest", "fast-concat"
+  run_id: string; // which run this points to
 }
 
 export interface ApiResponse {

@@ -3,6 +3,12 @@
 //! Alias references resolve as paths to these items, and Rust aliases
 //! are transparent — so no conversion impls are needed; the item exists
 //! to keep the user's named types on the SDK surface.
+//!
+//! A recursive alias whose body is a union is a `pub type` of the union's
+//! enum, which breaks the cycle (`type RecList = int | RecList[]` is
+//! `pub type RecList = IntOrRecListList`). One whose body is not a union
+//! cannot be a Rust `type` (`E0391`): it is a struct around its body
+//! (`pub struct Nested(pub Vec<Nested>)`).
 
 use baml_sdkgen_types::{Name, TypeAlias};
 use proc_macro2::TokenStream;
@@ -33,6 +39,9 @@ pub(crate) fn emit(
             pub type #ident = ::baml_bridge::Json;
         });
     }
+    if ctx.analysis.is_newtype_alias(name) {
+        return newtype(name, alias, ctx);
+    }
     let rhs = translate_ty::translate(&alias.resolves_to, ctx).map_err(|u| {
         SkipWarning::new(
             name,
@@ -44,5 +53,59 @@ pub(crate) fn emit(
     })?;
     Ok(quote! {
         pub type #ident = #rhs;
+    })
+}
+
+/// The struct of a recursive alias whose body is not a union.
+fn newtype(name: &Name, alias: &TypeAlias, ctx: &TyCtx<'_>) -> Result<TokenStream, SkipWarning> {
+    let ident = idents::ident(ctx.analysis.names.type_name(name));
+    let body = translate_ty::translate(&alias.resolves_to, ctx).map_err(|u| {
+        SkipWarning::new(
+            name,
+            format!(
+                "generator bug: analysis accepted this alias but translation failed: {}",
+                u.reason
+            ),
+        )
+    })?;
+    let fqn = name.to_string();
+    let doc = format!(
+        "BAML's recursive alias `{}`: a struct around its body, which Rust cannot alias.",
+        name.name()
+    );
+    let codecs = if ctx.analysis.backend == crate::Backend::Native {
+        crate::native::newtype_impls(name, &ident, &alias.resolves_to, ctx)
+    } else {
+        quote! {
+            impl ::baml_bridge::baml_value::internal::__BamlValuePrivate for #ident {
+                fn to_baml(
+                    &self,
+                    encoder: &mut ::baml_bridge::baml_value::internal::Encoder,
+                ) -> ::std::result::Result<
+                    ::baml_bridge::wire::InboundValue,
+                    ::baml_bridge::EncodeError,
+                > {
+                    ::baml_bridge::baml_value::internal::__BamlValuePrivate::to_baml(&self.0, encoder)
+                }
+
+                fn from_baml(
+                    v: ::baml_bridge::wire::BamlOutboundValue,
+                ) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
+                    <#body as ::baml_bridge::baml_value::internal::__BamlValuePrivate>::from_baml(v)
+                        .map(Self)
+                }
+
+                fn baml_ty() -> ::baml_bridge::wire::BamlTy {
+                    ::baml_bridge::baml_value::internal::type_alias_ty(#fqn)
+                }
+            }
+        }
+    };
+    Ok(quote! {
+        #[doc = #doc]
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct #ident(pub #body);
+
+        #codecs
     })
 }

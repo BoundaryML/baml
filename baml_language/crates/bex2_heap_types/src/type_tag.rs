@@ -146,6 +146,20 @@ impl baml_type::HeadDisplay for TypeHead {
             match layout {
                 ObjectLayout::Class => {
                     let cls = self.declaration.cast::<ClassObject>().as_ref();
+                    // Spell compiler aliases (`baml.media.*` -> `image`/`audio`/`pdf`/`video`,
+                    // `baml.Set` -> `set`) identically to `baml_type::TypeName::display_name`.
+                    if cls.package().is_some_and(|p| {
+                        p.as_ref().kind == crate::PackageKind::Language(crate::LangPackage::Baml)
+                    }) {
+                        match (cls.namespace_path().as_deref(), &**cls.name()) {
+                            (Some("media"), "Image") => return "image".to_owned(),
+                            (Some("media"), "Audio") => return "audio".to_owned(),
+                            (Some("media"), "Pdf") => return "pdf".to_owned(),
+                            (Some("media"), "Video") => return "video".to_owned(),
+                            (None | Some(""), "Set") => return "set".to_owned(),
+                            _ => {}
+                        }
+                    }
                     format_declaration_display_name(
                         *cls.package(),
                         cls.namespace_path().as_deref(),

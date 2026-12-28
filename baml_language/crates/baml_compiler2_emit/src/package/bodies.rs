@@ -38,6 +38,8 @@ pub(super) struct BodyPass<'db> {
     pub(super) code: ObjectPool,
     /// The code-bucket offset of every compiled function.
     pub(super) offsets: HashMap<FunctionLoc<'db>, u32>,
+    /// The code-bucket offset of every compiled `FuncKey::TagThunk`.
+    pub(super) tag_thunk_offsets: HashMap<FuncId, u32>,
     pub(super) refs: RefTables,
 }
 
@@ -153,7 +155,7 @@ pub(super) fn emit_bodies<'db>(
     refs: RefTables,
     opt: OptLevel,
 ) -> BodyPass<'db> {
-    if types.slotted.len() > 1
+    let pass = if types.slotted.len() > 1
         && rayon::current_num_threads() > 1
         && rayon::current_thread_index().is_none()
         && db.parallel_db_handle().is_some()
@@ -161,7 +163,55 @@ pub(super) fn emit_bodies<'db>(
         emit_bodies_parallel(db, resolver, module, class_fields, types, refs, opt)
     } else {
         emit_bodies_serial(db, resolver, module, class_fields, types, refs, opt)
+    };
+    emit_tag_thunks(db, resolver, module, class_fields, types, pass, opt)
+}
+
+/// Compile every local `FuncKey::TagThunk` into the code bucket after all
+/// slotted functions (shared by both serial and parallel paths so emitted bytes
+/// remain identical).
+fn emit_tag_thunks<'db>(
+    db: &'db dyn crate::Db,
+    resolver: &dyn BcuLookup<'db>,
+    module: &BcuModule,
+    class_fields: &ClassFieldSnapshot<'db>,
+    types: &TypePass<'db>,
+    mut pass: BodyPass<'db>,
+    opt: OptLevel,
+) -> BodyPass<'db> {
+    let base = types.tables.code_base() as usize;
+    let is_stdlib = types.root.kind(db) == baml_base::SourceRootKind::Stdlib;
+    let mut refs = pass.refs.attach(db, types.root, Own::Unit(&types.tables));
+    for (idx, local_func) in module.funcs.locals().iter().enumerate() {
+        if !matches!(local_func.key, baml_bcu::FuncKey::TagThunk { .. }) {
+            continue;
+        }
+        let func_id = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+        let callee = InlineCallee::Func(func_id);
+        let mir = &local_func.body;
+        let MirFunctionKind::Bytecode(body) = &mir.kind else {
+            continue;
+        };
+        let mut compiled = compile_body(
+            resolver,
+            &mut refs,
+            class_fields,
+            &mut pass.code,
+            base,
+            &callee,
+            mir,
+            body,
+            &[],
+            "",
+            opt,
+        );
+        attach_function_metadata(resolver, mir, is_stdlib, &mut refs, &mut compiled);
+        let offset = u32::try_from(pass.code.len()).expect("code bucket fits u32");
+        pass.code.push(Object::Function(Box::new(compiled)));
+        pass.tag_thunk_offsets.insert(func_id, offset);
     }
+    pass.refs = RefTables::of(refs);
+    pass
 }
 
 /// The code pass, serial: the reference implementation.
@@ -237,6 +287,7 @@ fn emit_bodies_serial<'db>(
     BodyPass {
         code,
         offsets,
+        tag_thunk_offsets: HashMap::new(),
         refs: RefTables::of(refs),
     }
 }
@@ -452,6 +503,7 @@ fn emit_bodies_parallel<'db>(
     BodyPass {
         code,
         offsets,
+        tag_thunk_offsets: HashMap::new(),
         refs: RefTables::of(refs),
     }
 }
