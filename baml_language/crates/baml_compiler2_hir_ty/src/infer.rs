@@ -3511,7 +3511,7 @@ impl<'db> InferenceContext<'db> {
                 baml_compiler2_ast::SiteToken::Package => self
                     .lang_decl(baml_base::LangPackage::Reflect, &[], "Package")
                     .map_or_else(Ty::error, |qtn| {
-                        Ty::intern(InferTy::Class(qtn, Box::new([])))
+                        crate::lower::class_ty(self.lang(), qtn, Vec::new())
                     }),
             },
             Expr::Null => Ty::null(),
