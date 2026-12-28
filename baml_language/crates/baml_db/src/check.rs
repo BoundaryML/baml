@@ -1292,28 +1292,6 @@ dependency's `{partner}`)"
                     ) {
                         continue;
                     }
-                    // HIR's `MagicMethodMustImplementInterface` already reports
-                    // bare `to_string` / `to_json` / `from_json` against `baml.*`.
-                    let lang = baml_compiler2_hir::package::lang_roots(db);
-                    if (iface.name.is_lang_root_type(
-                        lang,
-                        baml_base::LangPackage::Baml,
-                        "ToString",
-                    ) || iface.name.is_lang_root_type(
-                        lang,
-                        baml_base::LangPackage::Baml,
-                        "ToJson",
-                    ) || iface.name.is_lang_root_type(
-                        lang,
-                        baml_base::LangPackage::Baml,
-                        "FromJson",
-                    )) && baml_compiler2_hir::diagnostic::MagicMethod::named(
-                        method_name.as_str(),
-                    )
-                    .is_some()
-                    {
-                        continue;
-                    }
                     let err = baml_compiler2_hir_ty::diagnostics::TirTypeError::InherentMethodCollidesWithDefaultImpl {
                         class_name: class_data.name.clone(),
                         method_name: method_name.clone(),

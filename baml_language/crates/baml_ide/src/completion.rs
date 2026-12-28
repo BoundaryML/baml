@@ -61,7 +61,7 @@ pub fn completions(
             kind,
             qualifier: Some(target),
         } => {
-            members::complete(db, target, *kind, &mut out);
+            members::complete(db, file, target, *kind, &mut out);
         }
         CompletionAnalysis::Path {
             kind: PathKind::Expr,

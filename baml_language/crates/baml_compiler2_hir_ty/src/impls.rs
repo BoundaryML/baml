@@ -1087,7 +1087,7 @@ pub fn impl_views_for_type(
     db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     concrete: &baml_type::Ty,
-    structural: impl Fn(&DeclName) -> bool,
+    include_default: impl Fn(&DeclName) -> bool,
 ) -> Vec<baml_type::Interface> {
     // Enumeration takes the plain goal directly; the interned form is only
     // needed as the subject `implemented_view` realizes against (and its
@@ -1105,7 +1105,8 @@ pub fn impl_views_for_type(
         .collect();
     let facts = crate::facts::Facts::new(db, viewer);
     for interface in visible_default_interface_candidates(db, viewer) {
-        if !structural(&interface.name) || !default_root_applies(db, &facts, &interned, &interface)
+        if !include_default(&interface.name)
+            || !default_root_applies(db, &facts, &interned, &interface)
         {
             continue;
         }
@@ -1969,19 +1970,15 @@ pub(crate) fn valid_default_impl_interface(
     if !matches!(facts.for_ty_pattern.kind(), InferTy::TypeVar(p) if p == param) {
         return None;
     }
-    // Rule 5: No abstract associated types on `I` in v1 (and no fields).
+    // Rule 5: No associated types, no fields, and not `in_class_only` on `I` in v1.
     if let Some(baml_compiler2_hir::contributions::Definition::Interface(iface_loc)) =
         crate::facts::definition_of(db, &iface_qtn)
     {
         let iface_data = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
-        if iface_data
-            .associated_types
-            .iter()
-            .any(|assoc| assoc.default.is_none())
+        if !iface_data.associated_types.is_empty()
+            || !iface_data.fields.is_empty()
+            || iface_data.in_class_only
         {
-            return None;
-        }
-        if !iface_data.fields.is_empty() {
             return None;
         }
     }
@@ -2149,7 +2146,22 @@ pub(crate) fn compare_interface_root(db: &dyn baml_compiler2_hir::Db) -> Option<
     ))
 }
 
-pub(crate) fn conditional_structural_verdict(
+/// The interface implemented by an explicit impl block (source or mounted).
+pub(crate) fn impl_ref_interface(
+    db: &dyn baml_compiler2_hir::Db,
+    block: crate::extern_loc::ImplRef<'_>,
+) -> Option<InferInterface> {
+    match block {
+        baml_compiler2_hir::loc::DeclRef::Source(loc) => impl_facts(db, loc)
+            .resolved()
+            .map(|f| f.interface.as_reference().clone()),
+        baml_compiler2_hir::loc::DeclRef::External(ext) => {
+            Some(extern_impl_facts(db, ext).interface.as_reference().clone())
+        }
+    }
+}
+
+pub(crate) fn tuple_compare_verdict(
     db: &dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'_>,
     ty: &Ty,
@@ -2259,7 +2271,7 @@ pub fn resolve_implementation<'db>(
         return Some(ResolvedImplementation::DefaultImpl(default_impl));
     }
     if is_compare_interface(db, &interface.name)
-        && conditional_structural_verdict(
+        && tuple_compare_verdict(
             db,
             &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
             concrete,

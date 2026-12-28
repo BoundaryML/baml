@@ -1551,7 +1551,9 @@ impl<'db> ModuleInterner<'db> {
                             })
                             .collect()
                     }
-                    baml_compiler2_hir_ty::impls::DefaultImplRef::External(_) => Vec::new(),
+                    baml_compiler2_hir_ty::impls::DefaultImplRef::External(_) => {
+                        unreachable!("local interface cannot have external default impl")
+                    }
                 }
             });
 

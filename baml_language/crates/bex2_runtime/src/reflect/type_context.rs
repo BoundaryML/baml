@@ -820,6 +820,13 @@ impl TypeContext<TypeHead> for RuntimeTypeContext<'_> {
         Some(Ty::from(&alias.definition))
     }
 
+    fn interface_has_unconditional_default(&self, interface: &Interface<TypeHead>) -> bool {
+        interface.generics.is_empty()
+            && interface.associated_types.is_empty()
+            && as_interface_ptr(interface.name)
+                .is_some_and(|iface| *unsafe { iface.as_ref() }.has_default_impl() != 0)
+    }
+
     fn implements_interface(
         &self,
         concrete: &Ty<TypeHead>,

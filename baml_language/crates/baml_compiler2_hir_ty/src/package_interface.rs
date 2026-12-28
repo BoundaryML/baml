@@ -1994,7 +1994,7 @@ fn fold_package_interface(
             && let Some(ExportedType::Interface { default_impl, .. }) =
                 ns_types.get_mut(iface_qtn.name())
         {
-            *default_impl = Some(row);
+            *default_impl = Some(Box::new(row));
         }
     }
 

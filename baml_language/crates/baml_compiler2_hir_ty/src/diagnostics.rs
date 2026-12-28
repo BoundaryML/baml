@@ -3203,7 +3203,7 @@ impl TirTypeError {
                 ),
                 TirTypeError::DefaultImplAbstractAssociatedType { interface, name } => write!(
                     f,
-                    "`default implements` is not supported for `{}` because it declares abstract associated type `{name}`",
+                    "`default implements` is not supported for `{}` because it declares associated type `{name}`",
                     interface.spell(vp),
                 ),
                 TirTypeError::InherentMethodCollidesWithDefaultImpl {

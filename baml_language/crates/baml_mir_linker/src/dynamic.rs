@@ -142,6 +142,11 @@ fn stub_bcu_from_meta_in(
     meta: &BcuMeta,
     kind: PackageKind,
 ) -> (BcuModule, Vec<(u32, u32, String)>) {
+    type IfaceDefaultWork<'a> = (
+        TypeDefId,
+        &'a [ExportedFunction<WireName>],
+        Option<&'a [ExportedFunction<WireName>]>,
+    );
     let mut type_defs = SymbolTable::new();
     let mut globals = SymbolTable::new();
     let mut funcs = SymbolTable::new();
@@ -151,11 +156,7 @@ fn stub_bcu_from_meta_in(
 
     // 1. Pre-populate all local nominal type definitions in deterministic `meta.rows.types` order.
     let mut class_method_work: Vec<(TypeDefId, &[ExportedFunction<WireName>])> = Vec::new();
-    let mut iface_default_work: Vec<(
-        TypeDefId,
-        &[ExportedFunction<WireName>],
-        Option<&[ExportedFunction<WireName>]>,
-    )> = Vec::new();
+    let mut iface_default_work: Vec<IfaceDefaultWork<'_>> = Vec::new();
 
     for (ns, items) in &meta.rows.types {
         for (name, exp_ty) in items {

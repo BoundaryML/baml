@@ -415,7 +415,7 @@ impl TypeContext for Facts<'_> {
         let concrete = crate::impls::interned_ty(concrete);
         let target = InferInterface::from_constraint(interface);
         if let Some(eligible) =
-            crate::impls::conditional_structural_verdict(self.db, self, &concrete, &target)
+            crate::impls::tuple_compare_verdict(self.db, self, &concrete, &target)
         {
             return eligible;
         }

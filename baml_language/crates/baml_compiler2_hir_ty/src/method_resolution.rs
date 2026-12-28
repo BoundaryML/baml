@@ -370,8 +370,9 @@ pub fn lookup_interface_member<'db>(
     // declares `name`, resolve within `I` without interference from unrelated
     // `default implements`. If `I` does not declare `name`, fall back to
     // directly visible `default implements` interfaces (still E0121 if 2+ collide).
+    let mut default_roots: Vec<InferInterface> = Vec::new();
     if existential && declarers.is_empty() {
-        let default_roots: Vec<InferInterface> =
+        default_roots =
             crate::impls::applicable_default_interface_roots(db, viewer, facts, receiver)
                 .into_iter()
                 .filter(|iface| !roots.contains(iface))
@@ -394,9 +395,11 @@ pub fn lookup_interface_member<'db>(
         0 => {
             // No resolvable declarer - but an existential receiver may
             // have SKIPPED a declared method for using `Self` outside
-            // the receiver position. Say that, not "no member".
+            // the receiver position. Check both the explicit existential
+            // roots and directly visible `default implements` roots so
+            // `some_iface.eq(other)` keeps its `Self`-restricted diagnostic.
             if existential {
-                for root in &roots {
+                for root in roots.iter().chain(&default_roots) {
                     if let Some(position) = declared_method_self_restriction(db, facts, root, name)
                     {
                         return InterfaceMemberLookup::SelfRestricted {
@@ -476,10 +479,17 @@ pub fn concrete_member_ambiguity<'db>(
             Some((sources, is_field, includes_inherent))
         }
         InterfaceMemberLookup::Found(member) if member.is_method => {
-            if let MemberDeclarer::VirtualMethod { realized, .. } = &member.declarer
-                && crate::impls::has_unconditional_default(db, realized)
+            let iface = match &member.declarer {
+                MemberDeclarer::VirtualMethod { realized, .. } => Some(realized.clone()),
+                MemberDeclarer::ImplMethod { block, .. } => {
+                    crate::impls::impl_ref_interface(db, *block)
+                }
+                _ => None,
+            };
+            if let Some(iface) = iface
+                && crate::impls::has_unconditional_default(db, &iface)
             {
-                return Some((vec![realized.clone()], false, true));
+                return Some((vec![iface], false, true));
             }
             None
         }
@@ -990,7 +1000,7 @@ fn env_proves<'db>(
     if crate::impls::has_unconditional_default(db, goal) {
         return true;
     }
-    if let Some(eligible) = crate::impls::conditional_structural_verdict(db, facts, actual, goal) {
+    if let Some(eligible) = crate::impls::tuple_compare_verdict(db, facts, actual, goal) {
         return eligible;
     }
     let InferTy::TypeVar(param) = actual.kind() else {
@@ -1444,6 +1454,7 @@ pub fn member_candidates<'db>(
 // exceptions (`reflect.Type`, `baml.future.Future`).
 pub fn type_member_candidates<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
     definition: Definition<'db>,
 ) -> Vec<MemberCandidate<'db>> {
     let mut out = Vec::new();
@@ -1464,14 +1475,12 @@ pub fn type_member_candidates<'db>(
             // `(C as I).member` with the qualifier inferred, so the methods of
             // the interfaces C's impls provide belong to the type's member
             // surface (fields do not — see above). Enumerated in an empty
-            // param env and from the DECLARING package's viewpoint: a
-            // declaration's members do not depend on where the reader stands,
-            // and an impl whose bounds an empty env cannot discharge is one a
-            // bare qualifier cannot reach either.
-            let declaring = baml_compiler2_hir::file_package::file_package(db, class.file(db)).root;
+            // param env and from the VIEWER package's viewpoint so BEP-104
+            // `default implements` visibility matches typechecking (direct
+            // dependencies of `viewer`, never transitive or sibling packages).
             extend_from_impls(
                 db,
-                declaring,
+                viewer,
                 &mut out,
                 &crate::lower::class_self_ty(db, class),
             );
@@ -1493,11 +1502,9 @@ pub fn type_member_candidates<'db>(
             }
             // An enum is a concrete type like any other: it cannot carry an
             // in-body block, but in-body is not special.
-            let declaring =
-                baml_compiler2_hir::file_package::file_package(db, enum_loc.file(db)).root;
             extend_from_impls(
                 db,
-                declaring,
+                viewer,
                 &mut out,
                 &crate::lower::enum_self_ty(db, enum_loc),
             );

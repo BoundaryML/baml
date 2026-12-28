@@ -798,3 +798,363 @@ function via_generic_money(m: billing.Money) -> validate.ValidationError[] throw
         );
     }
 }
+
+// ── 5. Audit regression tests (soundness, visibility, ambiguity, diagnostics) ─
+
+/// Regression for Bug #1: `devirtualize` must NOT fall back to `default
+/// implements` when an explicit blanket impl has an indeterminate bound such as
+/// conditional tuple `baml.ops.Compare` on `Wrap<(int, int)>`.
+#[test]
+fn devirtualize_does_not_miscompile_tuple_compare_bounded_explicit_impl() {
+    let mut db = ProjectDatabase::new();
+    let app = db.workspace(Path::new("/bep-104-devirt-compare"));
+    db.file(
+        "main.baml",
+        r#"
+interface Check {
+    function check(self) -> string throws never;
+}
+
+default implements<T> Check for T {
+    function check(self) -> string throws never {
+        "default"
+    }
+}
+
+class Wrap<T> {
+    value: T,
+}
+
+implements<T extends baml.ops.Compare> Check for Wrap<T> {
+    function check(self) -> string throws never {
+        "explicit-compare"
+    }
+}
+
+function run_tuple() -> string throws never {
+    let w = Wrap<(int, int)> { value: (1, 2) };
+    w.upcast<Check>().check()
+}
+"#,
+    );
+    assert_clean(&db);
+
+    let diagnostics = ProjectDiagnostics::collect(&db);
+    let serialized = CheckedWorld::check(&diagnostics, app)
+        .expect("world checks")
+        .serialize()
+        .expect("serialize");
+    let linked = serialized
+        .decode_and_link(OptLevel::Two, false)
+        .expect("link + optimize(Two)");
+
+    let check_default_fn = linked
+        .type_defs
+        .iter()
+        .find_map(|(_, td)| match &td.decl {
+            LocalTypeDecl::Interface(decl) if td.name.as_str() == "Check" => decl
+                .methods
+                .iter()
+                .find(|m| m.name.as_str() == "check")
+                .and_then(|m| decl.default_impl_method(m)),
+            _ => None,
+        })
+        .expect("Check default_impl method present");
+
+    let pkg = linked.package(linked.root_package);
+    let fid = (pkg.func_range.clone())
+        .map(FuncId::new)
+        .find(|&fid| {
+            matches!(
+                &linked.func(fid).1.key,
+                FuncKey::Free(wn) if wn.name().as_str() == "run_tuple"
+            )
+        })
+        .expect("run_tuple present");
+    let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &linked.func(fid).1.body.kind else {
+        panic!("expected bytecode body for run_tuple");
+    };
+    let calls_default_impl = body.blocks.iter().any(|bb| {
+        matches!(
+            &bb.terminator,
+            Some(baml_bcu::mir::Terminator::Call {
+                callee: baml_bcu::mir::Operand::Constant(baml_bcu::mir::Constant::Function(callee)),
+                ..
+            }) if *callee == check_default_fn
+        )
+    });
+    assert!(
+        !calls_default_impl,
+        "`run_tuple` miscompiled `Wrap<(int, int)>` to `Check`'s `default implements` instead of keeping virtual/explicit dispatch:\n{body:?}"
+    );
+}
+
+/// Regression for Bug #2: `mounted_package_is_pure` and
+/// `mounted_package_has_pure_init_and_impls` must inspect `default_impl`
+/// methods on exported interfaces.
+#[test]
+fn mounted_package_with_impure_default_impl_is_not_pure() {
+    let mut src_db = ProjectDatabase::new();
+    src_db.workspace(Path::new("/export-impure-default"));
+    let impure_src = src_db.dependency("impure_pkg");
+    src_db.file(
+        "<builtin>/impure_pkg/check.baml",
+        r#"
+interface Notify {
+    function notify(self) -> null throws never;
+}
+
+default implements<T> Notify for T {
+    function notify(self) -> null throws never {
+        baml.io.print("notify")
+    }
+}
+"#,
+    );
+    assert_clean(&src_db);
+    let bmeta = export_interface(&src_db, impure_src);
+    let bytes = bmeta.encode_artifact().expect("encode .bmeta");
+
+    let mut dst_db = ProjectDatabase::new();
+    dst_db.ensure_stdlib_sources();
+    let mounted = dst_db
+        .add_source_root(
+            SourceRootSpec::new(Path::new("/mounted/impure_pkg"), SourceRootKind::Dependency)
+                .named(Name::new("impure_pkg"))
+                .served_from(bytes),
+        )
+        .expect("mount impure_pkg .bmeta");
+
+    assert!(
+        !baml_compiler2_hir_ty::effects::mounted_package_is_pure(&dst_db, mounted),
+        "mounted package with impure `default implements` must NOT be reported pure"
+    );
+    assert!(
+        !baml_compiler2_hir_ty::effects::mounted_package_has_pure_init_and_impls(&dst_db, mounted),
+        "mounted package with impure `default implements` must NOT have pure init & impls"
+    );
+}
+
+/// Regression for Bug #5: BOTH abstract and defaulted associated types are
+/// forbidden on `default implements` in v1, and rejected blocks must not be
+/// registered in `package_default_impls`.
+#[test]
+fn coherence_rejects_defaulted_associated_type_on_default_impl() {
+    let mut db = ProjectDatabase::new();
+    let root = db.workspace(Path::new("/bep-104-defaulted-assoc"));
+    db.file(
+        "main.baml",
+        r#"
+interface WithDefaultAssoc {
+    type Out = int;
+    function run(self) -> int throws never;
+}
+
+default implements<T> WithDefaultAssoc for T {
+    function run(self) -> int throws never { 0 }
+}
+"#,
+    );
+    let errs = error_diagnostics(&db);
+    assert_has_code(&errs, DiagnosticId::InvalidDefaultImpl);
+    assert!(
+        baml_compiler2_hir_ty::impls::package_default_impls(&db, root)
+            .0
+            .is_empty(),
+        "rejected interface with defaulted associated type must NOT be registered in package_default_impls"
+    );
+}
+
+/// Regression for Bug #6: fieldless `//baml:in_class_only` interfaces are
+/// rejected on `default implements` and must NOT be registered in
+/// `package_default_impls`.
+#[test]
+fn coherence_rejects_in_class_only_interface_on_default_impl() {
+    let mut db = ProjectDatabase::new();
+    let root = db.workspace(Path::new("/bep-104-in-class-only"));
+    db.file(
+        "main.baml",
+        r#"
+//baml:in_class_only
+interface Marker {
+    function tag(self) -> string throws never;
+}
+
+default implements<T> Marker for T {
+    function tag(self) -> string throws never { "m" }
+}
+"#,
+    );
+    let errs = error_diagnostics(&db);
+    assert!(
+        !errs.is_empty(),
+        "expected compile error for `default implements` on `//baml:in_class_only` interface"
+    );
+    assert!(
+        baml_compiler2_hir_ty::impls::package_default_impls(&db, root)
+            .0
+            .is_empty(),
+        "`//baml:in_class_only` interface must NOT be registered in package_default_impls"
+    );
+}
+
+/// Regression for Bug #7: `type_member_candidates` / `ide::members_for_type`
+/// must use `viewer`'s direct dependencies rather than the type's declaring
+/// package.
+#[test]
+fn type_member_candidates_respects_viewer_direct_dependencies() {
+    let mut w = MultiPkgWorld::new();
+    let with_validate = w.add_caller(
+        "viewer_with_validate",
+        vec![("orders", w.orders), ("validate", w.validate)],
+        r#"
+function touch(o: orders.Order) -> orders.Order throws never { o }
+"#,
+    );
+    let without_validate = w.add_caller(
+        "viewer_without_validate",
+        vec![("orders", w.orders), ("billing", w.billing)],
+        r#"
+function touch(o: orders.Order) -> orders.Order throws never { o }
+"#,
+    );
+    assert_clean(&w.db);
+
+    let order_def = baml_compiler2_hir::package::package_items(&w.db, w.orders)
+        .namespaces
+        .get(&Vec::new())
+        .and_then(|ns| ns.types.get(&Name::new("Order")))
+        .copied()
+        .expect("orders.Order definition");
+
+    let with_names: Vec<String> =
+        baml_compiler2_hir_ty::ide::members_for_type(&w.db, with_validate, order_def)
+            .into_iter()
+            .map(|c| c.name.as_str().to_owned())
+            .collect();
+    assert!(
+        with_names.iter().any(|n| n == "check"),
+        "viewer depending on `validate` must see `check` on `orders.Order`: {with_names:?}"
+    );
+
+    let without_names: Vec<String> =
+        baml_compiler2_hir_ty::ide::members_for_type(&w.db, without_validate, order_def)
+            .into_iter()
+            .map(|c| c.name.as_str().to_owned())
+            .collect();
+    assert!(
+        !without_names.iter().any(|n| n == "check"),
+        "viewer NOT depending on `validate` must NOT see `check` on `orders.Order` (even transitively via `billing`): {without_names:?}"
+    );
+}
+
+/// Regression for Bug #8: on a partially-inferred receiver like `Box<?0>`, an
+/// unrelated explicit impl (`audit.MyCheck`) must NOT silently shadow a
+/// directly visible `default implements` (`validate.Check`); ambiguity (E0121)
+/// must still be reported.
+#[test]
+fn partially_inferred_receiver_reports_ambiguity_with_default_impl() {
+    let mut w = MultiPkgWorld::new();
+    let _app = w.add_caller(
+        "infer_ambig_app",
+        vec![("validate", w.validate), ("audit", w.audit)],
+        r#"
+class Box<T> {
+    items: T[],
+}
+
+implements<T> audit.MyCheck for Box<T> {
+    function check(self) -> string throws never { "audit-box" }
+}
+
+function f() -> unknown throws never {
+    let b = Box { items: [] };
+    let r = b.check();
+    b.items.push(1);
+    r
+}
+"#,
+    );
+    let errs = error_diagnostics(&w.db);
+    assert_has_code(&errs, DiagnosticId::AmbiguousInterfaceMethod);
+}
+
+/// Regression for Bug #9: an upstream class with an inherent `check()` method
+/// that ALSO has an explicit `implements validate.Check` (where `validate.Check`
+/// is a `default implements` interface) must still report E0121 on bare
+/// `custom_order.check()`.
+#[test]
+fn upstream_inherent_plus_explicit_default_iface_impl_is_ambiguous() {
+    // 3-package graph: `orders2` (declares inherent `CustomOrder.check`) ->
+    // `validate2` (owns `Check` + `default implements` + explicit
+    // `implements Check for orders2.CustomOrder`) -> `app2` (calls `c.check()`).
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let orders = add_pkg(
+        &mut db,
+        "orders2",
+        SourceRootKind::Dependency,
+        vec![],
+        "orders.baml",
+        r#"
+class CustomOrder {
+    id: string,
+    function check(self) -> bool throws never { true }
+}
+"#,
+    );
+    let validate2 = add_pkg(
+        &mut db,
+        "validate2",
+        SourceRootKind::Dependency,
+        vec![("orders2", orders)],
+        "validate.baml",
+        r#"
+interface Check {
+    function check(self) -> string throws never;
+}
+default implements<T> Check for T {
+    function check(self) -> string throws never { "default" }
+}
+implements Check for orders2.CustomOrder {
+    function check(self) -> string throws never { "explicit" }
+}
+"#,
+    );
+    let _app = add_pkg(
+        &mut db,
+        "app2",
+        SourceRootKind::Workspace,
+        vec![("orders2", orders), ("validate2", validate2)],
+        "main.baml",
+        r#"
+function bad(c: orders2.CustomOrder) -> unknown throws never {
+    c.check()
+}
+"#,
+    );
+    let errs = error_diagnostics(&db);
+    assert_has_code(&errs, DiagnosticId::AmbiguousInterfaceMethod);
+}
+
+/// Regression for Bug #10: calling a `Self`-restricted method from a `default
+/// implements` interface (`baml.ops.Equals.eq`) on an existential receiver keeps
+/// the `Self`-restricted diagnostic instead of generic "no member `eq`".
+#[test]
+fn existential_receiver_keeps_self_restricted_error_for_default_impl_eq() {
+    let errs = single_pkg_errors(
+        r#"
+interface Foo {
+    function id(self) -> int throws never;
+}
+
+function f(a: Foo, b: Foo) -> bool throws never {
+    a.eq(b)
+}
+"#,
+    );
+    assert!(
+        errs.iter().any(|d| d.message.contains("Self")),
+        "expected Self-restricted diagnostic for `a.eq(b)` on existential `Foo`, got:\n{errs:#?}"
+    );
+}

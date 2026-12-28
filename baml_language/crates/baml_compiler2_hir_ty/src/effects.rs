@@ -773,9 +773,15 @@ pub fn mounted_package_is_pure(
                     }
                 }
                 ExportedType::Interface {
-                    default_methods, ..
+                    default_methods,
+                    default_impl,
+                    ..
                 } => {
-                    if !default_methods.iter().all(fn_is_pure) {
+                    if !default_methods.iter().all(fn_is_pure)
+                        || !default_impl
+                            .as_ref()
+                            .is_none_or(|imp| imp.methods.iter().all(fn_is_pure))
+                    {
                         return false;
                     }
                 }
@@ -1024,9 +1030,15 @@ pub fn mounted_package_has_pure_init_and_impls(
                     }
                 }
                 ExportedType::Interface {
-                    default_methods, ..
+                    default_methods,
+                    default_impl,
+                    ..
                 } => {
-                    if !default_methods.iter().all(fn_is_pure) {
+                    if !default_methods.iter().all(fn_is_pure)
+                        || !default_impl
+                            .as_ref()
+                            .is_none_or(|imp| imp.methods.iter().all(fn_is_pure))
+                    {
                         return false;
                     }
                 }
@@ -3565,9 +3577,16 @@ fn source_implementation<'db>(
 ) -> Option<FunctionLoc<'db>> {
     let concrete = crate::impls::try_interned_ty(concrete)?;
     let goal = baml_type::interned::InferInterface::from_constraint(&view.as_interface()?);
-    let implementation = crate::impls::resolve_impl(db, &concrete, &goal)?;
-    let (DeclRef::Source(func), _) = implementation.method_with_frame(db, &concrete, method)?
-    else {
+    let func_ref = match crate::impls::resolve_implementation(db, &concrete, &goal)? {
+        crate::impls::ResolvedImplementation::Explicit(implementation) => {
+            implementation.method_with_frame(db, &concrete, method)?.0
+        }
+        crate::impls::ResolvedImplementation::DefaultImpl(default_impl) => {
+            default_impl.method_body(db, &goal.name, method)?
+        }
+        crate::impls::ResolvedImplementation::DerivedTupleCompare => return None,
+    };
+    let DeclRef::Source(func) = func_ref else {
         return None;
     };
     Some(func)
