@@ -197,7 +197,7 @@ fn project() -> &'static Project {
             dir.join("baml.toml"),
             "[package]\nname = \"native_go\"\n\n\
              [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\n\
-             sdk_import_path = \"baml.local/sdk/baml_sdk\"\nbackend = \"native\"\ndestination = \"gen\"\n",
+             sdk_import_path = \"baml.local/sdk/baml_sdk\"\ndestination = \"gen\"\n",
         )
         .unwrap();
         let d = dir.to_str().unwrap();
@@ -314,7 +314,7 @@ fn go_native_sysop_overrides() {
     fs::write(
         dir.join("baml.toml"),
         "[package]\nname = \"go_sysops\"\n\n\
-         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"baml.local/sysops/baml_sdk\"\ndestination = \"gen\"\nbackend = \"native\"\n",
+         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nsdk_import_path = \"baml.local/sysops/baml_sdk\"\ndestination = \"gen\"\n",
     )
     .unwrap();
     fs::write(
@@ -462,7 +462,7 @@ fn two_different_generated_go_sdks_are_fully_isolated() {
     fs::write(
         alpha_dir.join("baml.toml"),
         "[package]\nname = \"alpha\"\n\n\
-         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\npackage_name = \"sdk_alpha\"\nsdk_import_path = \"baml.local/multi/sdk_alpha\"\ndestination = \"gen\"\nbackend = \"native\"\n",
+         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\npackage_name = \"sdk_alpha\"\nsdk_import_path = \"baml.local/multi/sdk_alpha\"\ndestination = \"gen\"\n",
     )
     .unwrap();
     fs::write(
@@ -488,7 +488,7 @@ fn two_different_generated_go_sdks_are_fully_isolated() {
     fs::write(
         beta_dir.join("baml.toml"),
         "[package]\nname = \"beta\"\n\n\
-         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\npackage_name = \"sdk_beta\"\nsdk_import_path = \"baml.local/multi/sdk_beta\"\ndestination = \"gen\"\nbackend = \"native\"\n",
+         [bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\npackage_name = \"sdk_beta\"\nsdk_import_path = \"baml.local/multi/sdk_beta\"\ndestination = \"gen\"\n",
     )
     .unwrap();
     fs::write(
