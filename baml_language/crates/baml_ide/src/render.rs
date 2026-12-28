@@ -500,6 +500,7 @@ pub struct SigParam<'db> {
 /// fill the slots from firewall item data; features holding resolved types
 /// (describe, hover) overwrite individual slots with [`SigSlot::Resolved`].
 pub struct FnSigParts<'db> {
+    pub is_inline: bool,
     pub name: String,
     /// Rendered generic parameter list; empty renders no `<…>` brackets.
     pub generics: Vec<String>,
@@ -536,6 +537,7 @@ impl<'db> FnSigParts<'db> {
     /// unresolved data cannot see ([`SigSlot::Inferred`]).
     pub fn of_function_data(data: &'db FunctionData) -> FnSigParts<'db> {
         FnSigParts {
+            is_inline: data.is_inline,
             name: data.name.as_str().to_string(),
             generics: render_generic_params(&data.generic_params, &data.type_refs),
             params: data
@@ -569,6 +571,7 @@ impl<'db> FnSigParts<'db> {
         exported: &'db baml_compiler2_hir_ty::package_interface::ExportedFunction,
     ) -> FnSigParts<'db> {
         FnSigParts {
+            is_inline: exported.inline.is_some(),
             name: exported.name.as_str().to_string(),
             generics: exported
                 .generic_params
@@ -673,7 +676,11 @@ impl<'db> FnSigParts<'db> {
             } else {
                 format!("<{}>", self.generics.join(", "))
             };
-            format!("function {}{generics}({params}){ret}{throws}", self.name)
+            let inline_prefix = if self.is_inline { "inline " } else { "" };
+            format!(
+                "{inline_prefix}function {}{generics}({params}){ret}{throws}",
+                self.name
+            )
         } else {
             format!("({params}){ret}{throws}")
         }

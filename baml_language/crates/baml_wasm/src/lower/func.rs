@@ -1016,21 +1016,6 @@ impl FnCx<'_, '_> {
             }
             StatementKind::Drop(_) | StatementKind::Nop => {}
             StatementKind::Intrinsic { op, args } => match op {
-                IntrinsicOp::Log(level) => {
-                    if let Some(first) = args.first() {
-                        let level_code = match level {
-                            baml_bcu::mir::LogLevel::Error => 0i32,
-                            baml_bcu::mir::LogLevel::Warn => 1i32,
-                            baml_bcu::mir::LogLevel::Info => 2i32,
-                            baml_bcu::mir::LogLevel::Debug => 3i32,
-                        };
-                        let v = self.lower_operand(first)?;
-                        let _ = self.resumable_op(
-                            RtImport::Eprintln,
-                            &[A::W, A::I32(Operand::I32(level_code)), A::V(v)],
-                        )?;
-                    }
-                }
                 IntrinsicOp::BindType { slot, .. } => {
                     let Some(first) = args.first() else {
                         return Err(self.unsupported(

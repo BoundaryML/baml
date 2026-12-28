@@ -322,10 +322,30 @@ fn stub_bcu_from_meta_in(
     }
 
     // 3. Free functions (`meta.rows.functions`).
+    // Call-site-sensitive `inline` functions (`uses_call_site == true`) have
+    // no standalone `.bcu` slot in their defining package (BEP-105), so omit
+    // them from the stub table too.
+    let mut existing_free_keys: rustc_hash::FxHashSet<(Vec<Name>, Name)> =
+        rustc_hash::FxHashSet::default();
     for (ns, items) in &meta.rows.functions {
         for (name, func) in items {
+            if func.inline.as_ref().is_some_and(|i| i.uses_call_site) {
+                continue;
+            }
+            existing_free_keys.insert((ns.clone(), name.clone()));
             let key = FuncKey::Free(WireName::qualified(DepSlot::SELF, ns.clone(), name.clone()));
             funcs.push_local(stub_local_func(key, func));
+        }
+    }
+    // Also stub any package-private free helper referenced by `meta.inline_mir`
+    // that isn't already in `meta.rows.functions` so a dynamically compiled
+    // scion that expands an inline function can resolve the private helper.
+    for key in &meta.inline_mir.funcs {
+        if let FuncKey::Free(wire) = key
+            && wire.slot() == DepSlot::SELF
+            && existing_free_keys.insert((wire.namespace().clone(), wire.name().clone()))
+        {
+            funcs.push_local(stub_local_func_private(key.clone()));
         }
     }
 
@@ -333,6 +353,9 @@ fn stub_bcu_from_meta_in(
     for (class_tid, methods) in class_method_work {
         let mut method_ids = Vec::with_capacity(methods.len());
         for m in methods {
+            if m.inline.as_ref().is_some_and(|i| i.uses_call_site) {
+                continue;
+            }
             let fid = funcs.push_local(stub_local_func(
                 FuncKey::Method {
                     class: class_tid,
@@ -519,6 +542,32 @@ fn stub_interface_method(m: &ExportedFunction<WireName>) -> LocalInterfaceMethod
         returns: RuntimeTy::Unknown,
         errors: RuntimeTy::Unknown,
         default: None,
+    }
+}
+
+fn stub_local_func_private(key: FuncKey) -> LocalFunc {
+    LocalFunc {
+        key,
+        file: None,
+        body: MirFunction {
+            arity: 0,
+            span: None,
+            kind: MirFunctionKind::Builtin {
+                kind: BuiltinKind::Vm,
+                native_key__vm_only: None,
+                rust: None,
+            },
+            lambdas: Vec::new(),
+            synthetic: None,
+            scoped_type_params: Vec::new(),
+            layout: CallLayout::default(),
+            signature: None,
+            origin: FunctionOrigin::UserDefined,
+            body_meta: None,
+            trace_passthrough: false,
+            has_trace_hook: false,
+            inline_scopes: Vec::new(),
+        },
     }
 }
 

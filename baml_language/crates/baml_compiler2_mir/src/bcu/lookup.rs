@@ -28,6 +28,10 @@ pub enum ResolvedFunc<'db> {
         member: Option<u32>,
         index: u32,
     },
+    /// A foreign function imported via `InlineMirSection::funcs` that is not
+    /// publicly listed in its defining package's `PackageInterface` (e.g. a
+    /// package-private helper called by an exported `inline function`).
+    OpaqueImport,
 }
 
 /// Read-only symbol resolution over a package's [`baml_bcu::BcuModule`] tables
@@ -113,6 +117,7 @@ pub trait BcuLookup<'db> {
                     None => format!("{owner_name}.$tag_{index}"),
                 }
             }
+            Some(ResolvedFunc::OpaqueImport) => format!("<private_import_{}>", id.raw()),
             None => format!("<unresolved_func_{}>", id.raw()),
         }
     }
@@ -121,6 +126,7 @@ pub trait BcuLookup<'db> {
     fn inline_callee_display_name(&self, callee: &bcu_mir::InlineCallee) -> String {
         match callee {
             bcu_mir::InlineCallee::Func(id) => self.func_display_name(*id),
+            bcu_mir::InlineCallee::Inline { name, .. } => name.clone(),
             bcu_mir::InlineCallee::Synthetic { .. } => {
                 format!(".{}", self.inline_callee_short_name(callee))
             }
@@ -147,8 +153,10 @@ pub trait BcuLookup<'db> {
                     Some(m) => format!("$member_{m}.$tag_{index}"),
                     None => format!("$tag_{index}"),
                 },
+                Some(ResolvedFunc::OpaqueImport) => format!("<private_import_{}>", id.raw()),
                 None => format!("<unresolved_func_{}>", id.raw()),
             },
+            bcu_mir::InlineCallee::Inline { name, .. } => name.clone(),
             bcu_mir::InlineCallee::Synthetic {
                 parent,
                 kind,
@@ -191,8 +199,10 @@ pub trait BcuLookup<'db> {
                     Some(m) => format!("$member_{m}.$tag_{index}"),
                     None => format!("$tag_{index}"),
                 },
+                Some(ResolvedFunc::OpaqueImport) => format!("<private_import_{}>", id.raw()),
                 None => format!("<unresolved_func_{}>", id.raw()),
             },
+            bcu_mir::InlineCallee::Inline { name, .. } => name.clone(),
             bcu_mir::InlineCallee::Synthetic { .. } => self.inline_callee_short_name(callee),
         }
     }
@@ -200,7 +210,7 @@ pub trait BcuLookup<'db> {
     /// Source file containing `callee`, if any (`None` for `$init`).
     fn inline_callee_file(&self, callee: &bcu_mir::InlineCallee) -> Option<SourceFile> {
         let db = self.db();
-        match self.resolve_func(callee.root_func())? {
+        match self.resolve_func(callee.root_func()?)? {
             ResolvedFunc::Function(DeclRef::Source(func)) => Some(func.file(db)),
             ResolvedFunc::GlobalInit(DeclRef::Source(binding)) => Some(binding.file(db)),
             _ => None,
@@ -210,7 +220,7 @@ pub trait BcuLookup<'db> {
     /// The declared `FunctionLoc` that `callee` is or was lowered inside.
     /// `None` for global initializers, their lambdas, `$init`, and externs.
     fn enclosing_function(&self, callee: &bcu_mir::InlineCallee) -> Option<FunctionLoc<'db>> {
-        match self.resolve_func(callee.root_func())? {
+        match self.resolve_func(callee.root_func()?)? {
             ResolvedFunc::Function(DeclRef::Source(func)) => Some(func),
             _ => None,
         }

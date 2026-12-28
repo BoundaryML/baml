@@ -103,6 +103,7 @@ const HOVER_MEMBER_CAP: usize = 8;
 pub enum TypeInfo {
     /// A function definition: name, parameters, return type.
     Function {
+        is_inline: bool,
         name: String,
         params: Vec<FunctionParamInfo>,
         return_type: Option<String>,
@@ -313,6 +314,7 @@ impl TypeInfo {
     pub fn to_describe_block(&self) -> String {
         match self {
             TypeInfo::Function {
+                is_inline,
                 name,
                 params,
                 return_type,
@@ -333,8 +335,9 @@ impl TypeInfo {
                     " throws {}",
                     throws.as_deref().unwrap_or(render::PENDING_INFERENCE)
                 );
+                let inline_prefix = if *is_inline { "inline " } else { "" };
                 format!(
-                    "function {}({}){}{throws}",
+                    "{inline_prefix}function {}({}){}{throws}",
                     name,
                     param_strs.join(", "),
                     ret
@@ -1199,6 +1202,7 @@ fn type_info_for_source_definition(
                     })
                     .collect();
                 return TypeInfo::Function {
+                    is_inline: data.is_inline,
                     name: data.name.as_str().to_string(),
                     params,
                     return_type: data
@@ -1231,6 +1235,7 @@ fn type_info_for_source_definition(
             // states what the compiler checked, not what the source spelled.
             let throws = Some(display_surface_ty(reader, &exported.callable_throws));
             TypeInfo::Function {
+                is_inline: data.is_inline,
                 name: exported.name.as_str().to_string(),
                 params,
                 return_type,
@@ -1400,6 +1405,7 @@ fn type_info_for_served_definition(
         ExternDefinition::Function(loc) => {
             let row = extern_function_row(db, loc);
             TypeInfo::Function {
+                is_inline: row.inline.is_some(),
                 name: row.name.as_str().to_string(),
                 params: row
                     .params

@@ -361,7 +361,7 @@ fn recursive_functions_tracked<'db>(
     let Ok(resolver) = BcuResolver::new(db, root, module) else {
         return FxHashMap::default();
     };
-    let functions = baml_compiler2_hir::package::package_functions(db, root);
+    let functions = crate::bcu::bcu_declared_functions(db, root);
     let mut index: FxHashMap<FunctionLoc<'db>, usize> =
         FxHashMap::with_capacity_and_hasher(functions.len(), FxBuildHasher);
     for (i, &function) in functions.iter().enumerate() {
@@ -781,10 +781,6 @@ fn describe<'db>(
     let block = &body.blocks[block];
     if let Some(statement) = statement {
         return match &block.statements[statement].kind {
-            StatementKind::Intrinsic {
-                op: IntrinsicOp::Log(_),
-                ..
-            } => "logged".into(),
             StatementKind::Intrinsic {
                 op: IntrinsicOp::KeepAlive,
                 ..
@@ -1443,8 +1439,7 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
                 self.mark_shared(node);
             }
             StatementKind::Intrinsic { op, args } => match op {
-                // Logged data goes to the runtime.
-                IntrinsicOp::Log(_) | IntrinsicOp::ApplyTraceHook => {
+                IntrinsicOp::ApplyTraceHook => {
                     for arg in args {
                         self.leak(arg);
                     }
@@ -1534,7 +1529,8 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
             | Rvalue::MakeVirtualFunction { .. }
             | Rvalue::MakeGenericFunction { .. }
             | Rvalue::LoadType { .. }
-            | Rvalue::CurrentPackage
+            | Rvalue::Site(_)
+            | Rvalue::PackageConst(_)
             | Rvalue::TraceHookSettings { .. } => Some(self.shared()),
             // Scalars, or a fresh immutable string or bigint, which no access
             // site synchronizes on.

@@ -3501,6 +3501,19 @@ impl<'db> InferenceContext<'db> {
     fn infer_expr(&mut self, body: &ExprBody, expr: ExprId, expected: &Expectation) -> Ty {
         let ty = match &body.exprs[expr] {
             Expr::Literal(lit) => Ty::intern(InferTy::Literal(lit.clone(), Freshness::Fresh)),
+            Expr::SiteToken(token) => match token {
+                baml_compiler2_ast::SiteToken::File | baml_compiler2_ast::SiteToken::Function => {
+                    Ty::intern(InferTy::String)
+                }
+                baml_compiler2_ast::SiteToken::Line | baml_compiler2_ast::SiteToken::Column => {
+                    Ty::intern(InferTy::Int)
+                }
+                baml_compiler2_ast::SiteToken::Package => self
+                    .lang_decl(baml_base::LangPackage::Reflect, &[], "Package")
+                    .map_or_else(Ty::error, |qtn| {
+                        Ty::intern(InferTy::Class(qtn, Box::new([])))
+                    }),
+            },
             Expr::Null => Ty::null(),
             // A byte-string literal (`b"..."`) IS a `uint8array` value -
             // its own expr kind, not a `Literal` (no literal TYPE per

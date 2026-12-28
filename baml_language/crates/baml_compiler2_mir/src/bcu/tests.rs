@@ -227,6 +227,10 @@ impl baml_compiler2_hir::Db for BridgeTestDb {
     fn lang_roots_input(&self) -> Option<baml_compiler2_hir::inputs::LangRootsInput> {
         self.lang_roots
     }
+
+    fn export_inline_mir_bytes(&self, root: SourceRoot) -> Option<(Vec<SourceRoot>, Vec<u8>)> {
+        crate::export_inline_mir_for_bmeta(self, root)
+    }
 }
 
 #[salsa::db]

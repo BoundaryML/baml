@@ -2344,26 +2344,6 @@ impl<'a> FuncLowerer<'a, '_> {
                 );
             }
             StatementKind::Intrinsic {
-                op: IntrinsicOp::Log(level),
-                args,
-            } => {
-                if let Some(first) = args.first() {
-                    let level_code = match level {
-                        baml_bcu::mir::LogLevel::Error => 0i64,
-                        baml_bcu::mir::LogLevel::Warn => 1i64,
-                        baml_bcu::mir::LogLevel::Info => 2i64,
-                        baml_bcu::mir::LogLevel::Debug => 3i64,
-                    };
-                    let lvl = self.builder.ins().iconst(types::I8, level_code);
-                    let val = self.lower_operand(first, unwind)?;
-                    self.call_rt_checked(
-                        |r| &r.eprintln,
-                        &[RtArg::Mutator, RtArg::Raw(lvl), RtArg::Val(val)],
-                        unwind,
-                    );
-                }
-            }
-            StatementKind::Intrinsic {
                 op: IntrinsicOp::BindType { slot, .. },
                 args,
             } => {
@@ -3480,11 +3460,19 @@ impl<'a> FuncLowerer<'a, '_> {
                     unwind,
                 )
             }
-            Rvalue::CurrentPackage => {
-                let idx_val = if let Some(scion) = &self.symbols.scion {
+            Rvalue::Site(token) => {
+                return Err(self.unsupported(
+                    "Rvalue::Site",
+                    format!("unresolved Rvalue::Site({token:?}) reached Cranelift lowering"),
+                ));
+            }
+            Rvalue::PackageConst(slot) => {
+                let pkg_idx = baml_mir_linker::PackageIdx::new(slot.0);
+                let idx_val = if let Some(scion) = &self.symbols.scion
+                    && pkg_idx == self.program.root_package
+                {
                     self.load_scion_u32_slot(scion.own_package_id_slot)
                 } else {
-                    let (pkg_idx, _) = self.program.func(self.spec.key.root());
                     self.builder
                         .ins()
                         .iconst(types::I64, i64::from(pkg_idx.raw()))
@@ -6129,6 +6117,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     unwind,
                 ))
             }
+            BuiltinCallee::LogEmit => Ok(self.call_rt_checked(
+                |r| &r.log_emit,
+                &[RtArg::Mutator, RtArg::ValSliceWithLen(eval_args)],
+                unwind,
+            )),
             BuiltinCallee::Rust(spec) => {
                 self.lower_bep092_rust_call(spec, type_arg_vals, eval_args, unwind)
             }

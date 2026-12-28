@@ -257,8 +257,12 @@ pub(crate) fn looks_like_paren_type_suffix(cur: Cursor<'_>) -> bool {
 /// plain word and not every contextual keyword (`env.NAME`, a bare `test` name)
 /// take this set, so `upcast` and `default` read there as they did before they
 /// had token kinds of their own.
-pub(crate) const PLAIN_WORD: KindSet =
-    KindSet::new(&[TokenKind::Word, TokenKind::Upcast, TokenKind::Default]);
+pub(crate) const PLAIN_WORD: KindSet = KindSet::new(&[
+    TokenKind::Word,
+    TokenKind::Upcast,
+    TokenKind::Default,
+    TokenKind::Inline,
+]);
 
 /// Tokens that may end the `Self` type of a qualified projection, so that an
 /// `as` after one of them is the projection's and not a name.

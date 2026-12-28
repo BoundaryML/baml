@@ -12,10 +12,10 @@
 /// assert.is_true(true)  // no panic
 /// assert.is_true(false)  // panic
 /// ```
-function is_true(condition: bool) -> void throws never {
+inline function is_true(condition: bool) -> void throws never {
     if (!condition) {
         throw baml.panics.AssertionFailed {
-            message: "assertion failed: expected true",
+            message: `assertion failed at ${__FILE__}:${__LINE__}: expected true`,
         };
     }
 }
@@ -32,10 +32,10 @@ function is_true(condition: bool) -> void throws never {
 /// assert.not_null(1)  // no panic
 /// assert.not_null(null)  // panic
 /// ```
-function not_null(value: unknown?) -> void throws never {
+inline function not_null(value: unknown?) -> void throws never {
     if (value == null) {
         throw baml.panics.AssertionFailed {
-            message: "assertion failed: expected non-null value",
+            message: `assertion failed at ${__FILE__}:${__LINE__}: expected non-null value`,
         };
     }
 }
@@ -54,7 +54,7 @@ function not_null(value: unknown?) -> void throws never {
 /// # Panics
 ///
 /// - `baml.panics.AssertionFailed` when `actual != expected`.
-function equal(actual: unknown, expected: unknown) -> void throws never {
+inline function equal(actual: unknown, expected: unknown) -> void throws never {
     if (actual != expected) {
         let actual_str = match (actual) {
             string => `"${actual}"`,
@@ -66,7 +66,7 @@ function equal(actual: unknown, expected: unknown) -> void throws never {
         };
 
         throw baml.panics.AssertionFailed {
-            message: `assertion failed: left = ${actual_str}, right = ${expected_str}`,
+            message: `assertion failed at ${__FILE__}:${__LINE__}: left = ${actual_str}, right = ${expected_str}`,
         };
     }
 }
@@ -84,16 +84,16 @@ function equal(actual: unknown, expected: unknown) -> void throws never {
 /// - `baml.panics.AssertionFailed` when `eps` is negative or NaN.
 /// - `baml.panics.AssertionFailed` when the absolute difference exceeds `eps` or cannot be compared
 ///   (for example, when `actual`/`expected` produce NaN deltas).
-function approx_equal(actual: float, expected: float, eps: float) -> void throws never {
+inline function approx_equal(actual: float, expected: float, eps: float) -> void throws never {
     if (eps < 0.0 || eps.is_nan()) {
         throw baml.panics.AssertionFailed {
-            message: "assertion failed: epsilon must be a non-negative number",
+            message: `assertion failed at ${__FILE__}:${__LINE__}: epsilon must be a non-negative number`,
         };
     }
     let delta = (actual - expected).abs();
     if (delta.is_nan() || delta > eps) {
         throw baml.panics.AssertionFailed {
-            message: `assertion failed: |left - right| = "${delta}", eps = "${eps}", left = "${actual}", right = "${expected}"`,
+            message: `assertion failed at ${__FILE__}:${__LINE__}: |left - right| = "${delta}", eps = "${eps}", left = "${actual}", right = "${expected}"`,
         };
     }
 }
@@ -108,10 +108,10 @@ function approx_equal(actual: float, expected: float, eps: float) -> void throws
 /// # Panics
 ///
 /// - `baml.panics.AssertionFailed` when `haystack` does not contain `needle` as a substring.
-function contains(haystack: string, needle: string) -> void throws never {
+inline function contains(haystack: string, needle: string) -> void throws never {
     if (!haystack.includes(needle)) {
         throw baml.panics.AssertionFailed {
-            message: "assertion failed: string does not contain expected substring",
+            message: `assertion failed at ${__FILE__}:${__LINE__}: string does not contain expected substring`,
         };
     }
 }
@@ -125,13 +125,13 @@ function contains(haystack: string, needle: string) -> void throws never {
 /// # Panics
 ///
 /// - `baml.panics.AssertionFailed` when `actual` is not of type `T`.
-function is_type<T>(actual: unknown) -> T throws never {
+inline function is_type<T>(actual: unknown) -> T throws never {
     match (actual) {
         T => actual,
         _ => {
             let t: reflect.Type = reflect.Type.of<T>();
             throw baml.panics.AssertionFailed {
-                message: `assertion failed: expected type "${t}", got "${actual}"`,
+                message: `assertion failed at ${__FILE__}:${__LINE__}: expected type "${t}", got "${actual}"`,
             };
         },
     }

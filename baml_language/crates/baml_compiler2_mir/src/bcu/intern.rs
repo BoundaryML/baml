@@ -82,13 +82,24 @@ pub(super) struct InternerCheckpoint {
     pub(super) funcs: usize,
 }
 
+/// One extra file interned by a parallel worker (either backed by a local
+/// `SourceFile` or a foreign file pulled from a `.bmeta` `InlineMirSection`).
+pub(super) enum ExtraFile {
+    Source(SourceFile),
+    Foreign {
+        owner: SourceRoot,
+        rel_path: String,
+        line_starts: Vec<u32>,
+    },
+}
+
 /// `'static + Send` record of the new dependencies, foreign files, and imports
 /// interned while a parallel worker lowered or inlined one function, in exact
 /// first-encounter order.
 #[derive(Default)]
 pub(super) struct ImportDelta {
     pub(super) deps: Vec<SourceRoot>,
-    pub(super) extra_files: Vec<SourceFile>,
+    pub(super) extra_files: Vec<ExtraFile>,
     pub(super) type_imports: Vec<DeclName>,
     pub(super) global_imports: Vec<DeclName>,
     pub(super) func_imports: Vec<FuncKey>,
@@ -204,21 +215,21 @@ pub struct ModuleInterner<'db> {
     pub(super) files: Vec<String>,
     pub(super) file_line_starts: Vec<Vec<u32>>,
     pub(super) foreign_file_owners: Vec<(BcuFileId, DepSlot)>,
-    file_sources: Vec<Option<SourceFile>>,
+    pub(super) file_sources: Vec<Option<SourceFile>>,
     file_by_id: FxHashMap<FileId, BcuFileId>,
     file_by_root_path: FxHashMap<(SourceRoot, String), BcuFileId>,
     known_files: FxHashMap<FileId, SourceFile>,
 
     // TypeDefs: locals occupy `0..local_type_specs.len()`, imports follow.
     pub(super) local_type_specs: Vec<LocalTypeSpec<'db>>,
-    type_def_decls: Vec<DeclName>,
+    pub(super) type_def_decls: Vec<DeclName>,
     local_type_by_head: FxHashMap<DeclName, TypeDefId>,
     type_import_by_head: FxHashMap<DeclName, TypeDefId>,
     pub(super) type_imports: Vec<TypeDefRef>,
 
     // Globals: locals occupy `0..local_lets.len()`, imports follow.
     pub(super) local_lets: Vec<(LetLoc<'db>, DeclName)>,
-    global_decls: Vec<DeclName>,
+    pub(super) global_decls: Vec<DeclName>,
     global_refs: Vec<HirGlobalRef<'db>>,
     local_global_by_let: FxHashMap<LetLoc<'db>, GlobalId>,
     local_global_by_head: FxHashMap<DeclName, GlobalId>,
@@ -227,8 +238,8 @@ pub struct ModuleInterner<'db> {
 
     // Funcs: locals occupy `0..local_func_specs.len()`, imports follow.
     pub(super) local_func_specs: Vec<LocalFuncSpec<'db>>,
-    func_targets: Vec<ResolvedFunc<'db>>,
-    local_func_by_loc: FxHashMap<FunctionLoc<'db>, FuncId>,
+    pub(super) func_targets: Vec<ResolvedFunc<'db>>,
+    pub(super) local_func_by_loc: FxHashMap<FunctionLoc<'db>, FuncId>,
     local_init_by_let: FxHashMap<LetLoc<'db>, FuncId>,
     pub(super) global_init_order: Vec<(FuncId, GlobalId)>,
     pub(super) init_func: Option<FuncId>,
@@ -240,8 +251,17 @@ pub struct ModuleInterner<'db> {
 
 impl<'db> ModuleInterner<'db> {
     /// Pre-register all local files, nominal type definitions, globals, and
-    /// callables of `root` in deterministic order.
+    /// callables of `root` in deterministic order (including temporary slots
+    /// for call-site-sensitive `inline` functions before Step-1 compaction).
     pub fn new(db: &'db dyn crate::Db, root: SourceRoot) -> Self {
+        Self::new_with_slotless(db, root, true)
+    }
+
+    fn new_with_slotless(
+        db: &'db dyn crate::Db,
+        root: SourceRoot,
+        include_slotless_inline: bool,
+    ) -> Self {
         let root_files: Vec<SourceFile> = root.files(db).clone();
         let lowering = RuntimeLowering::of(db, root);
 
@@ -365,7 +385,12 @@ impl<'db> ModuleInterner<'db> {
         let mut local_func_specs = Vec::new();
         let mut func_targets = Vec::new();
         let mut local_func_by_loc = FxHashMap::default();
-        for &func_loc in package_functions(db, root) {
+        let declared_funcs: &[FunctionLoc<'db>] = if include_slotless_inline {
+            package_functions(db, root)
+        } else {
+            super::lower::bcu_declared_functions(db, root)
+        };
+        for &func_loc in declared_funcs {
             let id = FuncId::new(u32::try_from(local_func_specs.len()).expect("funcs fit u32"));
             local_func_by_loc.insert(func_loc, id);
             func_targets.push(ResolvedFunc::Function(DeclRef::Source(func_loc)));
@@ -538,7 +563,7 @@ impl<'db> ModuleInterner<'db> {
         module: &BcuModule,
     ) -> Result<Self, BcuResolveError> {
         let resolver = BcuResolver::new(db, root, module)?;
-        let mut interner = Self::new(db, root);
+        let mut interner = Self::new_with_slotless(db, root, false);
 
         // Replay dependency slots in exact order.
         for (idx, &dep_root) in resolver.slot_roots.iter().enumerate().skip(1) {
@@ -640,16 +665,47 @@ impl<'db> ModuleInterner<'db> {
         let mut extra_files = Vec::new();
         if self.files.len() > cp.files {
             let drained_paths: Vec<String> = self.files.drain(cp.files..).collect();
-            self.file_line_starts.truncate(cp.files);
-            self.foreign_file_owners
-                .retain(|(fid, _)| fid.as_usize() < cp.files);
+            let drained_line_starts: Vec<Vec<u32>> =
+                self.file_line_starts.drain(cp.files..).collect();
+            let mut drained_owners: FxHashMap<usize, SourceRoot> = FxHashMap::default();
+            self.foreign_file_owners.retain(|&(fid, slot)| {
+                if fid.as_usize() < cp.files {
+                    true
+                } else {
+                    let owner = match slot.dependency_index() {
+                        None => self.root,
+                        Some(idx) if idx < cp.deps => self.deps.root_of(slot),
+                        Some(idx) => deps[idx - cp.deps],
+                    };
+                    drained_owners.insert(fid.as_usize(), owner);
+                    false
+                }
+            });
             extra_files.reserve(self.file_sources.len() - cp.files);
-            for (opt_sf, path) in self.file_sources.drain(cp.files..).zip(drained_paths) {
-                let sf = opt_sf.expect("dynamically interned foreign file always has SourceFile");
-                self.file_by_id.remove(&sf.file_id(self.db));
-                self.file_by_root_path
-                    .remove(&(sf.source_root(self.db), path));
-                extra_files.push(sf);
+            for (offset, ((opt_sf, path), line_starts)) in self
+                .file_sources
+                .drain(cp.files..)
+                .zip(drained_paths)
+                .zip(drained_line_starts)
+                .enumerate()
+            {
+                if let Some(sf) = opt_sf {
+                    self.file_by_id.remove(&sf.file_id(self.db));
+                    self.file_by_root_path
+                        .remove(&(sf.source_root(self.db), path));
+                    extra_files.push(ExtraFile::Source(sf));
+                } else {
+                    let owner = drained_owners
+                        .get(&(cp.files + offset))
+                        .copied()
+                        .unwrap_or(self.root);
+                    self.file_by_root_path.remove(&(owner, path.clone()));
+                    extra_files.push(ExtraFile::Foreign {
+                        owner,
+                        rel_path: path,
+                        line_starts,
+                    });
+                }
             }
         }
 
@@ -740,7 +796,14 @@ impl<'db> ModuleInterner<'db> {
         let (files, files_identity) = replay(
             delta.extra_files,
             |offset| BcuFileId::new(u32::try_from(base.files + offset).expect("files fit u32")),
-            |sf| self.intern_file(sf),
+            |extra| match extra {
+                ExtraFile::Source(sf) => self.intern_file(sf),
+                ExtraFile::Foreign {
+                    owner,
+                    rel_path,
+                    line_starts,
+                } => self.intern_foreign_file_entry(owner, rel_path, line_starts),
+            },
         );
         let (types, types_identity) = replay(
             delta.type_imports,
@@ -778,7 +841,7 @@ impl<'db> ModuleInterner<'db> {
         remap
     }
 
-    fn intern_global_decl(&mut self, decl: &DeclName) -> GlobalId {
+    pub(super) fn intern_global_decl(&mut self, decl: &DeclName) -> GlobalId {
         if decl.root() == self.root {
             return *self.local_global_by_head.get(decl).unwrap_or_else(|| {
                 panic!(
@@ -795,7 +858,7 @@ impl<'db> ModuleInterner<'db> {
         self.intern_global_by_head(decl, global_ref)
     }
 
-    fn intern_remapped_func_key(&mut self, key: FuncKey) -> FuncId {
+    pub(crate) fn intern_remapped_func_key(&mut self, key: FuncKey) -> FuncId {
         if let Some(&id) = self.func_import_by_key.get(&key) {
             return id;
         }
@@ -810,11 +873,36 @@ impl<'db> ModuleInterner<'db> {
             },
             &key,
         )
-        .unwrap_or_else(|| panic!("merge_delta: unresolved imported FuncKey {key:?}"));
+        .unwrap_or(ResolvedFunc::OpaqueImport);
         let id = self.intern_imported_func_key(key, target);
         if let ResolvedFunc::Function(func_ref) = target {
             self.func_import_by_ref.insert(func_ref, id);
         }
+        id
+    }
+
+    pub(crate) fn intern_dep_slot(&mut self, target: SourceRoot) -> DepSlot {
+        self.deps.slot(self.db, target)
+    }
+
+    pub(crate) fn intern_foreign_file_entry(
+        &mut self,
+        owner: SourceRoot,
+        rel_path: String,
+        line_starts: Vec<u32>,
+    ) -> BcuFileId {
+        if let Some(&id) = self.file_by_root_path.get(&(owner, rel_path.clone())) {
+            return id;
+        }
+        let id = BcuFileId::new(u32::try_from(self.files.len()).expect("files fit u32"));
+        self.files.push(rel_path.clone());
+        self.file_line_starts.push(line_starts);
+        if owner != self.root {
+            let dep = self.deps.slot(self.db, owner);
+            self.foreign_file_owners.push((id, dep));
+        }
+        self.file_sources.push(None);
+        self.file_by_root_path.insert((owner, rel_path), id);
         id
     }
 
@@ -1030,8 +1118,8 @@ impl<'db> ModuleInterner<'db> {
                     baml_compiler2_hir::package::package_label(self.db, root)
                 )
             }
-            ResolvedFunc::TagThunk { .. } => {
-                unreachable!("tag thunks are referenced by FuncId directly")
+            ResolvedFunc::TagThunk { .. } | ResolvedFunc::OpaqueImport => {
+                unreachable!("tag thunks and opaque imports are referenced by FuncId directly")
             }
         }
     }
@@ -1295,7 +1383,12 @@ impl<'db> ModuleInterner<'db> {
 
         let mut methods = Vec::new();
         for &method in &class.methods {
-            if owns_no_slot(db, method) {
+            if owns_no_slot(db, method)
+                || baml_compiler2_hir_ty::inline_analysis::function_uses_call_site(
+                    db,
+                    DeclRef::Source(method),
+                )
+            {
                 continue;
             }
             let func_id = self.intern_func(DeclRef::Source(method));

@@ -627,6 +627,21 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
         }
         // SIGNATURE-side diagnostics: unresolved references (E0002) and
         // non-interface bounds (E0145), re-lowered with the sink - plus the
+        // BEP-105: `inline function` validation (E0200 invalid target, E0201
+        // recursion cycles, E0202 call-site-sensitive bare value captures).
+        for (error, range) in
+            baml_compiler2_hir_ty::inline_analysis::file_inline_diagnostics(db, file)
+        {
+            let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
+                message: error.render(&vp),
+                error,
+                range,
+                severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                related: Vec::new(),
+            };
+            diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+        }
+
         // declaration-structural parameter-default rules (required-after-
         // default ordering, `self` defaults, forward references).
         for &func_loc in baml_compiler2_hir::item_data::file_functions(db, file) {
@@ -2545,6 +2560,11 @@ fn tir_type_error_to_diagnostic_id(
         }
         TirTypeError::InherentMethodCollidesWithDefaultImpl { .. } => {
             DiagnosticId::InherentMethodCollidesWithDefaultImpl
+        }
+        TirTypeError::InvalidInlineTarget { .. } => DiagnosticId::InvalidInlineTarget,
+        TirTypeError::RecursiveInlineFunction { .. } => DiagnosticId::RecursiveInlineFunction,
+        TirTypeError::CallSiteInlineFunctionValue { .. } => {
+            DiagnosticId::CallSiteInlineFunctionValue
         }
         TirTypeError::UnknownInterfaceFieldLink { .. } => DiagnosticId::UnknownInterfaceFieldLink,
         TirTypeError::UnknownClassFieldInInterfaceLink { .. } => {

@@ -1410,6 +1410,20 @@ pub enum TirTypeError {
         method_name: Name,
         interface: DeclName,
     },
+    /// BEP-105: `inline` on an unsupported function declaration (E0200).
+    InvalidInlineTarget {
+        name: Name,
+        reason: String,
+    },
+    /// BEP-105: direct or mutual recursion cycle among `inline function`s (E0201).
+    RecursiveInlineFunction {
+        cycle: Vec<Name>,
+    },
+    /// BEP-105: bare value capture of a call-site-sensitive `inline function` (E0202).
+    CallSiteInlineFunctionValue {
+        name: String,
+        closure_hint: String,
+    },
     /// The left side of a `field as class_field` link does not name a field of the
     /// implemented interface. Field-link well-formedness (E0128).
     UnknownInterfaceFieldLink {
@@ -3217,6 +3231,21 @@ impl TirTypeError {
                         "`{method_name}` cannot be declared as a direct method on `{class_name}` because `{iface}` provides a `default implements`; write `implements {iface} {{ ... }}` instead"
                     )
                 }
+                TirTypeError::InvalidInlineTarget { name, reason } => {
+                    write!(f, "`inline function` `{name}` is not allowed: {reason}")
+                }
+                TirTypeError::RecursiveInlineFunction { cycle } => {
+                    let chain: Vec<&str> = cycle.iter().map(Name::as_str).collect();
+                    write!(
+                        f,
+                        "`inline function` cannot be recursive: {}",
+                        chain.join(" -> ")
+                    )
+                }
+                TirTypeError::CallSiteInlineFunctionValue { name, closure_hint } => write!(
+                    f,
+                    "`inline function` `{name}` depends on its call site (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, or `__PACKAGE__`) and cannot be used as a bare function value; wrap it in a closure to make the captured call site explicit: `{closure_hint}`"
+                ),
                 TirTypeError::UnknownInterfaceFieldLink { interface, field } => {
                     write!(
                         f,

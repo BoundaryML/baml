@@ -1171,7 +1171,11 @@ impl<'a> FnCx<'_, 'a> {
         if self.m.is_foreign_func(fid)
             && !matches!(
                 self.m.reach.builtins.get(&fid),
-                Some(BuiltinCallee::NativeIntrinsic | BuiltinCallee::ReflectRenderCause)
+                Some(
+                    BuiltinCallee::NativeIntrinsic
+                        | BuiltinCallee::ReflectRenderCause
+                        | BuiltinCallee::LogEmit
+                )
             )
         {
             let fn_idx = self.foreign_func_entry_idx(fid);
@@ -1252,6 +1256,18 @@ impl<'a> FnCx<'_, 'a> {
                         };
                         self.resumable_op(RtImport::ValueToString, &[A::W, A::V(val)])
                             .map(Some)
+                    }
+                    BuiltinCallee::LogEmit => {
+                        let ptr = if vals.is_empty() {
+                            Operand::I32(0)
+                        } else {
+                            self.val_slice(vals)
+                        };
+                        self.resumable_op(
+                            RtImport::LogEmit,
+                            &[A::W, A::P(ptr), A::P(Operand::I32(len32(vals.len())))],
+                        )
+                        .map(Some)
                     }
                     BuiltinCallee::Rust(spec) => {
                         self.lower_bep092_call(spec, type_args, vals).map(Some)

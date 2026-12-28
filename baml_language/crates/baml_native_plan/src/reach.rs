@@ -575,6 +575,8 @@ enum Bep092Dispatch<'a> {
     NativeIntrinsic,
     /// `reflect._render_cause`, lowered directly to resumable `baml_rt_value_to_string_start`.
     ReflectRenderCause,
+    /// `log._emit`, lowered directly to resumable `baml_rt_log_emit_start`.
+    LogEmit,
     /// BEP-092 C-ABI symbol exported directly by `bex2_runtime`.
     RuntimeBuiltin,
     /// BEP-092 C-ABI symbol exported by a separate `lib<crate>.a` archive.
@@ -594,6 +596,12 @@ fn classify_builtin(
             && matches!(&lf.key, FuncKey::Free(ln)
                 if ln.namespace().is_empty() && names.contains(&ln.name().as_str()))
     };
+    let is_log = kind == PackageKind::Language(LangPackage::Log);
+    let log_free = |names: &[&str]| {
+        is_log
+            && matches!(&lf.key, FuncKey::Free(ln)
+                if ln.namespace().is_empty() && names.contains(&ln.name().as_str()))
+    };
     let MirFunctionKind::Builtin { rust, .. } = &lf.body.kind else {
         unreachable!("only builtins dispatch natively")
     };
@@ -607,6 +615,7 @@ fn classify_builtin(
         _ if reflect_free(&["_render_cause"]) && crate_name.flatten().is_none() => {
             Bep092Dispatch::ReflectRenderCause
         }
+        _ if log_free(&["_emit"]) && crate_name.flatten().is_none() => Bep092Dispatch::LogEmit,
         (_, None) | (PackageKind::Language(_), Some(Some("baml_runtime"))) => {
             Bep092Dispatch::NotBep092
         }
@@ -646,6 +655,8 @@ pub enum BuiltinCallee {
     NativeIntrinsic,
     /// `reflect._render_cause`, lowered natively to resumable `baml_rt_value_to_string_start`.
     ReflectRenderCause,
+    /// `log._emit`, lowered natively to resumable `baml_rt_log_emit_start`.
+    LogEmit,
     /// A BEP-092 `rust function` with a C symbol.
     Rust(Bep092RustFnSpec),
     /// A BEP-092 `rust function` whose key has no C symbol (an impl or
@@ -1488,6 +1499,7 @@ impl<'a> ReachState<'a> {
             }
             Bep092Dispatch::NativeIntrinsic => BuiltinCallee::NativeIntrinsic,
             Bep092Dispatch::ReflectRenderCause => BuiltinCallee::ReflectRenderCause,
+            Bep092Dispatch::LogEmit => BuiltinCallee::LogEmit,
             Bep092Dispatch::RuntimeBuiltin | Bep092Dispatch::ExternalCrate(_) => {
                 resolve_bep092_rust_fn_spec(program, fid)
                     .map_or(BuiltinCallee::UnmappedRust, BuiltinCallee::Rust)
@@ -1499,7 +1511,9 @@ impl<'a> ReachState<'a> {
                 self.register_raw_bytes(unimplemented_symbol(lf).as_bytes());
                 return;
             }
-            Bep092Dispatch::NativeIntrinsic | Bep092Dispatch::ReflectRenderCause => {
+            Bep092Dispatch::NativeIntrinsic
+            | Bep092Dispatch::ReflectRenderCause
+            | Bep092Dispatch::LogEmit => {
                 // Only a `rust function` declaration's signature is
                 // registered; a `builtin function` one's is not.
                 if rust.is_some() {
@@ -2490,8 +2504,8 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
             | Rvalue::MakeVirtualFunction { iface, method, .. } => self.call_iface(iface, method),
             Rvalue::LoadType { template, .. } => return self.visit_template(template),
             Rvalue::Uint8Array(bytes) => self.st.register_raw_bytes(bytes),
-            Rvalue::CurrentPackage => {
-                let pkg_idx = self.st.program.func(self.func().0).0;
+            Rvalue::PackageConst(slot) => {
+                let pkg_idx = PackageIdx::new(slot.0);
                 self.st.seed_package_exports(pkg_idx);
             }
             Rvalue::Heap { op, .. } => self.st.visit_heap_op(op.lowering()),
@@ -2697,14 +2711,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
     }
 
     fn visit_statement_kind(&mut self, kind: &'m StatementKind) -> ControlFlow<()> {
-        if matches!(
-            kind,
-            StatementKind::VirtualFieldStore { .. }
-                | StatementKind::Intrinsic {
-                    op: IntrinsicOp::Log(_),
-                    ..
-                }
-        ) {
+        if matches!(kind, StatementKind::VirtualFieldStore { .. }) {
             return ControlFlow::Break(());
         }
         self.super_statement_kind(kind)
@@ -2717,7 +2724,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
             | Rvalue::SatisfiesBound { .. }
             | Rvalue::MakeVirtualBoundMethod { .. }
             | Rvalue::MakeVirtualFunction { .. }
-            | Rvalue::CurrentPackage => true,
+            | Rvalue::PackageConst(_) => true,
             Rvalue::Heap { op, .. } => op.may_throw(),
             Rvalue::BinaryOp { op, kind, .. } => matches!(
                 (kind, op),
@@ -3157,6 +3164,7 @@ mod tests {
                 compiler_version: String::new(),
                 dependencies: baml_type::wire::Dependencies::default(),
                 rows: PackageInterface::default(),
+                inline_mir: baml_bcu::InlineMirSection::default(),
             },
             file_range: 0..0,
             type_def_range,

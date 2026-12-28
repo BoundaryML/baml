@@ -498,6 +498,7 @@ fn a_class_reached_through_a_re_exporting_view_reads_as_the_defining_row() {
                 table
             },
             rows,
+            inline_mir: baml_compiler2_hir_ty::package_interface::InlineMirSection::default(),
         },
     )
     .expect("the view's interface serializes");

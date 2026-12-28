@@ -4755,3 +4755,120 @@ function main_test() -> string throws never {
         "validate-default|lint-default|money-explicit:42|validate-default|money-explicit:42|true|validate-default|true|validate-default|validate-default|money-explicit:42|lint-default"
     );
 }
+
+#[test]
+fn e2e_inline_functions_multipackage_o0_vs_o2() {
+    use std::path::Path;
+
+    use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
+    use baml_db::{ProjectDatabase, SourceRootSpec};
+
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let add_pkg = |db: &mut ProjectDatabase,
+                   name: &str,
+                   kind: SourceRootKind,
+                   deps: Vec<(&str, SourceRoot)>,
+                   src: &str|
+     -> SourceRoot {
+        let dir = Path::new("/bep105-pkgs").join(name);
+        let root = db
+            .add_source_root(
+                SourceRootSpec::new(&dir, kind)
+                    .named(Name::new(name))
+                    .depending_on(
+                        deps.into_iter()
+                            .map(|(n, r)| Dependency {
+                                name: Name::new(n),
+                                root: r,
+                            })
+                            .collect(),
+                    ),
+            )
+            .expect("add_source_root");
+        db.add_or_update_file_in(root, &dir.join(format!("{name}.baml")), src)
+            .expect("add_or_update_file_in");
+        root
+    };
+
+    let lib_a = add_pkg(
+        &mut db,
+        "lib_a",
+        SourceRootKind::Dependency,
+        vec![],
+        r#"
+// Regular helper containing site tokens: MUST stay pinned to `lib_a` at BOTH -O0 and -O2!
+function regular_origin() -> (string, reflect.Package) throws never {
+    (`${__FILE__}:${__LINE__}:${__FUNCTION__}`, __PACKAGE__)
+}
+
+function lib_a_pkg() -> reflect.Package throws never {
+    __PACKAGE__
+}
+
+// Private helper called by an exported `inline function`: works across packages.
+function _format_site(tag: string, file: string, line: int, func: string, pkg: reflect.Package) -> (string, reflect.Package) throws never {
+    (`${tag}|${file}:${line}|${func}`, pkg)
+}
+
+inline function leaf_site(tag: string) -> (string, reflect.Package) throws never {
+    _format_site(tag, __FILE__, __LINE__, __FUNCTION__, __PACKAGE__)
+}
+"#,
+    );
+
+    let lib_b = add_pkg(
+        &mut db,
+        "lib_b",
+        SourceRootKind::Dependency,
+        vec![("lib_a", lib_a)],
+        r#"
+// Cross-package `inline -> inline` wrapper: pre-flattened into `lib_b`'s `.bmeta`
+// while keeping site tokens deferred until `app`'s call site!
+inline function mid_site(tag: string) -> (string, reflect.Package) throws never {
+    lib_a.leaf_site(tag)
+}
+"#,
+    );
+
+    let app = add_pkg(
+        &mut db,
+        "app",
+        SourceRootKind::Workspace,
+        vec![("lib_a", lib_a), ("lib_b", lib_b)],
+        r#"
+function main_test() -> string throws never {
+    let reg = lib_a.regular_origin();
+    let expected_inline_line = __LINE__ + 1;
+    let inl = lib_b.mid_site("HOP");
+    let expected_inl = `HOP|app.baml:${expected_inline_line}|main_test`;
+    assert.equal(inl.0, expected_inl);
+    assert.equal(inl.1, __PACKAGE__);
+    assert.equal(inl.1, reflect.Package.current());
+    assert.equal(reg.0, "lib_a.baml:4:regular_origin");
+    assert.equal(reg.1, lib_a.lib_a_pkg());
+    assert.is_true(reg.1 != __PACKAGE__);
+    `${reg.0}::${inl.0}`
+}
+"#,
+    );
+
+    let serialized = serialize_world_and_drop_db(db, app);
+    let mut outputs = Vec::new();
+    let o0_opts = options(OptLevel::Zero, RuntimeProfile::Release, false);
+    for (opt, cl_opt, suffix) in [(OptLevel::Zero, &o0_opts, "o0"), (OptLevel::Two, &O2, "o2")] {
+        let program = decode_and_link(&serialized, opt);
+        let name = format!("inline_multipackage_{suffix}");
+        let pack = single(&program, "main_test", &name);
+        let exe = Exe::link(&name, &compile_root(&program, Some(&pack), cl_opt));
+        outputs.push(exe.run_ok(&[], &[]));
+    }
+    assert_eq!(
+        outputs[0], outputs[1],
+        "-O0 and -O2 must produce identical output"
+    );
+    assert_eq!(
+        outputs[0],
+        "lib_a.baml:4:regular_origin::HOP|app.baml:5|main_test"
+    );
+}

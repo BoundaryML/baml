@@ -31,6 +31,8 @@ pub struct Function {
     pub metadata: ast::FunctionMetadata,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<String>,
+    /// True when declared with `inline function` (BEP-105).
+    pub is_inline: bool,
     /// BEP-049 §10: set when the fn def had a `//baml:tagged_string` marker.
     /// Mirrors `ast::FunctionDef::is_tagged_template_tag` so TIR can validate
     /// tagged-template tags without re-reading the CST.

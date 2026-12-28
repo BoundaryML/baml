@@ -528,6 +528,9 @@ impl<'db> PendingIdentity<'db> {
 struct Callee<'a, 'db> {
     identity: PendingIdentity<'db>,
     body: CalleeBody<'a, 'db>,
+    /// Any inline scopes already present in `body` (e.g. from BEP-105 Step-1
+    /// mandatory `inline function` expansion).
+    inline_scopes: &'a [InlineScope],
     arity: usize,
     /// The value slots the callee's parameters read.
     declared: baml_type::CallLayout,
@@ -811,7 +814,9 @@ fn declared_callee<'a, 'db>(
         return None;
     }
 
-    let (body, arity, declared, cost, reads_frame_types) = if callee_package == package {
+    let (body, callee_inline_scopes, arity, declared, cost, reads_frame_types) = if callee_package
+        == package
+    {
         let func_id = interner.local_func_id(function)?;
         let mir = &local_module.funcs.get_local(func_id)?.body;
         let MirFunctionKind::Bytecode(body) = &mir.kind else {
@@ -828,6 +833,7 @@ fn declared_callee<'a, 'db>(
         }
         (
             CalleeBody::Local(body),
+            mir.inline_scopes.as_slice(),
             mir.arity,
             mir.layout.clone(),
             size,
@@ -869,6 +875,7 @@ fn declared_callee<'a, 'db>(
                 body: foreign_body,
                 resolver,
             },
+            foreign_mir.inline_scopes.as_slice(),
             foreign_mir.arity,
             foreign_mir.layout.clone(),
             size,
@@ -879,6 +886,7 @@ fn declared_callee<'a, 'db>(
     Some(Callee {
         identity: PendingIdentity::Declared(function),
         body,
+        inline_scopes: callee_inline_scopes,
         arity,
         declared,
         type_params: Some(crate::dispatch::frame_params(db, Some(function))),
@@ -930,6 +938,7 @@ fn closure_callee<'a, 'db>(
             ordinal,
         )),
         body: CalleeBody::Local(body),
+        inline_scopes: &lambda.inline_scopes,
         arity: lambda.arity,
         declared: lambda.layout.clone(),
         frame: Vec::new(),
@@ -1417,7 +1426,7 @@ fn body_cost<'db>(
                     if matches!(
                         value,
                         Rvalue::TraceHookSettings { .. }
-                            | Rvalue::CurrentPackage
+                            | Rvalue::Site(_)
                             | Rvalue::MakeClosure { .. }
                     ) {
                         return None;
@@ -1685,12 +1694,18 @@ fn splice<'db>(
 
     // Point of no return: the inline is committed, so remap any foreign body
     // and materialize the callee identity into the caller's `ModuleInterner`.
-    let callee_body: Cow<'_, MirFunctionBody> = match &callee.body {
-        CalleeBody::Local(cb) => Cow::Borrowed(cb),
-        CalleeBody::Foreign { body: cb, resolver } => {
-            Cow::Owned(crate::bcu::remap_mir_body(cb, resolver, interner))
-        }
-    };
+    let (callee_body, remapped_nested_scopes): (Cow<'_, MirFunctionBody>, Cow<'_, [InlineScope]>) =
+        match &callee.body {
+            CalleeBody::Local(cb) => (Cow::Borrowed(cb), Cow::Borrowed(callee.inline_scopes)),
+            CalleeBody::Foreign { body: cb, resolver } => (
+                Cow::Owned(crate::bcu::remap_mir_body(cb, resolver, interner)),
+                Cow::Owned(crate::bcu::remap_inline_scopes(
+                    callee.inline_scopes,
+                    resolver,
+                    interner,
+                )),
+            ),
+        };
     let callee_identity = callee.identity.materialize(interner);
 
     let local_types: Vec<RuntimeTy> = local_decl_types
@@ -1705,6 +1720,17 @@ fn splice<'db>(
         call_span,
         parent: parent_inline,
     });
+    let nested_scope_offset = u32::try_from(inline_scopes.len()).expect("inline_scopes fit u32");
+    for nested in remapped_nested_scopes.iter() {
+        inline_scopes.push(InlineScope {
+            callee: nested.callee.clone(),
+            call_span: nested.call_span,
+            parent: Some(match nested.parent {
+                Some(p) => InlineScopeId::new(nested_scope_offset + p.0),
+                None => scope_id,
+            }),
+        });
+    }
 
     let mut local_map: Vec<Option<Local>> = Vec::with_capacity(callee_body.locals.len());
     let mut binds: Vec<Statement> = Vec::new();
@@ -1807,17 +1833,16 @@ fn splice<'db>(
         .map(|index| Some(BlockId(base + index)))
         .collect();
     for source in &callee_body.blocks {
-        debug_assert!(
-            source.inline.is_none(),
-            "inlined callee comes from pre-inlining MIR and must have no inline scopes"
-        );
         let mut block = source.clone();
         block.id = BlockId(base + source.id.0);
         // A throw or panic in the copy unwinds as one in the call did.
         block.unwind = unwind;
         block.handling = handling;
         block.shielded = shielded;
-        block.inline = Some(scope_id);
+        block.inline = Some(match source.inline {
+            Some(nested) => InlineScopeId::new(nested_scope_offset + nested.0),
+            None => scope_id,
+        });
         block
             .statements
             .retain(|statement| !statement.kind.is_hidden_trace_hook());

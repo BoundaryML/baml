@@ -498,6 +498,7 @@ dependencies = [
  "baml_env",
  "baml_type",
  "baml_type_runtime",
+ "borsh",
  "indexmap",
  "num-bigint",
  "rayon",

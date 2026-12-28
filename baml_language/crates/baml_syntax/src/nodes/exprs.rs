@@ -17,6 +17,7 @@ pub enum AnyExpr {
     Path(Id<PathExpr>),
     GenericApply(Id<GenericApplyExpr>),
     Literal(Id<LiteralExpr>),
+    SiteToken(Id<SiteTokenExpr>),
     String(Id<StringLit>),
     Backtick(Id<BacktickString>),
     FieldAccess(Id<FieldAccessExpr>),
@@ -89,6 +90,12 @@ pub struct GenericApplyExpr {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LiteralExpr {
     pub token: Token![LiteralExprToken],
+}
+
+/// `__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE__`.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SiteTokenExpr {
+    pub token: Token![SiteToken],
 }
 
 /// `"…"`, `r"…"`, `b"…"`, or the removed `#"…"#`; one token each.

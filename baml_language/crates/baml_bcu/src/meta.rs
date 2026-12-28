@@ -15,7 +15,11 @@ use baml_type::{
 };
 use indexmap::IndexMap;
 
-use crate::mir::FunctionOrigin;
+use crate::{
+    ids::{BcuFileId, GlobalRef, TypeDefRef},
+    mir::{FunctionOrigin, MirFunction},
+    module::FuncKey,
+};
 
 /// The version every interface this compiler exports is stamped with.
 pub const COMPILER_VERSION: &str = baml_version::CANONICAL_VERSION;
@@ -60,6 +64,10 @@ pub struct BcuMeta {
     pub dependencies: Dependencies,
     /// All exported declarations, with every head addressed as [`WireName`].
     pub rows: PackageInterface<WireName>,
+    /// Exported `inline function` pre-flattened BMIR bodies and the minimal
+    /// symbol tables they index into (empty for packages with no exported
+    /// `inline` functions).
+    pub inline_mir: InlineMirSection,
 }
 
 impl borsh::BorshDeserialize for BcuMeta {
@@ -69,6 +77,7 @@ impl borsh::BorshDeserialize for BcuMeta {
             compiler_version: borsh::BorshDeserialize::deserialize_reader(reader)?,
             dependencies: borsh::BorshDeserialize::deserialize_reader(reader)?,
             rows: borsh::BorshDeserialize::deserialize_reader(reader)?,
+            inline_mir: borsh::BorshDeserialize::deserialize_reader(reader)?,
         };
         match meta.dependencies.arrangement_fault() {
             None => Ok(meta),
@@ -77,6 +86,79 @@ impl borsh::BorshDeserialize for BcuMeta {
                 format!("the interface is not in deterministic form: {fault}"),
             )),
         }
+    }
+}
+
+/// Index into [`InlineMirSection::bodies`].
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    borsh::BorshSerialize,
+    borsh::BorshDeserialize,
+)]
+pub struct InlineBodyId(pub u32);
+
+impl InlineBodyId {
+    pub const fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Metadata carried on an exported `inline function` in `.bmeta` (BEP-105).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize,
+)]
+pub struct ExportedInline {
+    /// Index into [`BcuMeta::inline_mir`]'s `bodies` vector.
+    pub body: InlineBodyId,
+    /// True iff the pre-flattened body contains any `Rvalue::Site(_)` token.
+    /// When `true`, bare value capture is a compile error and no `.bcu` slot is emitted.
+    /// When `false`, the function also has an ordinary `.bcu` slot for value captures.
+    pub uses_call_site: bool,
+}
+
+/// Self-contained BMIR section stored inside `.bmeta` for exported `inline function`s.
+#[derive(Debug, Clone, Default, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct InlineMirSection {
+    /// Package-relative source files referenced by spans inside `bodies`
+    /// (with owning `DepSlot` for foreign files pulled in by `inline -> inline` flattening).
+    pub files: Vec<String>,
+    /// UTF-8 byte offsets of line starts for each file in `files`.
+    pub file_line_starts: Vec<Vec<u32>>,
+    /// For files owned by a dependency rather than `DepSlot::SELF`.
+    pub foreign_file_owners: Vec<(BcuFileId, baml_type::wire::DepSlot)>,
+    /// Nominal types referenced by `bodies`, indexed by `TypeDefId`.
+    pub type_defs: Vec<TypeDefRef>,
+    /// Globals referenced by `bodies`, indexed by `GlobalId`.
+    pub globals: Vec<GlobalRef>,
+    /// Callables referenced by `bodies` (including package-private helpers),
+    /// indexed by `FuncId`.
+    pub funcs: Vec<FuncKey>,
+    /// Pre-flattened `MirFunction` bodies, indexed by [`InlineBodyId`].
+    pub bodies: Vec<MirFunction>,
+}
+
+impl InlineMirSection {
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+            && self.files.is_empty()
+            && self.type_defs.is_empty()
+            && self.globals.is_empty()
+            && self.funcs.is_empty()
     }
 }
 
@@ -260,7 +342,7 @@ map_heads_by_fields!(ExportedImpl {
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
     params, return_type, callable_throws, generic_param_bounds, target;
-    name, docstring, generic_params, builtin_kind, linkability, effects, is_llm, is_language_internal, origin
+    name, docstring, generic_params, builtin_kind, linkability, effects, is_llm, is_language_internal, origin, inline
 });
 map_heads_by_fields!(FunctionThrowSets { direct, transitive; });
 
@@ -679,6 +761,8 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub is_language_internal: bool,
     /// Syntactic / compiler origin of this function.
     pub origin: FunctionOrigin,
+    /// `Some(meta)` iff this function is declared `inline function` (BEP-105).
+    pub inline: Option<ExportedInline>,
 }
 
 impl<N: Head> ExportedFunction<N> {

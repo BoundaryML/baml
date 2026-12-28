@@ -1,0 +1,553 @@
+//! Comprehensive compiler, diagnostic, formatter, IDE (`baml describe`),
+//! `.bmeta` (`InlineMirSection` determinism & slot omission), and `baml_bcu::validate`
+//! tests for BEP-105 (`inline function` + `__FILE__`/`__LINE__`/`__COLUMN__`/`__FUNCTION__`/`__PACKAGE__`).
+
+use std::path::Path;
+
+use baml_base::{Name, SourceRootKind};
+use baml_bcu::{
+    BcuModuleTables, BcuValidationError, COMPILER_VERSION, FuncKey, LocalFunc, SymbolTable,
+    mir::{
+        BasicBlock, BlockId, Local, LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind,
+        OptLevel, Place, RuntimeTy, Rvalue, SiteToken, Statement, StatementKind, Terminator,
+    },
+};
+use baml_compiler_diagnostics::{Diagnostic, DiagnosticId, Severity};
+use baml_compiler2_hir_ty::package_interface::export_interface;
+use baml_db::{ProjectDatabase, SourceRootSpec, collect_diagnostics};
+use baml_tests::engine::TestDbExt;
+
+fn error_diagnostics(db: &ProjectDatabase) -> Vec<Diagnostic> {
+    collect_diagnostics(db)
+        .into_iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect()
+}
+
+fn single_pkg_errors(source: &str) -> Vec<Diagnostic> {
+    let mut db = ProjectDatabase::new();
+    db.workspace(Path::new("/bep-105-single"));
+    db.file("main.baml", source);
+    error_diagnostics(&db)
+}
+
+fn assert_has_code(errs: &[Diagnostic], id: DiagnosticId) {
+    assert!(
+        errs.iter().any(|d| d.id == id),
+        "expected diagnostic {:?} ({}), got:\n{errs:#?}",
+        id,
+        id.code(),
+    );
+}
+
+fn assert_clean(db: &ProjectDatabase) {
+    let errs = error_diagnostics(db);
+    assert!(
+        errs.is_empty(),
+        "expected zero error diagnostics, got:\n{errs:#?}"
+    );
+}
+
+// ============================================================================
+// 1. Forbidden `inline` targets (E0200)
+// ============================================================================
+
+#[test]
+fn e0200_forbids_inline_on_interface_required_and_default_methods() {
+    let errs = single_pkg_errors(
+        r#"
+interface Greeter {
+    inline function req(self) -> string throws never;
+    inline function def(self) -> string throws never { "hi" }
+}
+"#,
+    );
+    let e0200: Vec<_> = errs
+        .iter()
+        .filter(|d| d.id == DiagnosticId::InvalidInlineTarget)
+        .collect();
+    assert_eq!(
+        e0200.len(),
+        2,
+        "expected 2 E0200 diagnostics, got {errs:#?}"
+    );
+}
+
+#[test]
+fn e0200_forbids_inline_on_implements_and_default_implements_methods() {
+    let errs = single_pkg_errors(
+        r#"
+interface I {
+    function m(self) -> int throws never;
+}
+class C {
+    x: int,
+    implements I {
+        inline function m(self) -> int throws never { self.x }
+    }
+}
+interface J {
+    function n(self) -> int throws never;
+}
+default implements<T> J for T {
+    inline function n(self) -> int throws never { 1 }
+}
+"#,
+    );
+    let e0200: Vec<_> = errs
+        .iter()
+        .filter(|d| d.id == DiagnosticId::InvalidInlineTarget)
+        .collect();
+    assert_eq!(
+        e0200.len(),
+        2,
+        "expected 2 E0200 diagnostics, got {errs:#?}"
+    );
+}
+
+#[test]
+fn e0200_forbids_inline_on_rust_and_builtin_functions() {
+    let errs = single_pkg_errors(
+        r#"
+inline rust function r() -> int throws never
+inline builtin function b() -> int throws never
+"#,
+    );
+    let e0200: Vec<_> = errs
+        .iter()
+        .filter(|d| d.id == DiagnosticId::InvalidInlineTarget)
+        .collect();
+    assert_eq!(
+        e0200.len(),
+        2,
+        "expected 2 E0200 diagnostics, got {errs:#?}"
+    );
+}
+
+#[test]
+fn e0200_forbids_inline_on_llm_function() {
+    let errs = single_pkg_errors(
+        r#"
+inline function ask(q: string) -> string {
+    client: "openai/gpt-4o",
+    prompt: `Answer ${q}`,
+}
+"#,
+    );
+    assert_has_code(&errs, DiagnosticId::InvalidInlineTarget);
+}
+
+#[test]
+fn e0200_forbids_inline_on_trace_hooked_function() {
+    let errs = single_pkg_errors(
+        r#"
+function my_hook(ctx: baml.trace.Context, next: () -> int throws never) -> int throws never {
+    next()
+}
+/// baml:$trace=root.my_hook
+inline function hooked() -> int throws never { 42 }
+"#,
+    );
+    assert_has_code(&errs, DiagnosticId::InvalidInlineTarget);
+}
+
+// ============================================================================
+// 2. Recursion detection (E0201)
+// ============================================================================
+
+#[test]
+fn e0201_rejects_direct_inline_recursion() {
+    let errs = single_pkg_errors(
+        r#"
+inline function rec(n: int) -> int throws never {
+    if (n <= 0) { 0 } else { rec(n - 1) }
+}
+"#,
+    );
+    assert_has_code(&errs, DiagnosticId::RecursiveInlineFunction);
+    assert!(
+        errs.iter().any(|d| d.message.contains("rec -> rec")),
+        "expected cycle name `rec -> rec`, got:\n{errs:#?}"
+    );
+}
+
+#[test]
+fn e0201_rejects_mutual_inline_recursion() {
+    let errs = single_pkg_errors(
+        r#"
+inline function a(n: int) -> int throws never {
+    if (n <= 0) { 0 } else { b(n - 1) }
+}
+inline function b(n: int) -> int throws never {
+    if (n <= 0) { 0 } else { a(n - 1) }
+}
+"#,
+    );
+    assert_has_code(&errs, DiagnosticId::RecursiveInlineFunction);
+    assert!(
+        errs.iter()
+            .any(|d| d.message.contains("a -> b -> a") || d.message.contains("b -> a -> b")),
+        "expected mutual cycle name, got:\n{errs:#?}"
+    );
+}
+
+#[test]
+fn e0201_rejects_inline_recursion_via_default_param_and_lambda() {
+    let errs_default = single_pkg_errors(
+        r#"
+inline function d(x: int = d(1)) -> int throws never { x }
+"#,
+    );
+    assert_has_code(&errs_default, DiagnosticId::RecursiveInlineFunction);
+
+    let errs_lambda = single_pkg_errors(
+        r#"
+inline function l() -> () -> int throws never {
+    () -> int { l()() }
+}
+"#,
+    );
+    assert_has_code(&errs_lambda, DiagnosticId::RecursiveInlineFunction);
+}
+
+#[test]
+fn inline_calling_regular_recursive_helper_is_allowed() {
+    let mut db = ProjectDatabase::new();
+    db.workspace(Path::new("/bep-105-regular-rec"));
+    db.file(
+        "main.baml",
+        r#"
+function fact(n: int) -> int throws never {
+    if (n <= 1) { 1 } else { n * fact(n - 1) }
+}
+inline function fast_fact(n: int) -> int throws never {
+    fact(n)
+}
+"#,
+    );
+    assert_clean(&db);
+}
+
+// ============================================================================
+// 3. Value capture rules (E0202) & closure hint synthesis
+// ============================================================================
+
+#[test]
+fn e0202_rejects_call_site_sensitive_bare_captures_with_closure_hint() {
+    let errs = single_pkg_errors(
+        r#"
+class Logger {
+    inline function info(self, msg: string) -> string throws never {
+        `${__FILE__}:${__LINE__}:${msg}`
+    }
+}
+
+inline function audit(msg: string) -> string throws never {
+    `${__FUNCTION__}:${msg}`
+}
+
+function test_captures(logger: Logger, items: string[]) -> void {
+    let f1 = log.info;
+    let f2 = reflect.Package.current;
+    let f3 = items.map(audit);
+    let f4 = logger.info;
+    let f5 = assert.is_type<int>;
+    let _ = (f1, f2, f3, f4, f5);
+}
+"#,
+    );
+    let e0202: Vec<_> = errs
+        .iter()
+        .filter(|d| d.id == DiagnosticId::CallSiteInlineFunctionValue)
+        .collect();
+    assert_eq!(
+        e0202.len(),
+        5,
+        "expected 5 E0202 diagnostics, got:\n{errs:#?}"
+    );
+    assert!(
+        e0202
+            .iter()
+            .any(|d| d.message.contains("(data) -> { log.info(data) }")),
+        "expected log.info closure hint, got:\n{e0202:#?}"
+    );
+    assert!(
+        e0202
+            .iter()
+            .any(|d| d.message.contains("() -> { reflect.Package.current() }")),
+        "expected reflect.Package.current closure hint, got:\n{e0202:#?}"
+    );
+    assert!(
+        e0202
+            .iter()
+            .any(|d| d.message.contains("(msg) -> { audit(msg) }")),
+        "expected audit closure hint, got:\n{e0202:#?}"
+    );
+    assert!(
+        e0202
+            .iter()
+            .any(|d| d.message.contains("(msg) -> { logger.info(msg) }")),
+        "expected bound method closure hint skipping self, got:\n{e0202:#?}"
+    );
+}
+
+#[test]
+fn ordinary_inline_function_value_capture_is_allowed() {
+    let mut db = ProjectDatabase::new();
+    db.workspace(Path::new("/bep-105-ordinary-capture"));
+    db.file(
+        "main.baml",
+        r#"
+inline function clamp(x: int, lo: int, hi: int) -> int throws never {
+    if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+inline function double_it(x: int) -> int throws never { x * 2 }
+function run(xs: int[]) -> int[] throws never {
+    let f = clamp;
+    let _ = f(5, 0, 10);
+    xs.map(double_it)
+}
+"#,
+    );
+    assert_clean(&db);
+}
+
+// ============================================================================
+// 4. Contextual keyword `inline` & private `log._emit` enforcement
+// ============================================================================
+
+#[test]
+fn contextual_inline_usable_as_identifier_field_param_and_shorthand() {
+    let mut db = ProjectDatabase::new();
+    db.workspace(Path::new("/bep-105-contextual"));
+    db.file(
+        "main.baml",
+        r#"
+class Env {
+    inline: int,
+}
+function check(inline: int) -> int throws never {
+    let e = Env { inline };
+    let v = e.inline;
+    v + inline
+}
+"#,
+    );
+    assert_clean(&db);
+}
+
+#[test]
+fn internal_log_emit_is_not_directly_callable_by_user_code() {
+    let errs = single_pkg_errors(
+        r#"
+function bad() -> void throws never {
+    log._emit(2, "hi", null, "main.baml", 1, 1, "bad", __PACKAGE__)
+}
+"#,
+    );
+    assert!(
+        !errs.is_empty(),
+        "expected compile error when calling internal `log._emit` directly"
+    );
+}
+
+// ============================================================================
+// 5. Formatter (`baml_fmt`) idempotency & IDE (`baml describe`) rendering
+// ============================================================================
+
+#[test]
+fn formatter_preserves_inline_function_and_site_tokens_idempotently() {
+    let src = r#"inline function trace_here(msg: string, line: int = __LINE__) -> string throws never {
+    `${__FILE__}:${line}:${__COLUMN__}:${__FUNCTION__}:${msg}`
+}
+
+class Helper {
+    inline function pkg(self) -> reflect.Package throws never {
+        __PACKAGE__
+    }
+}
+"#;
+    let opts = baml_fmt::FormatOptions::default();
+    let formatted1 = baml_fmt::format(src, &opts).expect("first format succeeds");
+    assert!(
+        formatted1.contains("inline function trace_here("),
+        "formatted output should preserve `inline function`: {formatted1}"
+    );
+    assert!(
+        formatted1.contains("__FILE__")
+            && formatted1.contains("__LINE__")
+            && formatted1.contains("__COLUMN__")
+            && formatted1.contains("__FUNCTION__")
+            && formatted1.contains("__PACKAGE__"),
+        "formatted output should preserve all 5 site tokens: {formatted1}"
+    );
+    let formatted2 = baml_fmt::format(&formatted1, &opts).expect("second format succeeds");
+    assert_eq!(formatted1, formatted2, "baml_fmt must be idempotent");
+}
+
+// ============================================================================
+// 6. `.bmeta` (`InlineMirSection`) determinism & slot omission + `validate`
+// ============================================================================
+
+#[test]
+fn bmeta_inline_mir_is_deterministic_and_omits_call_site_bcu_slots() {
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let dir = Path::new("/pkgs/inlinelib");
+    let lib = db
+        .add_source_root(
+            SourceRootSpec::new(dir, SourceRootKind::Dependency).named(Name::new("inlinelib")),
+        )
+        .expect("add lib");
+    db.add_or_update_file_in(
+        lib,
+        &dir.join("lib.baml"),
+        r#"
+inline function ordinary_add(a: int, b: int) -> int throws never {
+    a + b
+}
+inline function site_line() -> int throws never {
+    __LINE__
+}
+function regular_fn() -> int throws never {
+    ordinary_add(1, 2) + site_line()
+}
+"#,
+    )
+    .expect("add lib.baml");
+    assert_clean(&db);
+
+    let meta = export_interface(&db, lib);
+    assert_eq!(
+        meta.inline_mir.bodies.len(),
+        2,
+        "both exported inline functions should be in BcuMeta::inline_mir"
+    );
+    assert_eq!(
+        meta.payload_digest(),
+        meta.clone().in_deterministic_form().payload_digest(),
+        "BcuMeta with InlineMirSection must be deterministic"
+    );
+
+    let ordinary_meta = meta
+        .rows
+        .functions
+        .get(&vec![])
+        .and_then(|ns| ns.get(&Name::new("ordinary_add")))
+        .and_then(|f| f.inline)
+        .expect("ordinary_add exported as inline");
+    assert!(!ordinary_meta.uses_call_site);
+
+    let site_meta = meta
+        .rows
+        .functions
+        .get(&vec![])
+        .and_then(|ns| ns.get(&Name::new("site_line")))
+        .and_then(|f| f.inline)
+        .expect("site_line exported as inline");
+    assert!(site_meta.uses_call_site);
+
+    // Check finalized `.bcu`: `ordinary_add` keeps a LocalFunc slot, `site_line` does NOT!
+    let bcu = baml_compiler2_mir::lower_package(&db, lib, OptLevel::Zero)
+        .as_ref()
+        .expect("lower lib");
+    let has_slot = |name: &str| {
+        bcu.funcs.locals().iter().any(|lf| match &lf.key {
+            FuncKey::Free(wire) => wire.name().as_str() == name,
+            _ => false,
+        })
+    };
+    assert!(
+        has_slot("ordinary_add"),
+        "ordinary inline function must retain a .bcu slot"
+    );
+    assert!(
+        !has_slot("site_line"),
+        "call-site-sensitive inline function must NOT emit a .bcu slot"
+    );
+    assert!(has_slot("regular_fn"));
+}
+
+#[test]
+fn bcu_validate_rejects_unresolved_rvalue_site() {
+    let mut funcs = SymbolTable::new();
+    funcs.push_local(LocalFunc {
+        key: FuncKey::Free(baml_type::WireName::own(Vec::new(), Name::new("bad"))),
+        file: None,
+        body: MirFunction {
+            arity: 0,
+            span: None,
+            kind: MirFunctionKind::Bytecode(MirFunctionBody {
+                blocks: vec![BasicBlock {
+                    id: BlockId(0),
+                    statements: vec![Statement {
+                        kind: StatementKind::Assign {
+                            destination: Place::Local(Local(0)),
+                            value: Rvalue::Site(SiteToken::Line),
+                        },
+                        span: None,
+                    }],
+                    terminator: Some(Terminator::Return),
+                    span: None,
+                    terminator_span: None,
+                    unwind: None,
+                    handling: None,
+                    landing: None,
+                    shielded: false,
+                    inline: None,
+                }],
+                entry: BlockId(0),
+                locals: vec![LocalDecl {
+                    name: None,
+                    ty: RuntimeTy::Int,
+                    span: None,
+                    scope_span: None,
+                    is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
+                }],
+                captures: Vec::new(),
+            }),
+            lambdas: Vec::new(),
+            synthetic: None,
+            scoped_type_params: Vec::new(),
+            layout: baml_type::CallLayout::default(),
+            signature: None,
+            origin: baml_bcu::mir::FunctionOrigin::UserDefined,
+            body_meta: None,
+            trace_passthrough: false,
+            has_trace_hook: false,
+            inline_scopes: Vec::new(),
+        },
+    });
+    let tables = BcuModuleTables {
+        meta_digest: Default::default(),
+        compiler_version: COMPILER_VERSION.to_owned(),
+        claimed_version: None,
+        dependencies: Default::default(),
+        files: Vec::new(),
+        file_line_starts: Vec::new(),
+        foreign_file_owners: Vec::new(),
+        type_defs: SymbolTable::new(),
+        globals: SymbolTable::new(),
+        funcs,
+        impl_rules: Vec::new(),
+        global_init_order: Vec::new(),
+        init_func: None,
+        test_init: None,
+        well_known_types: Vec::new(),
+    };
+    let err = tables
+        .validate(false)
+        .expect_err("finalized .bcu containing Rvalue::Site must be rejected");
+    assert!(
+        matches!(
+            err,
+            BcuValidationError::UnresolvedSiteToken {
+                token: SiteToken::Line,
+                ..
+            }
+        ),
+        "expected UnresolvedSiteToken(Line), got {err:?}"
+    );
+}
