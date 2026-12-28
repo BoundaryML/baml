@@ -219,6 +219,7 @@ pub(crate) fn link_and_relocate(
         funcs,
         impl_rules,
         well_known_types,
+        has_stub_packages: false,
     })
 }
 

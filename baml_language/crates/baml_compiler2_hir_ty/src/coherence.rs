@@ -313,6 +313,15 @@ fn impls_conflict<'db>(
             if !bound.tys().all(|t| RealizedTy::try_from(t).is_ok()) {
                 return Overlap::Yes;
             }
+            // BEP-104: an interface with an unconditional `default implements`
+            // (source or mounted `.bmeta`) is satisfied by every concrete type,
+            // matching impl selection (`has_unconditional_default`).
+            if crate::impls::has_unconditional_default(
+                db,
+                &baml_type::interned::InferInterface::from_constraint(&bound),
+            ) {
+                return Overlap::Yes;
+            }
             match crate::interfaces::lookup_implements_block(db, pkg_id, witness, &bound, aliases) {
                 crate::interfaces::ImplLookup::Found(_) => Overlap::Yes,
                 crate::interfaces::ImplLookup::NotFound => Overlap::No,

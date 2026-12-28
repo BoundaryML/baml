@@ -117,9 +117,11 @@ pub fn optimize_with_active(
         globals,
         funcs,
         impl_rules,
+        has_stub_packages,
         ..
     } = program;
-    let impl_index = devirtualize::ImplIndex::new(impl_rules, type_defs, func_layouts);
+    let impl_index =
+        devirtualize::ImplIndex::new(impl_rules, type_defs, func_layouts, *has_stub_packages);
 
     devirtualize::devirtualize_funcs(&impl_index, funcs, active_funcs);
 

@@ -3650,27 +3650,32 @@ impl<'db> InferenceContext<'db> {
                     });
                     Ty::error()
                 } else {
-                    let saved_anchor = self.obligation_anchor.replace(expr);
-                    let mut fits = self.sub(&base_ty, &target);
-                    self.obligation_anchor = saved_anchor;
-                    if !fits
-                        && let InferTy::Interface(name, args, pins) = target.kind()
-                        && crate::impls::has_unconditional_default(
-                            self.db,
-                            &baml_type::interned::InferInterface::new(
-                                name.clone(),
-                                args.clone(),
-                                pins.clone(),
-                            ),
-                        )
-                    {
-                        // BEP-104: an interface with an unconditional universal
-                        // `default implements<T> I for T` is implemented by
-                        // every runtime value, so explicit `.upcast<I>()`
-                        // succeeds even on erased `unknown` or another
-                        // existential view.
-                        fits = true;
-                    }
+                    // BEP-104: an interface with an unconditional universal
+                    // `default implements<T> I for T` is implemented by every
+                    // runtime value, so explicit `.upcast<I>()` succeeds
+                    // unconditionally without adding a subtype upper bound onto
+                    // inference variables (e.g. `identity(x).upcast<Check>()`
+                    // where `x: unknown`).
+                    let has_default = matches!(
+                        target.kind(),
+                        InferTy::Interface(name, args, pins)
+                            if crate::impls::has_unconditional_default(
+                                self.db,
+                                &baml_type::interned::InferInterface::new(
+                                    name.clone(),
+                                    args.clone(),
+                                    pins.clone(),
+                                ),
+                            )
+                    );
+                    let fits = if has_default {
+                        true
+                    } else {
+                        let saved_anchor = self.obligation_anchor.replace(expr);
+                        let fits = self.sub(&base_ty, &target);
+                        self.obligation_anchor = saved_anchor;
+                        fits
+                    };
                     if !fits {
                         // BEP-044's dedicated form: the value's type does
                         // not implement the requested interface - clearer

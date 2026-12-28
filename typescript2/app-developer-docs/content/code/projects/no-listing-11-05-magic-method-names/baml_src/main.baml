@@ -2,8 +2,8 @@
 // expect:
 //   status: failure
 //   diagnostics:
-//     - code: E0140
-//     - code: E0142
+//     - code: E0199
+//     - code: E0199
 // docs:endmeta
 class DeliveryReceipt {
     route: string,

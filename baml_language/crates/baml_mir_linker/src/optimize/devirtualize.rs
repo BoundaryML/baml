@@ -46,6 +46,10 @@ pub(crate) struct ImplIndex<'a> {
     /// Each function's call layout, copied before `program.funcs` is
     /// mutated in parallel.
     func_layouts: Vec<CallLayout>,
+    /// True for dynamically linked programs with source-less mounted dependency
+    /// stubs: explicit `impl_rules` from mounted packages are omitted, so a
+    /// miss in `by_interface` cannot prove absence of an explicit override.
+    has_stub_packages: bool,
 }
 
 /// Concrete class a receiver is statically known to hold.
@@ -86,6 +90,7 @@ impl<'a> ImplIndex<'a> {
         impl_rules: &'a [(PackageIdx, ImplRule)],
         type_defs: &'a [(PackageIdx, LocalTypeDef)],
         func_layouts: Vec<CallLayout>,
+        has_stub_packages: bool,
     ) -> Self {
         let mut by_interface: FxHashMap<TypeDefId, Vec<&'a ImplRule>> = FxHashMap::default();
         for (_, rule) in impl_rules {
@@ -95,6 +100,7 @@ impl<'a> ImplIndex<'a> {
             by_interface,
             type_defs,
             func_layouts,
+            has_stub_packages,
         }
     }
 
@@ -140,7 +146,11 @@ impl<'a> ImplIndex<'a> {
             return RuleMatch::Indeterminate;
         }
         let Some(candidates) = self.by_interface.get(&iface_id) else {
-            return RuleMatch::Refuted;
+            return if self.has_stub_packages {
+                RuleMatch::Indeterminate
+            } else {
+                RuleMatch::Refuted
+            };
         };
         let mut saw_indeterminate = false;
         for &rule in candidates {
@@ -228,7 +238,7 @@ impl<'a> ImplIndex<'a> {
                 }
             }
         }
-        if saw_indeterminate {
+        if saw_indeterminate || self.has_stub_packages {
             RuleMatch::Indeterminate
         } else {
             RuleMatch::Refuted
@@ -1004,7 +1014,9 @@ fn match_template(
             };
             pp.len() == cp.len()
                 && pp.iter().zip(cp.iter()).all(|(p, c)| {
-                    p.name == c.name && p.mode == c.mode && match_template(&p.ty, &c.ty, bindings)
+                    p.mode == c.mode
+                        && (p.mode == baml_type::FunctionParamMode::Required || p.name == c.name)
+                        && match_template(&p.ty, &c.ty, bindings)
                 })
                 && match_template(pr, cr, bindings)
                 && match_template(pt, ct, bindings)
