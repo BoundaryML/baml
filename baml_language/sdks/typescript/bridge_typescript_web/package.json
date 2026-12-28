@@ -33,7 +33,7 @@
     "test:workers": "vitest run --config vitest.workers.config.ts"
   },
   "dependencies": {
-    "protobufjs": "^7.6.2"
+    "protobufjs": "^7.6.6"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "0.18.4",
