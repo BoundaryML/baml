@@ -497,6 +497,7 @@ pub fn meta(name: &str) -> BcuMeta {
         compiler_version: COMPILER_VERSION.to_owned(),
         dependencies: Dependencies::default(),
         rows: PackageInterface::default(),
+        inline_mir: baml_bcu::InlineMirSection::default(),
     }
 }
 
@@ -603,6 +604,7 @@ pub fn linked_program(
                 compiler_version: String::new(),
                 dependencies: Dependencies::default(),
                 rows: PackageInterface::default(),
+                inline_mir: baml_bcu::InlineMirSection::default(),
             },
             file_range: 0..0,
             type_def_range: len(type_defs.len()),

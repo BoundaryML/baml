@@ -1996,6 +1996,7 @@ mod tests {
                     effects: baml_bcu::ExportedEffects::default(),
                     is_llm: false,
                     is_language_internal: false,
+                    inline: None,
                     origin: baml_bcu::mir::FunctionOrigin::UserDefined,
                 },
             );

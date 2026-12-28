@@ -15,8 +15,8 @@ mod signature;
 
 pub use baml_type::ResolvedAliases;
 pub use bcu::{
-    BcuLookup, BcuResolveError, BcuResolver, ModuleInterner, ResolvedFunc, func_id_for_function,
-    lower_package, lower_package_local,
+    BcuLookup, BcuResolveError, BcuResolver, ModuleInterner, ResolvedFunc,
+    export_inline_mir_for_bmeta, func_id_for_function, lower_package, lower_package_local,
 };
 pub use impl_rules::{bound_sort_key, bound_sort_key_decl};
 pub use ir::*;

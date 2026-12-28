@@ -6,8 +6,8 @@
 //! `Terminator::HeapCall`, and `MirFunctionKind::Builtin`.
 
 use baml_bcu::mir::{
-    BlockId as MirBlockId, Constant, IntrinsicOp, MirFunctionBody, MirFunctionKind, Operand as MOp,
-    Place, Rvalue, StatementKind, Terminator as MirTerminator, TyTemplate,
+    BlockId as MirBlockId, Constant, MirFunctionBody, MirFunctionKind, Operand as MOp, Place,
+    Rvalue, StatementKind, Terminator as MirTerminator, TyTemplate,
 };
 use baml_mir_linker::LinkedMirProgram;
 use baml_native_plan::{
@@ -101,7 +101,8 @@ fn rvalue_may_suspend(rv: &Rvalue) -> bool {
         | Rvalue::LoadType { .. }
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::Uint8Array(_)
-        | Rvalue::CurrentPackage => false,
+        | Rvalue::Site(_)
+        | Rvalue::PackageConst(_) => false,
     }
 }
 
@@ -233,17 +234,10 @@ pub(crate) fn analyze_may_suspend(
         }
         for bb in &body.blocks {
             for st in &bb.statements {
-                match &st.kind {
-                    StatementKind::Assign { value, .. } => {
-                        if rvalue_may_suspend(value) {
-                            local = true;
-                        }
-                    }
-                    StatementKind::Intrinsic {
-                        op: IntrinsicOp::Log(_),
-                        ..
-                    } => local = true,
-                    _ => {}
+                if let StatementKind::Assign { value, .. } = &st.kind
+                    && rvalue_may_suspend(value)
+                {
+                    local = true;
                 }
             }
             match &bb.terminator {

@@ -574,6 +574,7 @@ mod tests {
                     is_llm: false,
                     is_language_internal: false,
                     origin: crate::mir::FunctionOrigin::UserDefined,
+                    inline: None,
                 }],
                 default_methods: Vec::new(),
                 in_class_only: false,
@@ -625,6 +626,7 @@ mod tests {
                     is_llm: false,
                     is_language_internal: false,
                     origin: crate::mir::FunctionOrigin::UserDefined,
+                    inline: None,
                 }],
                 generic_params: vec![t_param],
                 generic_param_bounds: vec![vec![show_iface.clone()]],
@@ -696,6 +698,7 @@ mod tests {
                 is_llm: false,
                 is_language_internal: false,
                 origin: crate::mir::FunctionOrigin::UserDefined,
+                inline: None,
             },
         );
 
@@ -736,6 +739,7 @@ mod tests {
                 is_llm: false,
                 is_language_internal: false,
                 origin: crate::mir::FunctionOrigin::UserDefined,
+                inline: None,
             }],
         }];
 
@@ -762,6 +766,7 @@ mod tests {
                 impls,
                 reexports,
             },
+            inline_mir: crate::InlineMirSection::default(),
         }
     }
 

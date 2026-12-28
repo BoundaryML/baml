@@ -142,7 +142,10 @@ fn wrong_mir_report<'db>(
     let db = lookup.db();
     let contract::Subject::Function { callee, function } = subject;
     // A lambda is part of the function it is in.
-    let name = lookup.func_display_name(callee.root_func());
+    let name = callee.root_func().map_or_else(
+        || lookup.inline_callee_display_name(callee),
+        |fid| lookup.func_display_name(fid),
+    );
     let file = lookup.inline_callee_file(callee);
     let declared = file
         .zip(enclosing_function(lookup, callee))
@@ -231,7 +234,7 @@ pub fn verify<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject: contract::S
                     .map(|param| param.ty.clone()),
                 _ => None,
             },
-            InlineCallee::Synthetic { .. } => None,
+            InlineCallee::Inline { .. } | InlineCallee::Synthetic { .. } => None,
         };
         let display_name = lookup.inline_callee_display_name(callee);
         verify_mir(
@@ -907,7 +910,8 @@ fn collect_place_bound_locals(body: &MirFunctionBody) -> HashSet<Local> {
             }
             crate::Rvalue::LoadType { .. }
             | crate::Rvalue::TraceHookSettings { .. }
-            | crate::Rvalue::CurrentPackage
+            | crate::Rvalue::Site(_)
+            | crate::Rvalue::PackageConst(_)
             | crate::Rvalue::MakeGenericFunction { .. } => {
                 // LoadType takes no local operands.
             }
@@ -1202,7 +1206,8 @@ fn count_in_rvalue(rv: &crate::Rvalue, uses: &mut [usize]) {
         }
         crate::Rvalue::LoadType { .. }
         | crate::Rvalue::TraceHookSettings { .. }
-        | crate::Rvalue::CurrentPackage
+        | crate::Rvalue::Site(_)
+        | crate::Rvalue::PackageConst(_)
         | crate::Rvalue::MakeGenericFunction { .. } => {
             // No local operands.
         }
@@ -1627,7 +1632,8 @@ fn apply_subst_to_rvalue(rv: &mut crate::Rvalue, subst: &HashMap<Local, Operand>
         }
         crate::Rvalue::LoadType { .. }
         | crate::Rvalue::TraceHookSettings { .. }
-        | crate::Rvalue::CurrentPackage
+        | crate::Rvalue::Site(_)
+        | crate::Rvalue::PackageConst(_)
         | crate::Rvalue::MakeGenericFunction { .. } => {
             // No local operands — nothing to substitute.
         }
@@ -2248,14 +2254,15 @@ fn remap_rvalue(rv: &mut crate::Rvalue, map: &[Option<Local>]) {
         }
         crate::Rvalue::LoadType { .. }
         | crate::Rvalue::TraceHookSettings { .. }
-        | crate::Rvalue::CurrentPackage
+        | crate::Rvalue::Site(_)
+        | crate::Rvalue::PackageConst(_)
         | crate::Rvalue::MakeGenericFunction { .. } => {
             // No local operands — nothing to remap.
         }
     }
 }
 
-fn rewrite_locals_in_statement(stmt: &mut crate::Statement, map: &[Option<Local>]) {
+pub(crate) fn rewrite_locals_in_statement(stmt: &mut crate::Statement, map: &[Option<Local>]) {
     match &mut stmt.kind {
         crate::StatementKind::Assign { destination, value } => {
             remap_place(destination, map);
@@ -2279,7 +2286,7 @@ fn rewrite_locals_in_statement(stmt: &mut crate::Statement, map: &[Option<Local>
     }
 }
 
-fn rewrite_locals_in_terminator(term: &mut Terminator, map: &[Option<Local>]) {
+pub(crate) fn rewrite_locals_in_terminator(term: &mut Terminator, map: &[Option<Local>]) {
     match term {
         Terminator::Branch { condition, .. } => remap_operand(condition, map),
         Terminator::NarrowBind {
@@ -2424,7 +2431,8 @@ pub(crate) fn for_each_place_in_statement(
                 crate::Rvalue::Uint8Array(_)
                 | crate::Rvalue::LoadType { .. }
                 | crate::Rvalue::TraceHookSettings { .. }
-                | crate::Rvalue::CurrentPackage
+                | crate::Rvalue::Site(_)
+                | crate::Rvalue::PackageConst(_)
                 | crate::Rvalue::MakeGenericFunction { .. } => {}
             }
         }
@@ -2697,7 +2705,8 @@ fn verify_mir<'db>(
                         }
                         crate::Rvalue::LoadType { .. }
                         | crate::Rvalue::TraceHookSettings { .. }
-                        | crate::Rvalue::CurrentPackage
+                        | crate::Rvalue::Site(_)
+                        | crate::Rvalue::PackageConst(_)
                         | crate::Rvalue::MakeGenericFunction { .. } => {
                             // LoadType takes no local operands — nothing to check.
                         }

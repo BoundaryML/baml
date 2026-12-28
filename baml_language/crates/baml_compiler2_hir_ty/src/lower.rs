@@ -1634,9 +1634,13 @@ impl<'db> LowerCtx<'db> {
         if let PathHead::Package(package) | PathHead::Lang(package) = head
             && let Some((item, namespace)) = segments[1..].split_last()
         {
+            let cross_package = package != self.package_items.root;
             if is_served_from_interface(self.db, package) {
                 if let Some(function) =
                     crate::extern_loc::mounted_function_named(self.db, package, namespace, item)
+                    && (!cross_package
+                        || !crate::extern_loc::extern_function_row(self.db, function)
+                            .is_language_internal)
                 {
                     return Some(ResolvedValue::External(function));
                 }
@@ -1645,7 +1649,9 @@ impl<'db> LowerCtx<'db> {
                 {
                     return Some(ResolvedValue::ExternalLet(binding));
                 }
-            } else if let Some(def) = self.source_items(package).lookup_value(namespace, item) {
+            } else if let Some(def) = self.source_items(package).lookup_value(namespace, item)
+                && (!cross_package || !def.is_language_internal(self.db))
+            {
                 return Some(ResolvedValue::Source(def));
             }
         }

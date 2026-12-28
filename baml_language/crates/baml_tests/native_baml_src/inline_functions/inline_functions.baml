@@ -1,0 +1,381 @@
+// Comprehensive BEP-105 runtime E2E suite (runs on BOTH Native Cranelift & WASM).
+
+// --- 1. Contextual keyword `inline` still usable everywhere else ---
+class InlineCarrier {
+    inline: int,
+
+    inline function get_inline(self) -> int throws never {
+        self.inline
+    }
+
+    inline function make(inline: int) -> InlineCarrier throws never {
+        InlineCarrier { inline }
+    }
+}
+
+// --- 2. Ordinary `inline` functions (`uses_call_site == false`) ---
+inline function clamp(x: int, lo: int, hi: int) -> int throws never {
+    if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+inline function double_inline(x: int) -> int throws never {
+    x * 2
+}
+
+inline function inline_calling_regular_rec(n: int) -> int throws never {
+    regular_fact(n)
+}
+
+function regular_fact(n: int) -> int throws never {
+    if (n <= 1) { 1 } else { n * regular_fact(n - 1) }
+}
+
+// --- 3. Call-site-sensitive `inline` functions (`uses_call_site == true`) ---
+inline function site_file() -> string throws never { __FILE__ }
+inline function site_line() -> int throws never { __LINE__ }
+inline function site_col() -> int throws never { __COLUMN__ }
+inline function site_func() -> string throws never { __FUNCTION__ }
+inline function site_pkg() -> reflect.Package throws never { __PACKAGE__ }
+
+inline function site_tuple() -> (string, int, int, string) throws never {
+    (__FILE__, __LINE__, __COLUMN__, __FUNCTION__)
+}
+
+// Nested `inline -> inline` chain (3 levels deep).
+inline function chain_leaf() -> (string, int, string) throws never {
+    (__FILE__, __LINE__, __FUNCTION__)
+}
+inline function chain_mid() -> (string, int, string) throws never {
+    chain_leaf()
+}
+inline function chain_top() -> (string, int, string) throws never {
+    chain_mid()
+}
+
+// Default parameters containing site tokens.
+inline function with_default_site(
+    line: int = __LINE__,
+    file: string = __FILE__,
+    fn_name: string = __FUNCTION__,
+) -> (string, int, string) throws never {
+    (file, line, fn_name)
+}
+
+// Inherent class methods (instance & static) with site tokens.
+class Logger {
+    prefix: string,
+
+    inline function tag(self, msg: string) -> string throws never {
+        `${self.prefix}|${__FILE__}:${__LINE__}|${__FUNCTION__}|${msg}`
+    }
+
+    inline function static_tag(msg: string) -> string throws never {
+        `STATIC|${__FILE__}:${__LINE__}|${__FUNCTION__}|${msg}`
+    }
+}
+
+// --- 4. Top-level `$init` site tokens (direct + via `inline`) ---
+const INIT_FUNC_DIRECT: string = __FUNCTION__;
+const INIT_FUNC_INLINE: string = site_func();
+const INIT_FILE_INLINE: string = site_file();
+const INIT_PKG_DIRECT: reflect.Package = __PACKAGE__;
+const INIT_PKG_INLINE: reflect.Package = site_pkg();
+
+// --- 5. `catch` / `throw`, `defer`, closures/captured locals, `spawn`/`await`, generics ---
+class InlineBoom {
+    info: string,
+}
+
+inline function inline_throws_with_site(label: string) -> int throws InlineBoom {
+    throw InlineBoom { info: `${label}@${__FILE__}:${__LINE__}:${__FUNCTION__}` };
+}
+
+inline function inline_catches_internally(should_throw: bool) -> string throws never {
+    let res = (if (should_throw) {
+        throw InlineBoom { info: `caught@${__LINE__}` };
+    } else {
+        "ok"
+    }) catch (e) {
+        InlineBoom => e.info
+    };
+    res
+}
+
+inline function inline_with_defer(log_arr: string[]) -> string throws never {
+    defer {
+        log_arr.push(`defer:${__FUNCTION__}`);
+    };
+    log_arr.push("body");
+    "done"
+}
+
+inline function make_adder_inline(base: int) -> () -> int throws never {
+    let extra = base * 10;
+    () -> int { base + extra }
+}
+
+inline function make_site_closure() -> () -> (int, string) throws never {
+    () -> (int, string) { (__LINE__, __FUNCTION__) }
+}
+
+inline function inline_spawn_await(x: int) -> (int, string) throws never {
+    let f = spawn { x + 1 };
+    let v = await f;
+    (v, __FUNCTION__)
+}
+
+inline function identity_inline<T>(x: T) -> (T, string) throws never {
+    (x, __FUNCTION__)
+}
+
+inline function check_type_inline<T>(v: unknown) -> bool throws never {
+    match (v) {
+        T => true,
+        _ => false,
+    }
+}
+
+class GenericBox<T> {
+    value: T,
+
+    inline function unwrap_with_site(self) -> (T, string) throws never {
+        (self.value, __FUNCTION__)
+    }
+}
+
+// Regular helper (NOT inline) to verify its own site stays pinned.
+function regular_site_fn() -> (int, string) throws never {
+    (__LINE__, __FUNCTION__)
+}
+
+// --- Tests ---
+
+test "contextual_inline_identifier_and_methods" {
+    let inline = 7;
+    let c = InlineCarrier.make(inline);
+    assert.equal(c.inline, 7);
+    assert.equal(c.get_inline(), 7);
+}
+
+test "ordinary_inline_value_capture_and_regular_recursion" {
+    let nums = [1, 2, 3, 4];
+    let doubled = nums.map(double_inline);
+    assert.equal(doubled, [2, 4, 6, 8]);
+
+    let f = clamp;
+    assert.equal(f(-5, 0, 10), 0);
+    assert.equal(f(5, 0, 10), 5);
+    assert.equal(f(25, 0, 10), 10);
+
+    assert.equal(inline_calling_regular_rec(5), 120);
+}
+
+test "all_five_site_tokens_direct_inline_and_chain" {
+    let direct_file = __FILE__;
+    let direct_line = __LINE__;
+    let direct_fn = __FUNCTION__;
+    let direct_pkg = __PACKAGE__;
+
+    assert.is_true(direct_file.ends_with("inline_functions.baml"));
+    assert.equal(site_file(), direct_file);
+    assert.equal(site_line(), direct_line + 6);
+    assert.equal(site_func(), direct_fn);
+    assert.equal(site_pkg(), direct_pkg);
+    assert.equal(reflect.Package.current(), direct_pkg);
+
+    // 3-level nested `inline -> inline -> inline` chain resolves to THIS call site!
+    let expected_chain_line = __LINE__ + 1;
+    let chain = chain_top();
+    assert.equal(chain.0, direct_file);
+    assert.equal(chain.1, expected_chain_line);
+    assert.equal(chain.2, direct_fn);
+
+    // Regular (non-inline) helper stays pinned to `regular_site_fn`, NOT this test.
+    let reg = regular_site_fn();
+    assert.equal(reg.1, "regular_site_fn");
+    assert.is_true(reg.0 < direct_line);
+}
+
+test "column_utf8_char_count_and_multibyte" {
+    // ASCII: `    let c1 = __COLUMN__;` -> column 14 (1-based).
+    let c1 = __COLUMN__;
+    assert.equal(c1, 14);
+    // Multibyte UTF-8 before __COLUMN__: 4 spaces + `let _ = "é🚀"; let c2 = ` (27 chars -> col 28)
+    let _ = "é🚀"; let c2 = __COLUMN__;
+    assert.equal(c2, 28);
+    // Via `inline`: points to the call site column!
+    let c3 = site_col();
+    assert.equal(c3, 14);
+}
+
+test "default_params_with_site_tokens_omitted_vs_passed" {
+    let expected_line = __LINE__ + 1;
+    let omitted = with_default_site();
+    assert.is_true(omitted.0.ends_with("inline_functions.baml"));
+    assert.equal(omitted.1, expected_line);
+    assert.equal(omitted.2, __FUNCTION__);
+
+    let passed = with_default_site(line = 999, file = "custom.baml", fn_name = "custom_fn");
+    assert.equal(passed.0, "custom.baml");
+    assert.equal(passed.1, 999);
+    assert.equal(passed.2, "custom_fn");
+}
+
+test "inherent_class_inline_methods_instance_and_static" {
+    let logger = Logger { prefix: "APP" };
+    let fn_name = __FUNCTION__;
+    let line_inst = __LINE__ + 1;
+    let t1 = logger.tag("hello");
+    assert.is_true(t1.includes(`APP|`));
+    assert.is_true(t1.includes(`:${line_inst}|${fn_name}|hello`));
+
+    let line_stat = __LINE__ + 1;
+    let t2 = Logger.static_tag("world");
+    assert.is_true(t2.includes(`STATIC|`));
+    assert.is_true(t2.includes(`:${line_stat}|${fn_name}|world`));
+}
+
+test "top_level_init_and_lambda_function_names" {
+    assert.equal(INIT_FUNC_DIRECT, "$init");
+    assert.equal(INIT_FUNC_INLINE, "$init");
+    assert.is_true(INIT_FILE_INLINE.ends_with("inline_functions.baml"));
+    assert.equal(INIT_PKG_DIRECT, __PACKAGE__);
+    assert.equal(INIT_PKG_INLINE, __PACKAGE__);
+
+    let outer_fn = __FUNCTION__;
+    let lam = () -> (string, string) {
+        (__FUNCTION__, site_func())
+    };
+    let res = lam();
+    assert.is_true(res.0.starts_with(outer_fn));
+    assert.is_true(res.0.includes("#lambda_"));
+    assert.equal(res.0, res.1);
+}
+
+test "inline_catch_throw_and_defer" {
+    let line_throw = __LINE__ + 1;
+    let caught = inline_throws_with_site("boom") catch (e) {
+        InlineBoom => {
+            assert.is_true(e.info.includes(`:${line_throw}:${__FUNCTION__}`));
+            -1
+        }
+    };
+    assert.equal(caught, -1);
+
+    let line_internal = __LINE__ + 1;
+    let internal = inline_catches_internally(true);
+    assert.equal(internal, `caught@${line_internal}`);
+    assert.equal(inline_catches_internally(false), "ok");
+
+    let trace: string[] = [];
+    let defer_res = inline_with_defer(trace);
+    assert.equal(defer_res, "done");
+    assert.equal(trace, ["body", `defer:${__FUNCTION__}`]);
+}
+
+test "inline_closures_captured_params_and_locals_in_loop" {
+    let fns: (() -> int throws never)[] = [];
+    for (let i in [1, 2, 3]) {
+        fns.push(make_adder_inline(i));
+    }
+    assert.equal(fns[0](), 11);
+    assert.equal(fns[1](), 22);
+    assert.equal(fns[2](), 33);
+
+    let line_mk = __LINE__ + 1;
+    let site_fn = make_site_closure();
+    let got = site_fn();
+    assert.equal(got.0, line_mk);
+    assert.equal(got.1, __FUNCTION__);
+}
+
+test "inline_spawn_await_and_generics" {
+    let sa = inline_spawn_await(41);
+    assert.equal(sa.0, 42);
+    assert.equal(sa.1, __FUNCTION__);
+
+    let id_int = identity_inline<int>(99);
+    assert.equal(id_int.0, 99);
+    assert.equal(id_int.1, __FUNCTION__);
+
+    let id_str = identity_inline("abc");
+    assert.equal(id_str.0, "abc");
+    assert.equal(id_str.1, __FUNCTION__);
+
+    assert.is_true(check_type_inline<int>(42));
+    assert.is_true(!check_type_inline<int>("nope"));
+
+    let b = GenericBox<string> { value: "boxed" };
+    let u = b.unwrap_with_site();
+    assert.equal(u.0, "boxed");
+    assert.equal(u.1, __FUNCTION__);
+}
+
+test "stdlib_assert_and_log_call_site_attribution" {
+    log.info("bep-105-info");
+    log.debug("bep-105-debug");
+    log.warn("bep-105-warn");
+    log.error("bep-105-error");
+
+    let line_assert = __LINE__ + 1;
+    let msg = ({ assert.equal(1, 2); "" }) catch (e) {
+        baml.panics.AssertionFailed => e.message
+    };
+    assert.is_true(msg.includes(`inline_functions.baml:${line_assert}`));
+    assert.is_true(msg.includes("left = 1, right = 2"));
+
+    let line_type = __LINE__ + 1;
+    let msg2 = ({ let _ = assert.is_type<int>("not-an-int"); "" }) catch (e) {
+        baml.panics.AssertionFailed => e.message
+    };
+    assert.is_true(msg2.includes(`inline_functions.baml:${line_type}`));
+}
+
+function outer_stack_caller() -> string throws never {
+    ({ let _ = inline_throws_with_site("st"); "" }) catch (e, ctx) {
+        InlineBoom => ctx.stack_trace.to_string()
+    }
+}
+
+test "stack_trace_preserves_inline_frame" {
+    let stack_str = outer_stack_caller();
+    assert.is_true(stack_str.includes("inline_throws_with_site"));
+    assert.is_true(stack_str.includes("outer_stack_caller"));
+}
+
+test "dynamic_reflect_package_compile_expands_mounted_inline_functions" {
+    let dyn_pkg = reflect.Package.compile(
+        {
+            "dyn_inline.baml": `
+function run_dyn() -> string throws never {
+    log.info("dyn-inline-log");
+    let expected_line = __LINE__ + 1;
+    let chain = host.inline_functions.chain_top();
+    assert.equal(chain.0, "dyn_inline.baml");
+    assert.equal(chain.1, expected_line);
+    assert.equal(chain.2, "run_dyn");
+
+    let cur_pkg = reflect.Package.current();
+    assert.equal(cur_pkg, __PACKAGE__);
+    assert.equal(host.inline_functions.site_pkg(), cur_pkg);
+
+    let assert_line = __LINE__ + 1;
+    let msg = ({ assert.equal(10, 20); "" }) catch (e) {
+        baml.panics.AssertionFailed => e.message
+    };
+    assert.is_true(msg.includes("dyn_inline.baml:"));
+    assert.is_true(msg.includes(string.from(assert_line)));
+
+    // Ordinary inline function from mounted package works too.
+    assert.equal(host.inline_functions.clamp(99, 0, 50), 50);
+    "dyn-ok"
+}
+`,
+        },
+        packages = { "host": reflect.Package.current() },
+    );
+
+    let run_dyn = dyn_pkg.get_function<() -> string>("root.run_dyn");
+    assert.equal(run_dyn(), "dyn-ok");
+}
+

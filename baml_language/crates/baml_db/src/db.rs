@@ -274,6 +274,10 @@ impl baml_compiler2_hir::Db for ProjectDatabase {
     fn lang_roots_input(&self) -> Option<LangRootsInput> {
         self.lang_roots
     }
+
+    fn export_inline_mir_bytes(&self, root: SourceRoot) -> Option<(Vec<SourceRoot>, Vec<u8>)> {
+        baml_compiler2_mir::export_inline_mir_for_bmeta(self, root)
+    }
 }
 
 #[salsa::db]
@@ -1969,6 +1973,7 @@ mod tests {
                     impls: Vec::default(),
                     reexports: indexmap::IndexMap::default(),
                 },
+                inline_mir: baml_bcu::InlineMirSection::default(),
             },
         )
         .unwrap();

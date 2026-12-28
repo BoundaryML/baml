@@ -423,7 +423,9 @@ class Package {
     _inner: unknown,
 
     /// The package lexically enclosing this call site.
-    builtin function current() -> Package throws never
+    inline function current() -> Package throws never {
+        __PACKAGE__
+    }
 
     /// The program's root package: the one the host loaded, whichever
     /// package the call is written in.

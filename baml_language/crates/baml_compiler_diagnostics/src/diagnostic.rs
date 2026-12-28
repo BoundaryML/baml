@@ -482,6 +482,15 @@ pub enum DiagnosticId {
     /// A bare inherent method on a class collides with a directly visible
     /// `default implements` interface method (E0199, BEP-104).
     InherentMethodCollidesWithDefaultImpl,
+    /// `inline` was placed on an unsupported function kind (interface method,
+    /// `implements` method, `rust function`, `builtin function`, LLM function,
+    /// or trace-hooked function) (E0200, BEP-105).
+    InvalidInlineTarget,
+    /// Direct or mutual recursion among `inline function`s (E0201, BEP-105).
+    RecursiveInlineFunction,
+    /// Bare value capture of a call-site-sensitive `inline function`
+    /// (`uses_call_site == true`) (E0202, BEP-105).
+    CallSiteInlineFunctionValue,
 }
 
 impl DiagnosticId {
@@ -699,6 +708,9 @@ impl DiagnosticId {
             DiagnosticId::InvalidFolderName => "E0197",
             DiagnosticId::InvalidDefaultImpl => "E0198",
             DiagnosticId::InherentMethodCollidesWithDefaultImpl => "E0199",
+            DiagnosticId::InvalidInlineTarget => "E0200",
+            DiagnosticId::RecursiveInlineFunction => "E0201",
+            DiagnosticId::CallSiteInlineFunctionValue => "E0202",
         }
     }
 }

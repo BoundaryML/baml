@@ -987,3 +987,120 @@ function main_test() -> string throws never {
         "validate-default|lint-default|money-explicit:42|validate-default|money-explicit:42|true|validate-default|true|validate-default|validate-default|money-explicit:42|lint-default"
     );
 }
+
+/// Multi-package WASM parity test for BEP-105: cross-package `inline -> inline`
+/// chains, private helper calls from exported `inline` functions, and `-O0` vs
+/// `-O2` equivalence (regular helper stays pinned to `lib_a`; `inline` expands
+/// to `app` even at `-O0`).
+#[test]
+fn e2e_inline_functions_multipackage_o0_vs_o2() {
+    if !wasm_e2e_ready("e2e_inline_functions_multipackage_o0_vs_o2") {
+        return;
+    }
+    use std::path::Path;
+
+    let mut db = baml_db::ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let add_pkg = |db: &mut baml_db::ProjectDatabase,
+                   name: &str,
+                   kind: baml_base::SourceRootKind,
+                   deps: Vec<(&str, baml_base::SourceRoot)>,
+                   src: &str|
+     -> baml_base::SourceRoot {
+        let dir = Path::new("/bep105-wasm-pkgs").join(name);
+        let root = db
+            .add_source_root(
+                baml_db::SourceRootSpec::new(&dir, kind)
+                    .named(baml_base::Name::new(name))
+                    .depending_on(
+                        deps.into_iter()
+                            .map(|(n, r)| baml_base::Dependency {
+                                name: baml_base::Name::new(n),
+                                root: r,
+                            })
+                            .collect(),
+                    ),
+            )
+            .expect("add_source_root");
+        db.add_or_update_file_in(root, &dir.join(format!("{name}.baml")), src)
+            .expect("add_or_update_file_in");
+        root
+    };
+
+    let lib_a = add_pkg(
+        &mut db,
+        "lib_a",
+        baml_base::SourceRootKind::Dependency,
+        vec![],
+        r#"
+function regular_origin() -> (string, reflect.Package) throws never {
+    (`${__FILE__}:${__LINE__}:${__FUNCTION__}`, __PACKAGE__)
+}
+
+function lib_a_pkg() -> reflect.Package throws never {
+    __PACKAGE__
+}
+
+function _format_site(tag: string, file: string, line: int, func: string, pkg: reflect.Package) -> (string, reflect.Package) throws never {
+    (`${tag}|${file}:${line}|${func}`, pkg)
+}
+
+inline function leaf_site(tag: string) -> (string, reflect.Package) throws never {
+    _format_site(tag, __FILE__, __LINE__, __FUNCTION__, __PACKAGE__)
+}
+"#,
+    );
+
+    let lib_b = add_pkg(
+        &mut db,
+        "lib_b",
+        baml_base::SourceRootKind::Dependency,
+        vec![("lib_a", lib_a)],
+        r#"
+inline function mid_site(tag: string) -> (string, reflect.Package) throws never {
+    lib_a.leaf_site(tag)
+}
+"#,
+    );
+
+    let app = add_pkg(
+        &mut db,
+        "app",
+        baml_base::SourceRootKind::Workspace,
+        vec![("lib_a", lib_a), ("lib_b", lib_b)],
+        r#"
+function main_test() -> string throws never {
+    let reg = lib_a.regular_origin();
+    let expected_inline_line = __LINE__ + 1;
+    let inl = lib_b.mid_site("HOP");
+    let expected_inl = `HOP|app.baml:${expected_inline_line}|main_test`;
+    assert.equal(inl.0, expected_inl);
+    assert.equal(inl.1, __PACKAGE__);
+    assert.equal(inl.1, reflect.Package.current());
+    assert.equal(reg.0, "lib_a.baml:3:regular_origin");
+    assert.equal(reg.1, lib_a.lib_a_pkg());
+    assert.is_true(reg.1 != __PACKAGE__);
+    `${reg.0}::${inl.0}`
+}
+"#,
+    );
+
+    let serialized = serialize_world_and_drop_db(db, app);
+    let mut outputs = Vec::new();
+    for (opt, suffix) in [(OptLevel::Zero, "o0"), (OptLevel::Two, "o2")] {
+        let program = serialized
+            .decode_and_link(opt, false)
+            .expect("MIR link succeeds");
+        let name = format!("inline_multipackage_{suffix}");
+        let stdout = compile_link_and_run_wasm(&name, &program, "main_test", &[]);
+        outputs.push(stdout.trim().to_owned());
+    }
+    assert_eq!(
+        outputs[0], outputs[1],
+        "-O0 and -O2 must produce identical output on WASM"
+    );
+    assert_eq!(
+        outputs[0],
+        "lib_a.baml:3:regular_origin::HOP|app.baml:5|main_test"
+    );
+}

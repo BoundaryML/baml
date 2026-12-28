@@ -1048,7 +1048,14 @@ impl<'a> MirParser<'a> {
         }
 
         if self.eat_keyword("current_package") {
-            return Ok(Rvalue::CurrentPackage);
+            return Ok(Rvalue::PackageConst(baml_type::wire::DepSlot::SELF));
+        }
+
+        if self.eat_keyword("package_const") {
+            self.expect_char('(')?;
+            let slot = self.parse_u32()?;
+            self.expect_char(')')?;
+            return Ok(Rvalue::PackageConst(baml_type::wire::DepSlot(slot)));
         }
 
         if self.eat_keyword("trace_hook_settings") {

@@ -841,6 +841,15 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_suite_inline_functions:
+                root = "native_baml_src",
+                suite = "inline_functions",
+                files = ["inline_functions/inline_functions.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             // ================================================================
             // `ai.Prompt` Assembly, Accessors, and Tagged Templates
             // ================================================================

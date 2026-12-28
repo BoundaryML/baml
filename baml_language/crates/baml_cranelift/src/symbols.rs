@@ -1524,7 +1524,11 @@ impl MirVisitor<'_> for ScionRefCollector<'_> {
             if !self.plan.is_local_func(*fid)
                 && !matches!(
                     self.reach.builtins.get(fid),
-                    Some(BuiltinCallee::NativeIntrinsic | BuiltinCallee::ReflectRenderCause)
+                    Some(
+                        BuiltinCallee::NativeIntrinsic
+                            | BuiltinCallee::ReflectRenderCause
+                            | BuiltinCallee::LogEmit,
+                    )
                 )
             {
                 self.refs.call_funcs.insert(*fid);

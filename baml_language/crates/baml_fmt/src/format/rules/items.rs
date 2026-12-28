@@ -58,6 +58,7 @@ impl FormatNode for Directive {
 /// The signature a function definition and a method signature share.
 struct Signature {
     docs: List<AnyDoc>,
+    inline_kw: Option<Token!["inline"]>,
     modifier: Option<Token![FunctionModifier]>,
     rust_crate: Option<Id<StringLit>>,
     kw: Token!["function"],
@@ -69,8 +70,8 @@ struct Signature {
 }
 
 impl Signature {
-    /// `function name<G>(params) -> R throws E`, `rust`, `rust "<crate>"`, or
-    /// `builtin` before it for a bodiless function, and the docs before that
+    /// `function name<G>(params) -> R throws E`, `inline`, `rust`,
+    /// `rust "<crate>"`, or `builtin` before it, and the docs before that
     /// (see [`signature`] for the layout).
     fn doc<'a>(&self, f: &Formatter<'a>) -> Doc<'a> {
         let d = f.docs;
@@ -84,9 +85,15 @@ impl Signature {
             f.trailing_of(ret),
             self.throws,
         );
-        let head = self.modifier.map_or(self.kw.idx, |modifier| modifier.idx);
+        let head = self
+            .inline_kw
+            .map(|kw| kw.idx)
+            .or_else(|| self.modifier.map(|modifier| modifier.idx))
+            .unwrap_or(self.kw.idx);
         d.concat([
             f.docs(self.docs, head),
+            self.inline_kw
+                .map_or(Doc::NIL, |kw| d.concat([f.token(kw), Doc::SPACE])),
             self.modifier.map_or(Doc::NIL, |modifier| {
                 d.concat([
                     f.token(modifier),
@@ -174,6 +181,7 @@ impl FormatNode for FunctionDef {
         let node = f.tree.get(id);
         let signature = Signature {
             docs: node.docs,
+            inline_kw: node.inline_kw,
             modifier: node.modifier,
             rust_crate: node.rust_crate,
             kw: node.kw,
@@ -200,6 +208,7 @@ impl FormatNode for MethodSig {
         let node = f.tree.get(id);
         let signature = Signature {
             docs: node.docs,
+            inline_kw: node.inline_kw,
             modifier: None,
             rust_crate: None,
             kw: node.kw,

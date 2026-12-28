@@ -34,6 +34,8 @@ pub struct FunctionData {
     pub throws: Option<TypeRefId>,
     pub metadata: ast::FunctionMetadata,
     pub docstring: Option<String>,
+    /// True when declared with `inline function` (BEP-105).
+    pub is_inline: bool,
     /// Set when the fn def had a `//baml:tagged_string` marker.
     pub is_tagged_template_tag: bool,
     /// The `//baml:effects` declaration of an IO `rust function` or `//baml:trust_me_bro` (BEP-91).
@@ -470,6 +472,7 @@ fn lower<'db>(
             throws,
             metadata: data.metadata,
             docstring: data.docstring.clone(),
+            is_inline: data.is_inline,
             is_tagged_template_tag: data.is_tagged_template_tag,
             effects: data.effects,
             directives: data.directives,

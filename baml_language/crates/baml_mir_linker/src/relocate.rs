@@ -736,6 +736,7 @@ fn relocate_package(
     }
 
     let ctx = Relocator {
+        bound,
         files: &file_map,
         types: type_map,
         globals: global_map,
@@ -836,6 +837,7 @@ impl MirVisitorMut for TypeMap<'_> {
 /// canonicalized after their ids are mapped.
 #[derive(Clone, Copy)]
 struct Relocator<'a> {
+    bound: &'a [PackageIdx],
     files: &'a [BcuFileId],
     types: &'a [TypeDefId],
     globals: &'a [GlobalId],
@@ -890,5 +892,13 @@ impl MirVisitorMut for Relocator<'_> {
     fn visit_impl_rule(&mut self, rule: &mut ImplRule) {
         self.super_impl_rule(rule);
         canonicalize_relocated_impl_rule(rule);
+    }
+
+    fn visit_rvalue(&mut self, rvalue: &mut baml_bcu::mir::Rvalue) {
+        if let baml_bcu::mir::Rvalue::PackageConst(slot) = rvalue {
+            let target_pkg = self.bound[slot.0 as usize];
+            *slot = baml_type::wire::DepSlot(target_pkg.raw());
+        }
+        self.super_rvalue(rvalue);
     }
 }

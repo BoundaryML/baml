@@ -307,6 +307,7 @@ mod tests {
             compiler_version: String::new(),
             dependencies: Dependencies::default(),
             rows: PackageInterface::default(),
+            inline_mir: baml_bcu::InlineMirSection::default(),
         }
     }
 

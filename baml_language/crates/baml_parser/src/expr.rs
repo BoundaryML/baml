@@ -19,16 +19,16 @@ use baml_syntax::{
         GenericArgs, GenericParamList, IfExpr, IfLetExpr, IndexExpr, IsExpr, LambdaExpr,
         LiteralExpr, MapEntry, MapLiteral, MatchArm, MatchExpr, MatchGuard, MatchParen,
         ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, PathSegment, ReturnExpr, SpawnExpr, SpecExpr, SpreadElement,
-        TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr, TupleFieldExpr,
-        TypeAscription, UnaryExpr, UpcastExpr, WithClause,
+        ParenExpr, PathExpr, PathSegment, ReturnExpr, SiteTokenExpr, SpawnExpr, SpecExpr,
+        SpreadElement, TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr,
+        TupleFieldExpr, TypeAscription, UnaryExpr, UpcastExpr, WithClause,
     },
     ops::{AssignOp, BinaryOp, IS_BINDING_POWER, PREFIX_BINDING_POWER, UnaryOpToken},
     token::{
         Ident, KindSet, TokenKind, TokenSet as _, ctx, kw, punct,
         sets::{
-            AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, SpecSelector,
-            StringToken, UpcastKw,
+            AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, SiteToken,
+            SpecSelector, StringToken, UpcastKw,
         },
     },
     tree::{AnyNodeId, Bogus, Id, Missing, SepItem},
@@ -98,28 +98,28 @@ const _: () = assert!(EXPR_NAME.is_subset(NameToken::KINDS));
 
 /// Every token that can begin an expression. `<` only begins a generic
 /// lambda; see [`at_expression_start`].
-pub(crate) const EXPR_START: KindSet =
-    EXPR_NAME
-        .union(StringToken::KINDS)
-        .union(NUMBER)
-        .union(KindSet::new(&[
-            TokenKind::BacktickStart,
-            TokenKind::LParen,
-            TokenKind::LBracket,
-            TokenKind::LBrace,
-            TokenKind::If,
-            TokenKind::Match,
-            TokenKind::Throw,
-            TokenKind::Return,
-            TokenKind::Break,
-            TokenKind::Continue,
-            TokenKind::Less,
-            TokenKind::Minus,
-            TokenKind::Not,
-            TokenKind::Tilde,
-            TokenKind::Await,
-            TokenKind::Spawn,
-        ]));
+pub(crate) const EXPR_START: KindSet = EXPR_NAME
+    .union(StringToken::KINDS)
+    .union(NUMBER)
+    .union(SiteToken::KINDS)
+    .union(KindSet::new(&[
+        TokenKind::BacktickStart,
+        TokenKind::LParen,
+        TokenKind::LBracket,
+        TokenKind::LBrace,
+        TokenKind::If,
+        TokenKind::Match,
+        TokenKind::Throw,
+        TokenKind::Return,
+        TokenKind::Break,
+        TokenKind::Continue,
+        TokenKind::Less,
+        TokenKind::Minus,
+        TokenKind::Not,
+        TokenKind::Tilde,
+        TokenKind::Await,
+        TokenKind::Spawn,
+    ]));
 
 /// Item keywords no statement can begin with: inside a block or an arm list
 /// one of these means the `}` was forgotten. `client` begins a path, `test`
@@ -578,6 +578,11 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     if let Some(token) = p.cur.eat_in::<LiteralExprToken>() {
         return Ok(AnyExpr::Literal(
             p.alloc(Mark::of(token), LiteralExpr { token }),
+        ));
+    }
+    if let Some(token) = p.cur.eat_in::<SiteToken>() {
+        return Ok(AnyExpr::SiteToken(
+            p.alloc(Mark::of(token), SiteTokenExpr { token }),
         ));
     }
     if let Some(lit) = string_lit(p, StringSite::Expr) {

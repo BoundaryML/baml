@@ -79,6 +79,12 @@ pub(crate) fn at_item_head(cur: Cursor<'_>) -> bool {
     const TYPE_OPENER: KindSet = KindSet::new(&[TokenKind::LBrace, TokenKind::Less]);
     const FUNCTION_OPENER: KindSet = KindSet::new(&[TokenKind::LParen, TokenKind::Less]);
     const CONFIG_OPENER: KindSet = KindSet::new(&[TokenKind::LBrace, TokenKind::LParen]);
+    if cur.at(TokenKind::Inline) && cur.nth_is(1, TokenKind::Function) {
+        return cur.kind(2).is_some_and(|kind| FUNCTION_NAME.contains(kind))
+            && cur
+                .kind(3)
+                .is_some_and(|kind| FUNCTION_OPENER.contains(kind));
+    }
     let (name, opener) = match cur.kind(0) {
         Some(TokenKind::Class | TokenKind::Enum | TokenKind::Interface) => {
             (Ident::KINDS, TYPE_OPENER)
@@ -104,9 +110,23 @@ fn at_item_start(cur: Cursor<'_>) -> bool {
     ]));
     cur.at_set(ITEM_START)
         || cur.at_in::<LetIntroducer>()
+        || at_inline_function(cur)
         || at_function_modifier(cur)
         || at_rust_class(cur)
         || at_default_implements(cur)
+}
+
+/// At `inline function`, `inline rust ["<crate>"] function`, or `inline builtin function`:
+/// `inline` is an ordinary identifier everywhere else.
+fn at_inline_function(cur: Cursor<'_>) -> bool {
+    if !cur.at(TokenKind::Inline) {
+        return false;
+    }
+    cur.nth_is(1, TokenKind::Function)
+        || (cur.nth_is(1, TokenKind::Rust)
+            && (cur.nth_is(2, TokenKind::Function)
+                || (cur.nth_is(2, TokenKind::String) && cur.nth_is(3, TokenKind::Function))))
+        || (cur.nth_is(1, TokenKind::Builtin) && cur.nth_is(2, TokenKind::Function))
 }
 
 /// At `default implements` or `default implement`: `default` is a name anywhere else.
@@ -131,6 +151,31 @@ fn at_rust_class(cur: Cursor<'_>) -> bool {
     cur.at(TokenKind::Rust)
         && (cur.nth_is(1, TokenKind::Class)
             || (cur.nth_is(1, TokenKind::String) && cur.nth_is(2, TokenKind::Class)))
+}
+
+/// The optional `inline` and `rust` (with optional `"<crate>"`) or `builtin`
+/// prefixes before `function`.
+#[derive(Default)]
+struct FunctionPrefixes {
+    inline_kw: Option<Token!["inline"]>,
+    modifier: Option<Token![FunctionModifier]>,
+    rust_crate: Option<Id<StringLit>>,
+}
+
+/// The optional `inline` and `rust` (with optional `"<crate>"`) or `builtin`
+/// prefixes before `function`, if the cursor is at one.
+fn eat_function_prefixes(p: &mut Parser<'_, '_>) -> FunctionPrefixes {
+    let inline_kw = if at_inline_function(p.cur) {
+        p.cur.eat::<ctx::Inline>()
+    } else {
+        None
+    };
+    let (modifier, rust_crate) = eat_function_modifier(p);
+    FunctionPrefixes {
+        inline_kw,
+        modifier,
+        rust_crate,
+    }
 }
 
 /// The `rust` (with optional `"<crate>"`) or `builtin` of a function with no
@@ -582,7 +627,8 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         | DirectiveKind::Effects(_)
                         | DirectiveKind::Dispatches(_)
                         | DirectiveKind::TrustMeBro
-                        | DirectiveKind::TrustMeBroSuspend,
+                        | DirectiveKind::TrustMeBroSuspend
+                        | DirectiveKind::Internal,
                     ) => format!("`{text}` can only be attached to function definitions."),
                     DocPart::Directive(_, DirectiveKind::RustAsync | DirectiveKind::RustObjectWrites) => {
                         format!("`{text}` can only be attached to a `rust function`.")
@@ -611,7 +657,8 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         | DirectiveKind::Effects(_)
                         | DirectiveKind::Dispatches(_)
                         | DirectiveKind::TrustMeBro
-                        | DirectiveKind::TrustMeBroSuspend,
+                        | DirectiveKind::TrustMeBroSuspend
+                        | DirectiveKind::Internal,
                     ) => format!("`{text}` can only be attached to function definitions."),
                     DocPart::Directive(_, DirectiveKind::RustAsync | DirectiveKind::RustObjectWrites) => {
                         format!("`{text}` can only be attached to a `rust function`.")
@@ -936,6 +983,7 @@ fn function_def(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     docs: Vec<DocPart>,
+    inline_kw: Option<Token!["inline"]>,
     modifier: Option<Token![FunctionModifier]>,
     rust_crate: Option<Id<StringLit>>,
     kw: Token!["function"],
@@ -951,6 +999,7 @@ fn function_def(
         mark,
         FunctionDef {
             docs,
+            inline_kw,
             modifier,
             rust_crate,
             kw: sig.kw,
@@ -972,12 +1021,15 @@ fn interface_method(
     p: &mut Parser<'_, '_>,
     mark: Mark,
     docs: Vec<DocPart>,
+    inline_kw: Option<Token!["inline"]>,
     modifier: Option<Token![FunctionModifier]>,
     rust_crate: Option<Id<StringLit>>,
     kw: Token!["function"],
 ) -> AnyInterfaceMember {
     if modifier.is_some() {
-        return AnyInterfaceMember::Method(function_def(p, mark, docs, modifier, rust_crate, kw));
+        return AnyInterfaceMember::Method(function_def(
+            p, mark, docs, inline_kw, modifier, rust_crate, kw,
+        ));
     }
     let sig = signature(p, kw);
     if let Some(l) = p.cur.eat::<punct::LBrace>() {
@@ -987,6 +1039,7 @@ fn interface_method(
             mark,
             FunctionDef {
                 docs,
+                inline_kw,
                 modifier: None,
                 rust_crate: None,
                 kw: sig.kw,
@@ -1007,6 +1060,7 @@ fn interface_method(
         mark,
         MethodSig {
             docs,
+            inline_kw,
             kw: sig.kw,
             name: sig.name,
             generics: sig.generics,
@@ -1335,12 +1389,17 @@ fn class_def(
                 members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
                 continue;
             }
-            let (modifier, method_rust_crate) = eat_function_modifier(p);
+            let FunctionPrefixes {
+                inline_kw,
+                modifier,
+                rust_crate: method_rust_crate,
+            } = eat_function_prefixes(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 members.push(AnyClassMember::Method(function_def(
                     p,
                     member_mark,
                     docs,
+                    inline_kw,
                     modifier,
                     method_rust_crate,
                     kw,
@@ -1484,12 +1543,17 @@ fn interface_def(
                 members.extend(reject_docs(p, &docs).map(AnyInterfaceMember::Bogus));
                 continue;
             }
-            let (modifier, rust_crate) = eat_function_modifier(p);
+            let FunctionPrefixes {
+                inline_kw,
+                modifier,
+                rust_crate,
+            } = eat_function_prefixes(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 members.push(interface_method(
                     p,
                     member_mark,
                     docs,
+                    inline_kw,
                     modifier,
                     rust_crate,
                     kw,
@@ -1700,12 +1764,17 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
                     "field or method definition expected in `implements` block",
                 )));
             }
-            let (modifier, rust_crate) = eat_function_modifier(p);
+            let FunctionPrefixes {
+                inline_kw,
+                modifier,
+                rust_crate,
+            } = eat_function_prefixes(p);
             if let Some(kw) = p.cur.eat::<kw::Function>() {
                 return Ok(AnyImplMember::Method(function_def(
                     p,
                     member_mark,
                     docs,
+                    inline_kw,
                     modifier,
                     rust_crate,
                     kw,
@@ -2266,10 +2335,14 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
             return Ok(AnyItem::Bogus(misplaced_block_attr(p)));
         }
         let (rust, class_rust_crate) = eat_rust_class(p);
-        let (modifier, fn_rust_crate) = if rust.is_none() {
-            eat_function_modifier(p)
+        let FunctionPrefixes {
+            inline_kw,
+            modifier,
+            rust_crate: fn_rust_crate,
+        } = if rust.is_none() {
+            eat_function_prefixes(p)
         } else {
-            (None, None)
+            FunctionPrefixes::default()
         };
         if let Some(kw) = p.cur.eat::<kw::Enum>() {
             let docs = alloc_docs(p, docs, DocOwner::Other);
@@ -2292,6 +2365,7 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
                 p,
                 mark,
                 docs,
+                inline_kw,
                 modifier,
                 fn_rust_crate,
                 kw,

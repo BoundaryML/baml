@@ -384,7 +384,10 @@ macro_rules! make_mir_visitor {
 
             fn super_rvalue(&mut self, rvalue: &$($lt)? $($mut)? Rvalue) -> $Out {
                 match rvalue {
-                    Rvalue::TraceHookSettings { .. } | Rvalue::Uint8Array(_) | Rvalue::CurrentPackage => {}
+                    Rvalue::TraceHookSettings { .. }
+                    | Rvalue::Uint8Array(_)
+                    | Rvalue::Site(_)
+                    | Rvalue::PackageConst(_) => {}
                     Rvalue::Use(operand)
                     | Rvalue::Narrow(operand)
                     | Rvalue::Widen(operand)
@@ -768,6 +771,12 @@ macro_rules! make_mir_visitor {
             fn super_inline_callee(&mut self, callee: &$($lt)? $($mut)? InlineCallee) -> $Out {
                 match callee {
                     InlineCallee::Func(func) => self.visit_func(func, FuncUse::InlineCallee),
+                    InlineCallee::Inline { file, .. } => {
+                        if let Some(file) = file {
+                            flow!($mode, self.visit_file(file));
+                        }
+                        $done
+                    }
                     InlineCallee::Synthetic { parent, .. } => self.visit_inline_callee(parent),
                 }
             }

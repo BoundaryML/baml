@@ -274,6 +274,7 @@ fn slotted(own: &str, mut table: Dependencies, rows: PackageInterface<TypeName>)
         compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION.to_owned(),
         dependencies: table,
         rows,
+        inline_mir: baml_bcu::InlineMirSection::default(),
     }
     // Only an interface in deterministic form decodes.
     .in_deterministic_form()

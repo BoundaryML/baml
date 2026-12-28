@@ -594,6 +594,18 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
             let expr = literal_token(ctx, v, token.idx);
             ctx.alloc_expr(expr, span)
         }
+        AnyExpr::SiteToken(id) => {
+            let token = v.node(id).token;
+            let site = match v.tree.tokens().kind(token.idx) {
+                TokenKind::SiteFile => crate::ast::SiteToken::File,
+                TokenKind::SiteLine => crate::ast::SiteToken::Line,
+                TokenKind::SiteColumn => crate::ast::SiteToken::Column,
+                TokenKind::SiteFunction => crate::ast::SiteToken::Function,
+                TokenKind::SitePackage => crate::ast::SiteToken::Package,
+                other => unreachable!("non-site token in SiteTokenExpr: {other:?}"),
+            };
+            ctx.alloc_expr(Expr::SiteToken(site), span)
+        }
         AnyExpr::Tuple(id) => {
             let elements = v
                 .tree

@@ -908,15 +908,23 @@ impl FnCx<'_, '_> {
                     ],
                 )?)
             }
-            Rvalue::CurrentPackage => {
-                let pkg_arg = if let Some(sc_cell) = &self.m.scion {
+            Rvalue::Site(token) => {
+                return Err(self.unsupported(
+                    "Rvalue::Site",
+                    format!("unresolved Rvalue::Site({token:?}) reached WASM lowering"),
+                ));
+            }
+            Rvalue::PackageConst(slot) => {
+                let pkg = baml_mir_linker::PackageIdx::new(slot.0);
+                let pkg_arg = if let Some(sc_cell) = &self.m.scion
+                    && pkg == self.m.program.root_package
+                {
                     let id = sc_cell.borrow().baked.own_package_id_slot;
                     self.inst(Inst::ArenaDataAddr { id, addend: 0 });
                     self.i(I::I32Load(mem(0, 2)));
                     Operand::Local(self.pop_i32())
                 } else {
-                    let (pkg, _) = self.m.program.func(self.spec.key.root());
-                    let idx = self.m.reloc.package(*pkg);
+                    let idx = self.m.reloc.package(pkg);
                     Operand::I32(idx.cast_signed())
                 };
                 Val::Boxed(self.rt_out_check(RtImport::CurrentPackage, &[A::W, A::P(pkg_arg)])?)

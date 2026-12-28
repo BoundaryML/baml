@@ -958,7 +958,7 @@ fn body_cost(
                     if matches!(
                         value,
                         Rvalue::TraceHookSettings { .. }
-                            | Rvalue::CurrentPackage
+                            | Rvalue::Site(_)
                             | Rvalue::MakeClosure { .. }
                     ) {
                         return None;

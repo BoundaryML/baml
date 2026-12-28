@@ -477,7 +477,8 @@ pub fn rvalue_reads(rvalue: &Rvalue, track_type_slots: bool) -> Resources {
         | Rvalue::MakeVirtualBoundMethod { .. }
         | Rvalue::MakeVirtualFunction { .. }
         | Rvalue::LoadType { .. }
-        | Rvalue::CurrentPackage
+        | Rvalue::Site(_)
+        | Rvalue::PackageConst(_)
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::MakeGenericFunctionFromValue { .. } => {}
     }
@@ -547,7 +548,7 @@ pub fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> Resource
             out.cells.insert(CellId::Local(*local));
         }
         StatementKind::Intrinsic { op, .. } => match op {
-            IntrinsicOp::Log(_) | IntrinsicOp::KeepAlive => out.order = true,
+            IntrinsicOp::KeepAlive => out.order = true,
             IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_) => {
                 out.order = true;
                 out.heap = true;
@@ -662,7 +663,8 @@ pub fn rvalue_allocates_identity(rvalue: &Rvalue) -> bool {
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::MakeGenericFunctionFromValue { .. }
         | Rvalue::LoadType { .. }
-        | Rvalue::CurrentPackage => false,
+        | Rvalue::Site(_)
+        | Rvalue::PackageConst(_) => false,
         Rvalue::Heap { op, .. } => op.has_side_effects() || op.may_gc(),
     }
 }
@@ -743,7 +745,8 @@ pub fn rvalue_can_trap(rvalue: &Rvalue) -> bool {
         | Rvalue::LoadType { .. }
         | Rvalue::IsOmitted(_)
         | Rvalue::Take(_)
-        | Rvalue::CurrentPackage
+        | Rvalue::Site(_)
+        | Rvalue::PackageConst(_)
         | Rvalue::Heap { .. } => false,
     }
 }

@@ -1121,7 +1121,7 @@ impl<'a> Graph<'a> {
                 self.mark(local.0, EscapeState::Global);
             }
             StatementKind::Intrinsic { op, args } => match op {
-                IntrinsicOp::Log(_) | IntrinsicOp::ApplyTraceHook => {
+                IntrinsicOp::ApplyTraceHook => {
                     for arg in args {
                         self.leak(arg);
                     }
@@ -1204,7 +1204,8 @@ impl<'a> Graph<'a> {
             | Rvalue::MakeVirtualFunction { .. }
             | Rvalue::MakeGenericFunction { .. }
             | Rvalue::LoadType { .. }
-            | Rvalue::CurrentPackage
+            | Rvalue::Site(_)
+            | Rvalue::PackageConst(_)
             | Rvalue::TraceHookSettings { .. } => Some(self.shared()),
             Rvalue::Heap { op, args } => {
                 if let Some(effect) = op.escape_effect()

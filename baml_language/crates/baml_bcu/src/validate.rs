@@ -137,6 +137,13 @@ pub enum BcuValidationError {
         expected: usize,
         got: usize,
     },
+    #[error(
+        "{context}: unresolved deferred site token `Rvalue::Site({token:?})` in finalized .bcu"
+    )]
+    UnresolvedSiteToken {
+        context: String,
+        token: crate::mir::SiteToken,
+    },
 }
 
 /// The extent of one id table: ids below `local` are defined by the space
@@ -496,8 +503,17 @@ impl<'m, S: IdSpace + ?Sized> MirVisitor<'m, BcuValidationError> for Validator<'
     }
 
     fn visit_rvalue(&mut self, rvalue: &'m Rvalue) -> Flow {
-        if let Rvalue::Heap { op, args } = rvalue {
-            self.heap_arity(op.name(), "value", op.value_arity(), args.len())?;
+        match rvalue {
+            Rvalue::Heap { op, args } => {
+                self.heap_arity(op.name(), "value", op.value_arity(), args.len())?;
+            }
+            Rvalue::Site(token) => {
+                return self.fail(|context| BcuValidationError::UnresolvedSiteToken {
+                    context,
+                    token: *token,
+                });
+            }
+            _ => {}
         }
         self.super_rvalue(rvalue)
     }

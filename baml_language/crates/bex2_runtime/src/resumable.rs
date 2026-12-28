@@ -5113,19 +5113,31 @@ fn write_baml_log_line(level: u8, message: &str) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_eprintln_start(
+pub unsafe extern "C" fn baml_rt_log_emit_start(
     worker: *mut OSWorker,
-    level: u8,
-    val_hdr: u64,
-    val_pay: u64,
+    argv_ptr: *const Value,
+    argc: usize,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
     let step = unsafe { init_step_out(step) };
+    let args = if argc == 0 || argv_ptr.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(argv_ptr, argc) }
+    };
+    // Signature of `log._emit`:
+    //   (level: int, data: unknown, event_name: string?,
+    //    file: string, line: int, column: int, function_name: string, package: unknown)
+    let level: u8 = args
+        .first()
+        .and_then(|v| v.as_int())
+        .and_then(|n| u8::try_from(n).ok())
+        .unwrap_or(2);
     if !baml_log_level_enabled(level) {
         return step.write_done(Value::NULL);
     }
-    let val = value_from_parts(val_hdr, val_pay);
+    let val = args.get(1).copied().unwrap_or(Value::NULL);
     let mark = w.root_mark();
     let r_val = w.push_root(val);
     if let Ok(s) = unsafe { format_value_fast(w, val, false) } {
