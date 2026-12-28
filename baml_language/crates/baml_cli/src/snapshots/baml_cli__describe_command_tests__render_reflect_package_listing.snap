@@ -30,8 +30,8 @@ class            reflect.Signature                <builtin>/reflect/reflect.baml
 class            reflect.InvalidArgumentError     <builtin>/reflect/reflect.baml:404
 class            reflect.CompileArtifact          <builtin>/reflect/reflect.baml:411
 class            reflect.Package                  <builtin>/reflect/reflect.baml:422
-function         reflect.signature                <builtin>/reflect/reflect.baml:686
-function         reflect.call_any                 <builtin>/reflect/reflect.baml:702
+function         reflect.signature                <builtin>/reflect/reflect.baml:688
+function         reflect.call_any                 <builtin>/reflect/reflect.baml:704
 interface        reflect.Tag                      <builtin>/reflect/tags.baml:7
 interface        reflect.ClassTag                 <builtin>/reflect/tags.baml:11
 interface        reflect.FieldTag                 <builtin>/reflect/tags.baml:17

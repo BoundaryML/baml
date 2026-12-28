@@ -20,7 +20,16 @@ rust function _emit(
 /// list, class instance, enum variant, or null to inspect that value directly.
 /// `event_name` labels the event; null or omitted still emits an unnamed log.
 inline function info(data: unknown, event_name: string? = null) -> void throws never {
-    _emit(2, data, event_name, __FILE__, __LINE__, __COLUMN__, __FUNCTION__, __PACKAGE__)
+    _emit(
+        2,
+        data,
+        event_name,
+        __FILE__,
+        __LINE__,
+        __COLUMN__,
+        __FUNCTION__,
+        __PACKAGE__,
+    )
 }
 
 /// Log a debug-level event with any BAML value.
@@ -30,7 +39,16 @@ inline function info(data: unknown, event_name: string? = null) -> void throws n
 /// list, class instance, enum variant, or null to inspect that value directly.
 /// `event_name` labels the event; null or omitted still emits an unnamed log.
 inline function debug(data: unknown, event_name: string? = null) -> void throws never {
-    _emit(3, data, event_name, __FILE__, __LINE__, __COLUMN__, __FUNCTION__, __PACKAGE__)
+    _emit(
+        3,
+        data,
+        event_name,
+        __FILE__,
+        __LINE__,
+        __COLUMN__,
+        __FUNCTION__,
+        __PACKAGE__,
+    )
 }
 
 /// Log a warning-level event with any BAML value.
@@ -40,7 +58,16 @@ inline function debug(data: unknown, event_name: string? = null) -> void throws 
 /// list, class instance, enum variant, or null to inspect that value directly.
 /// `event_name` labels the event; null or omitted still emits an unnamed log.
 inline function warn(data: unknown, event_name: string? = null) -> void throws never {
-    _emit(1, data, event_name, __FILE__, __LINE__, __COLUMN__, __FUNCTION__, __PACKAGE__)
+    _emit(
+        1,
+        data,
+        event_name,
+        __FILE__,
+        __LINE__,
+        __COLUMN__,
+        __FUNCTION__,
+        __PACKAGE__,
+    )
 }
 
 /// Log an error-level event with any BAML value.
@@ -50,5 +77,14 @@ inline function warn(data: unknown, event_name: string? = null) -> void throws n
 /// list, class instance, enum variant, or null to inspect that value directly.
 /// `event_name` labels the event; null or omitted still emits an unnamed log.
 inline function error(data: unknown, event_name: string? = null) -> void throws never {
-    _emit(0, data, event_name, __FILE__, __LINE__, __COLUMN__, __FUNCTION__, __PACKAGE__)
+    _emit(
+        0,
+        data,
+        event_name,
+        __FILE__,
+        __LINE__,
+        __COLUMN__,
+        __FUNCTION__,
+        __PACKAGE__,
+    )
 }
