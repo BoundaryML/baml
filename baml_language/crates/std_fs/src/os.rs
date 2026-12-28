@@ -541,11 +541,15 @@ impl crate::bindings::fs::Rust for Natives {
             let tmp_name = format!(".baml_tmp_{}_{seq}", std::process::id());
             let tmp_path = parent.join(tmp_name);
 
+            let existing_perms = std::fs::metadata(&dest).ok().map(|m| m.permissions());
             let write_res: std::io::Result<()> = (|| {
                 let mut f = std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .open(&tmp_path)?;
+                if let Some(perms) = existing_perms {
+                    f.set_permissions(perms)?;
+                }
                 f.write_all(&content)?;
                 f.flush()?;
                 drop(f);

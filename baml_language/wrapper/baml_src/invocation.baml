@@ -5,32 +5,31 @@ class WrapperInvocation {
     project: string,
 
     function selection(self) -> Selection {
-        let active = self.selection_impl($trace = trace.span(inputs = false, output = false, error = false)) catch (error) {
+        let active = self.selection_impl() catch (error) {
             _ => {
-                record_wrapper_error(
-                    "selection",
-                    wrapper_error_category(error, $trace = trace.hidden()),
-                    "propagated",
-                    $trace = trace.hidden(),
-                );
-                telemetry_event(self.telemetry, "wrapper_resolution", fields = { "outcome": "failure" });
+                record_wrapper_error("selection", wrapper_error_category(error), "propagated");
+                telemetry_event(self.telemetry, "wrapper_resolution", fields = {
+                    "outcome": "failure",
+                });
                 throw error;
-            }
+            },
         };
         let source = if (active.source == "$BAML_TOOLCHAIN") {
             "environment"
         } else if (active.source == "default canary") {
             "fallback"
-        } else if (active.source.ends_with("/baml.toml") || active.source.ends_with("/baml.workspace.toml")) {
+        } else if (
+            active.source.ends_with("/baml.toml") || active.source.ends_with("/baml.workspace.toml")
+        ) {
             "project"
         } else {
             "user"
         };
-        telemetry_event(
-            self.telemetry,
-            "wrapper_resolution",
-            fields = { "outcome": "success", "source": source, "toolchain_kind": active.selector.kind() },
-        );
+        telemetry_event(self.telemetry, "wrapper_resolution", fields = {
+            "outcome": "success",
+            "source": source,
+            "toolchain_kind": active.selector.kind(),
+        });
         active
     }
 
@@ -50,7 +49,10 @@ class WrapperInvocation {
                             version(value);
                         }
                         if (key == "channel") {
-                            ensure(channel(value), `${path}: invalid toolchain.channel ${value}`);
+                            ensure(
+                                channel(value),
+                                `${path}: invalid toolchain.channel ${value}`,
+                            );
                         }
                         return Selection.new(
                             if (key == "path") {
@@ -84,21 +86,22 @@ class WrapperInvocation {
         if (is_path(active.selector.to_string())) {
             verify_local(binary, active.source);
         } else {
-            concrete
-                = if (install_missing) {
-                    active.ensure_installed(telemetry = self.telemetry);
-                    if (channel(active.selector.to_string())) {
-                        ChannelState.new().recorded(active.selector.to_string())
-                    } else {
-                        active.selector.to_string()
-                    }
-                } else if (channel(active.selector.to_string())) {
+            concrete = if (install_missing) {
+                active.ensure_installed(telemetry = self.telemetry);
+                if (channel(active.selector.to_string())) {
                     ChannelState.new().recorded(active.selector.to_string())
                 } else {
                     active.selector.to_string()
-                };
+                }
+            } else if (channel(active.selector.to_string())) {
+                ChannelState.new().recorded(active.selector.to_string())
+            } else {
+                active.selector.to_string()
+            };
             let value = concrete
-                ?? fail("no active channel version is recorded; run baml toolchain status --install");
+                ?? fail(
+                    "no active channel version is recorded; run baml toolchain status --install",
+                );
             binary = `${toolchains()}/${value}/bin/${cli_name()}`;
             installed = installation_present(value);
             if (installed) {
@@ -121,35 +124,19 @@ class WrapperInvocation {
     function use_toolchain(self, value: string, global: bool) -> null {
         self.use_toolchain_impl(value, global) catch (error) {
             _ => {
-                telemetry_event(
-                    self.telemetry,
-                    "wrapper_selection",
-                    fields = {
-                        "outcome": "failure",
-                        "scope": if (global) {
-                            "user"
-                        } else {
-                            "project"
-                        },
-                        "toolchain_kind": telemetry_kind(value),
-                    },
-                );
+                telemetry_event(self.telemetry, "wrapper_selection", fields = {
+                    "outcome": "failure",
+                    "scope": if (global) { "user" } else { "project" },
+                    "toolchain_kind": telemetry_kind(value),
+                });
                 throw error;
-            }
-        };
-        telemetry_event(
-            self.telemetry,
-            "wrapper_selection",
-            fields = {
-                "outcome": "success",
-                "scope": if (global) {
-                    "user"
-                } else {
-                    "project"
-                },
-                "toolchain_kind": telemetry_kind(value),
             },
-        );
+        };
+        telemetry_event(self.telemetry, "wrapper_selection", fields = {
+            "outcome": "success",
+            "scope": if (global) { "user" } else { "project" },
+            "toolchain_kind": telemetry_kind(value),
+        });
         null
     }
 
@@ -166,14 +153,11 @@ class WrapperInvocation {
             ProjectConfiguration.new(path, original);
         }
         let previous = previous_selector(original, global);
-        let selected = normalized(
-            value.trim(),
-            if (global) {
-                self.directory
-            } else {
-                parent(path)
-            },
-        );
+        let selected = normalized(value.trim(), if (global) {
+            self.directory
+        } else {
+            parent(path)
+        });
         validate_selector(selected);
         selection_document(path, original, selected, global);
         if (channel(selected)) {
@@ -203,11 +187,15 @@ class WrapperInvocation {
     function update(self) -> null {
         self.update_impl() catch (error) {
             _ => {
-                telemetry_event(self.telemetry, "wrapper_update", fields = { "outcome": "failure" });
+                telemetry_event(self.telemetry, "wrapper_update", fields = {
+                    "outcome": "failure",
+                });
                 throw error;
-            }
+            },
         };
-        telemetry_event(self.telemetry, "wrapper_update", fields = { "outcome": "success" });
+        telemetry_event(self.telemetry, "wrapper_update", fields = {
+            "outcome": "success",
+        });
         null
     }
 
@@ -225,15 +213,14 @@ class WrapperInvocation {
                     WrapperFailure => {
                         record_wrapper_error(
                             "status_acquisition",
-                            wrapper_error_category(error, $trace = trace.hidden()),
+                            wrapper_error_category(error),
                             "recovered",
-                            $trace = trace.hidden(),
                         );
                         baml.io.eprintln(
                             `warning: could not ensure active baml-cli is installed: ${error_message(error)}`,
                         );
                         null
-                    }
+                    },
                 };
             }
         }
@@ -281,66 +268,48 @@ class WrapperInvocation {
 
     function list_toolchains(self, format: OutputFormat) -> null {
         let inventory = ToolchainInventory.read(self.selection());
-        baml.io.println(
-            match (format) {
-                OutputFormat.Json => baml.json.stringify(inventory),
-                OutputFormat.Text => inventory.to_string(),
-            },
-        );
+        baml.io.println(match (format) {
+            OutputFormat.Json => baml.json.stringify(inventory),
+            OutputFormat.Text => inventory.to_string(),
+        });
         null
     }
 
     function print_version(self, flag: string) -> null {
-        baml.io.println(`baml wrapper ${trace.current_context().metadata["baml.ctx.app_version"]}`);
-        let exit_code = self.run_cli_version(
-            flag,
-            $trace = trace.span(inputs = false, output = false, error = false),
-        ) catch (error) {
+        baml.io.println(`baml wrapper ${wrapper_version()}`);
+        let exit_code = self.run_cli_version(flag) catch (error) {
             WrapperFailure => {
-                record_wrapper_error(
-                    "version",
-                    wrapper_error_category(error, $trace = trace.hidden()),
-                    "recovered",
-                    $trace = trace.hidden(),
-                );
+                record_wrapper_error("version", wrapper_error_category(error), "recovered");
                 baml.io.eprintln(
                     `warning: could not report selected baml-cli version: ${error_message(error)}`,
                 );
                 0
-            }
+            },
         };
         baml.sys.exit(exit_code)
     }
 
     function run_cli_version(self, flag: string) -> int {
-        let binary = self.selection().ensure_installed(telemetry = self.telemetry);
+        let binary = self
+            .selection()
+            .ensure_installed(telemetry = self.telemetry);
         WrapperTelemetry.finish(self.telemetry);
-        let result = run_toolchain(binary, [flag], $trace = trace.span(inputs = false, output = true, error = false));
+        let result = run_toolchain(binary, [flag]);
         result.exit_code
     }
 
     function manage(self, command: ManagementCommand) -> null {
-        command.preflight(self, $trace = trace.span(inputs = false, output = false, error = false)) catch (error) {
+        command.preflight(self) catch (error) {
             _ => {
-                record_wrapper_error(
-                    "preflight",
-                    wrapper_error_category(error, $trace = trace.hidden()),
-                    "propagated",
-                    $trace = trace.hidden(),
-                );
+                record_wrapper_error("preflight", wrapper_error_category(error), "propagated");
                 throw error;
-            }
+            },
         };
-        command.execute(self, $trace = trace.span(inputs = false, output = false, error = false)) catch (error) {
+        command.execute(self) catch (error) {
             _ => {
-                record_wrapper_error(
-                    "execute",
-                    wrapper_error_category(error, $trace = trace.hidden()),
-                    "propagated",
-                    $trace = trace.hidden(),
-                );
+                record_wrapper_error("execute", wrapper_error_category(error), "propagated");
                 throw error;
-            }
+            },
         }
     }
 
@@ -353,7 +322,7 @@ class WrapperInvocation {
         let refresh = spawn { active.refresh_channel() };
         let wrapper_refresh = spawn { WrapperFreshness.refresh() };
         WrapperTelemetry.finish(self.telemetry);
-        let result = run_toolchain(binary, forwarded, $trace = trace.span(inputs = false, output = true, error = false));
+        let result = run_toolchain(binary, forwarded);
         if (result.signal != null) {
             let _ = refresh.cancel();
             let _ = wrapper_refresh.cancel();
@@ -391,7 +360,10 @@ class WrapperInvocation {
             `directory does not exist or is not a directory: ${cwd}`,
         );
         let start = absolute(project ?? cwd, cwd);
-        ensure(baml.fs.exists(start), `project path does not exist: ${start}`);
+        ensure(
+            baml.fs.exists(start),
+            `project path does not exist: ${start}`,
+        );
         if (!baml.fs.metadata(start).is_dir) {
             start = parent(start);
         }
@@ -424,11 +396,7 @@ class ToolchainInventory {
         let configured = (defaults ?? "").trim();
         ToolchainInventory {
             schema_version: 1,
-            default_selector: if (configured) {
-                configured
-            } else {
-                "canary"
-            },
+            default_selector: if (configured) { configured } else { "canary" },
             active_selector: active.selector.to_string(),
             source: active.source,
             channels: ToolchainInventory.recorded_channels(),
@@ -455,13 +423,12 @@ class ToolchainInventory {
         if (!baml.fs.exists(toolchains())) {
             return [];
         }
-        baml.fs.read_dir(toolchains())
+        baml.fs
+            .read_dir(toolchains())
             .filter((entry) -> bool {
                 entry.is_dir && !entry.name.starts_with(".")
             })
-            .map((entry) -> string {
-                entry.name
-            })
+            .map((entry) -> string { entry.name })
             .sort()
     }
 
@@ -469,9 +436,7 @@ class ToolchainInventory {
         function to_string(self) -> string {
             let installed = if (self.installed) {
                 ["installed toolchains:"].concat(
-                    self.installed.map((value) -> string {
-                        `  ${value}`
-                    }),
+                    self.installed.map((value) -> string { `  ${value}` }),
                 )
             } else {
                 ["installed toolchains: (none)"]
@@ -480,14 +445,15 @@ class ToolchainInventory {
                 `default selector: ${self.default_selector}`,
                 `active selector: ${self.active_selector} (${self.source})`,
             ]
-                .concat(
-                    self.channels.keys().map((name) -> string {
-                        `${name}: ${self.channels[name]}`
-                    }).collect(),
-                )
-                .concat(installed)
-                .concat(["Remote versions were not checked."])
-                .join("\n")
+            .concat(
+                self.channels
+                    .keys()
+                    .map((name) -> string { `${name}: ${self.channels[name]}` })
+                    .collect(),
+            )
+            .concat(installed)
+            .concat(["Remote versions were not checked."])
+            .join("\n")
         }
     }
 }

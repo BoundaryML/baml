@@ -1,0 +1,1 @@
+{"schema_version":1,"passed_names":["root.clap::external subcommands::an undeclared word is a subcommand whose arguments are kept verbatim","root.clap::external subcommands::an option the command lacks is an error even in front of an external subcommand","root.clap::external subcommands::after a double dash, a word is still an external subcommand"]}
