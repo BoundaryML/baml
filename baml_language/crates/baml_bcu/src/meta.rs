@@ -373,23 +373,26 @@ impl<'m> crate::mir::visit::MirVisitor<'m, String> for InlineMirBoundsValidator 
         func: &'m crate::mir::MirFunction,
     ) -> std::ops::ControlFlow<String> {
         Self::check_inline_scopes_acyclic(func)?;
-        if let crate::mir::MirFunctionKind::Bytecode(body) = &func.kind {
-            let min_locals = func
-                .arity
-                .checked_add(1)
-                .ok_or_else(|| format!("inline function arity overflow ({})", func.arity));
-            let min_locals = match min_locals {
-                Ok(v) => v,
-                Err(e) => return std::ops::ControlFlow::Break(e),
-            };
-            if body.locals.len() < min_locals {
-                return std::ops::ControlFlow::Break(format!(
-                    "inline function has {} locals but requires at least {} (return slot + arity {})",
-                    body.locals.len(),
-                    min_locals,
-                    func.arity
-                ));
-            }
+        let crate::mir::MirFunctionKind::Bytecode(body) = &func.kind else {
+            return std::ops::ControlFlow::Break(
+                "exported inline body must be MirFunctionKind::Bytecode".to_string(),
+            );
+        };
+        let min_locals = func
+            .arity
+            .checked_add(1)
+            .ok_or_else(|| format!("inline function arity overflow ({})", func.arity));
+        let min_locals = match min_locals {
+            Ok(v) => v,
+            Err(e) => return std::ops::ControlFlow::Break(e),
+        };
+        if body.locals.len() < min_locals {
+            return std::ops::ControlFlow::Break(format!(
+                "inline function has {} locals but requires at least {} (return slot + arity {})",
+                body.locals.len(),
+                min_locals,
+                func.arity
+            ));
         }
         let outer_lambdas = std::mem::replace(&mut self.lambdas, func.lambdas.len());
         let outer_scopes = std::mem::replace(&mut self.inline_scopes, func.inline_scopes.len());
@@ -407,9 +410,12 @@ impl<'m> crate::mir::visit::MirVisitor<'m, String> for InlineMirBoundsValidator 
         let outer_locals = std::mem::replace(&mut self.locals, body.locals.len());
         let outer_captures = std::mem::replace(&mut self.captures, body.captures.len());
         let res = (|| {
-            if !body.blocks.is_empty() {
-                self.visit_block_ref(&body.entry, crate::mir::visit::BlockUse::Successor)?;
+            if body.blocks.is_empty() {
+                return std::ops::ControlFlow::Break(
+                    "exported inline bytecode body has no blocks".to_string(),
+                );
             }
+            self.visit_block_ref(&body.entry, crate::mir::visit::BlockUse::Successor)?;
             for (index, block) in body.blocks.iter().enumerate() {
                 if block.id.0 != index {
                     return std::ops::ControlFlow::Break(format!(

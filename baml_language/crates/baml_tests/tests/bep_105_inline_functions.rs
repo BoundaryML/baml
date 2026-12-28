@@ -809,6 +809,36 @@ fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
         err.to_string().contains("BlockId(99)"),
         "unexpected error: {err}"
     );
+
+    // Non-bytecode exported inline body must fail deserialization.
+    let mut bad_kind = export_interface(&db, root);
+    bad_kind.inline_mir.bodies[0].kind = baml_bcu::mir::MirFunctionKind::Builtin {
+        kind: baml_bcu::mir::BuiltinKind::Vm,
+        native_key__vm_only: None,
+        rust: None,
+    };
+    let bytes = borsh::to_vec(&bad_kind).expect("encode bad kind");
+    let err = borsh::from_slice::<baml_bcu::BcuMeta>(&bytes)
+        .expect_err("non-bytecode inline body must be rejected on deserialize");
+    assert!(
+        err.to_string().contains("MirFunctionKind::Bytecode"),
+        "unexpected error: {err}"
+    );
+
+    // Empty blocks vector in inline bytecode body must fail deserialization.
+    let mut empty_blocks = export_interface(&db, root);
+    if let baml_bcu::mir::MirFunctionKind::Bytecode(body) =
+        &mut empty_blocks.inline_mir.bodies[0].kind
+    {
+        body.blocks.clear();
+    }
+    let bytes = borsh::to_vec(&empty_blocks).expect("encode empty blocks");
+    let err = borsh::from_slice::<baml_bcu::BcuMeta>(&bytes)
+        .expect_err("empty inline bytecode body must be rejected on deserialize");
+    assert!(
+        err.to_string().contains("has no blocks"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]
