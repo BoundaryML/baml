@@ -1531,9 +1531,10 @@ test "assert-equal-failure" {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr
-            .contains("assertion failed: left = 4611686018427387903, right = -4611686018427387904"),
-        "Expected assert.equal failure message to include left/right values, got: {stderr}",
+        stderr.contains(
+            "assertion failed at baml_src/main.baml:3: left = 4611686018427387903, right = -4611686018427387904"
+        ),
+        "Expected assert.equal failure message to include location and left/right values, got: {stderr}",
     );
     assert!(
         !stderr.contains("Span {"),

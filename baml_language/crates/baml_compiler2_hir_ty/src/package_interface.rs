@@ -1474,6 +1474,10 @@ fn exported_function<'db>(
                 db,
                 baml_compiler2_hir::loc::DeclRef::Source(func_loc),
             ),
+            uses_package: crate::inline_analysis::function_uses_package_token(
+                db,
+                baml_compiler2_hir::loc::DeclRef::Source(func_loc),
+            ),
         })
     } else {
         None
