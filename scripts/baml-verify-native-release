@@ -458,8 +458,8 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
             log,
         )
         check_output("wasm_verify", "run --recipe cloudflare-workers", out, ["hello-cf-wasm"])
-        run([baml, "test", "--recipe", "node-wasm", "--all"], project, env, log)
-        run([baml, "test", "--recipe", "cloudflare-workers", "--all"], project, env, log)
+        run([baml, "test", "--recipe", "node-wasm"], project, env, log)
+        run([baml, "test", "--recipe", "cloudflare-workers"], project, env, log)
 
     # 5. Dynamic `reflect.Package.compile` using the lazily downloaded compiler sidecar.
     reflect_project = work / "wasm_reflect_verify"

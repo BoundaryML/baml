@@ -443,7 +443,6 @@ dependencies = [
  "baml_artifact",
  "baml_base",
  "baml_bcu",
- "baml_builtins2",
  "baml_compiler2_ast",
  "baml_compiler2_hir",
  "baml_compiler_diagnostics",
@@ -474,7 +473,6 @@ dependencies = [
  "baml_db",
  "baml_parser",
  "baml_syntax",
- "baml_type",
  "num-bigint",
  "text-size",
 ]

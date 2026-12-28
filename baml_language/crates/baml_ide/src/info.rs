@@ -183,8 +183,6 @@ pub enum TypeInfo {
         /// For members: the owning item's path (`baml.errors.Io`); `None`
         /// for locals and parameters.
         owner: Option<String>,
-        /// Optional extra note displayed below the binding type.
-        note: Option<String>,
     },
     /// A declaration or resolved expression already rendered as canonical BAML.
     Symbol {
@@ -543,7 +541,6 @@ fn target_type_info(
                 name: field.name.as_str().to_string(),
                 ty,
                 is_let: false,
-                note: None,
                 owner: Some(render::display_ty_canonical_for_file(
                     db,
                     cursor_file,
@@ -608,7 +605,6 @@ fn target_type_info(
                 name: field.name.as_str().to_string(),
                 ty: render::display_type_ref(&iface_data.type_refs, field.type_ref),
                 is_let: false,
-                note: None,
                 owner: Some(render::addressable_path_for_file(db, cursor_file, &qtn)),
             })
         }
@@ -626,7 +622,6 @@ fn target_type_info(
                 name: name.as_str().to_string(),
                 ty: render::display_ty_canonical_for_file(db, cursor_file, ty),
                 is_let: false,
-                note: None,
                 owner: Some(render::addressable_path_for_file(
                     db,
                     cursor_file,
@@ -668,7 +663,6 @@ fn target_type_info(
                 name: name.as_str().to_string(),
                 ty: render::display_ty_canonical_for_file(db, cursor_file, ty),
                 is_let: false,
-                note: None,
                 owner: Some(render::addressable_path_for_file(
                     db,
                     cursor_file,
@@ -711,7 +705,6 @@ fn local_target_type_info(
                         name: name.as_str().to_string(),
                         ty: render::PENDING_INFERENCE.to_string(),
                         is_let: false,
-                        note: None,
                         owner: None,
                     });
                 }
@@ -732,7 +725,6 @@ fn local_target_type_info(
                 name: param.name.as_str().to_string(),
                 ty,
                 is_let: false,
-                note: None,
                 owner: None,
             })
         }
@@ -753,7 +745,6 @@ fn local_target_type_info(
                 name: local.name.as_str().to_string(),
                 ty,
                 is_let: true,
-                note: None,
                 owner: None,
             })
         }
@@ -986,7 +977,6 @@ fn template_frame_param_info(
         name: name.as_str().to_string(),
         ty: render::display_ty_canonical_for_file(db, file, &param.ty),
         is_let: false,
-        note: None,
         owner: None,
     })
 }

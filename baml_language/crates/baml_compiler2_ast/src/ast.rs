@@ -1933,7 +1933,7 @@ pub struct FunctionDef {
 pub enum TrustMeBroKind {
     /// `//baml:trust_me_bro` — synchronous inline MIR (must not call any suspending op).
     Sync,
-    /// `//baml:trust_me_bro(suspend)` — inline MIR invoking a suspending op (forbidden in `$init`).
+    /// `//baml:trust_me_bro(suspend)` — inline MIR invoking a suspending op.
     Suspend,
 }
 

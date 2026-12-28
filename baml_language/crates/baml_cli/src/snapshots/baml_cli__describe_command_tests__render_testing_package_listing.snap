@@ -29,5 +29,5 @@ type             testing.TestSetReportThunk       <builtin>/testing/types.baml:5
 type             testing.ChildReportThunk         <builtin>/testing/types.baml:57
 type             testing.TestRunner               <builtin>/testing/types.baml:59
 class            testing.TestSetChild             <builtin>/testing/types.baml:62
-type             testing.TestSetRunner            <builtin>/testing/types.baml:85
-class            testing.FlatTestReport           <builtin>/testing/types.baml:101
+type             testing.TestSetRunner            <builtin>/testing/types.baml:81
+class            testing.FlatTestReport           <builtin>/testing/types.baml:97

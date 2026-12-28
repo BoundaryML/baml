@@ -3127,7 +3127,7 @@ test "reads host filesystem" {{
         String::from_utf8_lossy(&removed.stderr)
     );
 
-    // 2. `baml test --recipe node-wasm --all` runs inside Node+Wasm where both
+    // 2. `baml test --recipe node-wasm` runs inside Node+Wasm where both
     //    pure/env AND `baml.fs.read` tests pass.
     let test_node = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")

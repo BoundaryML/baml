@@ -535,8 +535,8 @@ impl TestArgs {
         }
 
         // Fast path for multi-package native host test runs: share a single
-        // Salsa database, serve pure cache hits up front, and compile all
-        // remaining uncached packages into ONE unified native test binary.
+        // Salsa database and compile all packages into ONE unified native test
+        // binary.
         let unified_native = several
             && runs.iter().all(|(_, inv)| inv.recipe.is_none())
             && runs.windows(2).all(|w| {
@@ -2426,7 +2426,7 @@ fn render_native_test_driver_with_mode(
         }
         format!(
             "\
-    let __flat = reg.run_filtered(__p_inc, __p_exc, __c_inc, __c_exc, {max_concurrency}, {test_timeout_ms}, [], [], {}, 0.0);
+    let __flat = reg.run_filtered(__p_inc, __p_exc, __c_inc, __c_exc, {max_concurrency}, {test_timeout_ms}, {});
     __out.push(`S${{__fsep}}${{__flat.outcome}}${{__fsep}}${{__flat.passed}}${{__fsep}}${{__flat.failed}}${{__fsep}}${{__flat.tolerated}}${{__fsep}}${{__flat.total}}${{__fsep}}${{__flat.skipped_names_known}}`);
 {loops}    for (let __sk in __flat.skipped_names) {{
         __out.push(`K${{__fsep}}${{__sk}}`);
