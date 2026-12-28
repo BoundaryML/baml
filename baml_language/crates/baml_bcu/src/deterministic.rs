@@ -226,7 +226,7 @@ fn canonicalize_inline_mir(
 ) {
     use crate::{
         ids::{BcuFileId, FuncId, GlobalId, TypeDefId},
-        meta::{ExportedType, InlineBodyId},
+        meta::InlineBodyId,
     };
 
     // 1. Remap DepSlots on files, type_defs, globals, and funcs.
@@ -310,24 +310,9 @@ fn canonicalize_inline_mir(
         body_remap[old.as_usize()] = Some(new_id);
         new_id
     };
-    for funcs in rows.functions.values_mut() {
-        for func in funcs.values_mut() {
-            if let Some(inline) = &mut func.inline {
-                inline.body = next_body(inline.body);
-            }
-        }
-    }
-    for types in rows.types.values_mut() {
-        for ty in types.values_mut() {
-            if let ExportedType::Class { methods, .. } = ty {
-                for m in methods {
-                    if let Some(inline) = &mut m.inline {
-                        inline.body = next_body(inline.body);
-                    }
-                }
-            }
-        }
-    }
+    rows.for_each_inline_mut(|inline| {
+        inline.body = next_body(inline.body);
+    });
 }
 
 /// Sorts `items` by `key` and returns `old_idx -> new_id`.

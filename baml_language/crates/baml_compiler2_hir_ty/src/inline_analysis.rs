@@ -130,6 +130,99 @@ pub fn function_uses_package_token<'db>(
     }
 }
 
+/// Exported `inline function` source locations for `root` in the exact
+/// deterministic row order used by `.bmeta` (`rows.functions`, then
+/// `rows.types` class `methods`).
+pub fn exported_inline_functions_in_row_order(
+    db: &dyn baml_compiler2_hir::Db,
+    root: SourceRoot,
+) -> Vec<FunctionLoc<'_>> {
+    let iface = crate::package_interface::package_interface(db, root);
+    let pkg_items = baml_compiler2_hir::package::package_items(db, root);
+    let mut exported = Vec::new();
+    for (ns, funcs) in &iface.functions {
+        for (name, exp_fn) in funcs {
+            if exp_fn.inline.is_some()
+                && let Some(baml_compiler2_hir::contributions::Definition::Function(loc)) =
+                    pkg_items.lookup_value(ns, name)
+            {
+                exported.push(loc);
+            }
+        }
+    }
+    for (ns, types) in &iface.types {
+        for (name, exp_ty) in types {
+            if let baml_bcu::ExportedType::Class { methods, .. } = exp_ty
+                && let Some(baml_compiler2_hir::contributions::Definition::Class(class_loc)) =
+                    pkg_items.lookup_type(ns, name)
+            {
+                let cdata = baml_compiler2_hir::item_data::class_data(db, class_loc);
+                for exp_m in methods {
+                    if exp_m.inline.is_some()
+                        && let Some(&m_loc) = cdata
+                            .methods
+                            .iter()
+                            .find(|&&m| function_data(db, m).name == exp_m.name)
+                    {
+                        exported.push(m_loc);
+                    }
+                }
+            }
+        }
+    }
+    exported
+}
+
+/// Look up the owning `SourceRoot` and `ExportedInline` metadata row for a
+/// foreign (source or `.bmeta`-mounted) `inline function`.
+pub fn lookup_exported_inline<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    func_ref: FunctionRef<'db>,
+) -> Option<(SourceRoot, baml_bcu::ExportedInline)> {
+    match func_ref {
+        DeclRef::Source(func_loc) => {
+            let dep_root = func_loc.file(db).source_root(db);
+            let dep_meta = crate::package_interface::export_interface_ref(db, dep_root);
+            let fdata = function_data(db, func_loc);
+            let pkg_info = baml_compiler2_hir::file_package::file_package(db, func_loc.file(db));
+            let exp_inline = match method_owner(db, func_loc) {
+                None => dep_meta
+                    .rows
+                    .functions
+                    .get(&pkg_info.namespace_path)
+                    .and_then(|ns| ns.get(&fdata.name))
+                    .and_then(|f| f.inline),
+                Some(MethodOwner::Class(class_loc)) => {
+                    let cdata = baml_compiler2_hir::item_data::class_data(db, class_loc);
+                    let class_ns =
+                        baml_compiler2_hir::file_package::file_package(db, class_loc.file(db))
+                            .namespace_path;
+                    dep_meta
+                        .rows
+                        .types
+                        .get(&class_ns)
+                        .and_then(|ns| ns.get(&cdata.name))
+                        .and_then(|ty| match ty {
+                            baml_bcu::ExportedType::Class { methods, .. } => methods
+                                .iter()
+                                .find(|m| m.name == fdata.name)
+                                .and_then(|m| m.inline),
+                            _ => None,
+                        })
+                }
+                _ => None,
+            }?;
+            Some((dep_root, exp_inline))
+        }
+        DeclRef::External(ext_fn) => {
+            let dep_root = ext_fn.package(db);
+            let row = extern_function_row(db, ext_fn);
+            let exp_inline = row.inline?;
+            Some((dep_root, exp_inline))
+        }
+    }
+}
+
 /// Per-package `inline function` analysis result.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct PackageInlineAnalysis<'db> {

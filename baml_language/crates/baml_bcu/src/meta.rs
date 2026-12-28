@@ -181,6 +181,11 @@ impl BcuMeta {
             type_defs: sec.type_defs.len(),
             globals: sec.globals.len(),
             funcs: sec.funcs.len(),
+            lambdas: 0,
+            inline_scopes: 0,
+            blocks: 0,
+            locals: 0,
+            captures: 0,
         };
         for key in &sec.funcs {
             if let std::ops::ControlFlow::Break(err) =
@@ -206,6 +211,33 @@ struct InlineMirBoundsValidator {
     type_defs: usize,
     globals: usize,
     funcs: usize,
+    lambdas: usize,
+    inline_scopes: usize,
+    blocks: usize,
+    locals: usize,
+    captures: usize,
+}
+
+impl InlineMirBoundsValidator {
+    fn check_inline_scopes_acyclic(
+        func: &crate::mir::MirFunction,
+    ) -> std::ops::ControlFlow<String> {
+        let len = func.inline_scopes.len();
+        for (idx, scope) in func.inline_scopes.iter().enumerate() {
+            let mut cursor = scope.parent;
+            let mut steps = 0;
+            while let Some(id) = cursor {
+                if id.as_usize() == idx || steps >= len {
+                    return std::ops::ControlFlow::Break(format!(
+                        "inline scope cycle at InlineScopeId({idx})"
+                    ));
+                }
+                steps += 1;
+                cursor = func.inline_scopes.get(id.as_usize()).and_then(|s| s.parent);
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
 }
 
 impl<'m> crate::mir::visit::MirVisitor<'m, String> for InlineMirBoundsValidator {
@@ -215,6 +247,20 @@ impl<'m> crate::mir::visit::MirVisitor<'m, String> for InlineMirBoundsValidator 
                 "BcuFileId({}) out of bounds (files.len() == {})",
                 id.raw(),
                 self.files
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_span(&mut self, span: &'m Option<crate::BcuSpan>) -> std::ops::ControlFlow<String> {
+        let Some(span) = span else {
+            return std::ops::ControlFlow::Continue(());
+        };
+        self.visit_file(&span.file)?;
+        if span.start > span.end {
+            return std::ops::ControlFlow::Break(format!(
+                "invalid span range {}..{}",
+                span.start, span.end
             ));
         }
         std::ops::ControlFlow::Continue(())
@@ -259,6 +305,125 @@ impl<'m> crate::mir::visit::MirVisitor<'m, String> for InlineMirBoundsValidator 
             ));
         }
         std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_local(
+        &mut self,
+        local: &crate::mir::Local,
+        _use: crate::mir::visit::LocalUse,
+    ) -> std::ops::ControlFlow<String> {
+        if local.0 >= self.locals {
+            return std::ops::ControlFlow::Break(format!(
+                "Local({}) out of bounds (locals.len() == {})",
+                local.0, self.locals
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_capture(&mut self, index: &usize) -> std::ops::ControlFlow<String> {
+        if *index >= self.captures {
+            return std::ops::ControlFlow::Break(format!(
+                "capture index {index} out of bounds (captures.len() == {})",
+                self.captures
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_block_ref(
+        &mut self,
+        block: &crate::mir::BlockId,
+        _use: crate::mir::visit::BlockUse,
+    ) -> std::ops::ControlFlow<String> {
+        if block.0 >= self.blocks {
+            return std::ops::ControlFlow::Break(format!(
+                "BlockId({}) out of bounds (blocks.len() == {})",
+                block.0, self.blocks
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_lambda_ref(&mut self, index: &usize) -> std::ops::ControlFlow<String> {
+        if *index >= self.lambdas {
+            return std::ops::ControlFlow::Break(format!(
+                "lambda index {index} out of bounds (lambdas.len() == {})",
+                self.lambdas
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_inline_scope_ref(
+        &mut self,
+        scope: &crate::mir::InlineScopeId,
+    ) -> std::ops::ControlFlow<String> {
+        if scope.as_usize() >= self.inline_scopes {
+            return std::ops::ControlFlow::Break(format!(
+                "InlineScopeId({}) out of bounds (inline_scopes.len() == {})",
+                scope.0, self.inline_scopes
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_function(
+        &mut self,
+        func: &'m crate::mir::MirFunction,
+    ) -> std::ops::ControlFlow<String> {
+        Self::check_inline_scopes_acyclic(func)?;
+        if let crate::mir::MirFunctionKind::Bytecode(body) = &func.kind {
+            let min_locals = func
+                .arity
+                .checked_add(1)
+                .ok_or_else(|| format!("inline function arity overflow ({})", func.arity));
+            let min_locals = match min_locals {
+                Ok(v) => v,
+                Err(e) => return std::ops::ControlFlow::Break(e),
+            };
+            if body.locals.len() < min_locals {
+                return std::ops::ControlFlow::Break(format!(
+                    "inline function has {} locals but requires at least {} (return slot + arity {})",
+                    body.locals.len(),
+                    min_locals,
+                    func.arity
+                ));
+            }
+        }
+        let outer_lambdas = std::mem::replace(&mut self.lambdas, func.lambdas.len());
+        let outer_scopes = std::mem::replace(&mut self.inline_scopes, func.inline_scopes.len());
+        let res = self.super_function(func);
+        self.lambdas = outer_lambdas;
+        self.inline_scopes = outer_scopes;
+        res
+    }
+
+    fn visit_body(
+        &mut self,
+        body: &'m crate::mir::MirFunctionBody,
+    ) -> std::ops::ControlFlow<String> {
+        let outer_blocks = std::mem::replace(&mut self.blocks, body.blocks.len());
+        let outer_locals = std::mem::replace(&mut self.locals, body.locals.len());
+        let outer_captures = std::mem::replace(&mut self.captures, body.captures.len());
+        let res = (|| {
+            if !body.blocks.is_empty() {
+                self.visit_block_ref(&body.entry, crate::mir::visit::BlockUse::Successor)?;
+            }
+            for (index, block) in body.blocks.iter().enumerate() {
+                if block.id.0 != index {
+                    return std::ops::ControlFlow::Break(format!(
+                        "block at index {index} has mismatched id BlockId({})",
+                        block.id.0
+                    ));
+                }
+            }
+            self.super_body(body)
+        })();
+        self.blocks = outer_blocks;
+        self.locals = outer_locals;
+        self.captures = outer_captures;
+        res
     }
 
     fn visit_rvalue(&mut self, rvalue: &'m crate::mir::Rvalue) -> std::ops::ControlFlow<String> {
@@ -475,6 +640,29 @@ impl<N: Head> PackageInterface<N> {
     /// The re-export at `namespace.item`, if the package exports one there.
     pub fn lookup_reexport(&self, namespace: &[Name], item: &Name) -> Option<&ReExport<N>> {
         self.reexports.get(namespace)?.get(item)
+    }
+
+    /// Visit every exported `inline` metadata entry in deterministic row order
+    /// (free functions first, then class methods).
+    pub fn for_each_inline_mut(&mut self, mut f: impl FnMut(&mut ExportedInline)) {
+        for funcs in self.functions.values_mut() {
+            for func in funcs.values_mut() {
+                if let Some(inline) = &mut func.inline {
+                    f(inline);
+                }
+            }
+        }
+        for types in self.types.values_mut() {
+            for ty in types.values_mut() {
+                if let ExportedType::Class { methods, .. } = ty {
+                    for m in methods {
+                        if let Some(inline) = &mut m.inline {
+                            f(inline);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
