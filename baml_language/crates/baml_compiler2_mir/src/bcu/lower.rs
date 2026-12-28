@@ -367,13 +367,23 @@ fn build_package_local_inner(
         });
     }
 
-    // 3. Lower every local function directly into `baml_bcu::mir::MirFunction`.
+    // 3. Lower every local function directly into `baml_bcu::mir::MirFunction`
+    //    at `OptLevel::Zero` so Step-1 mandatory `inline` expansion runs BEFORE
+    //    O1/O2 per-function optimization (and so expanded bodies & folded
+    //    default-param branches receive full O1/O2 optimization afterwards).
     let local_func_count = interner.local_func_specs.len();
     let is_stdlib_root = lang_roots(db).package_of(root).is_some();
     let mut local_funcs = if fans_out(db, local_func_count, force_parallel) {
-        lower_local_funcs_parallel(db, root, &mut interner, worker_base, is_stdlib_root, opt)?
+        lower_local_funcs_parallel(
+            db,
+            root,
+            &mut interner,
+            worker_base,
+            is_stdlib_root,
+            OptLevel::Zero,
+        )?
     } else {
-        lower_local_funcs_serial(db, root, &mut interner, is_stdlib_root, opt)?
+        lower_local_funcs_serial(db, root, &mut interner, is_stdlib_root, OptLevel::Zero)?
     };
 
     // 4. Package-local `implements` rules, in the exact canonical order used by
@@ -387,7 +397,8 @@ fn build_package_local_inner(
     }
 
     // 4b. BEP-105 Mandatory Step-1 `inline function` expansion (runs at O0, O1,
-    //     and O2 before any heuristic optimizer inlining) + compacting out
+    //     and O2 before any heuristic optimizer inlining), followed by
+    //     per-function optimization at `opt` and compacting out
     //     call-site-sensitive `inline` functions (`uses_call_site == true`).
     super::expand_inline::expand_package_inline_calls(
         db,
@@ -396,6 +407,7 @@ fn build_package_local_inner(
         &mut local_funcs,
         &mut local_type_defs,
         &mut impl_rules,
+        opt,
         force_parallel,
     );
 
@@ -522,7 +534,11 @@ fn lower_one_local_func<'db>(
             mir.signature = Some(crate::signature::build_runtime_signature(
                 db, func_loc, interner,
             ));
-            mir.origin = bcu_function_origin(is_stdlib_root, func_data.metadata.origin);
+            mir.origin = bcu_function_origin(
+                is_stdlib_root,
+                func_data.metadata.is_language_internal,
+                func_data.metadata.origin,
+            );
             mir.body_meta = if function_llm_meta(db, func_loc).is_some() {
                 Some(bcu_mir::FunctionMeta::Llm)
             } else if is_model_invoke(db, func_loc) {

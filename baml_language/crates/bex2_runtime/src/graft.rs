@@ -488,6 +488,24 @@ pub unsafe fn prepare_scion(
             FixupValue::OwnPackageId => {
                 unsafe { slot.as_ptr().cast::<u32>().write_unaligned(package_id) };
             }
+            FixupValue::DependencyPackageId(dep_idx) => {
+                let dep_obj = *resolved_deps.get(dep_idx as usize).ok_or(
+                    GraftError::InvalidDependencyIndex {
+                        index: dep_idx,
+                        len: resolved_deps.len(),
+                    },
+                )?;
+                if unsafe { dep_obj.as_ref().header().layout } != ObjectLayout::Package {
+                    return Err(GraftError::DependencyNotAPackage { index: dep_idx });
+                }
+                let dep_pkg_id = host
+                    .runtime_id_of_package(unsafe { dep_obj.cast::<PackageObject>() })
+                    .ok_or(GraftError::InvalidDependencyIndex {
+                        index: dep_idx,
+                        len: resolved_deps.len(),
+                    })?;
+                unsafe { slot.as_ptr().cast::<u32>().write_unaligned(dep_pkg_id) };
+            }
             FixupValue::String(_) | FixupValue::Template(_) | FixupValue::Realized(_) => {}
         }
     }
@@ -570,7 +588,8 @@ pub unsafe fn prepare_scion(
             | FixupValue::OwnGlobal { .. }
             | FixupValue::ForeignGlobal(_)
             | FixupValue::OwnTypeIndex(_)
-            | FixupValue::OwnPackageId => {}
+            | FixupValue::OwnPackageId
+            | FixupValue::DependencyPackageId(_) => {}
         }
     }
 

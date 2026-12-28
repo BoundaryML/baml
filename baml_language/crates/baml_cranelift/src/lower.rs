@@ -3468,10 +3468,17 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Rvalue::PackageConst(slot) => {
                 let pkg_idx = baml_mir_linker::PackageIdx::new(slot.0);
-                let idx_val = if let Some(scion) = &self.symbols.scion
-                    && pkg_idx == self.program.root_package
-                {
-                    self.load_scion_u32_slot(scion.own_package_id_slot)
+                let idx_val = if let Some(scion) = &self.symbols.scion {
+                    if pkg_idx == self.program.root_package {
+                        self.load_scion_u32_slot(scion.own_package_id_slot)
+                    } else if let Some(&dep_slot) = scion.dep_package_id_slots.get(&pkg_idx) {
+                        self.load_scion_u32_slot(dep_slot)
+                    } else {
+                        return Err(self.unsupported(
+                            "Rvalue::PackageConst",
+                            format!("missing scion dependency package id slot for {pkg_idx:?}"),
+                        ));
+                    }
                 } else {
                     self.builder
                         .ins()

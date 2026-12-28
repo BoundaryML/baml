@@ -343,6 +343,52 @@ test "stack_trace_preserves_inline_frame" {
     assert.is_true(stack_str.includes("outer_stack_caller"));
 }
 
+function _host_private_join(a: string, b: string) -> string throws never {
+    `${a}+${b}`
+}
+
+inline function call_host_private(a: string, b: string) -> string throws never {
+    _host_private_join(a, b)
+}
+
+inline function bind_type_inline(t: reflect.Type) -> reflect.Type throws never {
+    let type T = t;
+    reflect.Type.of<T>()
+}
+
+function generic_calls_bind_type<U>(t: reflect.Type) -> (reflect.Type, reflect.Type) throws never {
+    let a = bind_type_inline(t);
+    let b = bind_type_inline(reflect.Type.of<U>());
+    (a, b)
+}
+
+test "inline_closures_called_twice_in_same_caller" {
+    let a = make_adder_inline(10);
+    let b = make_adder_inline(20);
+    assert.equal(a(), 110);
+    assert.equal(b(), 220);
+
+    let line1 = __LINE__ + 1;
+    let c1 = make_site_closure();
+    let line2 = __LINE__ + 1;
+    let c2 = make_site_closure();
+    assert.equal(c1().0, line1);
+    assert.equal(c2().0, line2);
+    assert.equal(c1().1, __FUNCTION__);
+    assert.equal(c2().1, __FUNCTION__);
+}
+
+test "inline_bind_type_and_polymorphic_load_type" {
+    let t1 = bind_type_inline(reflect.Type.of<int>());
+    let t2 = bind_type_inline(reflect.Type.of<string>());
+    assert.equal(t1, reflect.Type.of<int>());
+    assert.equal(t2, reflect.Type.of<string>());
+
+    let pair = generic_calls_bind_type<bool>(reflect.Type.of<float>());
+    assert.equal(pair.0, reflect.Type.of<float>());
+    assert.equal(pair.1, reflect.Type.of<bool>());
+}
+
 test "dynamic_reflect_package_compile_expands_mounted_inline_functions" {
     let dyn_pkg = reflect.Package.compile(
         {
@@ -368,6 +414,9 @@ function run_dyn() -> string throws never {
 
     // Ordinary inline function from mounted package works too.
     assert.equal(host.inline_functions.clamp(99, 0, 50), 50);
+
+    // Inline function calling a private BAML helper with arity > 0 in mounted host package.
+    assert.equal(host.inline_functions.call_host_private("dyn", "priv"), "dyn+priv");
     "dyn-ok"
 }
 `,

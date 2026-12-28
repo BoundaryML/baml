@@ -909,10 +909,19 @@ impl FnCx<'_, '_> {
             }
             Rvalue::PackageConst(slot) => {
                 let pkg = baml_mir_linker::PackageIdx::new(slot.0);
-                let pkg_arg = if let Some(sc_cell) = &self.m.scion
-                    && pkg == self.m.program.root_package
-                {
-                    let id = sc_cell.borrow().baked.own_package_id_slot;
+                let pkg_arg = if let Some(sc_cell) = &self.m.scion {
+                    let id = if pkg == self.m.program.root_package {
+                        sc_cell.borrow().baked.own_package_id_slot
+                    } else if let Some(&dep_slot) =
+                        sc_cell.borrow().baked.dep_package_id_slots.get(&pkg)
+                    {
+                        dep_slot
+                    } else {
+                        return Err(self.unsupported(
+                            "Rvalue::PackageConst",
+                            format!("missing scion dependency package id slot for {pkg:?}"),
+                        ));
+                    };
                     self.inst(Inst::ArenaDataAddr { id, addend: 0 });
                     self.i(I::I32Load(mem(0, 2)));
                     Operand::Local(self.pop_i32())

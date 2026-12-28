@@ -46,10 +46,20 @@ struct Remapper<'a, 'b, 'db> {
 }
 
 impl Remapper<'_, '_, '_> {
+    fn remap_file(&mut self, file: baml_bcu::BcuFileId) -> Option<baml_bcu::BcuFileId> {
+        if let Some(sf) = self.src.resolve_file(file) {
+            return Some(self.dst.intern_file(sf));
+        }
+        let (owner, path, line_starts) = self.src.file_meta(file)?;
+        Some(
+            self.dst
+                .intern_foreign_file_entry(owner, path.to_owned(), line_starts.to_vec()),
+        )
+    }
+
     fn remap_span(&mut self, span: Option<BcuSpan>) -> Option<BcuSpan> {
         let span = span?;
-        let sf = self.src.resolve_file(span.file)?;
-        let file = self.dst.intern_file(sf);
+        let file = self.remap_file(span.file)?;
         Some(BcuSpan::new(file, span.start, span.end))
     }
 
@@ -82,9 +92,7 @@ impl Remapper<'_, '_, '_> {
             bcu_mir::InlineCallee::Func(id) => bcu_mir::InlineCallee::Func(self.remap_func(*id)),
             bcu_mir::InlineCallee::Inline { name, file } => bcu_mir::InlineCallee::Inline {
                 name: name.clone(),
-                file: file
-                    .and_then(|f| self.src.resolve_file(f))
-                    .map(|sf| self.dst.intern_file(sf)),
+                file: file.and_then(|f| self.remap_file(f)),
             },
             bcu_mir::InlineCallee::Synthetic {
                 parent,

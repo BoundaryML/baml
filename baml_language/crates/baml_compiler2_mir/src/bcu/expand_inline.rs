@@ -144,7 +144,11 @@ pub fn export_inline_mir_for_bmeta(
             func_loc,
             &mut interner,
         ));
-        mir.origin = bcu_function_origin(is_stdlib_root, func_data.metadata.origin);
+        mir.origin = bcu_function_origin(
+            is_stdlib_root,
+            func_data.metadata.is_language_internal,
+            func_data.metadata.origin,
+        );
 
         // Pre-flatten `inline -> inline` calls keeping `Rvalue::Site(_)` deferred.
         let type_params = crate::dispatch::frame_params(db, Some(func_loc));
@@ -178,18 +182,21 @@ pub fn export_inline_mir_for_bmeta(
 
     let mut exported_bodies: Vec<MirFunction> = Vec::with_capacity(exported_inline_locs.len());
     for func_loc in exported_inline_locs {
-        let fid = interner.local_func_by_loc[&func_loc];
-        exported_bodies.push(local_inlines[&fid].mir.clone());
+        let &fid = interner.local_func_by_loc.get(&func_loc)?;
+        let entry = local_inlines.get(&fid)?;
+        exported_bodies.push(entry.mir.clone());
     }
 
-    let (dep_roots, section) = pack_inline_mir_section(db, root, &mut interner, exported_bodies);
+    let (dep_roots, section) = pack_inline_mir_section(root, &mut interner, exported_bodies);
     let bytes = borsh::to_vec(&section).expect("InlineMirSection always serializes");
     Some((dep_roots, bytes))
 }
 
 /// Mandatory Step-1 expansion over a package's lowered `LocalFunc`s (runs at
-/// O0, O1, and O2 inside `build_package_local_inner`), followed by compacting
-/// out call-site-sensitive `inline` functions (`uses_call_site == true`).
+/// O0, O1, and O2 inside `build_package_local_inner`), followed by per-function
+/// optimization at `opt` and compacting out call-site-sensitive `inline`
+/// functions (`uses_call_site == true`).
+#[expect(clippy::too_many_arguments)]
 pub(super) fn expand_package_inline_calls<'db>(
     db: &'db dyn crate::Db,
     root: SourceRoot,
@@ -197,6 +204,7 @@ pub(super) fn expand_package_inline_calls<'db>(
     local_funcs: &mut Vec<LocalFunc>,
     local_type_defs: &mut [LocalTypeDef],
     impl_rules: &mut [ImplRule],
+    opt: OptLevel,
     _force_parallel: Option<bool>,
 ) {
     let analysis = package_inline_analysis(db, root);
@@ -204,6 +212,7 @@ pub(super) fn expand_package_inline_calls<'db>(
     // 1. Pre-flatten all local `inline` functions in callee-before-caller order.
     let mut local_inlines: FxHashMap<FuncId, LocalInlineEntry> = FxHashMap::default();
     let mut local_inline_fids: FxHashSet<FuncId> = FxHashSet::default();
+    let mut expanded_fids: FxHashSet<FuncId> = FxHashSet::default();
     for &func_loc in &analysis.topo_order {
         let Some(&fid) = interner.local_func_by_loc.get(&func_loc) else {
             continue;
@@ -214,14 +223,16 @@ pub(super) fn expand_package_inline_calls<'db>(
             .into_iter()
             .map(DeclRuntimeTy::TypeVar)
             .collect();
-        expand_mir_function(
+        if expand_mir_function(
             db,
             interner,
             &local_inlines,
             &mut mir,
             &caller_generics,
             &SiteMode::Defer,
-        );
+        ) {
+            expanded_fids.insert(fid);
+        }
         let uses_call_site = analysis.uses_call_site.contains(&func_loc);
         // Ordinary `inline` functions (`uses_call_site == false`) stay in `.bcu`
         // for value captures; store their pre-flattened body directly (which has
@@ -286,7 +297,7 @@ pub(super) fn expand_package_inline_calls<'db>(
                 inline_scopes: Vec::new(),
             },
         );
-        expand_mir_function(
+        if expand_mir_function(
             db,
             interner,
             &local_inlines,
@@ -295,8 +306,65 @@ pub(super) fn expand_package_inline_calls<'db>(
             &SiteMode::Materialize {
                 caller_function_name: &caller_name,
             },
-        );
+        ) {
+            expanded_fids.insert(fid);
+        }
         lf.body = mir;
+    }
+
+    // 2b. Run per-function optimization at `opt` AFTER Step-1 expansion (and
+    //     BEFORE compacting slotless functions while `interner` tables are still
+    //     1-to-1 with `local_funcs`) so expanded `inline` bodies and folded
+    //     `IsOmitted` default-param branches are fully optimized at O1/O2 (and
+    //     cleaned up / verified at O0 if expanded).
+    for (idx, lf) in local_funcs.iter_mut().enumerate() {
+        let fid = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+        if local_inlines
+            .get(&fid)
+            .is_some_and(|entry| entry.uses_call_site)
+        {
+            continue;
+        }
+        if opt == OptLevel::Zero && !expanded_fids.contains(&fid) {
+            continue;
+        }
+        let spec_file = match interner.local_func_specs.get(idx) {
+            Some(LocalFuncSpec::Declared(_)) => None,
+            Some(LocalFuncSpec::GlobalInit { binding, .. }) => Some(binding.file(db)),
+            Some(LocalFuncSpec::TagThunk { owner_decl, .. }) => Some(match owner_decl {
+                super::intern::TagOwnerDecl::Class(c) => c.file(db),
+                super::intern::TagOwnerDecl::Enum(e) => e.file(db),
+            }),
+            Some(LocalFuncSpec::PackageInit) | None => continue,
+        };
+        let callee = InlineCallee::Func(fid);
+        if let Some(src_file) = spec_file {
+            if let MirFunctionKind::Bytecode(body) = &mut lf.body.kind {
+                crate::optimize::optimize_function_body(interner, body, opt, src_file);
+            }
+            for lambda in &mut lf.body.lambdas {
+                let (kind, ordinal) = lambda.synthetic.unwrap_or_else(|| {
+                    unreachable!(
+                        "every child lambda in MirFunction::lambdas carries synthetic metadata"
+                    )
+                });
+                let child_callee = InlineCallee::Synthetic {
+                    parent: Box::new(callee.clone()),
+                    kind,
+                    ordinal,
+                };
+                crate::optimize::optimize_function_tree(interner, &child_callee, lambda, opt);
+            }
+            crate::optimize::verify_compiled(
+                interner,
+                crate::Subject::Function {
+                    callee: &callee,
+                    function: &lf.body,
+                },
+            );
+        } else {
+            crate::optimize::optimize_function_tree(interner, &callee, &mut lf.body, opt);
+        }
     }
 
     // 3. Compact out call-site-sensitive `inline` functions (`uses_call_site == true`)
@@ -313,17 +381,20 @@ pub(super) fn expand_package_inline_calls<'db>(
 }
 
 /// Expand all `inline` calls inside `func` and recursively inside its child
-/// `lambdas`.
+/// `lambdas`. Returns `true` if any `inline` call was expanded.
 fn expand_mir_function<'db>(
     db: &'db dyn crate::Db,
     interner: &mut ModuleInterner<'db>,
     local_inlines: &FxHashMap<FuncId, LocalInlineEntry>,
     func: &mut MirFunction,
-    caller_generics: &[DeclRuntimeTy],
+    caller_fixed_generics: &[DeclRuntimeTy],
     site_mode: &SiteMode<'_>,
-) {
+) -> bool {
+    let mut changed = false;
+
     // Expand inside child lambdas first (each lambda gets its own `#lambda_N`
-    // function display name for `__FUNCTION__`).
+    // function display name for `__FUNCTION__` and sees its own scoped type
+    // bindings in addition to the enclosing fixed generics).
     for (idx, lambda) in func.lambdas.iter_mut().enumerate() {
         let child_mode_name;
         let child_mode = match site_mode {
@@ -342,18 +413,20 @@ fn expand_mir_function<'db>(
                 }
             }
         };
-        expand_mir_function(
+        if expand_mir_function(
             db,
             interner,
             local_inlines,
             lambda,
-            caller_generics,
+            caller_fixed_generics,
             &child_mode,
-        );
+        ) {
+            changed = true;
+        }
     }
 
     if !matches!(func.kind, MirFunctionKind::Bytecode(_)) {
-        return;
+        return changed;
     }
     let MirFunctionKind::Bytecode(mut body) = std::mem::replace(
         &mut func.kind,
@@ -377,17 +450,29 @@ fn expand_mir_function<'db>(
             _ => None,
         };
         if let Some(callee) = inline_call {
+            let mut caller_generics =
+                Vec::with_capacity(caller_fixed_generics.len() + func.scoped_type_params.len());
+            caller_generics.extend(caller_fixed_generics.iter().cloned());
+            for &scoped_param in &func.scoped_type_params {
+                caller_generics.push(DeclRuntimeTy::TypeVar(ParamTy::new(
+                    scoped_param,
+                    baml_base::Name::new("_"),
+                )));
+            }
             splice_inline_call(
                 db,
                 interner,
                 &mut body,
                 &mut func.lambdas,
                 &mut func.inline_scopes,
+                &mut func.scoped_type_params,
+                caller_fixed_generics.len(),
                 block_idx,
                 callee,
-                caller_generics,
+                &caller_generics,
                 site_mode,
             );
+            changed = true;
             // Do NOT increment `block_idx` — the entry block's terminator is
             // now `Goto`, and any newly appended blocks will be visited in turn
             // (though pre-flattened bodies have zero remaining inline calls).
@@ -396,6 +481,7 @@ fn expand_mir_function<'db>(
     }
 
     func.kind = MirFunctionKind::Bytecode(body);
+    changed
 }
 
 struct ResolvedInlineCallee {
@@ -525,6 +611,8 @@ fn splice_inline_call<'db>(
     caller_body: &mut MirFunctionBody,
     caller_lambdas: &mut Vec<MirFunction>,
     caller_inline_scopes: &mut Vec<InlineScope>,
+    caller_scoped_type_params: &mut Vec<u32>,
+    caller_fixed_slots: usize,
     block_idx: usize,
     callee: ResolvedInlineCallee,
     caller_generics: &[DeclRuntimeTy],
@@ -536,16 +624,17 @@ fn splice_inline_call<'db>(
     let callee_arity = callee.mir.arity;
     let callee_type_params = &callee.type_params;
 
-    let (args, ntypeargs, destination, target, call_unwind) =
+    let (args, ntypeargs, has_trace, destination, target, call_unwind) =
         match caller_body.blocks[block_idx].terminator.take() {
             Some(Terminator::Call {
                 args,
                 ntypeargs,
+                has_trace,
                 destination,
                 target,
                 unwind,
                 ..
-            }) => (args, ntypeargs, destination, target, unwind),
+            }) => (args, ntypeargs, has_trace, destination, target, unwind),
             other => {
                 caller_body.blocks[block_idx].terminator = other;
                 return;
@@ -584,7 +673,12 @@ fn splice_inline_call<'db>(
             frame_decl_tys[slot] = decl_ty;
         }
     }
-    let val_args = &args[ntypeargs..];
+    let val_end = if has_trace {
+        args.len().saturating_sub(1)
+    } else {
+        args.len()
+    };
+    let val_args = &args[ntypeargs..val_end];
     // For inherent methods on generic classes, bind class type params from `self`
     // if not already supplied in `args[0..ntypeargs]`.
     if !callee_type_params.is_empty()
@@ -605,7 +699,85 @@ fn splice_inline_call<'db>(
             &mut frame_decl_tys,
         );
     }
-    let has_type_args = !callee_type_params.is_empty() || ntypeargs > 0;
+
+    // 1b. Collect every `IntrinsicOp::BindType { slot, param }` in `callee_body`
+    //     (a function's own `let type` bindings live in `BindType` statements,
+    //     while `MirFunction::scoped_type_params` holds inherited bindings on
+    //     lambdas) and allocate fresh slots & param IDs above every fixed slot,
+    //     inherited scoped slot, and existing `BindType` slot in `caller_body`.
+    let mut scoped_slot_remap: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut scoped_param_remap: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut caller_max_slot = caller_fixed_slots + caller_scoped_type_params.len();
+    let mut next_scoped_index = caller_scoped_type_params
+        .iter()
+        .map(|&p| p & !baml_type::SCOPED_PARAM_BIT)
+        .max()
+        .map_or(0, |m| m + 1);
+    for block in &caller_body.blocks {
+        for stmt in &block.statements {
+            if let StatementKind::Intrinsic {
+                op: bcu_mir::IntrinsicOp::BindType { slot, param },
+                ..
+            } = stmt.kind
+            {
+                caller_max_slot = caller_max_slot.max(slot as usize + 1);
+                next_scoped_index =
+                    next_scoped_index.max((param & !baml_type::SCOPED_PARAM_BIT) + 1);
+            }
+        }
+    }
+    let callee_fixed_slots = callee_type_params.len();
+    for (offset, &old_param) in callee.mir.scoped_type_params.iter().enumerate() {
+        let old_slot = u32::try_from(callee_fixed_slots + offset).expect("type slot fits in u32");
+        let new_slot = u32::try_from(caller_max_slot).expect("type slot fits in u32");
+        caller_max_slot += 1;
+        let new_param = baml_type::SCOPED_PARAM_BIT | next_scoped_index;
+        next_scoped_index += 1;
+        caller_scoped_type_params.push(new_param);
+        scoped_slot_remap.insert(old_slot, new_slot);
+        scoped_param_remap.insert(old_param, new_param);
+    }
+    let mut callee_bind_params: Vec<u32> = Vec::new();
+    for block in &callee_body.blocks {
+        for stmt in &block.statements {
+            if let StatementKind::Intrinsic {
+                op: bcu_mir::IntrinsicOp::BindType { slot, param },
+                ..
+            } = stmt.kind
+                && !scoped_slot_remap.contains_key(&slot)
+            {
+                let new_slot = u32::try_from(caller_max_slot).expect("type slot fits in u32");
+                caller_max_slot += 1;
+                let new_param = *scoped_param_remap.entry(param).or_insert_with(|| {
+                    let p = baml_type::SCOPED_PARAM_BIT | next_scoped_index;
+                    next_scoped_index += 1;
+                    p
+                });
+                scoped_slot_remap.insert(slot, new_slot);
+                callee_bind_params.push(new_param);
+            }
+        }
+    }
+    let has_type_args =
+        !callee_type_params.is_empty() || ntypeargs > 0 || !scoped_slot_remap.is_empty();
+    let callee_symbolic_args: Option<Vec<DeclRuntimeTy>> = (has_type_args
+        && frame_decl_tys
+            .iter()
+            .any(|ty| ty.as_ref().is_some_and(has_scoped_param)))
+    .then(|| {
+        frame_decl_tys
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                ty.clone().unwrap_or_else(|| {
+                    callee_type_params
+                        .get(i)
+                        .cloned()
+                        .map_or(DeclRuntimeTy::Unknown, DeclRuntimeTy::TypeVar)
+                })
+            })
+            .collect()
+    });
     let facts = baml_compiler2_hir_ty::facts::Facts::new(db, interner.root());
 
     // 2. Allocate fresh caller locals for every callee local `0..callee_body.locals.len()`.
@@ -620,6 +792,7 @@ fn splice_inline_call<'db>(
                 &decl.ty,
                 callee_type_params,
                 &frame_decl_tys,
+                &scoped_param_remap,
             )
         } else {
             decl.ty.clone()
@@ -711,11 +884,84 @@ fn splice_inline_call<'db>(
         });
     }
 
-    // 5. Append callee's `lambdas` onto `caller_lambdas`, applying generic
-    //    substitution and site-token materialization recursively!
+    // 5. Append callee's `lambdas` onto `caller_lambdas`, assigning fresh
+    //    unique `synthetic` ordinals, applying generic/scoped substitution,
+    //    and materializing site tokens recursively.
     let lambda_base = caller_lambdas.len();
+    let mut next_lambda_ord = caller_lambdas
+        .iter()
+        .filter_map(|l| match l.synthetic {
+            Some((SyntheticKind::Lambda, ord)) => Some(ord + 1),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let mut next_tagged_ord = caller_lambdas
+        .iter()
+        .filter_map(|l| match l.synthetic {
+            Some((SyntheticKind::Tagged, ord)) => Some(ord + 1),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let caller_frame_len = caller_max_slot;
     for mut lam in callee.mir.lambdas {
-        if has_type_args {
+        let kind = lam
+            .synthetic
+            .map_or(SyntheticKind::Lambda, |(kind, _)| kind);
+        let ord = match kind {
+            SyntheticKind::Lambda => {
+                let o = next_lambda_ord;
+                next_lambda_ord += 1;
+                o
+            }
+            SyntheticKind::Tagged => {
+                let o = next_tagged_ord;
+                next_tagged_ord += 1;
+                o
+            }
+        };
+        lam.synthetic = Some((kind, ord));
+
+        // Rebase any scoped type params inherited by or introduced inside the
+        // lambda, aligning its frame slots with `caller_frame_len`.
+        let mut lam_slot_remap = scoped_slot_remap.clone();
+        let mut lam_param_remap = scoped_param_remap.clone();
+        let mut new_lam_scoped = caller_scoped_type_params.clone();
+        for &bp in &callee_bind_params {
+            if !new_lam_scoped.contains(&bp) {
+                new_lam_scoped.push(bp);
+            }
+        }
+        let mut next_lam_slot = caller_frame_len;
+        let mut next_lam_scoped_idx = next_scoped_index;
+        if let MirFunctionKind::Bytecode(lam_body) = &lam.kind {
+            for block in &lam_body.blocks {
+                for stmt in &block.statements {
+                    if let StatementKind::Intrinsic {
+                        op: bcu_mir::IntrinsicOp::BindType { slot, param },
+                        ..
+                    } = stmt.kind
+                        && !lam_slot_remap.contains_key(&slot)
+                    {
+                        let new_slot = u32::try_from(next_lam_slot).expect("type slot fits in u32");
+                        next_lam_slot += 1;
+                        let new_param = *lam_param_remap.entry(param).or_insert_with(|| {
+                            let p = baml_type::SCOPED_PARAM_BIT | next_lam_scoped_idx;
+                            next_lam_scoped_idx += 1;
+                            p
+                        });
+                        lam_slot_remap.insert(slot, new_slot);
+                        if !new_lam_scoped.contains(&new_param) {
+                            new_lam_scoped.push(new_param);
+                        }
+                    }
+                }
+            }
+        }
+        lam.scoped_type_params = new_lam_scoped;
+
+        if has_type_args || !lam_slot_remap.is_empty() || !lam_param_remap.is_empty() {
             substitute_mir_function_types(
                 db,
                 interner,
@@ -724,6 +970,9 @@ fn splice_inline_call<'db>(
                 &frame_templates,
                 callee_type_params,
                 &frame_decl_tys,
+                callee_symbolic_args.as_deref(),
+                &lam_slot_remap,
+                &lam_param_remap,
             );
         }
         if let SiteMode::Materialize {
@@ -787,13 +1036,23 @@ fn splice_inline_call<'db>(
                 }
             }
 
-            // Rebase direct child `MakeClosure` indices into `caller_lambdas`.
+            // Rebase direct child `MakeClosure` indices into `caller_lambdas`
+            // and align its forwarded type-arg templates to the caller's frame
+            // slots (matching the substituted child lambda's frame!).
             if let StatementKind::Assign {
-                value: Rvalue::MakeClosure { lambda_idx, .. },
+                value:
+                    Rvalue::MakeClosure {
+                        lambda_idx,
+                        type_arg_templates,
+                        ..
+                    },
                 ..
             } = &mut stmt.kind
             {
                 *lambda_idx += lambda_base;
+                *type_arg_templates = (0..caller_frame_len)
+                    .map(|s| TyTemplate::TypeArgRef(u32::try_from(s).expect("slot fits u32")))
+                    .collect();
             }
 
             // Materialize `Rvalue::Site(_)` if locking in at a non-inline caller.
@@ -810,9 +1069,32 @@ fn splice_inline_call<'db>(
             // Remap all callee locals into caller locals.
             crate::optimize::rewrite_locals_in_statement(stmt, &local_map);
 
-            // Substitute generic type templates if the call passed type args.
+            // Rebase `BindType` slot/param and substitute generic type templates.
+            if let StatementKind::Intrinsic {
+                op: bcu_mir::IntrinsicOp::BindType { slot, param },
+                ..
+            } = &mut stmt.kind
+            {
+                if let Some(&new_slot) = scoped_slot_remap.get(slot) {
+                    *slot = new_slot;
+                }
+                if let Some(&new_param) = scoped_param_remap.get(param) {
+                    *param = new_param;
+                }
+            }
             if has_type_args {
-                substitute_statement_templates(&mut stmt.kind, &frame_templates);
+                substitute_statement_templates(
+                    db,
+                    interner,
+                    &facts,
+                    &mut stmt.kind,
+                    &frame_templates,
+                    callee_type_params,
+                    &frame_decl_tys,
+                    callee_symbolic_args.as_deref(),
+                    &scoped_slot_remap,
+                    &scoped_param_remap,
+                );
             }
         }
 
@@ -838,7 +1120,7 @@ fn splice_inline_call<'db>(
             crate::optimize::rewrite_locals_in_terminator(term, &local_map);
             if has_type_args {
                 memory::for_each_terminator_template_mut(term, &mut |tmpl| {
-                    substitute_template(tmpl, &frame_templates);
+                    substitute_template(tmpl, &frame_templates, &scoped_slot_remap);
                 });
             }
             match term {
@@ -847,7 +1129,7 @@ fn splice_inline_call<'db>(
                     *term = Terminator::Goto { target };
                 }
                 other => {
-                    rebase_terminator_blocks(other, block_base, call_site_unwind);
+                    rebase_terminator_blocks(other, block_base, block.unwind);
                 }
             }
         }
@@ -951,17 +1233,46 @@ fn find_load_type_template(
     None
 }
 
-fn substitute_template(template: &mut TyTemplate, frame: &[Option<TyTemplate>]) {
+fn has_scoped_param(ty: &DeclRuntimeTy) -> bool {
+    let mut found = false;
+    let _ = ty.map_children(&mut |child| {
+        if has_scoped_param(child) {
+            found = true;
+        }
+        child.clone()
+    });
+    found || matches!(ty, DeclRuntimeTy::TypeVar(p) if p.is_scoped())
+}
+
+fn substitute_template(
+    template: &mut TyTemplate,
+    frame: &[Option<TyTemplate>],
+    scoped_slot_remap: &FxHashMap<u32, u32>,
+) {
     template.replace_type_arg_refs(&mut |slot| {
-        frame
-            .get(slot as usize)
-            .cloned()
-            .flatten()
-            .unwrap_or(TyTemplate::TypeArgRef(slot))
+        if let Some(replacement) = frame.get(slot as usize).and_then(Clone::clone) {
+            replacement
+        } else if let Some(&new_slot) = scoped_slot_remap.get(&slot) {
+            TyTemplate::TypeArgRef(new_slot)
+        } else {
+            TyTemplate::TypeArgRef(slot)
+        }
     });
 }
 
-fn substitute_statement_templates(kind: &mut StatementKind, frame: &[Option<TyTemplate>]) {
+#[expect(clippy::too_many_arguments)]
+fn substitute_statement_templates<'db>(
+    db: &'db dyn crate::Db,
+    interner: &mut ModuleInterner<'db>,
+    facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
+    kind: &mut StatementKind,
+    frame: &[Option<TyTemplate>],
+    callee_params: &[ParamTy],
+    frame_decl_tys: &[Option<DeclRuntimeTy>],
+    callee_symbolic_args: Option<&[DeclRuntimeTy]>,
+    scoped_slot_remap: &FxHashMap<u32, u32>,
+    scoped_param_remap: &FxHashMap<u32, u32>,
+) {
     if let StatementKind::Assign {
         value: Rvalue::LoadType {
             template,
@@ -970,13 +1281,42 @@ fn substitute_statement_templates(kind: &mut StatementKind, frame: &[Option<TyTe
         ..
     } = kind
     {
-        substitute_template(template, frame);
+        let existing_scoped = scoped_ty.as_deref().map(|rt| {
+            Box::new(substitute_local_runtime_ty(
+                db,
+                interner,
+                facts,
+                rt,
+                callee_params,
+                frame_decl_tys,
+                scoped_param_remap,
+            ))
+        });
+        let derived_scoped = if existing_scoped.is_none() {
+            callee_symbolic_args.and_then(|sym_args| {
+                let sym = interner
+                    .resolve_template(template)
+                    .substitute_symbolic(sym_args);
+                has_scoped_param(&sym).then(|| Box::new(interner.intern_runtime_ty(&sym)))
+            })
+        } else {
+            None
+        };
+        substitute_template(template, frame, scoped_slot_remap);
         if template.is_fully_concrete() {
             *scoped_ty = None;
+        } else if let Some(rt) = existing_scoped.or(derived_scoped) {
+            *scoped_ty = Some(rt);
         }
-    } else {
+    } else if !matches!(
+        kind,
+        StatementKind::Assign {
+            value: Rvalue::MakeClosure { .. },
+            ..
+        }
+    ) {
         memory::for_each_statement_template_mut(kind, &mut |tmpl| {
-            substitute_template(tmpl, frame);
+            substitute_template(tmpl, frame, scoped_slot_remap);
         });
     }
 }
@@ -1026,22 +1366,38 @@ fn substitute_decl_runtime_ty(
     ty: &DeclRuntimeTy,
     params: &[ParamTy],
     args: &[Option<DeclRuntimeTy>],
+    scoped_param_remap: &FxHashMap<u32, u32>,
 ) -> DeclRuntimeTy {
     match ty {
-        DeclRuntimeTy::TypeVar(param) => params
-            .iter()
-            .position(|candidate| candidate == param)
-            .and_then(|slot| args.get(slot).and_then(Clone::clone))
-            .unwrap_or_else(|| ty.clone()),
+        DeclRuntimeTy::TypeVar(param) => {
+            if param.is_scoped()
+                && let Some(&new_param) = scoped_param_remap.get(&param.index())
+            {
+                return DeclRuntimeTy::TypeVar(ParamTy::new(new_param, param.name().clone()));
+            }
+            params
+                .iter()
+                .position(|candidate| candidate == param)
+                .and_then(|slot| args.get(slot).and_then(Clone::clone))
+                .unwrap_or_else(|| ty.clone())
+        }
         DeclRuntimeTy::Union(members) => crate::ir::union_of(
             facts,
-            members
-                .iter()
-                .map(|m| substitute_decl_runtime_ty(db, runtime, facts, m, params, args)),
+            members.iter().map(|m| {
+                substitute_decl_runtime_ty(db, runtime, facts, m, params, args, scoped_param_remap)
+            }),
         ),
         DeclRuntimeTy::AssociatedTypeProjection { .. } => {
             let substituted = ty.map_children(&mut |child| {
-                substitute_decl_runtime_ty(db, runtime, facts, child, params, args)
+                substitute_decl_runtime_ty(
+                    db,
+                    runtime,
+                    facts,
+                    child,
+                    params,
+                    args,
+                    scoped_param_remap,
+                )
             });
             let reduced = baml_compiler2_hir_ty::package_interface::reduce_ground_projections(
                 db,
@@ -1051,7 +1407,7 @@ fn substitute_decl_runtime_ty(
             baml_type::lower_to_runtime(&reduced, runtime.aliases).unwrap_or(substituted)
         }
         _ => ty.map_children(&mut |child| {
-            substitute_decl_runtime_ty(db, runtime, facts, child, params, args)
+            substitute_decl_runtime_ty(db, runtime, facts, child, params, args, scoped_param_remap)
         }),
     }
 }
@@ -1063,16 +1419,26 @@ fn substitute_local_runtime_ty<'db>(
     ty: &RuntimeTy,
     callee_params: &[ParamTy],
     frame_decl_tys: &[Option<DeclRuntimeTy>],
+    scoped_param_remap: &FxHashMap<u32, u32>,
 ) -> RuntimeTy {
     let resolved = interner.resolve_runtime_ty(ty);
     let runtime = crate::RuntimeLowering::of(db, interner.root());
     let substituted = crate::ir::normal_ty(
         facts,
-        &substitute_decl_runtime_ty(db, runtime, facts, &resolved, callee_params, frame_decl_tys),
+        &substitute_decl_runtime_ty(
+            db,
+            runtime,
+            facts,
+            &resolved,
+            callee_params,
+            frame_decl_tys,
+            scoped_param_remap,
+        ),
     );
     interner.intern_runtime_ty(&substituted)
 }
 
+#[expect(clippy::too_many_arguments)]
 fn substitute_mir_function_types<'db>(
     db: &'db dyn crate::Db,
     interner: &mut ModuleInterner<'db>,
@@ -1081,6 +1447,9 @@ fn substitute_mir_function_types<'db>(
     frame_templates: &[Option<TyTemplate>],
     callee_params: &[ParamTy],
     frame_decl_tys: &[Option<DeclRuntimeTy>],
+    callee_symbolic_args: Option<&[DeclRuntimeTy]>,
+    scoped_slot_remap: &FxHashMap<u32, u32>,
+    scoped_param_remap: &FxHashMap<u32, u32>,
 ) {
     if let MirFunctionKind::Bytecode(body) = &mut func.kind {
         for decl in &mut body.locals {
@@ -1091,6 +1460,7 @@ fn substitute_mir_function_types<'db>(
                 &decl.ty,
                 callee_params,
                 frame_decl_tys,
+                scoped_param_remap,
             );
         }
         for cap in &mut body.captures {
@@ -1102,26 +1472,50 @@ fn substitute_mir_function_types<'db>(
                     ty,
                     callee_params,
                     frame_decl_tys,
+                    scoped_param_remap,
                 );
             }
         }
         for block in &mut body.blocks {
             for stmt in &mut block.statements {
-                substitute_statement_templates(&mut stmt.kind, frame_templates);
+                if let StatementKind::Intrinsic {
+                    op: bcu_mir::IntrinsicOp::BindType { slot, param },
+                    ..
+                } = &mut stmt.kind
+                {
+                    if let Some(&new_slot) = scoped_slot_remap.get(slot) {
+                        *slot = new_slot;
+                    }
+                    if let Some(&new_param) = scoped_param_remap.get(param) {
+                        *param = new_param;
+                    }
+                }
+                substitute_statement_templates(
+                    db,
+                    interner,
+                    facts,
+                    &mut stmt.kind,
+                    frame_templates,
+                    callee_params,
+                    frame_decl_tys,
+                    callee_symbolic_args,
+                    scoped_slot_remap,
+                    scoped_param_remap,
+                );
             }
             if let Some(term) = block.terminator.as_mut() {
                 memory::for_each_terminator_template_mut(term, &mut |tmpl| {
-                    substitute_template(tmpl, frame_templates);
+                    substitute_template(tmpl, frame_templates, scoped_slot_remap);
                 });
             }
         }
     }
     if let Some(sig) = &mut func.signature {
         for ty in &mut sig.param_types {
-            substitute_template(ty, frame_templates);
+            substitute_template(ty, frame_templates, scoped_slot_remap);
         }
-        substitute_template(&mut sig.return_type, frame_templates);
-        substitute_template(&mut sig.throws_type, frame_templates);
+        substitute_template(&mut sig.return_type, frame_templates, scoped_slot_remap);
+        substitute_template(&mut sig.throws_type, frame_templates, scoped_slot_remap);
     }
     for lam in &mut func.lambdas {
         substitute_mir_function_types(
@@ -1132,6 +1526,9 @@ fn substitute_mir_function_types<'db>(
             frame_templates,
             callee_params,
             frame_decl_tys,
+            callee_symbolic_args,
+            scoped_slot_remap,
+            scoped_param_remap,
         );
     }
 }
@@ -1408,10 +1805,9 @@ impl MirVisitorMut for FullRemap<'_> {
 
 /// Pack `bodies` (which currently index `interner`) into a self-contained
 /// `InlineMirSection`, returning `(dep_roots, section)` where `dep_roots[0] == root`.
-fn pack_inline_mir_section<'db>(
-    db: &'db dyn crate::Db,
+fn pack_inline_mir_section(
     root: SourceRoot,
-    interner: &mut ModuleInterner<'db>,
+    interner: &mut ModuleInterner<'_>,
     mut bodies: Vec<MirFunction>,
 ) -> (Vec<SourceRoot>, InlineMirSection) {
     // Pre-build FuncKey for every FuncId currently in `interner` so the packer
@@ -1446,7 +1842,6 @@ fn pack_inline_mir_section<'db>(
     let mut dep_map = HashMap::new();
     dep_map.insert(root, DepSlot::SELF);
     let mut packer = InlineMirPacker {
-        db,
         root,
         interner,
         all_func_keys: &all_func_keys,
@@ -1459,7 +1854,6 @@ fn pack_inline_mir_section<'db>(
         func_map: FxHashMap::default(),
         section: InlineMirSection::default(),
     };
-    let _ = packer.db;
     for body in &mut bodies {
         packer.visit_function(body);
     }
@@ -1468,7 +1862,6 @@ fn pack_inline_mir_section<'db>(
 }
 
 struct InlineMirPacker<'a, 'db> {
-    db: &'db dyn crate::Db,
     root: SourceRoot,
     interner: &'a ModuleInterner<'db>,
     all_func_keys: &'a [FuncKey],

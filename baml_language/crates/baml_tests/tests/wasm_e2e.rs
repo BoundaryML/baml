@@ -1104,3 +1104,98 @@ function main_test() -> string throws never {
         "lib_a.baml:3:regular_origin::HOP|app.baml:5|main_test"
     );
 }
+
+/// True 3-hop transitive WASM parity test (`app -> lib_b -> lib_a`) where `app`
+/// does NOT directly depend on `lib_a`.
+#[test]
+fn e2e_inline_functions_three_hop_transitive_no_direct_dep() {
+    if !wasm_e2e_ready("e2e_inline_functions_three_hop_transitive_no_direct_dep") {
+        return;
+    }
+    use std::path::Path;
+
+    let mut db = baml_db::ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let add_pkg = |db: &mut baml_db::ProjectDatabase,
+                   name: &str,
+                   kind: baml_base::SourceRootKind,
+                   deps: Vec<(&str, baml_base::SourceRoot)>,
+                   src: &str|
+     -> baml_base::SourceRoot {
+        let dir = Path::new("/bep105-wasm-3hop").join(name);
+        let root = db
+            .add_source_root(
+                baml_db::SourceRootSpec::new(&dir, kind)
+                    .named(baml_base::Name::new(name))
+                    .depending_on(
+                        deps.into_iter()
+                            .map(|(n, r)| baml_base::Dependency {
+                                name: baml_base::Name::new(n),
+                                root: r,
+                            })
+                            .collect(),
+                    ),
+            )
+            .expect("add_source_root");
+        db.add_or_update_file_in(root, &dir.join(format!("{name}.baml")), src)
+            .expect("add_or_update_file_in");
+        root
+    };
+
+    let lib_a = add_pkg(
+        &mut db,
+        "lib_a",
+        baml_base::SourceRootKind::Dependency,
+        vec![],
+        r#"
+function _priv_tag(tag: string, file: string, line: int, func: string) -> string throws never {
+    `${tag}@${file}:${line}#${func}`
+}
+
+inline function leaf_tag(tag: string) -> (string, reflect.Package) throws never {
+    (_priv_tag(tag, __FILE__, __LINE__, __FUNCTION__), __PACKAGE__)
+}
+"#,
+    );
+
+    let lib_b = add_pkg(
+        &mut db,
+        "lib_b",
+        baml_base::SourceRootKind::Dependency,
+        vec![("lib_a", lib_a)],
+        r#"
+inline function mid_tag(tag: string) -> (string, reflect.Package) throws never {
+    lib_a.leaf_tag(tag)
+}
+"#,
+    );
+
+    let app = add_pkg(
+        &mut db,
+        "app",
+        baml_base::SourceRootKind::Workspace,
+        vec![("lib_b", lib_b)],
+        r#"
+function main_test() -> string throws never {
+    let expected_line = __LINE__ + 1;
+    let res = lib_b.mid_tag("TRANSITIVE");
+    assert.equal(res.0, `TRANSITIVE@app.baml:${expected_line}#main_test`);
+    assert.equal(res.1, __PACKAGE__);
+    res.0
+}
+"#,
+    );
+
+    let serialized = serialize_world_and_drop_db(db, app);
+    let mut outputs = Vec::new();
+    for (opt, suffix) in [(OptLevel::Zero, "o0"), (OptLevel::Two, "o2")] {
+        let program = serialized
+            .decode_and_link(opt, false)
+            .expect("MIR link succeeds");
+        let name = format!("inline_wasm_3hop_{suffix}");
+        let stdout = compile_link_and_run_wasm(&name, &program, "main_test", &[]);
+        outputs.push(stdout.trim().to_owned());
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    assert_eq!(outputs[0], "TRANSITIVE@app.baml:4#main_test");
+}

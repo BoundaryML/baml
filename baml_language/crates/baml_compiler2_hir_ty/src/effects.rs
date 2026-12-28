@@ -1189,11 +1189,17 @@ fn named_nodes<'db>(
     index: &HashMap<Node<'db>, usize>,
     out: &mut Vec<usize>,
 ) {
-    if baml_compiler2_hir::body::body(db, owner)
-        .expr_body()
-        .is_none()
-    {
+    let owner_body = baml_compiler2_hir::body::body(db, owner);
+    let Some(expr_body) = owner_body.expr_body() else {
         return;
+    };
+    if expr_body
+        .exprs
+        .iter()
+        .any(|(_, e)| matches!(e, Expr::SiteToken(baml_compiler2_ast::SiteToken::Package)))
+        && let Some(&i) = index.get(&Node::Package)
+    {
+        out.push(i);
     }
     let inference = crate::infer::infer_body(db, owner);
     let paths = inference.path_resolutions.values().flat_map(|path| {
@@ -1210,15 +1216,14 @@ fn named_nodes<'db>(
         else {
             continue;
         };
-        let DeclRef::Source(func) = func else {
-            continue;
-        };
-        if is_current_package(db, DeclRef::Source(*func))
+        if is_current_package(db, *func)
             && let Some(&i) = index.get(&Node::Package)
         {
             out.push(i);
         }
-        if let Some(&i) = index.get(&Node::Function(*func)) {
+        if let DeclRef::Source(func) = func
+            && let Some(&i) = index.get(&Node::Function(*func))
+        {
             out.push(i);
         }
     }
@@ -3425,7 +3430,14 @@ impl<'db> Walker<'_, 'db> {
             Expr::Call { callee, .. } | Expr::OptionalCall { callee, .. } => {
                 out.join(&self.call_result(expr, self.peel(*callee), scope));
             }
-            Expr::Literal(_) | Expr::Null | Expr::ByteStringLiteral(_) | Expr::Missing => {}
+            Expr::SiteToken(baml_compiler2_ast::SiteToken::Package) => {
+                out.join(&self.table.package(self.db, self.package));
+            }
+            Expr::Literal(_)
+            | Expr::Null
+            | Expr::ByteStringLiteral(_)
+            | Expr::SiteToken(_)
+            | Expr::Missing => {}
             _ => {
                 out.holes.insert(Hole::Indirect);
             }
@@ -4110,16 +4122,38 @@ fn is_primitive_to_string_type(ty: &baml_type::Ty) -> bool {
     }
 }
 
-/// `reflect.Package.current()`: the package lexically enclosing the call.
+/// `reflect.Package.current()` or any call-site-sensitive `inline function`
+/// whose return type may carry a `reflect.Package` (i.e. `__PACKAGE__`
+/// resolved at the caller's package).
 pub fn is_current_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
-    crate::callable::callable_display_name(db, func).as_str() == "current"
+    let is_reflect_current = crate::callable::callable_display_name(db, func).as_str() == "current"
         && crate::callable::callable_owner_type(db, func).is_some_and(|owner| {
             owner.is_lang_root_type(
                 baml_compiler2_hir::package::lang_roots(db),
                 baml_base::LangPackage::Reflect,
                 "Package",
             )
-        })
+        });
+    if is_reflect_current {
+        return true;
+    }
+    if !crate::inline_analysis::function_uses_call_site(db, func) {
+        return false;
+    }
+    // Check whether the inline function's return type mentions `reflect.Package`
+    // (or `unknown`, excluding `void`-returning helpers like `log.*`).
+    let ret_ty = match func {
+        DeclRef::Source(loc) => crate::lower::function_signature(db, loc).ret.clone(),
+        DeclRef::External(ext) => extern_function_row(db, ext).return_type.clone(),
+    };
+    let lang = baml_compiler2_hir::package::lang_roots(db);
+    baml_type::contains_ty_where(&ret_ty, &|ty| match ty {
+        baml_type::Ty::Class(head, _) => {
+            head.is_lang_root_type(lang, baml_base::LangPackage::Reflect, "Package")
+        }
+        baml_type::Ty::Unknown => true,
+        _ => false,
+    })
 }
 
 /// `reflect.Package.root()`: the host's root package, which is not necessarily

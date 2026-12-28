@@ -595,6 +595,11 @@ impl<'db> ModuleInterner<'db> {
                     .entry((sf.source_root(db), rel_path.clone()))
                     .or_insert(bcu_id);
                 interner.known_files.entry(sf.file_id(db)).or_insert(sf);
+            } else if let Some((owner, _, _)) = resolver.file_meta(bcu_id) {
+                interner
+                    .file_by_root_path
+                    .entry((owner, rel_path.clone()))
+                    .or_insert(bcu_id);
             }
         }
 

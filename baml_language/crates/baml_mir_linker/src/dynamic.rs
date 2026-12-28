@@ -339,23 +339,30 @@ fn stub_bcu_from_meta_in(
     }
     // Also stub any package-private free helper referenced by `meta.inline_mir`
     // that isn't already in `meta.rows.functions` so a dynamically compiled
-    // scion that expands an inline function can resolve the private helper.
-    for key in &meta.inline_mir.funcs {
+    // scion that expands an inline function can resolve the private helper with
+    // its exact call arity.
+    let inline_call_arities = infer_inline_helper_arities(&meta.inline_mir);
+    for (idx, key) in meta.inline_mir.funcs.iter().enumerate() {
+        let arity = inline_call_arities.get(&idx).copied().unwrap_or(0);
         if let FuncKey::Free(wire) = key
             && wire.slot() == DepSlot::SELF
             && existing_free_keys.insert((wire.namespace().clone(), wire.name().clone()))
         {
-            funcs.push_local(stub_local_func_private(key.clone()));
+            funcs.push_local(stub_local_func_private(key.clone(), arity));
         }
     }
 
     // 4. Class inherent methods (and attach FuncIds onto each stub `LocalClassDecl::methods`).
+    let mut existing_class_methods: FxHashMap<TypeDefId, rustc_hash::FxHashSet<Name>> =
+        FxHashMap::default();
     for (class_tid, methods) in class_method_work {
         let mut method_ids = Vec::with_capacity(methods.len());
+        let seen = existing_class_methods.entry(class_tid).or_default();
         for m in methods {
             if m.inline.as_ref().is_some_and(|i| i.uses_call_site) {
                 continue;
             }
+            seen.insert(m.name.clone());
             let fid = funcs.push_local(stub_local_func(
                 FuncKey::Method {
                     class: class_tid,
@@ -371,6 +378,37 @@ fn stub_bcu_from_meta_in(
         }) = type_defs.locals_mut().get_mut(class_tid.as_usize())
         {
             cls.methods = method_ids;
+        }
+    }
+    // Also stub any package-private class methods referenced by `meta.inline_mir`.
+    for (idx, key) in meta.inline_mir.funcs.iter().enumerate() {
+        if let FuncKey::Method { class, name } = key
+            && let Some(td_ref) = meta.inline_mir.type_defs.get(class.as_usize())
+            && td_ref.wire_name().slot() == DepSlot::SELF
+            && let Some(&stub_class_tid) = local_type_index.get(&(
+                td_ref.wire_name().namespace().clone(),
+                td_ref.wire_name().name().clone(),
+            ))
+            && existing_class_methods
+                .entry(stub_class_tid)
+                .or_default()
+                .insert(name.clone())
+        {
+            let arity = inline_call_arities.get(&idx).copied().unwrap_or(0);
+            let fid = funcs.push_local(stub_local_func_private(
+                FuncKey::Method {
+                    class: stub_class_tid,
+                    name: name.clone(),
+                },
+                arity,
+            ));
+            if let Some(LocalTypeDef {
+                decl: LocalTypeDecl::Class(cls),
+                ..
+            }) = type_defs.locals_mut().get_mut(stub_class_tid.as_usize())
+            {
+                cls.methods.push((name.clone(), fid));
+            }
         }
     }
 
@@ -545,12 +583,43 @@ fn stub_interface_method(m: &ExportedFunction<WireName>) -> LocalInterfaceMethod
     }
 }
 
-fn stub_local_func_private(key: FuncKey) -> LocalFunc {
+fn infer_inline_helper_arities(section: &baml_bcu::InlineMirSection) -> FxHashMap<usize, usize> {
+    fn scan_func(func: &MirFunction, out: &mut FxHashMap<usize, usize>) {
+        if let MirFunctionKind::Bytecode(body) = &func.kind {
+            for block in &body.blocks {
+                if let Some(baml_bcu::mir::Terminator::Call {
+                    callee: baml_bcu::mir::Operand::Constant(baml_bcu::mir::Constant::Function(fid)),
+                    args,
+                    ntypeargs,
+                    has_trace,
+                    ..
+                }) = &block.terminator
+                {
+                    let val_arity = args
+                        .len()
+                        .saturating_sub(*ntypeargs)
+                        .saturating_sub(usize::from(*has_trace));
+                    out.entry(fid.as_usize()).or_insert(val_arity);
+                }
+            }
+        }
+        for lam in &func.lambdas {
+            scan_func(lam, out);
+        }
+    }
+    let mut out = FxHashMap::default();
+    for body in &section.bodies {
+        scan_func(body, &mut out);
+    }
+    out
+}
+
+fn stub_local_func_private(key: FuncKey, arity: usize) -> LocalFunc {
     LocalFunc {
         key,
         file: None,
         body: MirFunction {
-            arity: 0,
+            arity,
             span: None,
             kind: MirFunctionKind::Builtin {
                 kind: BuiltinKind::Vm,

@@ -9480,9 +9480,8 @@ enum CallSiteBuiltinThunk {
 
 /// Callee resolved inside `lower_call_with_callee` before interning into
 /// `ModuleInterner`: keeps call-site-lowered intrinsics and intercepted stdlib
-/// methods (`length`, primitive `string.from`, `reflect.Package.current`) from
-/// polluting the module's function import table or trying to intern no-slot
-/// local intrinsics.
+/// methods (`length`, primitive `string.from`) from polluting the module's
+/// function import table or trying to intern no-slot local intrinsics.
 enum LoweredCallee<'db> {
     Direct(FunctionRef<'db>),
     Value(Operand),

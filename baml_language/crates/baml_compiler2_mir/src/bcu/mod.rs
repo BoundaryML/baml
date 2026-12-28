@@ -48,9 +48,12 @@ use crate::{RuntimeLowering, bound_sort_key_decl, tir2_to_template};
 
 pub(super) fn bcu_function_origin(
     is_builtin: bool,
+    is_language_internal: bool,
     origin: baml_compiler2_ast::FunctionOrigin,
 ) -> bcu_mir::FunctionOrigin {
-    if is_builtin {
+    if is_language_internal {
+        bcu_mir::FunctionOrigin::Internal
+    } else if is_builtin {
         bcu_mir::FunctionOrigin::Builtin
     } else {
         match origin {

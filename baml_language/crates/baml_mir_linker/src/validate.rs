@@ -347,6 +347,10 @@ impl IdSpace for LinkedMirProgram {
         self.files.len()
     }
 
+    fn dep_slots(&self) -> usize {
+        self.packages.len()
+    }
+
     fn func_key(&self, id: FuncId) -> &FuncKey {
         &self.func(id).1.key
     }
