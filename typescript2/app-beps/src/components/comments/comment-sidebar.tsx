@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo, useCallback, type KeyboardEvent, type ChangeEvent } from "react";
-import { useMutation } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { useUser } from "@/components/providers/user-provider";
@@ -195,8 +195,8 @@ export function CommentSidebar({
   const [hoveredThread, setHoveredThread] = useState<string | null>(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-  const addComment = useMutation(api.comments.add);
-  const resolveComment = useMutation(api.comments.resolve);
+  const addComment = useBepMutation(api.comments.add);
+  const resolveComment = useBepMutation(api.comments.resolve);
 
   const threads = useMemo(() => {
     const unresolvedComments = comments.filter(c => !c.resolved && c.anchor?.nodeId);

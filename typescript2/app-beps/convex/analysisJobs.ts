@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { requireServerSecret } from "./serverSecret";
 import { mutation, query, internalMutation, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { Id } from "./_generated/dataModel";
@@ -227,8 +228,9 @@ export const getAnalysisContext = internalQuery({
  * Retry a failed analysis job
  */
 export const retry = mutation({
-  args: { jobId: v.id("versionAnalysisJobs") },
+  args: { secret: v.string(), jobId: v.id("versionAnalysisJobs") },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const job = await ctx.db.get(args.jobId);
     if (!job) throw new Error("Job not found");
     if (job.status !== "failed") throw new Error("Can only retry failed jobs");

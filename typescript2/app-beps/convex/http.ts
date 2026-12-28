@@ -13,6 +13,7 @@ import {
   type QuickAction,
 } from "./lib/prompts";
 import { Id } from "./_generated/dataModel";
+import { requireServerSecret } from "./serverSecret";
 
 const http = httpRouter();
 
@@ -20,12 +21,23 @@ const MODEL = "claude-sonnet-4-20250514";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Streaming AI Assistant Endpoint (Version Comparison & Q&A)
+// Called only by the site's /api/ai/stream-assistant route, which checks who is asking: each call
+// spends Anthropic credits.
 // ─────────────────────────────────────────────────────────────────────────────
 
 http.route({
   path: "/api/ai/stream-assistant",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
+    try {
+      requireServerSecret(request.headers.get("X-Beps-Server-Secret") ?? "");
+    } catch {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
     try {
       const body = await request.json();
       const {
@@ -256,9 +268,6 @@ http.route({
           "Content-Type": "text/plain; charset=utf-8",
           "Transfer-Encoding": "chunked",
           "Cache-Control": "no-cache",
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "POST, OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type",
         },
       });
     } catch (error) {
@@ -273,23 +282,6 @@ http.route({
         }
       );
     }
-  }),
-});
-
-// Handle CORS preflight for AI assistant
-http.route({
-  path: "/api/ai/stream-assistant",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-        "Access-Control-Max-Age": "86400",
-      },
-    });
   }),
 });
 

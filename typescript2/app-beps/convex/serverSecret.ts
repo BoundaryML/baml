@@ -1,6 +1,7 @@
 // The secret only this app's Next.js server holds (BCS_CONVEX_SECRET, named for the BCS proposals
 // that needed it first). Functions that take it can only be reached through the server, after it
-// has checked who is asking, since the browser can call any public Convex function directly.
+// has checked who is asking, since anyone can call any public Convex function directly: the
+// deployment's URL is in the site's JavaScript. Every public mutation must call this.
 import { ConvexError } from "convex/values";
 
 /** Refuses a call without the server secret, comparing in constant time. */

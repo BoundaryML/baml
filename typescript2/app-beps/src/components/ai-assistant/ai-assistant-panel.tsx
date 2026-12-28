@@ -48,7 +48,6 @@ interface AIAssistantPanelProps {
   bepNumber: number;
   versions: Version[];
   currentVersionId: Id<"bepVersions"> | null;
-  convexSiteUrl: string;
 }
 
 export function AIAssistantPanel({
@@ -56,7 +55,6 @@ export function AIAssistantPanel({
   bepNumber,
   versions,
   currentVersionId,
-  convexSiteUrl,
 }: AIAssistantPanelProps) {
   const [fromVersionId, setFromVersionId] = useState<Id<"bepVersions"> | "none">("none");
   const [toVersionId, setToVersionId] = useState<Id<"bepVersions"> | "none">("none");
@@ -114,7 +112,7 @@ export function AIAssistantPanel({
         }));
 
         const response = await fetch(
-          `${convexSiteUrl}/api/ai/stream-assistant`,
+          "/api/ai/stream-assistant",
           {
             method: "POST",
             headers: {
@@ -215,7 +213,7 @@ export function AIAssistantPanel({
         setIsStreaming(false);
       }
     },
-    [bepId, convexSiteUrl, fromVersionId, toVersionId, messages]
+    [bepId, fromVersionId, toVersionId, messages]
   );
 
   const handleSubmit = (e: React.FormEvent) => {

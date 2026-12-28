@@ -1,6 +1,7 @@
 "use client";
 
-import { useQuery, useMutation } from "convex/react";
+import { useQuery } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import {
@@ -22,7 +23,7 @@ interface VersionAnalysisStatusProps {
 
 export function VersionAnalysisStatus({ versionId }: VersionAnalysisStatusProps) {
   const job = useQuery(api.analysisJobs.getByVersion, { versionId });
-  const retryAnalysis = useMutation(api.analysisJobs.retry);
+  const retryAnalysis = useBepMutation(api.analysisJobs.retry);
   const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(["summary"]));
 
   const toggleSection = (section: string) => {

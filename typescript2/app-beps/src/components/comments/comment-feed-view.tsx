@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { useQuery, useMutation } from "convex/react";
+import { useQuery } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { useUser } from "@/components/providers/user-provider";
@@ -228,11 +229,11 @@ function FeedCommentCard({
   getContentForPage?: (pageSlug: string | null) => string | undefined;
 }) {
   const { userId, user } = useUser();
-  const toggleReaction = useMutation(api.comments.toggleReaction);
-  const resolveComment = useMutation(api.comments.resolve);
-  const unresolveComment = useMutation(api.comments.unresolve);
-  const deleteComment = useMutation(api.comments.remove);
-  const addComment = useMutation(api.comments.add);
+  const toggleReaction = useBepMutation(api.comments.toggleReaction);
+  const resolveComment = useBepMutation(api.comments.resolve);
+  const unresolveComment = useBepMutation(api.comments.unresolve);
+  const deleteComment = useBepMutation(api.comments.remove);
+  const addComment = useBepMutation(api.comments.add);
 
   const [showReplyForm, setShowReplyForm] = useState(false);
   const [replyContent, setReplyContent] = useState("");
@@ -568,9 +569,9 @@ function FeedThreadCard({
   getContentForPage?: (pageSlug: string | null) => string | undefined;
 }) {
   const { userId, user } = useUser();
-  const addComment = useMutation(api.comments.add);
-  const resolveComment = useMutation(api.comments.resolve);
-  const unresolveComment = useMutation(api.comments.unresolve);
+  const addComment = useBepMutation(api.comments.add);
+  const resolveComment = useBepMutation(api.comments.resolve);
+  const unresolveComment = useBepMutation(api.comments.unresolve);
 
   const [showReplyForm, setShowReplyForm] = useState(false);
   const [replyContent, setReplyContent] = useState("");

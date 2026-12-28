@@ -20,10 +20,11 @@ import { requireServerSecret } from "./serverSecret";
 /**
  * Why a BCS call was refused. `not_configured`: the deployments' BCS_CONVEX_SECRET is missing or
  * differs from the server's. `stale`: someone saved since the editor started. `missing`: no such
- * proposal. `invalid`: the request itself is wrong (empty page, no title, too large).
+ * proposal. `invalid`: the request itself is wrong (empty page, no title, too large). `forbidden`:
+ * the person asking may not do this.
  */
 export type BcsFailure = {
-  kind: "not_configured" | "stale" | "missing" | "invalid";
+  kind: "not_configured" | "stale" | "missing" | "invalid" | "forbidden";
   message: string;
   // For `stale`: the version someone else saved, which the editor can compare and save over.
   currentVersion?: number;
