@@ -3,7 +3,9 @@
 //   status: failure
 //   diagnostics:
 //     - code: E0199
+//       messageContains: "`to_string`"
 //     - code: E0199
+//       messageContains: "`to_json`"
 // docs:endmeta
 class DeliveryReceipt {
     route: string,

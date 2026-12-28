@@ -3211,6 +3211,7 @@ mod tests {
             funcs,
             impl_rules: Vec::new(),
             well_known_types: Vec::new(),
+            has_stub_packages: false,
         }
     }
 
