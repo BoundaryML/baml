@@ -713,6 +713,11 @@ fn splice_inline_call<'db>(
         .map(|&p| p & !baml_type::SCOPED_PARAM_BIT)
         .max()
         .map_or(0, |m| m + 1);
+    let mut caller_slot_params: FxHashMap<u32, u32> = FxHashMap::default();
+    for (offset, &param) in caller_scoped_type_params.iter().enumerate() {
+        let slot = u32::try_from(caller_fixed_slots + offset).expect("type slot fits in u32");
+        caller_slot_params.insert(slot, param);
+    }
     for block in &caller_body.blocks {
         for stmt in &block.statements {
             if let StatementKind::Intrinsic {
@@ -723,6 +728,7 @@ fn splice_inline_call<'db>(
                 caller_max_slot = caller_max_slot.max(slot as usize + 1);
                 next_scoped_index =
                     next_scoped_index.max((param & !baml_type::SCOPED_PARAM_BIT) + 1);
+                caller_slot_params.insert(slot, param);
             }
         }
     }
@@ -734,10 +740,10 @@ fn splice_inline_call<'db>(
         let new_param = baml_type::SCOPED_PARAM_BIT | next_scoped_index;
         next_scoped_index += 1;
         caller_scoped_type_params.push(new_param);
+        caller_slot_params.insert(new_slot, new_param);
         scoped_slot_remap.insert(old_slot, new_slot);
         scoped_param_remap.insert(old_param, new_param);
     }
-    let mut callee_bind_params: Vec<u32> = Vec::new();
     for block in &callee_body.blocks {
         for stmt in &block.statements {
             if let StatementKind::Intrinsic {
@@ -753,8 +759,8 @@ fn splice_inline_call<'db>(
                     next_scoped_index += 1;
                     p
                 });
+                caller_slot_params.insert(new_slot, new_param);
                 scoped_slot_remap.insert(slot, new_slot);
-                callee_bind_params.push(new_param);
             }
         }
     }
@@ -924,15 +930,12 @@ fn splice_inline_call<'db>(
         lam.synthetic = Some((kind, ord));
 
         // Rebase any scoped type params inherited by or introduced inside the
-        // lambda, aligning its frame slots with `caller_frame_len`.
+        // lambda, keeping `lam.scoped_type_params` densely aligned by exact
+        // frame slot order (`caller_fixed_slots + i`) including caller's own
+        // `let type` bindings.
         let mut lam_slot_remap = scoped_slot_remap.clone();
         let mut lam_param_remap = scoped_param_remap.clone();
-        let mut new_lam_scoped = caller_scoped_type_params.clone();
-        for &bp in &callee_bind_params {
-            if !new_lam_scoped.contains(&bp) {
-                new_lam_scoped.push(bp);
-            }
-        }
+        let mut lam_slot_params = caller_slot_params.clone();
         let mut next_lam_slot = caller_frame_len;
         let mut next_lam_scoped_idx = next_scoped_index;
         if let MirFunctionKind::Bytecode(lam_body) = &lam.kind {
@@ -952,16 +955,26 @@ fn splice_inline_call<'db>(
                             p
                         });
                         lam_slot_remap.insert(slot, new_slot);
-                        if !new_lam_scoped.contains(&new_param) {
-                            new_lam_scoped.push(new_param);
-                        }
+                        lam_slot_params.insert(new_slot, new_param);
                     }
                 }
             }
         }
-        lam.scoped_type_params = new_lam_scoped;
+        lam.scoped_type_params = (caller_fixed_slots..caller_frame_len)
+            .map(|slot| {
+                let s = u32::try_from(slot).expect("type slot fits in u32");
+                lam_slot_params
+                    .get(&s)
+                    .copied()
+                    .unwrap_or(baml_type::SCOPED_PARAM_BIT | s)
+            })
+            .collect();
 
-        if has_type_args || !lam_slot_remap.is_empty() || !lam_param_remap.is_empty() {
+        if has_type_args
+            || !lam_slot_remap.is_empty()
+            || !lam_param_remap.is_empty()
+            || !lam.lambdas.is_empty()
+        {
             substitute_mir_function_types(
                 db,
                 interner,
@@ -973,6 +986,10 @@ fn splice_inline_call<'db>(
                 callee_symbolic_args.as_deref(),
                 &lam_slot_remap,
                 &lam_param_remap,
+                &lam_slot_params,
+                caller_fixed_slots,
+                next_lam_slot,
+                next_lam_scoped_idx,
             );
         }
         if let SiteMode::Materialize {
@@ -1450,6 +1467,10 @@ fn substitute_mir_function_types<'db>(
     callee_symbolic_args: Option<&[DeclRuntimeTy]>,
     scoped_slot_remap: &FxHashMap<u32, u32>,
     scoped_param_remap: &FxHashMap<u32, u32>,
+    slot_params: &FxHashMap<u32, u32>,
+    caller_fixed_slots: usize,
+    frame_len: usize,
+    next_scoped_idx: u32,
 ) {
     if let MirFunctionKind::Bytecode(body) = &mut func.kind {
         for decl in &mut body.locals {
@@ -1490,18 +1511,31 @@ fn substitute_mir_function_types<'db>(
                         *param = new_param;
                     }
                 }
-                substitute_statement_templates(
-                    db,
-                    interner,
-                    facts,
-                    &mut stmt.kind,
-                    frame_templates,
-                    callee_params,
-                    frame_decl_tys,
-                    callee_symbolic_args,
-                    scoped_slot_remap,
-                    scoped_param_remap,
-                );
+                if let StatementKind::Assign {
+                    value:
+                        Rvalue::MakeClosure {
+                            type_arg_templates, ..
+                        },
+                    ..
+                } = &mut stmt.kind
+                {
+                    *type_arg_templates = (0..frame_len)
+                        .map(|s| TyTemplate::TypeArgRef(u32::try_from(s).expect("slot fits u32")))
+                        .collect();
+                } else {
+                    substitute_statement_templates(
+                        db,
+                        interner,
+                        facts,
+                        &mut stmt.kind,
+                        frame_templates,
+                        callee_params,
+                        frame_decl_tys,
+                        callee_symbolic_args,
+                        scoped_slot_remap,
+                        scoped_param_remap,
+                    );
+                }
             }
             if let Some(term) = block.terminator.as_mut() {
                 memory::for_each_terminator_template_mut(term, &mut |tmpl| {
@@ -1518,6 +1552,43 @@ fn substitute_mir_function_types<'db>(
         substitute_template(&mut sig.throws_type, frame_templates, scoped_slot_remap);
     }
     for lam in &mut func.lambdas {
+        let mut inner_slot_remap = scoped_slot_remap.clone();
+        let mut inner_param_remap = scoped_param_remap.clone();
+        let mut inner_slot_params = slot_params.clone();
+        let mut inner_next_slot = frame_len;
+        let mut inner_next_scoped = next_scoped_idx;
+        if let MirFunctionKind::Bytecode(lam_body) = &lam.kind {
+            for block in &lam_body.blocks {
+                for stmt in &block.statements {
+                    if let StatementKind::Intrinsic {
+                        op: bcu_mir::IntrinsicOp::BindType { slot, param },
+                        ..
+                    } = stmt.kind
+                        && !inner_slot_remap.contains_key(&slot)
+                    {
+                        let new_slot =
+                            u32::try_from(inner_next_slot).expect("type slot fits in u32");
+                        inner_next_slot += 1;
+                        let new_param = *inner_param_remap.entry(param).or_insert_with(|| {
+                            let p = baml_type::SCOPED_PARAM_BIT | inner_next_scoped;
+                            inner_next_scoped += 1;
+                            p
+                        });
+                        inner_slot_remap.insert(slot, new_slot);
+                        inner_slot_params.insert(new_slot, new_param);
+                    }
+                }
+            }
+        }
+        lam.scoped_type_params = (caller_fixed_slots..frame_len)
+            .map(|slot| {
+                let s = u32::try_from(slot).expect("type slot fits in u32");
+                inner_slot_params
+                    .get(&s)
+                    .copied()
+                    .unwrap_or(baml_type::SCOPED_PARAM_BIT | s)
+            })
+            .collect();
         substitute_mir_function_types(
             db,
             interner,
@@ -1527,8 +1598,12 @@ fn substitute_mir_function_types<'db>(
             callee_params,
             frame_decl_tys,
             callee_symbolic_args,
-            scoped_slot_remap,
-            scoped_param_remap,
+            &inner_slot_remap,
+            &inner_param_remap,
+            &inner_slot_params,
+            caller_fixed_slots,
+            inner_next_slot,
+            inner_next_scoped,
         );
     }
 }
