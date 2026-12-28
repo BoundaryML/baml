@@ -13,7 +13,7 @@
 use baml_type::RealizedTy;
 use bex2_heap_types::{
     ArrayStorageObject, MapEntriesObject, ObjectLayout, PackageArena, SmallStringObject, ThinPtr,
-    TypeObject, write_header,
+    TruncatedTypeTag, TypeObject, write_header,
 };
 
 use crate::{
@@ -78,6 +78,7 @@ impl Sentinels {
         let arr_prefix = prefix_mut!(arr_raw, ArrayStorageObject);
         let empty_array_storage = unsafe {
             write_header(arr_raw, ObjectLayout::ArrayStorage);
+            (&raw mut (*arr_prefix).elem_tag).write(TruncatedTypeTag::NULL);
             (&raw mut (*arr_prefix).capacity).write(0);
             thin_from_raw::<ArrayStorageObject>(arr_raw)
         };

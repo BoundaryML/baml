@@ -96,9 +96,7 @@ unsafe fn run_driver_in_cli(
             let (len, st) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
             let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
             let take = type_arg_count.min(len);
-            (0..take)
-                .map(|i| unsafe { (*data.add(i)).get_relaxed() })
-                .collect()
+            (0..take).map(|i| unsafe { data.get(i) }).collect()
         };
 
         let ext_mark = worker.external_root_mark();

@@ -496,7 +496,7 @@ impl JsonNode {
                     if *idx < len {
                         let data =
                             unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let next = unsafe { (*data.add(*idx)).get_relaxed() };
+                        let next = unsafe { data.get(*idx) };
                         *idx += 1;
                         cur_val = Some(next);
                     } else {
@@ -3864,7 +3864,7 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                 let (len, st) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
                 if *idx < len {
                     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                    let next = unsafe { (*data.add(*idx)).get_relaxed() };
+                    let next = unsafe { data.get(*idx) };
                     *idx += 1;
                     cur_val = Some((next, *child_opts));
                 } else {

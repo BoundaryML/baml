@@ -511,7 +511,7 @@ impl<'a> Worker<'a> {
             return None;
         }
         let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
-        Some(unsafe { (*data.add(index)).get_relaxed() })
+        Some(unsafe { data.get(index) })
     }
 
     /// Snapshots an `ArrayObject`'s length and backing storage **once** and
@@ -536,7 +536,7 @@ impl<'a> Worker<'a> {
         let (len, storage) = unsafe { snapshot_array_len_and_storage(arr) };
         let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
         for i in 0..len {
-            let item = unsafe { (*data.add(i)).get_relaxed() };
+            let item = unsafe { data.get(i) };
             if let Err(e) = f(i, item) {
                 return Some(Err(e));
             }

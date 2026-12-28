@@ -193,7 +193,7 @@ impl Value {
     };
 
     #[inline]
-    const fn of(type_tag: TruncatedTypeTag, payload: u64) -> Self {
+    pub(crate) const fn of(type_tag: TruncatedTypeTag, payload: u64) -> Self {
         Self {
             header: ValueHeader {
                 type_tag,

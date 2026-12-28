@@ -129,12 +129,18 @@ impl CRoutine {
     }
 }
 
+/// Increase this when compiled code has to read or write a heap object in a new
+/// way, so that a package compiled the old way is refused.
+///
+/// 1: the storage of an array whose elements all have the same tag is packed.
+const HEAP_LAYOUT_REVISION: usize = 1;
+
 /// A digest of what every [`RuntimeSymbol`] number stands for: each runtime
 /// function's name, its parameter/result ABI types, return shape, calling
 /// convention kind, effects, and availability; then each C routine.
 ///
-/// Two builds with the same digest agree on the runtime symbol numbering and
-/// calling conventions.
+/// Two builds with the same digest agree on the runtime symbol numbering,
+/// calling conventions, and `HEAP_LAYOUT_REVISION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub struct RuntimeAbi(u64);
 
@@ -143,7 +149,7 @@ impl RuntimeAbi {
     pub const CURRENT: Self = Self::of(RUNTIME_IMPORTS, CRoutine::ALL);
 
     const fn of(functions: &[RuntimeImport], routines: &[CRoutine]) -> Self {
-        let mut digest = Fnv1a::new();
+        let mut digest = Fnv1a::new().number(HEAP_LAYOUT_REVISION);
         let mut index = 0;
         while index < functions.len() {
             let function = &functions[index];

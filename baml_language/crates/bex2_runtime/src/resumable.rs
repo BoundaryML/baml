@@ -297,7 +297,7 @@ impl RootPool {
         let cur_arr = value_as_raw_ptr(w.get_root(self.r_arr)).cast::<ArrayObject>();
         let (_, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
         let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-        unsafe { (*data.add(idx)).get_relaxed() }
+        unsafe { data.get(idx) }
     }
 
     #[inline]
@@ -305,8 +305,7 @@ impl RootPool {
         let cur_arr = value_as_raw_ptr(w.get_root(self.r_arr)).cast::<ArrayObject>();
         let (_, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
         let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-        w.heap()
-            .store_slot(w.no_gc(), unsafe { &*data.add(idx) }, val);
+        unsafe { w.heap().store_elem(w.no_gc(), data, idx, val) };
     }
 }
 
@@ -907,7 +906,7 @@ impl HashDriver {
                         *idx += 1;
                         let data =
                             unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let elem = unsafe { (*data.add(i)).get_relaxed() };
+                        let elem = unsafe { data.get(i) };
                         self.pending_r_val = Some(pool.push(w, elem));
                     }
                 }
@@ -1183,7 +1182,7 @@ impl FormatDriver {
                         }
                         let data =
                             unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let elem = unsafe { (*data.add(i)).get_relaxed() };
+                        let elem = unsafe { data.get(i) };
                         self.pending = Some((pool.push(w, elem), false, true));
                     }
                 }
@@ -1361,7 +1360,7 @@ impl FormatOpDriver {
                         acc.push_str(sep);
                     }
                     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                    let elem = unsafe { (*data.add(i)).get_relaxed() };
+                    let elem = unsafe { data.get(i) };
                     self.sub = Some(FormatDriver::new(pool.push(w, elem), false));
                 }
             }
@@ -1882,8 +1881,8 @@ impl EqDriver {
                             unsafe { array_storage_data_ptr(stl.addr().as_ptr().cast::<u8>()) };
                         let dr =
                             unsafe { array_storage_data_ptr(str_.addr().as_ptr().cast::<u8>()) };
-                        let vl = unsafe { (*dl.add(i)).get_relaxed() };
-                        let vr = unsafe { (*dr.add(i)).get_relaxed() };
+                        let vl = unsafe { dl.get(i) };
+                        let vr = unsafe { dr.get(i) };
                         self.pending_pair = Some(pool.push_pair(w, vl, vr));
                     }
                 }
@@ -2750,8 +2749,8 @@ impl CompareDriver {
                             unsafe { array_storage_data_ptr(sta.addr().as_ptr().cast::<u8>()) };
                         let db =
                             unsafe { array_storage_data_ptr(stb.addr().as_ptr().cast::<u8>()) };
-                        let ea = unsafe { (*da.add(i)).get_relaxed() };
-                        let eb = unsafe { (*db.add(i)).get_relaxed() };
+                        let ea = unsafe { da.get(i) };
+                        let eb = unsafe { db.get(i) };
                         let (rl, rr) = pool.push_pair(w, ea, eb);
                         self.pending = Some((rl, rr, true));
                     }
@@ -3062,7 +3061,7 @@ impl HashStructuralDriver {
                         *idx += 1;
                         let data =
                             unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let elem = unsafe { (*data.add(i)).get_relaxed() };
+                        let elem = unsafe { data.get(i) };
                         self.pending = Some((pool.push(w, elem), true));
                     }
                 }
@@ -4482,7 +4481,7 @@ impl JsonEncodeDriver {
                         *idx += 1;
                         let data =
                             unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let elem = unsafe { (*data.add(i)).get_relaxed() };
+                        let elem = unsafe { data.get(i) };
                         self.pending_task = Some(EncodeTask {
                             r_val: pool.push(w, elem),
                             opts: *child_opts,

@@ -2613,7 +2613,7 @@ unsafe fn copy_baml_json_val(
                 let (len, st) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
                 if *idx < len {
                     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                    let next = unsafe { (*data.add(*idx)).get_relaxed() };
+                    let next = unsafe { data.get(*idx) };
                     *idx += 1;
                     cur_val = Some(next);
                 } else {
@@ -2748,7 +2748,7 @@ unsafe fn copy_baml_json_val(
                 let (len, st) = unsafe { snapshot_array_len_and_storage(src_arr) };
                 if *idx < len {
                     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                    let elem = unsafe { (*data.add(*idx)).get_relaxed() };
+                    let elem = unsafe { data.get(*idx) };
                     *idx += 1;
                     cur_src = Some(elem);
                 } else {
@@ -2945,7 +2945,7 @@ unsafe fn decode_baml_val_depth(
                     break;
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
+                let elem = unsafe { data.get(i) };
                 let dec = match unsafe {
                     decode_baml_val_depth(
                         w,
@@ -3281,7 +3281,7 @@ unsafe fn validate_baml_json_acyclic(
                     break;
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
+                let elem = unsafe { data.get(i) };
                 if !unsafe { validate_baml_json_acyclic(w, elem, depth + 1, active) } {
                     active.pop();
                     w.pop_roots_to(mark);

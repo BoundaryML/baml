@@ -2,7 +2,7 @@
 
 use std::{fmt, iter::FusedIterator, marker::PhantomData, ops::Deref};
 
-use bex2_heap_types::{MapEntries, SharedValue};
+use bex2_heap_types::{ElemsPtr, MapEntries};
 
 use super::{
     Any, Array, BamlBytes, BamlStr, BamlType, Bytes, Cast, Class, Decode, Map, Names, Reading, Str,
@@ -173,8 +173,9 @@ impl<'a, T: BamlType> Ref<'a, Array<T>> {
         // SAFETY: As for `get`.
         let (items, len) = unsafe { __glue::array_items(self.raw) };
         Iter {
-            next: items,
-            left: len,
+            items,
+            next: 0,
+            len,
             _type: PhantomData,
         }
     }
@@ -205,8 +206,9 @@ impl<'a, T: BamlType> IntoIterator for Ref<'a, Array<T>> {
 /// new storage, and one that shrinks leaves its old items behind, so every
 /// read gives an item that is or was in the list.
 pub struct Iter<'a, T> {
-    next: *const SharedValue,
-    left: usize,
+    items: Option<ElemsPtr>,
+    next: usize,
+    len: usize,
     _type: PhantomData<Ref<'a, Array<T>>>,
 }
 
@@ -214,18 +216,21 @@ impl<'a, T: BamlType> Iterator for Iter<'a, T> {
     type Item = T::Ref<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.left = self.left.checked_sub(1)?;
-        // SAFETY: `left` items of the storage were not read yet. The storage
-        // stays alive and in place for `'a`, because the collector cannot run.
+        if self.next == self.len {
+            return None;
+        }
+        // SAFETY: the storage has at least `len` items. It stays alive and in
+        // place for `'a`, because the collector cannot run.
         unsafe {
-            let item = (*self.next).get_relaxed();
-            self.next = self.next.add(1);
+            let item = self.items?.get(self.next);
+            self.next += 1;
             Some(T::Ref::decode(Reading(PhantomData), item))
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.left, Some(self.left))
+        let left = self.len - self.next;
+        (left, Some(left))
     }
 }
 
