@@ -27,7 +27,7 @@ inputs:
     required: false
     default: "true"
   incremental:
-    description: Older BAML toolchains only (those supporting `baml test --since`): run only tests affected by the change. Toolchains without `--since` always run every test.
+    description: "Older BAML toolchains only (those supporting `baml test --since`): run only tests affected by the change. Toolchains without `--since` always run every test."
     required: false
     default: "false"
   test-profile:
