@@ -1,0 +1,484 @@
+Subject: [PATCH 6/7] Let whoever runs cargo select the units to translate, and let
+ cargo tell which translations are current
+
+With CHARON_SELECT_UNITS set, a unit (a target of a package, compiled as itself or as its
+test harness) is translated when the variable CargoUnit::var names is set, instead of
+when its package is a primary one. Its translation goes to files named by the unit and
+by the hash cargo has for the way it compiles it, so units that share a crate name no
+longer write to the same file.
+
+cargo is told that a unit depends on that variable and on those files, so it compiles a
+unit again when its selection changed or its translation is gone, and otherwise keeps
+both. The files are dated before the compilation, since cargo takes a newer file to have
+changed during it, and stand-ins are left for the libraries and programs the compiler is
+told not to make, which cargo expects.
+
+The other crates of such a build are compiled for their metadata alone, without code
+or the MIR of all their functions, and a compiler that a build script starts for a build
+of its own is left to work as it would without us.
+---
+ charon/src/bin/charon-driver/driver.rs | 224 +++++++++++++++++++++++--
+ charon/src/bin/charon-driver/main.rs   |  13 +-
+ charon/src/options.rs                  |  41 +++++
+ 3 files changed, 262 insertions(+), 16 deletions(-)
+
+diff --git a/charon/src/bin/charon-driver/driver.rs b/charon/src/bin/charon-driver/driver.rs
+index c67db488c..2a8c70bdb 100644
+--- a/charon/src/bin/charon-driver/driver.rs
++++ b/charon/src/bin/charon-driver/driver.rs
+@@ -3,7 +3,7 @@ use crate::CharonFailure;
+ use crate::toolchain::CHARON_SYSROOT_VAR;
+ use crate::translate::translate_crate;
+ use charon_lib::errors::ErrorCtx;
+-use charon_lib::options::{self, CliOpts, MirLevel, selected_crate_var};
++use charon_lib::options::{self, CargoUnit, CliOpts, MirLevel, selected_crate_var};
+ use charon_lib::transform::TransformCtx;
+ use charon_lib::utils::arg_value;
+ use itertools::Itertools;
+@@ -12,11 +12,12 @@ use rustc_interface::Config;
+ use rustc_interface::interface::Compiler;
+ use rustc_middle::ty::{InstanceKind, TyCtxt};
+ use rustc_middle::util::Providers;
+-use rustc_session::config::JobsMode;
++use rustc_session::config::{JobsMode, OutFileName};
+ use rustc_session::output::{OutputType, OutputTypes};
+ use rustc_span::{ErrorGuaranteed, Symbol};
+ use rustc_structures::CrateType;
+ use std::num::NonZero;
++use std::path::PathBuf;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::{env, fmt};
+ 
+@@ -72,6 +73,62 @@ fn skip_borrowck_if_set(providers: &mut Providers) {
+     }
+ }
+ 
++/// The files of the translation of a unit that was selected by itself.
++pub struct UnitFiles {
++    /// See [`CargoUnit::key`].
++    key: String,
++    /// What the files are named, before their extensions: the key, and what `cargo` adds for
++    /// the way it compiles the unit this time.
++    pub name: String,
++}
++
++impl UnitFiles {
++    /// Makes `written`, the files the translation was just written to, the unit's only ones,
++    /// and ones that `cargo` takes to be unchanged since the compilation.
++    pub fn settle(&self, written: &[PathBuf]) -> std::io::Result<()> {
++        for file in written {
++            let (Some(dir), Some(file_name)) = (file.parent(), file.file_name()) else {
++                continue;
++            };
++            let file_name = file_name.to_string_lossy();
++            let extension = file_name.strip_prefix(&self.name).unwrap_or_default();
++            // The unit is compiled in one way now. A translation of it compiled in another is
++            // of no build anymore; without it, `cargo` compiles the unit again should a build
++            // go back to that way.
++            for entry in std::fs::read_dir(dir)? {
++                let entry = entry?;
++                let other = entry.file_name();
++                let other = other.to_string_lossy();
++                let way = other
++                    .strip_prefix(&self.key)
++                    .and_then(|rest| rest.strip_suffix(extension));
++                let is_of_unit = way.is_some_and(|way| {
++                    let hash = way.strip_prefix('-').unwrap_or(way);
++                    hash.bytes().all(|c| c.is_ascii_alphanumeric())
++                });
++                if is_of_unit && other != file_name {
++                    std::fs::remove_file(entry.path())?;
++                }
++            }
++            // To `cargo`, a file the compiler read that is newer than the start of the
++            // compilation was changed while it ran, and the crate has to be compiled again.
++            let file = std::fs::File::options().write(true).open(file)?;
++            file.set_modified(std::time::SystemTime::UNIX_EPOCH)?;
++        }
++        Ok(())
++    }
++}
++
++/// What `cargo` should know the result of a compilation depends on.
++#[derive(Default)]
++pub struct Tracked {
++    /// The variable that selects the unit, when units are selected one by one.
++    unit_var: Option<String>,
++    /// The files the translation is written to. `cargo` compiles a crate again when a file its
++    /// last compilation read is missing, so a translation that was deleted is made again.
++    outputs: Vec<PathBuf>,
++}
++
+ fn setup_compiler(
+     config: &mut Config,
+     options: &CliOpts,
+@@ -79,15 +136,24 @@ fn setup_compiler(
+     do_translate: bool,
+     emit_artifacts: bool,
+     codegen: bool,
+-) {
++    tracked: &Tracked,
++) -> Vec<CrateType> {
+     if is_target_crate && let Some(crate_name) = &config.opts.crate_name {
+         // Rerun compilation if this variable changes. We don't do that for dependencies built for
+         // the host, like build scripts.
+-        let var = selected_crate_var(crate_name);
++        let var = match &tracked.unit_var {
++            Some(var) => var.clone(),
++            None => selected_crate_var(crate_name),
++        };
++        let outputs = tracked.outputs.clone();
+         config.track_state = Some(Box::new(move |sess| {
+             let value = env::var(&var).ok().map(|value| Symbol::intern(&value));
+             let var = Symbol::intern(&var);
+             sess.env_depinfo.borrow_mut().insert((var, value));
++            let mut files = sess.file_depinfo.borrow_mut();
++            for output in &outputs {
++                files.insert(Symbol::intern(&output.to_string_lossy()));
++            }
+         }));
+     }
+ 
+@@ -107,7 +173,15 @@ fn setup_compiler(
+             config.opts.output_types = OutputTypes::new(&[(OutputType::Object, None)]);
+         }
+         set_parallel_frontend(config);
++    } else if is_target_crate && tracked.unit_var.is_some() {
++        // Nothing links the crates of a build whose units are selected one by one, so the
++        // others only need the metadata of this one.
++        config.opts.unstable_opts.no_codegen = !codegen;
+     }
++    // A unit that was not selected is only declarations to the translations of the others,
++    // which do not read its MIR.
++    let declarations_only = !do_translate && tracked.unit_var.is_some();
++    let mut skipped = vec![];
+     if is_target_crate
+         && !codegen
+         && config.opts.prints.is_empty()
+@@ -115,12 +189,38 @@ fn setup_compiler(
+     {
+         // The Miri sysroot doesn't support linking target cdylibs/staticlibs (missing `__rdl_alloc`,
+         // see charon#1475). Skip them when building an rlib for Cargo dependencies.
+-        config
++        skipped = config
+             .opts
+             .crate_types
+-            .retain(|t| !matches!(t, CrateType::Cdylib | CrateType::StaticLib));
++            .extract_if(.., |t| {
++                matches!(t, CrateType::Cdylib | CrateType::StaticLib)
++            })
++            .collect();
++    }
++    if !declarations_only {
++        set_mir_options(config);
++    }
++    skipped
++}
++
++/// Makes empty files where the compiler would have put what it does not make of a crate it
++/// generates no code for: the libraries of the kinds `skipped`, which it was told not to make,
++/// and programs. `cargo` compiles a crate again when a file it expects of it is missing.
++fn stand_in_for_skipped(tcx: TyCtxt<'_>, skipped: &[CrateType]) {
++    let made = tcx.crate_types().iter();
++    for &crate_type in made.chain(skipped).filter(|t| **t != CrateType::Rlib) {
++        let file = rustc_session::output::filename_for_input(
++            tcx.sess,
++            crate_type,
++            tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE),
++            tcx.output_filenames(()),
++        );
++        if let OutFileName::Real(file) = file
++            && !file.exists()
++        {
++            let _ = std::fs::File::create(file);
++        }
+     }
+-    set_mir_options(config);
+ }
+ 
+ /// Run a couple of rustc queries that don't involve MIR (so that they don't steal it). Returns
+@@ -168,10 +268,43 @@ fn check_late_rustc_errors(tcx: TyCtxt<'_>) {
+     }
+ }
+ 
++/// A variable `cargo` sets for the build scripts it runs, and not for the compiler: a compiler
++/// that has it was started by a build script.
++const BUILD_SCRIPT_VAR: &str = "CARGO_CFG_TARGET_ARCH";
++
++/// The unit `cargo` runs the compiler for, from what it passes. `None` for the queries `cargo`
++/// makes of the compiler, which are for no package.
++fn cargo_unit(compiler_args: &[String]) -> Option<CargoUnit> {
++    Some(CargoUnit {
++        package: env::var("CARGO_PKG_NAME").ok()?,
++        version: env::var("CARGO_PKG_VERSION").ok()?,
++        crate_name: arg_value(compiler_args, "--crate-name")?.to_owned(),
++        is_bin: env::var("CARGO_BIN_NAME").is_ok(),
++        is_test: compiler_args.iter().any(|arg| arg == "--test"),
++    })
++}
++
++/// What `cargo` adds to the names of the files of a unit, which is different for each of the
++/// ways it compiles the unit: with other features, say, or another version of a dependency.
++fn extra_filename(compiler_args: &[String]) -> Option<&str> {
++    let mut codegen_args = compiler_args
++        .iter()
++        .zip(compiler_args.iter().skip(1))
++        .filter(|(flag, _)| *flag == "-C")
++        .map(|(_, arg)| arg.as_str())
++        .chain(
++            compiler_args
++                .iter()
++                .filter_map(|arg| arg.strip_prefix("-C")),
++        );
++    codegen_args.find_map(|arg| arg.strip_prefix("extra-filename="))
++}
++
+ /// Run the rustc driver with our custom hooks. Returns `None` if the crate was not compiled with
+ /// charon (e.g. because it was a dependency). Otherwise returns the translated crate, ready for
+-/// post-processing transformations.
+-pub fn run_rustc_driver() -> Result<Option<(TransformCtx, CliOpts)>, CharonFailure> {
++/// post-processing transformations, and where its files go when not where the crate's do.
++pub fn run_rustc_driver()
++-> Result<Option<(TransformCtx, CliOpts, Option<UnitFiles>)>, CharonFailure> {
+     // Retreive the command-line arguments pased to `charon_driver`. The first arg is the path to
+     // the current executable, we skip it.
+     let mut compiler_args: Vec<String> = env::args().skip(1).collect();
+@@ -200,8 +333,34 @@ pub fn run_rustc_driver() -> Result<Option<(TransformCtx, CliOpts)>, CharonFailu
+     // This matches what Miri does, which hopefully makes it reliable enough. This relies on us
+     // always invoking cargo itself with `--target`, which `charon` ensures.
+     let is_target_crate = arg_value(&compiler_args, "--target").is_some();
++    if env::var(options::CHARON_SELECT_UNITS).is_ok() && env::var(BUILD_SCRIPT_VAR).is_ok() {
++        // A build script is running a build of its own, which is to make what it would make
++        // without us, for the script to use.
++        let mut callback = RunCompilerNormallyCallbacks {
++            is_target_crate: false,
++            codegen: true,
++            under_cargo: true,
++            tracked: Tracked::default(),
++            skipped: vec![],
++        };
++        run_compiler_with_callbacks(compiler_args, &mut callback)?;
++        return Ok(None);
++    }
++    // When units are selected one by one, the unit this is, for a target crate.
++    let unit = (is_target_crate && env::var(options::CHARON_SELECT_UNITS).is_ok())
++        .then(|| cargo_unit(&compiler_args))
++        .flatten();
+     // Whether this is the crate we want to translate.
+-    let is_selected_crate = !is_workspace_dependency && is_target_crate;
++    let is_selected_crate = if env::var(options::CHARON_SELECT_UNITS).is_ok() {
++        unit.as_ref()
++            .is_some_and(|unit| env::var(unit.var()).is_ok())
++    } else {
++        !is_workspace_dependency && is_target_crate
++    };
++    let mut tracked = Tracked {
++        unit_var: unit.as_ref().map(CargoUnit::var),
++        outputs: vec![],
++    };
+ 
+     let mut error_ctx = ErrorCtx::new();
+ 
+@@ -244,6 +403,9 @@ pub fn run_rustc_driver() -> Result<Option<(TransformCtx, CliOpts)>, CharonFailu
+         let mut callback = RunCompilerNormallyCallbacks {
+             is_target_crate,
+             codegen,
++            under_cargo: env::var("CHARON_USING_CARGO").is_ok(),
++            tracked,
++            skipped: vec![],
+         };
+         run_compiler_with_callbacks(compiler_args, &mut callback)?;
+         None
+@@ -251,6 +413,23 @@ pub fn run_rustc_driver() -> Result<Option<(TransformCtx, CliOpts)>, CharonFailu
+         error_ctx.continue_on_failure = !options.abort_on_error;
+         error_ctx.error_on_warnings = options.error_on_warnings;
+ 
++        // Units that share a crate name would write to the same files, so each gets files of
++        // its own, named by all that tells it from the others.
++        let unit_files = unit.as_ref().map(|unit| {
++            let extra = extra_filename(&compiler_args).unwrap_or_default();
++            UnitFiles {
++                key: unit.key(),
++                name: format!("{}{extra}", unit.key()),
++            }
++        });
++        if let Some(files) = &unit_files {
++            tracked.outputs = options
++                .targets(&files.name)
++                .into_iter()
++                .map(|(file, _)| file)
++                .collect();
++        }
++
+         for extra_flag in options.rustc_args.iter().cloned() {
+             compiler_args.push(extra_flag);
+         }
+@@ -262,13 +441,15 @@ pub fn run_rustc_driver() -> Result<Option<(TransformCtx, CliOpts)>, CharonFailu
+             codegen,
+             error_ctx: Some(error_ctx),
+             transform_ctx: None,
++            tracked,
++            skipped: vec![],
+         };
+         charon_lib::timing::time("rustc-driver", || {
+             run_compiler_with_callbacks(compiler_args, &mut callback)
+         })?;
+         // If `transform_ctx` is not set here, there was a fatal error.
+         let ctx = callback.transform_ctx.ok_or(CharonFailure::RustcError)?;
+-        Some((ctx, options))
++        Some((ctx, options, unit_files))
+     };
+     Ok(output)
+ }
+@@ -286,16 +467,20 @@ pub struct CharonCallbacks<'a> {
+     /// This is to be filled during the extraction; it contains the translated crate. `None` at the
+     /// start or if we couldn't translate anything.
+     transform_ctx: Option<TransformCtx>,
++    tracked: Tracked,
++    /// The kinds of library the compiler was told not to make of the crate.
++    skipped: Vec<CrateType>,
+ }
+ impl<'a> Callbacks for CharonCallbacks<'a> {
+     fn config(&mut self, config: &mut Config) {
+-        setup_compiler(
++        self.skipped = setup_compiler(
+             config,
+             self.options,
+             true,
+             true,
+             self.emit_artifacts,
+             self.codegen,
++            &self.tracked,
+         );
+     }
+ 
+@@ -338,6 +523,8 @@ impl<'a> Callbacks for CharonCallbacks<'a> {
+     fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
+         if !self.emit_artifacts {
+             charon_lib::timing::time("rustc-late-checks", || check_late_rustc_errors(tcx));
++        } else if !self.codegen {
++            stand_in_for_skipped(tcx, &self.skipped);
+         }
+         Compilation::Continue
+     }
+@@ -347,19 +534,30 @@ impl<'a> Callbacks for CharonCallbacks<'a> {
+ pub struct RunCompilerNormallyCallbacks {
+     is_target_crate: bool,
+     codegen: bool,
++    under_cargo: bool,
++    tracked: Tracked,
++    skipped: Vec<CrateType>,
+ }
+ 
+ impl Callbacks for RunCompilerNormallyCallbacks {
+     fn config(&mut self, config: &mut Config) {
+-        setup_compiler(
++        self.skipped = setup_compiler(
+             config,
+             &Default::default(),
+             self.is_target_crate,
+             false,
+             true,
+             self.codegen,
++            &self.tracked,
+         );
+     }
++
++    fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
++        if self.under_cargo && !self.codegen {
++            stand_in_for_skipped(tcx, &self.skipped);
++        }
++        Compilation::Continue
++    }
+ }
+ 
+ /// Custom `DefId` debug routine that doesn't print unstable values like ids and hashes.
+diff --git a/charon/src/bin/charon-driver/main.rs b/charon/src/bin/charon-driver/main.rs
+index 419a5573e..1a8a5e4bc 100644
+--- a/charon/src/bin/charon-driver/main.rs
++++ b/charon/src/bin/charon-driver/main.rs
+@@ -95,7 +95,7 @@ impl fmt::Display for CharonFailure {
+ /// Run charon. Returns the number of warnings generated.
+ fn run_charon() -> Result<usize, CharonFailure> {
+     // Run the driver machinery.
+-    let Some((mut ctx, options)) = driver::run_rustc_driver()? else {
++    let Some((mut ctx, options, unit_files)) = driver::run_rustc_driver()? else {
+         // We didn't run charon.
+         return Ok(0);
+     };
+@@ -109,14 +109,21 @@ fn run_charon() -> Result<usize, CharonFailure> {
+     let error_count = ctx.errors.borrow().error_count;
+ 
+     // # Final step: generate the files.
+-    let targets = options.targets(&ctx.translated.crate_name);
+-    trace!("Targets: {:?}", targets);
+     let crate_name = ctx.translated.crate_name.clone();
++    let output_name = unit_files.as_ref().map_or(&crate_name, |files| &files.name);
++    let targets = options.targets(output_name);
++    trace!("Targets: {:?}", targets);
++    let written: Vec<_> = targets.iter().map(|(file, _)| file.clone()).collect();
+     let crate_data = export::CrateData::new(ctx);
+     charon_lib::timing::time("serialize", || {
+         crate_data.serialize_to_files(targets, !options.no_dedup_serialized_ast)
+     })
+     .map_err(|()| CharonFailure::Serialize)?;
++    if let Some(files) = &unit_files {
++        files
++            .settle(&written)
++            .map_err(|_| CharonFailure::Serialize)?;
++    }
+     #[cfg(feature = "minirust")]
+     if options.run_with_minirust {
+         charon_lib::timing::time("run-with-minirust", || {
+diff --git a/charon/src/options.rs b/charon/src/options.rs
+index 4f46a4224..f1dee5032 100644
+--- a/charon/src/options.rs
++++ b/charon/src/options.rs
+@@ -24,6 +24,47 @@ pub fn selected_crate_var(crate_name: &str) -> String {
+     format!("CHARON_SELECTED_CRATE_{crate_name}")
+ }
+ 
++/// Set when whoever runs `cargo` with `charon-driver` selects what to translate one unit at a
++/// time, with [`CargoUnit::var`], instead of by `CARGO_PRIMARY_PACKAGE`.
++pub const CHARON_SELECT_UNITS: &str = "CHARON_SELECT_UNITS";
++
++/// A target of a package as `cargo` compiles it: what tells one compiler invocation of a build
++/// from another. Two of them may share a crate name: two versions of a library, a library and
++/// the program of its package, a library and its test harness.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct CargoUnit {
++    pub package: String,
++    pub version: String,
++    pub crate_name: String,
++    pub is_bin: bool,
++    pub is_test: bool,
++}
++
++impl CargoUnit {
++    /// `<package>-<version>-<crate>-<lib|bin|lib_test|bin_test>`.
++    pub fn key(&self) -> String {
++        let kind = match (self.is_bin, self.is_test) {
++            (false, false) => "lib",
++            (true, false) => "bin",
++            (false, true) => "lib_test",
++            (true, true) => "bin_test",
++        };
++        format!(
++            "{}-{}-{}-{kind}",
++            self.package, self.version, self.crate_name
++        )
++    }
++
++    /// The environment variable that selects this unit under [`CHARON_SELECT_UNITS`]: the unit
++    /// is translated when it is set. The driver declares it to `cargo`, so a unit is compiled
++    /// again when the variable changes, and only then.
++    pub fn var(&self) -> String {
++        let key = self.key();
++        let name = key.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
++        format!("CHARON_UNIT_{name}")
++    }
++}
++
+ // This structure is used to store the command-line instructions.
+ // We automatically derive a command-line parser based on this structure.
+ // Note that the doc comments are used to generate the help message when using

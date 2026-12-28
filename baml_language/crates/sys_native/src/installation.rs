@@ -379,9 +379,23 @@ pub(crate) fn fs_metadata(native: &NativeSysOps, path: &str) -> SysOpOutput<owne
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .and_then(|d| i64::try_from(d.as_millis()).ok()),
+            modified: metadata.modified().ok().map(instant_value),
+            accessed: metadata.accessed().ok().map(instant_value),
+            created: metadata.created().ok().map(instant_value),
         })
     })
 }
+
+fn instant_value(t: std::time::SystemTime) -> BexExternalValue {
+    let nanos = match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => num_bigint::BigInt::from(after.as_nanos()),
+        Err(before) => -num_bigint::BigInt::from(before.duration().as_nanos()),
+    };
+    sys_ops::io::AsBexExternalValue::into_bex_external_value(owned::time::Instant {
+        _nanoseconds: std::sync::Arc::new(nanos),
+    })
+}
+
 pub(crate) fn fs_rename(native: &NativeSysOps, source: &str, destination: &str) -> SysOpOutput<()> {
     let source = native.working_dir.resolve(source);
     let destination = native.working_dir.resolve(destination);

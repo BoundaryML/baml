@@ -24,8 +24,9 @@ repos:
         fail_fast: true
         files: ^baml_language/
         # Exclude: snapshots, IDE test files, formatter case inputs (whose
-        # whitespace is what they pin), and special test files (class.rs, enum.rs)
-        exclude: (baml_tests/projects/|lsp_actions_tests/test_files/|lsp2_actions_tests/test_files/|baml_fmt/tests/cases/|tests/fixtures/wasm_diff/|\.snap$|class\.rs$|enum\.rs$)
+        # whitespace is what they pin), patches (a blank context line is a
+        # space), and special test files (class.rs, enum.rs)
+        exclude: (baml_tests/projects/|lsp_actions_tests/test_files/|lsp2_actions_tests/test_files/|baml_fmt/tests/cases/|tests/fixtures/wasm_diff/|\.snap$|\.patch$|class\.rs$|enum\.rs$)
 
       - id: check-merge-conflict
         fail_fast: true

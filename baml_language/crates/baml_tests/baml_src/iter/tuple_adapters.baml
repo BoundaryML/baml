@@ -185,3 +185,19 @@ test "zip retains nullable left slots and both source error types" {
     };
     assert.is_true(caught)
 }
+
+// The closure's errors are still unknown when `sum_of` asks for an iterable that
+// throws nothing, so the check has to wait for them.
+function sum_of(xs: baml.iter.Iterable<Item = int, Error = never>) -> int {
+    xs.iter().reduce((a, b) -> { a + b }, 0)
+}
+
+function mapped_total_beside_a_zip(xs: int[]) -> (int, int[]) {
+    let sum = sum_of(xs.iter().map((n: int) -> int { n + 1 }));
+    let firsts = xs.iter().zip(xs.iter()).map((pair: (int, int)) -> int { pair.0 }).collect();
+    (sum, firsts)
+}
+
+test "a mapped iterator is an argument beside a mapped zip" {
+    assert.equal(mapped_total_beside_a_zip([1, 2]), (5, [1, 2]))
+}

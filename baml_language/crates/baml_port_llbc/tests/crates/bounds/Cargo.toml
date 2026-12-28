@@ -1,0 +1,10 @@
+[package]
+name = "bounds"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+sinks = { path = "sinks" }
+
+[workspace]

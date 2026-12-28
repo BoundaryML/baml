@@ -1,0 +1,36 @@
+Subject: [PATCH 1/5] Keep the param env of an item whose clauses fail to
+ normalize unnormalized
+
+---
+ charon/rustc_trait_elaboration/src/utils.rs | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/charon/rustc_trait_elaboration/src/utils.rs b/charon/rustc_trait_elaboration/src/utils.rs
+index 072e18696..e84ab8d7e 100644
+--- a/charon/rustc_trait_elaboration/src/utils.rs
++++ b/charon/rustc_trait_elaboration/src/utils.rs
+@@ -33,10 +33,22 @@ pub fn param_env_from_clauses<'tcx>(
+     tcx: TyCtxt<'tcx>,
+     predicates: impl Iterator<Item = Clause<'tcx>>,
+ ) -> ParamEnv<'tcx> {
++    use rustc_infer::infer::TyCtxtInferExt;
+     use rustc_middle::traits::ObligationCause;
+-    use rustc_trait_selection::traits::normalize_param_env_or_error;
++    use rustc_trait_selection::traits::{ObligationCtxt, normalize_param_env_or_error};
+ 
+-    normalize_param_env_or_error(tcx, predicates.collect(), ObligationCause::dummy())
++    let clauses: Vec<Clause<'tcx>> = predicates.collect();
++    // `normalize_param_env_or_error` reports clauses that fail to normalize as rustc errors,
++    // which fail the whole crate. The clauses of a derived item, such as the `Clone` impl of a
++    // function pointer whose output is a projection, need not hold: keep those unnormalized.
++    let raw = ParamEnv::new(tcx, clauses.iter().copied());
++    let infcx = tcx.infer_ctxt().build(TypingMode::non_body_analysis());
++    let ocx = ObligationCtxt::new(&infcx);
++    let _ = ocx.normalize(&ObligationCause::dummy(), raw, Unnormalized::new(clauses.clone()));
++    if ocx.evaluate_obligations_error_on_ambiguity().has_errors() {
++        return raw;
++    }
++    normalize_param_env_or_error(tcx, clauses, ObligationCause::dummy())
+ }
+ 
+ /// Make the opaque types in `value` non-rigid, so that normalizing reveals them.

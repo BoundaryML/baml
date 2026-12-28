@@ -751,7 +751,22 @@ impl<'db> InferenceContext<'db> {
             }
         }
         let Some(head) = applicable else {
-            return Selection::NoCandidate;
+            // A union pin that is still open (`Self.Error | ?E` of `map`,
+            // before the closure's errors are known) unifies with nothing,
+            // but may yet collapse to what the goal asks for.
+            let may_collapse = heads
+                .iter()
+                .filter(|head| head.name == goal_target.name)
+                .flat_map(|head| &head.associated_types)
+                .any(|(_, pin)| {
+                    let pin = self.normalize_confirmation_pin(pin);
+                    matches!(pin.kind(), InferTy::Union(..)) && pin.has_infer()
+                });
+            return if may_collapse {
+                Selection::Unresolved
+            } else {
+                Selection::NoCandidate
+            };
         };
         let confirmed = self.confirm_object(head, &goal_target);
         debug_assert!(confirmed, "the unique applicable head re-confirms");
@@ -1012,6 +1027,18 @@ impl<'db> InferenceContext<'db> {
     /// leaving open inference variables intact.
     fn normalize_confirmation_pin(&mut self, pin: &Ty) -> Ty {
         let pin = self.table.resolve_completely(pin);
+        // A member that an open existential pins itself is read off that pin.
+        if let InferTy::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } = pin.kind()
+            && let InferTy::Interface(name, _, pins) = base.kind()
+            && *name == interface.name
+            && let Some((_, own)) = pins.iter().find(|(have, _)| have == member)
+        {
+            return self.table.resolve_completely(own);
+        }
         crate::impls::reduce_closed_projections(&self.facts, &pin, super::PROJECTION_FINALIZE_FUEL)
     }
 
@@ -1309,7 +1336,31 @@ impl<'db> InferenceContext<'db> {
             // proves against its declared bound through the algebra's
             // projection-subtype rule (`associated_type_bound`).
             // Fail-closed - TIR's vacuous rule retired with I5.
-            InferTy::AssociatedTypeProjection { .. } => {
+            InferTy::AssociatedTypeProjection {
+                base,
+                interface: declaring,
+                member,
+            } => {
+                // The declared bound realized at the qualifier (rustc's
+                // alias-bound candidate) satisfies the goal as a rigid var's
+                // carried bound does: pins it adds are promises the goal
+                // need not ask for, which the existential subtype rule below
+                // compares invariantly.
+                let realized = crate::impls::realized_assoc_bound(self.db, declaring, base, member)
+                    .and_then(|bound| match bound.kind() {
+                        InferTy::Interface(name, args, pins) => Some(InferInterface::new(
+                            name.clone(),
+                            args.clone(),
+                            pins.clone(),
+                        )),
+                        _ => None,
+                    });
+                if let Some(have) = realized
+                    && (crate::impls::head_satisfies(self.db, &have, &target, &eq)
+                        || crate::impls::interface_requires(self.db, &have, &target, ty, 8))
+                {
+                    return true;
+                }
                 let existential = interface.existential();
                 self.sub(ty, &existential)
             }

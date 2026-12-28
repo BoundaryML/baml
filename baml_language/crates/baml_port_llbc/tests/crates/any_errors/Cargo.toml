@@ -1,0 +1,10 @@
+[package]
+name = "any_errors"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+
+[workspace]

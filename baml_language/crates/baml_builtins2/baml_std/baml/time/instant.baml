@@ -203,22 +203,6 @@ class Instant {
         }
     }
 
-    /// The later of `self` and `other`; `self` if they are the same instant.
-    function max(self, other: Instant) -> Instant throws never {
-        if (other._nanoseconds > self._nanoseconds) {
-            other
-        } else {
-            self
-        }
-    }
-    /// The earlier of `self` and `other`; `self` if they are the same instant.
-    function min(self, other: Instant) -> Instant throws never {
-        if (other._nanoseconds < self._nanoseconds) {
-            other
-        } else {
-            self
-        }
-    }
     /// How far apart `self` and `other` are, regardless of which came first.
     ///
     /// Never negative, and commutative: swapping `self` and `other` does not
@@ -316,5 +300,12 @@ implement root.ops.Subtract<Instant> for Instant {
         Duration {
             _nanoseconds: self._nanoseconds - other._nanoseconds,
         }
+    }
+}
+
+/// Orders instants in time: the earlier of two is the lesser.
+implement root.ops.Compare for Instant {
+    function cmp(self, other: Self) -> root.ops.Ordering throws never {
+        self._nanoseconds.cmp(other._nanoseconds)
     }
 }

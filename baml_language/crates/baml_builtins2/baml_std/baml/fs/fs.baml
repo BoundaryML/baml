@@ -241,6 +241,13 @@ class Metadata {
     /// Unix execute bits; on Windows true for regular files.
     is_executable: bool,
     modified_ms: int?,
+    /// When the contents last changed; `null` where the platform doesn't say.
+    modified: root.time.Instant?,
+    /// When the file was last read; `null` where the platform doesn't say.
+    accessed: root.time.Instant?,
+    /// When the file was created; `null` where the platform or the file
+    /// system doesn't say.
+    created: root.time.Instant?,
 }
 
 //baml:effects FsRead

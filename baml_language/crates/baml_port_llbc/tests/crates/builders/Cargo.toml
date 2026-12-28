@@ -1,0 +1,10 @@
+[package]
+name = "builders"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+args = { path = "args" }
+
+[workspace]

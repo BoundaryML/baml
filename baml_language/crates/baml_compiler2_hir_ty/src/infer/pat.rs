@@ -1440,8 +1440,13 @@ impl<'db> InferenceContext<'db> {
             let index = declared.iter().position(|(field, _)| field == name);
             match index {
                 Some(index) => {
-                    let field_ty = self
-                        .pattern_field_ty(&crate::impls::interned_ty(&declared[index].1), &args);
+                    // Normalized like a match scrutinee, so a field typed by
+                    // an alias of a union attributes sub-patterns to members.
+                    let field_ty =
+                        self.matrix_scrut(&self.pattern_field_ty(
+                            &crate::impls::interned_ty(&declared[index].1),
+                            &args,
+                        ));
                     let outcome = self.lower_pattern(body, *field_pat, &field_ty);
                     field_covers &= outcome.covers_type;
                     sub_dpats[index] = Some(outcome.dpat);

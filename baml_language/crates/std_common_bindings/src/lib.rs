@@ -7640,6 +7640,9 @@ pub mod fs {
             pub is_dir: bool,
             pub is_executable: bool,
             pub modified_ms: ::core::option::Option<i64>,
+            pub modified: ::core::option::Option<crate::time::Instant::Owned>,
+            pub accessed: ::core::option::Option<crate::time::Instant::Owned>,
+            pub created: ::core::option::Option<crate::time::Instant::Owned>,
         }
         impl ::baml_native_rt::__glue::__BamlOwned for Owned {
             type Marker = Instance;
@@ -7674,6 +7677,21 @@ pub mod fs {
                             ::baml_native_rt::__glue::instance_get_field(raw, 3usize)
                         })
                     },
+                    modified: unsafe {
+                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
+                            ::baml_native_rt::__glue::instance_get_field(raw, 4usize)
+                        })
+                    },
+                    accessed: unsafe {
+                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
+                            ::baml_native_rt::__glue::instance_get_field(raw, 5usize)
+                        })
+                    },
+                    created: unsafe {
+                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
+                            ::baml_native_rt::__glue::instance_get_field(raw, 6usize)
+                        })
+                    },
                 }
             }
         }
@@ -7699,11 +7717,23 @@ pub mod fs {
                 let __v =
                     unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.modified_ms, ctx) };
                 let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
+                let __v =
+                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.modified, ctx) };
+                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
+                let __v =
+                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.accessed, ctx) };
+                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
+                let __v =
+                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.created, ctx) };
+                let __s6 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
                 let __fields = [
                     unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s3) },
+                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s4) },
+                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s5) },
+                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s6) },
                 ];
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(
@@ -7764,6 +7794,9 @@ pub mod fs {
             is_dir: bool,
             is_executable: bool,
             modified_ms: ::core::option::Option<i64>,
+            modified: ::core::option::Option<crate::__rt::Root<'s, crate::time::Instant::Instance>>,
+            accessed: ::core::option::Option<crate::__rt::Root<'s, crate::time::Instant::Instance>>,
+            created: ::core::option::Option<crate::__rt::Root<'s, crate::time::Instant::Instance>>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
             unsafe extern "C" {
                 static __baml_class_4_baml_1_2_fs_8_Metadata: *const u8;
@@ -7782,11 +7815,20 @@ pub mod fs {
                 let __v =
                     unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(modified_ms, __ctx) };
                 let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
+                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(modified, __ctx) };
+                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
+                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(accessed, __ctx) };
+                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
+                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(created, __ctx) };
+                let __s6 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
                 let __fields = [
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
+                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
+                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s5) },
+                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s6) },
                 ];
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(
@@ -14092,6 +14134,8 @@ pub mod sys {
             pub platform: ::std::string::String,
             pub architecture: ::std::string::String,
             pub cpu_count: i64,
+            pub stdin_is_terminal: bool,
+            pub stdout_is_terminal: bool,
             pub stderr_is_terminal: bool,
         }
         impl ::baml_native_rt::__glue::__BamlOwned for Owned {
@@ -14122,9 +14166,19 @@ pub mod sys {
                             ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
                         })
                     },
-                    stderr_is_terminal: unsafe {
+                    stdin_is_terminal: unsafe {
                         ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
                             ::baml_native_rt::__glue::instance_get_field(raw, 3usize)
+                        })
+                    },
+                    stdout_is_terminal: unsafe {
+                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
+                            ::baml_native_rt::__glue::instance_get_field(raw, 4usize)
+                        })
+                    },
+                    stderr_is_terminal: unsafe {
+                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
+                            ::baml_native_rt::__glue::instance_get_field(raw, 5usize)
                         })
                     },
                 }
@@ -14150,14 +14204,24 @@ pub mod sys {
                     unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.cpu_count, ctx) };
                 let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
                 let __v = unsafe {
-                    ::baml_native_rt::__glue::__ToRawVal::to_raw(self.stderr_is_terminal, ctx)
+                    ::baml_native_rt::__glue::__ToRawVal::to_raw(self.stdin_is_terminal, ctx)
                 };
                 let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
+                let __v = unsafe {
+                    ::baml_native_rt::__glue::__ToRawVal::to_raw(self.stdout_is_terminal, ctx)
+                };
+                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
+                let __v = unsafe {
+                    ::baml_native_rt::__glue::__ToRawVal::to_raw(self.stderr_is_terminal, ctx)
+                };
+                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
                 let __fields = [
                     unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s3) },
+                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s4) },
+                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s5) },
                 ];
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(
@@ -14220,6 +14284,8 @@ pub mod sys {
             platform: crate::__rt::Root<'s, crate::__rt::Str>,
             architecture: crate::__rt::Root<'s, crate::__rt::Str>,
             cpu_count: i64,
+            stdin_is_terminal: bool,
+            stdout_is_terminal: bool,
             stderr_is_terminal: bool,
         ) -> ::baml_native_rt::Root<'s, Instance> {
             unsafe extern "C" {
@@ -14237,14 +14303,24 @@ pub mod sys {
                 let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(cpu_count, __ctx) };
                 let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
                 let __v = unsafe {
-                    ::baml_native_rt::__glue::__ToRawVal::to_raw(stderr_is_terminal, __ctx)
+                    ::baml_native_rt::__glue::__ToRawVal::to_raw(stdin_is_terminal, __ctx)
                 };
                 let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
+                let __v = unsafe {
+                    ::baml_native_rt::__glue::__ToRawVal::to_raw(stdout_is_terminal, __ctx)
+                };
+                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
+                let __v = unsafe {
+                    ::baml_native_rt::__glue::__ToRawVal::to_raw(stderr_is_terminal, __ctx)
+                };
+                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
                 let __fields = [
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
+                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
+                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s5) },
                 ];
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(

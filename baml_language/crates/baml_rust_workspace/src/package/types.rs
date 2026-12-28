@@ -742,6 +742,7 @@ impl<'a> Types<'a> {
             | RustTy::Bool
             | RustTy::BigInt
             | RustTy::OsThread
+            | RustTy::RustClass { .. }
             | RustTy::Null => true,
             _ => false,
         }

@@ -218,3 +218,11 @@ implement root.ops.Negate for Duration {
         }
     }
 }
+
+/// Orders durations by their signed length, so a negative one is less than
+/// zero. Compare their `abs()` to order by magnitude.
+implement root.ops.Compare for Duration {
+    function cmp(self, other: Self) -> root.ops.Ordering throws never {
+        self._nanoseconds.cmp(other._nanoseconds)
+    }
+}

@@ -1,0 +1,127 @@
+Subject: [PATCH 8/9] Compute the marker traits of a generic ADT, given those of
+ its type parameters
+
+A crate that uses a type of another without its contents (a struct with
+private fields) cannot tell from the fields whether an instantiation of
+it is Send. The declaration now says, for a type with type parameters,
+which markers it has when all its type parameters have them, where it
+said nothing.
+---
+ charon/src/ast/items/type_decl.rs             |  5 +-
+ .../translate/translate_items.rs              | 65 ++++++++++++++++---
+ 2 files changed, 60 insertions(+), 10 deletions(-)
+
+diff --git a/charon/src/ast/items/type_decl.rs b/charon/src/ast/items/type_decl.rs
+index d1a169869..e19560b40 100644
+--- a/charon/src/ast/items/type_decl.rs
++++ b/charon/src/ast/items/type_decl.rs
+@@ -41,8 +41,9 @@ pub struct TypeDecl {
+     pub monomorphic_layouts: SeqHashMap<GenericArgs, TargetLayouts>,
+     /// The metadata associated with a pointer to the type.
+     pub ptr_metadata: PtrMetadata,
+-    /// Which built-in marker traits are implemented by this type. This is only known for
+-    /// monomorphic types.
++    /// Which built-in marker traits are implemented by this type. For a type with type
++    /// parameters, each marker is the one the type has when all its type parameters have that
++    /// marker; this is only known for ADTs.
+     pub marker_traits: Option<Box<ImplementsMarkerTraits>>,
+ }
+ 
+diff --git a/charon/src/bin/charon-driver/translate/translate_items.rs b/charon/src/bin/charon-driver/translate/translate_items.rs
+index a69032fcb..8151d6a83 100644
+--- a/charon/src/bin/charon-driver/translate/translate_items.rs
++++ b/charon/src/bin/charon-driver/translate/translate_items.rs
+@@ -405,11 +405,12 @@ impl<'tcx> ItemTransCtx<'tcx, '_> {
+                 .collect(),
+         );
+         let ptr_metadata = self.translate_ptr_metadata(span, def.this())?;
+-        // We compute the marker traits. We can not compute markers when the type
+-        // is generic (because the answer might depend on the markers of the parameters),
+-        // but when the only generics are lifetimes we can, since lifetimes do not affect
+-        // the marker traits.
+-        let marker_traits = (!def.this().mentions_non_lt_param).then(|| {
++        // We compute the marker traits. When the only generics are lifetimes this is a plain
++        // question, since lifetimes do not affect the marker traits. For a type with type
++        // parameters the answer may depend on the markers of the parameters, so we compute each
++        // marker assuming that all the type parameters have that same marker: this is what the
++        // users of an opaque type need in order to tell the markers of an instantiation.
++        let marker_traits = if !def.this().mentions_non_lt_param {
+             let ty = def.type_of(&self.frontend_state).unwrap();
+             let tcx = self.frontend_state.base().tcx;
+             let typing_env = self.frontend_state.typing_env();
+@@ -419,14 +420,20 @@ impl<'tcx> ItemTransCtx<'tcx, '_> {
+                     .kind
+                     .is_error()
+             };
+-            Box::new(ImplementsMarkerTraits {
++            Some(Box::new(ImplementsMarkerTraits {
+                 is_sized: ty.is_sized(tcx, typing_env),
+                 is_send: implements(tcx.get_diagnostic_item(sym::Send).unwrap()),
+                 is_sync: implements(tcx.lang_items().sync_trait().unwrap()),
+                 is_freeze: ty.is_freeze(tcx, typing_env),
+                 is_unpin: ty.is_unpin(tcx, typing_env),
+-            })
+-        });
++            }))
++        } else if let front::FullDefKind::Adt(_) = def.kind()
++            && let Some(def_id) = def.def_id().as_real_def_id()
++        {
++            Some(Box::new(self.markers_given_those_of_params(def_id)))
++        } else {
++            None
++        };
+         Ok(TypeDecl {
+             def_id: trans_id,
+             item_meta,
+@@ -440,6 +447,48 @@ impl<'tcx> ItemTransCtx<'tcx, '_> {
+         })
+     }
+ 
++    /// The marker traits of the generic ADT `def_id`, each computed under the assumption that
++    /// every type parameter of the ADT implements that marker.
++    fn markers_given_those_of_params(
++        &self,
++        def_id: rustc_span::def_id::DefId,
++    ) -> ImplementsMarkerTraits {
++        use rustc_trait_selection::infer::{InferCtxtExt, TyCtxtInferExt};
++        use ty::Upcast;
++
++        let tcx = self.frontend_state.base().tcx;
++        let ty = tcx
++            .type_of(def_id)
++            .instantiate_identity()
++            .skip_normalization();
++        let own_env = tcx.param_env(def_id);
++        let params: Vec<ty::Ty<'tcx>> = tcx
++            .generics_of(def_id)
++            .own_params
++            .iter()
++            .filter(|p| matches!(p.kind, ty::GenericParamDefKind::Type { .. }))
++            .map(|p| ty::Ty::new_param(tcx, p.index, p.name))
++            .collect();
++        let implements = |trait_id| {
++            let assumed = params.iter().map(|p| -> ty::Clause<'tcx> {
++                ty::TraitRef::new(tcx, trait_id, [*p]).upcast(tcx)
++            });
++            let param_env = own_env.extend(tcx, assumed);
++            let infcx = tcx.infer_ctxt().build(ty::TypingMode::PostAnalysis);
++            infcx
++                .type_implements_trait(trait_id, [ty], param_env)
++                .must_apply_modulo_regions()
++        };
++        let own_typing_env = ty::TypingEnv::new(own_env, ty::TypingMode::PostAnalysis);
++        ImplementsMarkerTraits {
++            is_sized: ty.is_sized(tcx, own_typing_env),
++            is_send: implements(tcx.get_diagnostic_item(sym::Send).unwrap()),
++            is_sync: implements(tcx.lang_items().sync_trait().unwrap()),
++            is_freeze: implements(tcx.lang_items().freeze_trait().unwrap()),
++            is_unpin: implements(tcx.lang_items().unpin_trait().unwrap()),
++        }
++    }
++
+     /// Translate one function.
+     #[tracing::instrument(skip(self, item_meta, def))]
+     pub fn translate_fun_decl(
+-- 
+2.56.1
+

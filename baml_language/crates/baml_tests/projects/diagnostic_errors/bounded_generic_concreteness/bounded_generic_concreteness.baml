@@ -210,3 +210,21 @@ implement Combinable for Sole {
 }
 
 type MaybeA = "a" | string
+
+interface IntoErr<E> {
+}
+
+class ErrPair<A, E> {
+    a A
+}
+
+implements<A extends IntoErr<E>, E> Combinable for ErrPair<A, E> {
+    function combine(self, other: Self) -> string throws never { "pair" }
+}
+
+// `E` is never pinned, so the bound `IntoErr<E>` the rejection names still
+// holds an unsolved variable when the diagnostic is built.
+function unknown_argument_for_bound_with_unsolved_variable(k: unknown) -> void {
+    let p = ErrPair { a: k };
+    pair(p, p);
+}
