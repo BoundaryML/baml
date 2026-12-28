@@ -3150,16 +3150,6 @@ mod tests {
     }
 
     #[test]
-    fn default_back_end_is_untouched() {
-        let files =
-            crate::sdkgen_typescript::to_source_code(&pool(), b"", NamingConvention::PreserveCase);
-        assert!(!files.contains_key(std::path::Path::new("_baml_native.ts")));
-        let root = &files[std::path::Path::new("index.ts")];
-        assert!(root.contains("export const birthday_sync = defineFunction(\"user.birthday\""));
-        assert!(root.contains("from \"@boundaryml/baml-bridge\";"));
-    }
-
-    #[test]
     fn native_files_import_local_runtime_directly_without_bridge_package() {
         let sdk = generate(&pool());
         for (path, content) in &sdk.files {

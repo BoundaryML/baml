@@ -23,7 +23,7 @@ fn rust_classes_of_two_packages() {
         if cfg!(windows) && command[0] == "test" {
             continue;
         }
-        let output = run(&copy, &command);
+        let output = run(&copy, command);
         assert!(output.status.success(), "{command:?}\n{}", text(&output));
     }
 }

@@ -49,7 +49,7 @@ fn baml_tests_pass(workspace: &Path, options: &[&str]) {
         if cfg!(windows) && command[0] == "test" {
             continue;
         }
-        let args = [&command, options].concat();
+        let args = [command, options].concat();
         let output = run(&copy, &args);
         assert!(output.status.success(), "{args:?}\n{}", text(&output));
     }
