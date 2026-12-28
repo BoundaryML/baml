@@ -231,7 +231,7 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 55: `InterfaceDef` (`ObjectWire::Interface`) gained `assoc_count`
 /// so runtime reflection distinguishes unpinned generic interfaces from concrete
 /// interfaces.
-/// Version 56: BEP-104 `default implements<T> I for T` — `ExportedType::Interface`
+/// Version 56: BEP-104 `default implements<T> I for T` — exported interfaces
 /// and `LocalInterfaceDecl` gained `default_impl`, `FuncKey` gained
 /// `DefaultImplMethod`, and `FunctionIdentity` gained
 /// `InterfaceDefaultImplMethod`.
