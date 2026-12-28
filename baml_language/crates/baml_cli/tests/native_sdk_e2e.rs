@@ -46,10 +46,6 @@ use std::{
 };
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native_sdk");
-const COMPLEX_TYPES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../sdk_tests/fixtures/type_shapes/baml_src/complex_models/types.baml"
-);
 
 struct Project {
     dir: PathBuf,
@@ -237,7 +233,6 @@ fn project() -> &'static Project {
             .join(std::process::id().to_string());
         let _ = fs::remove_dir_all(&dir);
         copy_dir(Path::new(FIXTURE), &dir);
-        fs::copy(COMPLEX_TYPES, dir.join("baml_src/complex.baml")).unwrap();
         fs::write(
             dir.join("baml.toml"),
             "[package]\nname = \"native_sdk\"\n\n\

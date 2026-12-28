@@ -761,16 +761,22 @@ unsafe fn write_return_value(
     return_ty: *const TypeObject,
     stdout: &mut dyn Write,
 ) -> Result<(), String> {
+    let force_json = std::env::var_os("BAML_CLI_OUTPUT_FORMAT").is_some_and(|v| v == "json");
     if val.is_null() {
-        return Ok(());
+        return if force_json {
+            writeln!(stdout, "null").map_err(|e| e.to_string())
+        } else {
+            Ok(())
+        };
     }
-    let is_plain_scalar = val.as_boolean().is_some()
-        || val.as_int().is_some()
-        || val.as_float().is_some()
-        || matches!(
-            unsafe { value_layout(val) },
-            Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice)
-        );
+    let is_plain_scalar = !force_json
+        && (val.as_boolean().is_some()
+            || val.as_int().is_some()
+            || val.as_float().is_some()
+            || matches!(
+                unsafe { value_layout(val) },
+                Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice)
+            ));
     if is_plain_scalar {
         let text = unsafe { format_value_to_string(worker, val) }
             .ok_or_else(|| "failed to format scalar".to_string())?;
@@ -1814,6 +1820,9 @@ mod crash_signal_handler {
         static INSTALLED: Once = Once::new();
         register_symbol_resolver_once();
         INSTALLED.call_once(|| unsafe {
+            // Match Rust's `std::rt` startup: ignore SIGPIPE so writes to a
+            // closed pipe or socket return EPIPE instead of killing the process.
+            let _ = libc::signal(libc::SIGPIPE, libc::SIG_IGN);
             let alt = libc::stack_t {
                 ss_sp: (&raw mut ALT_STACK_MEM.0).cast(),
                 ss_size: ALT_STACK_SIZE,

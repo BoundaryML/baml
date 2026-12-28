@@ -93,6 +93,7 @@ insta = { workspace = true }
 prost = { workspace = true }
 pulldown-cmark = { workspace = true }
 tar = { workspace = true }
+tokio = { workspace = true, features = [ "rt-multi-thread" ] }
 wiremock = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]

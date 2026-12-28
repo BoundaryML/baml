@@ -98,6 +98,7 @@ pub const CLAP_STYLING: clap::builder::styling::Styles = {
 /// Cargo-style status reporter.
 pub struct Reporter {
     started: Instant,
+    quiet: bool,
 }
 
 impl Reporter {
@@ -105,13 +106,22 @@ impl Reporter {
     pub fn new() -> Self {
         Self {
             started: Instant::now(),
+            quiet: false,
+        }
+    }
+
+    /// Construct a silent reporter that suppresses all status and finish lines.
+    pub fn quiet() -> Self {
+        Self {
+            started: Instant::now(),
+            quiet: true,
         }
     }
 
     /// Print a one-shot status line that stays in the scrollback —
     /// cargo's `   Compiling foo v0.1.0` shape.
     pub fn status(&self, verb: &str, msg: impl AsRef<str>) {
-        if QUIET.load(Ordering::Relaxed) {
+        if self.quiet || QUIET.load(Ordering::Relaxed) {
             return;
         }
         let line = format_status(verb, msg.as_ref());
@@ -120,7 +130,7 @@ impl Reporter {
 
     /// Mark a new phase with a persistent cargo-style line.
     pub fn spin(&self, verb: &str, msg: impl AsRef<str>) {
-        if QUIET.load(Ordering::Relaxed) || !crate::output::progress() {
+        if self.quiet || QUIET.load(Ordering::Relaxed) || !crate::output::progress() {
             return;
         }
         eprintln!("{}", format_status(verb, msg.as_ref()));
@@ -128,7 +138,7 @@ impl Reporter {
 
     /// Print a final cargo-style "Finished" line with elapsed wall-clock time.
     pub fn finish(&self, verb: &str, msg: impl AsRef<str>) {
-        if QUIET.load(Ordering::Relaxed) {
+        if self.quiet || QUIET.load(Ordering::Relaxed) {
             return;
         }
         // `{:#}` is `HumanDuration`'s alternate form — the compact
