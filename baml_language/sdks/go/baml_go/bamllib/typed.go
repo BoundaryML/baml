@@ -824,6 +824,19 @@ func UnionType(p *Program, members ...func(*Program) (any, error)) (any, error) 
 	return map[string]any{"kind": "union", "members": list}, nil
 }
 
+// TupleType is the type of a tuple of items, as `describe` writes it.
+func TupleType(p *Program, items ...func(*Program) (any, error)) (any, error) {
+	list := make([]any, len(items))
+	for i, item := range items {
+		v, err := item(p)
+		if err != nil {
+			return nil, err
+		}
+		list[i] = v
+	}
+	return map[string]any{"kind": "tuple", "items": list}, nil
+}
+
 // EnumType is the type of enum slot of p.
 func EnumType(p *Program, slot int) (any, error) { return namedType(p, slot, "enum", nil) }
 
@@ -1766,6 +1779,13 @@ func writeTypedNode(w *Writer, p *Program, n *TypeNode, v any, d int) {
 		default:
 			w.FailMismatch("expected bigint, got %T", v)
 		}
+	case "type":
+		t, ok := v.(baml_go.BAMLType)
+		if !ok {
+			w.FailMismatch("expected BAMLType, got %T", v)
+			return
+		}
+		w.ReflectedType(t)
 	case "literal":
 		writeTypedLiteral(w, n, v)
 	case "optional":

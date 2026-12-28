@@ -1,0 +1,42 @@
+[project]
+name = "__PYPROJECT_NAME__"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.0",
+    "cffi>=1.16",
+    # `UNSET` is a `typing_extensions.Sentinel` (PEP 661); recognizing a
+    # sentinel in a type expression needs pyright >= 1.1.410.
+    "typing-extensions>=4.14.0",
+    "pytest>=7",
+    "pytest-asyncio>=0.23",
+    "ruff",
+    "pyright>=1.1.410",
+]
+
+[dependency-groups]
+dev = []
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+pythonpath = ["."]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v"
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["*.pyi"]
+
+[tool.ruff.lint]
+ignore = ["F401", "F821", "E402"]
+
+[tool.pyright]
+include = ["baml_sdk", "*_static.py"]
+exclude = [".venv", "test_*.py"]
+reportUnnecessaryTypeIgnoreComment = true

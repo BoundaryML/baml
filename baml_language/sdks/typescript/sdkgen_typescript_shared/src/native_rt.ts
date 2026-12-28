@@ -509,6 +509,7 @@ export class Reader {
  * sent back through `unknown` (or anywhere a value is self-described) is
  * written as a tuple, as today's back end does, not as a list. */
 const tuples = new WeakSet<object>();
+const tupleTypes = new WeakMap<object, Uint8Array>();
 
 /** `items`, marked as a BAML tuple. */
 export function tupleValue<T extends unknown[]>(items: T): T {
@@ -619,6 +620,7 @@ export const hooks = {
   handleId: null as unknown as (v: unknown) => bigint | undefined,
   /** A handle the library sent with no type (tag 12). */
   untypedHandle: null as unknown as (id: bigint, kind: number) => unknown,
+  typedClosure: null as unknown as (t: any, id: bigint) => unknown,
   isHostValue: null as unknown as (v: unknown) => boolean,
   hostValueBytes: null as unknown as (v: unknown, w: Writer) => void,
   hostValueOfToken: null as unknown as (token: bigint) => unknown,
@@ -853,9 +855,15 @@ export function encAny(v: unknown, w: Writer): void {
   if (Array.isArray(v)) {
     // By index: an Array subclass's own iterator is not what today reads.
     // An array the SDK decoded from a BAML tuple goes back as a tuple (tag
-    // 9), as today's back end keeps it; any other array is a list.
+    // 9, or tag 19 when it carries explicit slot types); any other array is a list.
     const n = v.length;
-    w.u8(tuples.has(v) ? 9 : 7);
+    const carried = tupleTypes.get(v);
+    if (carried !== undefined) {
+      w.u8(19);
+      w.bytesValue(carried);
+    } else {
+      w.u8(tuples.has(v) ? 9 : 7);
+    }
     w.u32(n);
     for (let i = 0; i < n; i++) encAny(v[i], w);
     return;
@@ -926,6 +934,9 @@ export function encAny(v: unknown, w: Writer): void {
   );
 }
 
+/** Sentinel returned for an omitted optional argument (wire tag 20). */
+export const OMITTED: unique symbol = Symbol("baml.omitted");
+
 export function decAny(r: Reader): unknown {
   const tag = r.u8();
   switch (tag) {
@@ -969,6 +980,17 @@ export function decAny(r: Reader): unknown {
       for (let i = 0; i < n; i++) out[i] = decAny(r);
       return tupleValue(out);
     }
+    case 19: {
+      const carried = r.bytesValue();
+      const n = r.u32();
+      const out: unknown[] = new Array(n);
+      for (let i = 0; i < n; i++) out[i] = decAny(r);
+      const t = tupleValue(out);
+      tupleTypes.set(t, carried);
+      return t;
+    }
+    case 20:
+      return OMITTED;
     case 10:
       return decodeInstance(r.u32(), r);
     case 11: {
@@ -1048,6 +1070,31 @@ export function decAt(t: any, r: Reader): unknown {
     for (let i = 0; i < n; i++) out[i] = decAt(items[i], r);
     return tupleValue(out);
   }
+  if (tag === 19 && k === "tuple") {
+    r.p++;
+    const carried = r.bytesValue();
+    const n = r.u32();
+    const items = t.items ?? [];
+    const out: unknown[] = new Array(n);
+    for (let i = 0; i < n; i++) out[i] = decAt(items[i], r);
+    const tv = tupleValue(out);
+    tupleTypes.set(tv, carried);
+    return tv;
+  }
+  if (tag === 20) {
+    r.p++;
+    return OMITTED;
+  }
+  if (tag === 12 && k === "function") {
+    r.p++;
+    const id = r.u64();
+    const kind = r.u8();
+    if (kind === 0 && hooks.typedClosure !== null) {
+      const wrapped = hooks.typedClosure(t, id);
+      if (wrapped !== undefined) return wrapped;
+    }
+    return hooks.untypedHandle(id, kind);
+  }
   return decAny(r);
 }
 
@@ -1114,8 +1161,14 @@ export function decodeTyped(t: any, r: Reader): unknown {
     case "host_value":
       r.u8();
       return hooks.hostValueOfToken(r.u64());
-    case "function":
-      return hooks.untypedHandle(r.u64(), 0);
+    case "function": {
+      const id = r.u64();
+      if (hooks.typedClosure !== null) {
+        const wrapped = hooks.typedClosure(t, id);
+        if (wrapped !== undefined) return wrapped;
+      }
+      return hooks.untypedHandle(id, 0);
+    }
   }
   return decAny(r);
 }

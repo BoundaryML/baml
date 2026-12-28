@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	baml_go "github.com/boundaryml/baml-go"
 	"github.com/boundaryml/baml-go/internal/cffi"
 )
 
@@ -239,8 +240,201 @@ func (p *Program) typeArgJSON(t *cffi.BamlTy) (any, error) {
 		}
 	case *cffi.BamlTy_Unknown:
 		return map[string]any{"kind": "unknown"}, nil
+	case *cffi.BamlTy_Never:
+		return map[string]any{"kind": "never"}, nil
+	case *cffi.BamlTy_MetaType:
+		return map[string]any{"kind": "type"}, nil
 	}
 	return nil, fmt.Errorf("%T cannot be a type argument natively", t.Ty)
+}
+
+// ReflectedType writes a BAMLType value in the typed form (a length-prefixed
+// JSON type description).
+func (w *Writer) ReflectedType(t baml_go.BAMLType) {
+	if w.err != nil {
+		return
+	}
+	proto, err := baml_go.NativeTypeProto(t)
+	if err != nil {
+		w.Fail(err)
+		return
+	}
+	if w.prog == nil || !w.prog.ready() {
+		w.Failf("a BAML type value can only be sent once the library is loaded")
+		return
+	}
+	node, err := w.prog.typeArgJSON(proto)
+	if err != nil {
+		w.Fail(err)
+		return
+	}
+	raw, err := json.Marshal(node)
+	if err != nil {
+		w.Fail(err)
+		return
+	}
+	w.Bytes(raw)
+}
+
+// ReflectedType reads a BAMLType value in the typed form (a length-prefixed
+// JSON type description).
+func (r *Reader) ReflectedType() baml_go.BAMLType {
+	raw := r.Bytes()
+	if r.err != nil {
+		return baml_go.BAMLType{}
+	}
+	var node TypeNode
+	if err := json.Unmarshal(raw, &node); err != nil {
+		r.Failf("invalid BAML type description: %v", err)
+		return baml_go.BAMLType{}
+	}
+	t, err := nodeToBAMLType(r.prog, &node)
+	if err != nil {
+		r.Fail(err)
+		return baml_go.BAMLType{}
+	}
+	return t
+}
+
+// SDReflectedType reads a self-describing BAMLType value (TagType + typed blob).
+func (r *Reader) SDReflectedType() baml_go.BAMLType {
+	if r.Tag(TagType) != TagType {
+		return baml_go.BAMLType{}
+	}
+	return r.ReflectedType()
+}
+
+func nodeToBAMLType(p *Program, n *TypeNode) (baml_go.BAMLType, error) {
+	if n == nil {
+		return baml_go.UnknownBAMLType(), nil
+	}
+	switch n.Kind {
+	case "string":
+		return baml_go.PrimitiveBAMLType(baml_go.StringType), nil
+	case "int":
+		return baml_go.PrimitiveBAMLType(baml_go.IntType), nil
+	case "float":
+		return baml_go.PrimitiveBAMLType(baml_go.FloatType), nil
+	case "bool":
+		return baml_go.PrimitiveBAMLType(baml_go.BoolType), nil
+	case "null":
+		return baml_go.PrimitiveBAMLType(baml_go.NullType), nil
+	case "bytes":
+		return baml_go.PrimitiveBAMLType(baml_go.BytesType), nil
+	case "bigint":
+		return baml_go.PrimitiveBAMLType(baml_go.BigintType), nil
+	case "type":
+		return baml_go.MetaTypeBAMLType(), nil
+	case "unknown":
+		return baml_go.UnknownBAMLType(), nil
+	case "never":
+		return baml_go.NeverBAMLType(), nil
+	case "list":
+		of, err := nodeToBAMLType(p, n.Of)
+		if err != nil {
+			return baml_go.BAMLType{}, err
+		}
+		return baml_go.ListBAMLType(of), nil
+	case "optional":
+		of, err := nodeToBAMLType(p, n.Of)
+		if err != nil {
+			return baml_go.BAMLType{}, err
+		}
+		return baml_go.OptionalBAMLType(of), nil
+	case "map":
+		k, err := nodeToBAMLType(p, n.Key)
+		if err != nil {
+			return baml_go.BAMLType{}, err
+		}
+		v, err := nodeToBAMLType(p, n.MapValue())
+		if err != nil {
+			return baml_go.BAMLType{}, err
+		}
+		return baml_go.MapBAMLType(k, v), nil
+	case "tuple":
+		items := make([]baml_go.BAMLType, len(n.Items))
+		for i, item := range n.Items {
+			t, err := nodeToBAMLType(p, item)
+			if err != nil {
+				return baml_go.BAMLType{}, err
+			}
+			items[i] = t
+		}
+		return baml_go.TupleBAMLType(items...), nil
+	case "union":
+		members := make([]baml_go.BAMLType, len(n.Members))
+		for i, member := range n.Members {
+			t, err := nodeToBAMLType(p, member)
+			if err != nil {
+				return baml_go.BAMLType{}, err
+			}
+			members[i] = t
+		}
+		return baml_go.UnionBAMLType(members...), nil
+	case "literal":
+		if n.Bigint {
+			var s string
+			if err := json.Unmarshal(n.Value, &s); err != nil {
+				return baml_go.BAMLType{}, err
+			}
+			return baml_go.BigintLiteralBAMLType(s), nil
+		}
+		if len(n.Value) > 0 && n.Value[0] == '"' {
+			var s string
+			if err := json.Unmarshal(n.Value, &s); err != nil {
+				return baml_go.BAMLType{}, err
+			}
+			return baml_go.StringLiteralBAMLType(s), nil
+		}
+		text := strings.TrimSpace(string(n.Value))
+		if text == "true" {
+			return baml_go.BoolLiteralBAMLType(true), nil
+		}
+		if text == "false" {
+			return baml_go.BoolLiteralBAMLType(false), nil
+		}
+		if strings.ContainsAny(text, ".eE") {
+			return baml_go.FloatLiteralBAMLType(text), nil
+		}
+		if i, err := strconv.ParseInt(text, 10, 64); err == nil {
+			return baml_go.IntLiteralBAMLType(i), nil
+		}
+		return baml_go.FloatLiteralBAMLType(text), nil
+	case "class":
+		name := n.QualifiedName
+		if name == "" && n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) {
+			name = p.qualify(p.lib.desc.Types[*n.ID].QualifiedName)
+		}
+		if name == "" {
+			name = p.qualify(n.Name)
+		}
+		args := make([]baml_go.BAMLType, len(n.Args))
+		for i, a := range n.Args {
+			t, err := nodeToBAMLType(p, a)
+			if err != nil {
+				return baml_go.BAMLType{}, err
+			}
+			args[i] = t
+		}
+		return baml_go.ClassBAMLType(name, args...), nil
+	case "enum":
+		name := n.QualifiedName
+		if name == "" && n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) {
+			name = p.qualify(p.lib.desc.Types[*n.ID].QualifiedName)
+		}
+		if name == "" {
+			name = p.qualify(n.Name)
+		}
+		if n.Variant != nil && n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) {
+			variants := p.lib.desc.Types[*n.ID].Variants
+			if *n.Variant >= 0 && *n.Variant < len(variants) {
+				return baml_go.EnumVariantBAMLType(name, variants[*n.Variant]), nil
+			}
+		}
+		return baml_go.EnumBAMLType(name), nil
+	default:
+		return baml_go.BAMLType{}, fmt.Errorf("unsupported BAML type kind %q", n.Kind)
+	}
 }
 
 // flatKeyNode is a structural representation of a TypeNode marshaled once per

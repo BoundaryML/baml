@@ -340,6 +340,13 @@ fn nested_functions(
             if !whole && !out.contains(sig) {
                 out.push((**sig).clone());
             }
+            for (_, p) in &sig.params {
+                nested_functions(plan, p, false, out, seen);
+            }
+            nested_functions(plan, &sig.ret, false, out, seen);
+            if let NThrows::Ty(t) = &sig.throws {
+                nested_functions(plan, t, false, out, seen);
+            }
         }
         NTy::Optional(inner) | NTy::List(inner) => nested_functions(plan, inner, false, out, seen),
         NTy::Map(k, v) => {
@@ -827,6 +834,17 @@ pub(crate) const PYTHON_BANNER: &str = "\
 
 ";
 
+/// Native runtime wrapper class for `baml.media.<Kind>`, if `name` is one.
+fn media_py_class(name: &Name) -> Option<&'static str> {
+    match name.to_string().as_str() {
+        "baml.media.Image" => Some("BamlImage"),
+        "baml.media.Audio" => Some("BamlAudio"),
+        "baml.media.Video" => Some("BamlVideo"),
+        "baml.media.Pdf" => Some("BamlPdf"),
+        _ => None,
+    }
+}
+
 /// Error classes the native runtime adds to today's (`BamlError`,
 /// `BamlPanic`), exported next to them from the `baml` package.
 const EXTRA_ERRORS: &[&str] = &[
@@ -1058,7 +1076,7 @@ pub(crate) fn render_codecs(
 
     let mut out = String::new();
     out.push_str(
-        "# pyright: reportOptionalCall=false, reportArgumentType=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false, reportRedeclaration=false, reportGeneralTypeIssues=false, reportOptionalSubscript=false, reportCallIssue=false, reportIndexIssue=false, reportReturnType=false, reportAssignmentType=false, reportOperatorIssue=false, reportOptionalIterable=false\n\
+        "# pyright: reportOptionalCall=false, reportArgumentType=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false, reportRedeclaration=false, reportGeneralTypeIssues=false, reportOptionalSubscript=false, reportCallIssue=false, reportIndexIssue=false, reportReturnType=false, reportAssignmentType=false, reportOperatorIssue=false, reportOptionalIterable=false, reportPossiblyUnboundVariable=false\n\
          # Untyped by design (tables bound when the library loads); the rules above\n\
          # would only flag that, under the SDK tests' pyright settings.\n\
          from __future__ import annotations\n\n\
@@ -1071,7 +1089,7 @@ pub(crate) fn render_codecs(
          from enum import Enum as _Enum\n\n\
          from . import _baml_native as _rt\n\
          from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    NOFIELD, check_json, class_arg, d_any, is_int, is_mapping, is_str, missing_field,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,
-    e_int, e_float, e_bool, e_str, e_bytes, at_field, at_index, at_item, at_entry, where_text,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u, _U64p, _U64u,\n    FnSpec, closure, enc_fn, handle_obj, handle_of, HostValue, host_value_bytes, host_value_of,\n)\n\n\
+    e_int, e_float, e_bool, e_str, e_bytes, at_field, at_index, at_item, at_entry, where_text,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u, _U64p, _U64u,\n    FnSpec, closure, enc_fn, enc_fn_sd, handle_obj, handle_of, HostValue, host_value_bytes, host_value_of,\n)\n\n\
          # Per function: True once the library is loaded, its tables are bound\n\
          # and the library can run it (the runtime sets it).\n_OK = []\n\n\
          _new = object.__new__\n_osa = object.__setattr__\n_BOOL = {True: b\"\\x01\", False: b\"\\x00\"}\n",
@@ -1133,6 +1151,21 @@ pub(crate) fn render_codecs(
             e.py_name.clone(),
             name.to_string(),
         ));
+    }
+    for (d, attr) in [
+        ("baml.media.Image", "BamlImage"),
+        ("baml.media.Audio", "BamlAudio"),
+        ("baml.media.Video", "BamlVideo"),
+        ("baml.media.Pdf", "BamlPdf"),
+    ] {
+        if !all.iter().any(|(existing, ..)| existing == d) {
+            all.push((
+                d.to_string(),
+                format!("f\"{{{SDK_PACKAGE}}}._baml_native\""),
+                attr.to_string(),
+                d.to_string(),
+            ));
+        }
     }
     all.sort();
     for (d, module, attr, fqn) in &all {
@@ -1199,17 +1232,20 @@ pub(crate) fn render_codecs(
     }
     out.push_str("    m = importlib.import_module\n");
     for (i, c) in plan.classes.iter().enumerate() {
-        let Some((leaf, pc)) = classes.get(&c.name) else {
-            continue;
-        };
         let me = &nm.class[i];
-        writeln!(
-            out,
-            "    {me} = getattr(m({}), {})",
-            module_path_expression(leaf),
-            py_string(&pc.py_name)
-        )
-        .unwrap();
+        if let Some(media_attr) = media_py_class(&c.name) {
+            writeln!(out, "    {me} = _rt.{media_attr}").unwrap();
+        } else if let Some((leaf, pc)) = classes.get(&c.name) {
+            writeln!(
+                out,
+                "    {me} = getattr(m({}), {})",
+                module_path_expression(leaf),
+                py_string(&pc.py_name)
+            )
+            .unwrap();
+        } else {
+            continue;
+        }
         let fields: Vec<String> = c.fields.iter().map(|(n, _)| py_string(n)).collect();
         writeln!(
             out,
@@ -1650,35 +1686,50 @@ impl Gen<'_> {
     }
 
     fn class_codec(&mut self, i: usize, c: &baml_sdkgen_types::NClass) {
-        let host: Vec<String> = match self.classes.get(&c.name) {
-            Some((_, pc)) => {
-                let by_wire: HashMap<&str, &str> = pc
-                    .properties()
-                    .iter()
-                    .map(|p| (p.wire_name.as_str(), p.name.as_str()))
-                    .collect();
-                c.fields
-                    .iter()
-                    .map(|(n, _)| by_wire.get(n.as_str()).copied().unwrap_or(n).to_string())
-                    .collect()
+        let is_media = media_py_class(&c.name).is_some();
+        let host: Vec<String> = if is_media {
+            c.fields.iter().map(|(n, _)| n.clone()).collect()
+        } else {
+            match self.classes.get(&c.name) {
+                Some((_, pc)) => {
+                    let by_wire: HashMap<&str, &str> = pc
+                        .properties()
+                        .iter()
+                        .map(|p| (p.wire_name.as_str(), p.name.as_str()))
+                        .collect();
+                    c.fields
+                        .iter()
+                        .map(|(n, _)| by_wire.get(n.as_str()).copied().unwrap_or(n).to_string())
+                        .collect()
+                }
+                None => c.fields.iter().map(|(n, _)| n.clone()).collect(),
             }
-            None => c.fields.iter().map(|(n, _)| n.clone()).collect(),
         };
         let me = self.ctx.names.class[i].clone();
         // Encoder.
         self.begin(false);
         writeln!(self.out, "def e_{me}(v, w):  # {}", c.name).unwrap();
-        // An instance (or a subclass), or a dict validated into the class,
-        // as today; an unrelated object with the right attributes is not.
-        match &self.ctx.names.open[i] {
-            None => self.line(
+        if is_media {
+            self.line(
                 1,
-                &format!("if type(v) is not {me}: v = class_arg({me}, v)"),
-            ),
-            Some(open) => self.line(
-                1,
-                &format!("if not isinstance(v, {open}): v = class_arg({me}, v)"),
-            ),
+                &format!(
+                    "if not isinstance(v, {me}): bad_value({}, v)",
+                    py_string(c.name.name())
+                ),
+            );
+        } else {
+            // An instance (or a subclass), or a dict validated into the class,
+            // as today; an unrelated object with the right attributes is not.
+            match &self.ctx.names.open[i] {
+                None => self.line(
+                    1,
+                    &format!("if type(v) is not {me}: v = class_arg({me}, v)"),
+                ),
+                Some(open) => self.line(
+                    1,
+                    &format!("if not isinstance(v, {open}): v = class_arg({me}, v)"),
+                ),
+            }
         }
         for ((wire, t), h) in c.fields.iter().zip(&host) {
             // A missing field is the SDK's refusal (an ArgError), as today,
@@ -1717,12 +1768,14 @@ impl Gen<'_> {
             1,
             &format!("_osa(o, \"__dict__\", {{{}}})", dict.join(", ")),
         );
-        self.line(
-            1,
-            &format!(
-                "_osa(o, \"__pydantic_fields_set__\", set({me}_fields)); _osa(o, \"__pydantic_extra__\", None); _osa(o, \"__pydantic_private__\", None)"
-            ),
-        );
+        if !is_media {
+            self.line(
+                1,
+                &format!(
+                    "_osa(o, \"__pydantic_fields_set__\", set({me}_fields)); _osa(o, \"__pydantic_extra__\", None); _osa(o, \"__pydantic_private__\", None)"
+                ),
+            );
+        }
         self.line(1, "return o, p");
         self.out.push('\n');
     }
@@ -2003,9 +2056,32 @@ impl Gen<'_> {
                 format!("({}, {pos})", py_string(site))
             })
             .collect();
+        let mut extra = String::new();
+        let has_opt = sig.optional.iter().any(|&o| o);
+        let has_fn_param = sig
+            .params
+            .iter()
+            .any(|(_, t)| matches!(t, NTy::Function(_)));
+        if has_opt || has_fn_param {
+            let opt_tuple = py_tuple_items(sig.optional.iter().map(|&o| {
+                if o {
+                    "True".to_string()
+                } else {
+                    "False".to_string()
+                }
+            }));
+            let _ = write!(extra, ", ({opt_tuple})");
+        }
+        if has_fn_param {
+            let pspecs = py_tuple_items(sig.params.iter().map(|(_, t)| match t {
+                NTy::Function(inner) => self.ctx.fn_name(inner).to_string(),
+                _ => "None".to_string(),
+            }));
+            let _ = write!(extra, ", lambda: ({pspecs})");
+        }
         writeln!(
             self.out,
-            "{me} = FnSpec(({}), {me}_result, {throws}, {me}_args, {}, ({}))\n",
+            "{me} = FnSpec(({}), {me}_result, {throws}, {me}_args, {}, ({}){extra})\n",
             py_tuple_items(names.into_iter()),
             py_string(&NTy::Function(Box::new(sig.clone())).key(&self.ctx.plan)),
             py_tuple_items(sites.into_iter()),
@@ -2150,7 +2226,10 @@ impl Gen<'_> {
             }
             // Function types are only whole parameters and results: never
             // self-described.
-            NTy::Function(_) => self.line(ind, "raise ArgError(\"a function cannot cross here\")"),
+            NTy::Function(sig) => {
+                let spec = self.ctx.fn_name(sig);
+                self.line(ind, &format!("enc_fn_sd({expr}, w, {spec})"));
+            }
             NTy::HostValue => self.line(ind, &format!("w += host_value_bytes({expr})")),
             NTy::TypeParam(_) | NTy::TypeVal | NTy::Future(..) => {
                 self.line(ind, "raise ArgError(\"unsupported native value shape\")");
@@ -2194,9 +2273,11 @@ impl Gen<'_> {
             NTy::Bytes => format!("isinstance({v}, (bytes, bytearray))"),
             NTy::Class(n, targs) => {
                 let me = self.ctx.class_name(n, targs);
-                // An instance of a generic class is of a parametrized
-                // subclass (`Box[int]`), never exactly `Box`.
-                if exact && targs.is_empty() {
+                if media_py_class(n).is_some() {
+                    format!("isinstance({v}, {me})")
+                } else if exact && targs.is_empty() {
+                    // An instance of a generic class is of a parametrized
+                    // subclass (`Box[int]`), never exactly `Box`.
                     format!("type({v}) is {me}")
                 } else {
                     // A subclass, or a dict validated into the class (as today).

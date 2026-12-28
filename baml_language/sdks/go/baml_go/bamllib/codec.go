@@ -36,6 +36,9 @@ const (
 	TagHostFn       = 15
 	TagMember       = 16
 	TagHostValue    = 17
+	TagType         = 18
+	TagTypedTuple   = 19
+	TagOmitted      = 20
 )
 
 // Writer appends values in the byte format. Its buffer belongs to the call
@@ -59,6 +62,32 @@ type Writer struct {
 	// WithTypeArg overrides.
 	paramTypes []ParamDesc
 	paramIndex int
+}
+
+// TryOmitted consumes an omitted optional argument tag (TagOmitted) if present.
+func (r *Reader) TryOmitted() bool {
+	if r.err == nil && r.P < len(r.B) && r.B[r.P] == TagOmitted {
+		r.P++
+		return true
+	}
+	return false
+}
+
+// TupleTag reads TagTuple or TagTypedTuple (skipping any carried type
+// descriptor) and reports whether one was present.
+func (r *Reader) TupleTag() bool {
+	switch r.PeekTag() {
+	case TagTuple:
+		r.P++
+		return true
+	case TagTypedTuple:
+		r.P++
+		_ = r.Bytes()
+		return r.err == nil
+	default:
+		r.Tag(TagTuple)
+		return false
+	}
 }
 
 // HostFn writes a Go function for a function-typed parameter: kind 1 and

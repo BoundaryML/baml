@@ -1,0 +1,30 @@
+[package]
+name = "sdk_test_codegen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "sdk_test_codegen"
+path = "src/main.rs"
+
+[dependencies]
+sdk_test_harness_runner = { path = "../harness_runner" }
+baml_version = { workspace = true }
+sdkgen_python_pydantic2 = { workspace = true }
+sdkgen_go = { workspace = true }
+sdkgen_typescript_shared = { workspace = true }
+sdkgen_rust = { workspace = true }
+baml_sdkgen_types = { workspace = true }
+baml_base = { workspace = true }
+baml_db = { workspace = true }
+baml_mir_linker = { workspace = true }
+baml_sdkpool = { workspace = true }
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false
