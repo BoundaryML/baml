@@ -784,6 +784,31 @@ fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
         err.to_string().contains("BcuFileId(99)"),
         "unexpected error: {err}"
     );
+
+    // Corrupted arity > locals.len() - 1 must also fail deserialization.
+    let mut bad_arity = export_interface(&db, root);
+    bad_arity.inline_mir.bodies[0].arity = 50;
+    let bytes = borsh::to_vec(&bad_arity).expect("encode bad arity");
+    let err = borsh::from_slice::<baml_bcu::BcuMeta>(&bytes)
+        .expect_err("corrupted inline_mir arity must be rejected on deserialize");
+    assert!(
+        err.to_string().contains("arity 50"),
+        "unexpected error: {err}"
+    );
+
+    // Corrupted BlockId in entry must also fail deserialization.
+    let mut bad_block = export_interface(&db, root);
+    if let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &mut bad_block.inline_mir.bodies[0].kind
+    {
+        body.entry = baml_bcu::mir::BlockId(99);
+    }
+    let bytes = borsh::to_vec(&bad_block).expect("encode bad block");
+    let err = borsh::from_slice::<baml_bcu::BcuMeta>(&bytes)
+        .expect_err("corrupted inline_mir BlockId must be rejected on deserialize");
+    assert!(
+        err.to_string().contains("BlockId(99)"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]
