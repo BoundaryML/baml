@@ -450,7 +450,7 @@ pub fn interface(
                 default,
             })
             .collect(),
-        structural_default: None,
+        tuple_compare_default: None,
         default_impl: None,
     })
 }

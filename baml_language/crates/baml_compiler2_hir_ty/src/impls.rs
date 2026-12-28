@@ -1873,14 +1873,6 @@ pub(crate) fn all_impl_facts(
     out
 }
 
-const STRUCTURAL_INTERFACES: &[(&[&str], &str, baml_type::StructuralInterface)] = &[
-    (&[], "ToString", baml_type::StructuralInterface::ToString),
-    (&[], "ToJson", baml_type::StructuralInterface::ToJson),
-    (&[], "FromJson", baml_type::StructuralInterface::FromJson),
-    (&["ops"], "Equals", baml_type::StructuralInterface::Equals),
-    (&["ops"], "Compare", baml_type::StructuralInterface::Compare),
-];
-
 /// Whether `name` is the stdlib's `baml.json.json`, never a user alias with
 /// the same spelling.
 pub(crate) fn is_json_alias(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> bool {
@@ -1889,47 +1881,14 @@ pub(crate) fn is_json_alias(db: &dyn baml_compiler2_hir::Db, name: &DeclName) ->
         && name.name().as_str() == "json"
 }
 
-/// Recognize trusted language declarations, never user interfaces with the same spelling.
-pub fn structural_interface(
-    db: &dyn baml_compiler2_hir::Db,
-    name: &DeclName,
-) -> Option<baml_type::StructuralInterface> {
-    if !lang_roots(db).is(baml_base::LangPackage::Baml, name.root()) {
-        return None;
-    }
-    STRUCTURAL_INTERFACES
-        .iter()
-        .find_map(|(namespace, item, kind)| {
-            (name
-                .namespace()
-                .iter()
-                .map(Name::as_str)
-                .eq(namespace.iter().copied())
-                && name.name().as_str() == *item)
-                .then_some(*kind)
-        })
-}
-
-/// The unconditional defaults. Conditional defaults must prove receiver eligibility.
-pub(crate) fn structural_interface_roots(db: &dyn baml_compiler2_hir::Db) -> Vec<InferInterface> {
-    let Some(root) = lang_roots(db).get(baml_base::LangPackage::Baml) else {
-        return Vec::new();
-    };
-    STRUCTURAL_INTERFACES
-        .iter()
-        .filter(|(_, _, kind)| !kind.is_conditional())
-        .map(|(namespace, item, _)| {
-            InferInterface::new(
-                DeclName::in_root(
-                    root,
-                    namespace.iter().map(Name::new).collect(),
-                    Name::new(item),
-                ),
-                Box::new([]),
-                Box::new([]),
-            )
-        })
-        .collect()
+/// Whether `name` is `baml.ops.Compare` (the single conditionally tuple-derived
+/// ordering interface; all 4 unconditional stdlib defaults — `ToString`,
+/// `ToJson`, `FromJson`, `Equals` — are regular `default implements<T>` blocks
+/// in `baml_std`).
+pub fn is_compare_interface(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> bool {
+    lang_roots(db).is(baml_base::LangPackage::Baml, name.root())
+        && name.namespace().iter().map(Name::as_str).eq(["ops"])
+        && name.name().as_str() == "Compare"
 }
 
 /// Reference to an interface's universal `default implements<T> I for T` block
@@ -2108,13 +2067,14 @@ pub(crate) fn direct_default_impl_packages(
 }
 
 /// All unconditional `default implements` interfaces directly visible to `viewer`
-/// (BEP-104 Rule 4), including `baml`'s built-in unconditional defaults (`ToString`,
-/// `ToJson`, `FromJson`, `Equals`) with zero special precedence.
+/// (BEP-104 Rule 4), uniformly discovering `baml` (`ToString`, `ToJson`,
+/// `FromJson`, `Equals`), `viewer`, and `viewer`'s direct `[dependencies]` with
+/// zero special cases.
 pub fn direct_default_impl_roots(
     db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
 ) -> Vec<InferInterface> {
-    let mut roots = structural_interface_roots(db);
+    let mut roots = Vec::new();
     for pkg in direct_default_impl_packages(db, viewer) {
         for (qtn, _) in &package_default_impls(db, pkg).0 {
             let iface = InferInterface::new(qtn.clone(), Box::new([]), Box::new([]));
@@ -2148,7 +2108,11 @@ pub(crate) fn default_root_applies(
     receiver: &Ty,
     interface: &InferInterface,
 ) -> bool {
-    structural_root_applies(db, facts, receiver, interface)
+    if is_compare_interface(db, &interface.name) {
+        derived_tuple_compare(db, facts, receiver, interface) == Some(true)
+    } else {
+        true
+    }
 }
 
 /// All default-impl interface roots applicable to `receiver` and directly
@@ -2166,41 +2130,14 @@ pub(crate) fn applicable_default_interface_roots(
 }
 
 /// Whether every admissible type unconditionally implements `interface` via
-/// either a `default implements<T> I for T` block (BEP-104) or one of the 4
-/// built-in unconditional structural interfaces.
+/// a `default implements<T> I for T` block (BEP-104).
 pub fn has_unconditional_default(
-    db: &dyn baml_compiler2_hir::Db,
-    interface: &InferInterface,
-) -> bool {
-    if !interface.generics.is_empty() || !interface.associated_types.is_empty() {
-        return false;
-    }
-    is_structural_interface(db, interface) || interface_default_impl(db, &interface.name).is_some()
-}
-
-/// Whether every admissible type implements this interface without a bound.
-pub(crate) fn is_structural_interface(
     db: &dyn baml_compiler2_hir::Db,
     interface: &InferInterface,
 ) -> bool {
     interface.generics.is_empty()
         && interface.associated_types.is_empty()
-        && structural_interface(db, &interface.name).is_some_and(|kind| !kind.is_conditional())
-}
-
-/// Whether `receiver` implements a root from [`visible_default_interface_candidates`].
-pub(crate) fn structural_root_applies(
-    db: &dyn baml_compiler2_hir::Db,
-    facts: &crate::facts::Facts<'_>,
-    receiver: &Ty,
-    interface: &InferInterface,
-) -> bool {
-    match structural_interface(db, &interface.name) {
-        Some(baml_type::StructuralInterface::Compare) => {
-            derived_tuple_compare(db, facts, receiver, interface) == Some(true)
-        }
-        _ => true,
-    }
+        && interface_default_impl(db, &interface.name).is_some()
 }
 
 pub(crate) fn compare_interface_root(db: &dyn baml_compiler2_hir::Db) -> Option<InferInterface> {
@@ -2221,10 +2158,10 @@ pub(crate) fn conditional_structural_verdict(
     if !interface.generics.is_empty() || !interface.associated_types.is_empty() {
         return None;
     }
-    match structural_interface(db, &interface.name)? {
-        baml_type::StructuralInterface::Compare => derived_tuple_compare(db, facts, ty, interface),
-        _ => None,
+    if !is_compare_interface(db, &interface.name) {
+        return None;
     }
+    derived_tuple_compare(db, facts, ty, interface)
 }
 
 pub(crate) fn derived_tuple_compare(
@@ -2273,7 +2210,7 @@ pub(crate) fn derived_tuple_compare(
     if ty.has_infer() || ty.has_error() {
         return None;
     }
-    if structural_interface(db, &compare.name) != Some(baml_type::StructuralInterface::Compare) {
+    if !is_compare_interface(db, &compare.name) {
         return None;
     }
     let ty = expand_alias_head(ty, &AliasOnlyFacts::new(db));
@@ -2293,15 +2230,16 @@ pub fn implements_interface(
 }
 
 /// An implementation witness: an explicit `implements` block, an interface's
-/// `default implements<T> I for T` (BEP-104), or a built-in structural default.
+/// `default implements<T> I for T` (BEP-104), or conditional tuple `Compare`.
 pub enum ResolvedImplementation<'db> {
     Explicit(ResolvedImpl<'db>),
     DefaultImpl(DefaultImplRef<'db>),
-    StructuralDefault(baml_type::StructuralInterface),
+    DerivedTupleCompare,
 }
 
-/// Select explicit implementations before `default implements` or language structural defaults.
-/// A symbolic witness proves membership, not that runtime overrides can be bypassed.
+/// Select explicit implementations before `default implements` or conditional
+/// tuple `Compare`. A symbolic witness proves membership, not that runtime
+/// overrides can be bypassed.
 pub fn resolve_implementation<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     concrete: &Ty,
@@ -2320,18 +2258,17 @@ pub fn resolve_implementation<'db>(
     if let Some(default_impl) = interface_default_impl(db, &interface.name) {
         return Some(ResolvedImplementation::DefaultImpl(default_impl));
     }
-    let kind = structural_interface(db, &interface.name)?;
-    if kind.is_conditional()
+    if is_compare_interface(db, &interface.name)
         && conditional_structural_verdict(
             db,
             &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
             concrete,
             interface,
-        ) != Some(true)
+        ) == Some(true)
     {
-        return None;
+        return Some(ResolvedImplementation::DerivedTupleCompare);
     }
-    Some(ResolvedImplementation::StructuralDefault(kind))
+    None
 }
 
 /// Three-valued impl resolution outcome distinguishing a proved absence of any

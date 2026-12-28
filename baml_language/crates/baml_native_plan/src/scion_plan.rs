@@ -1376,7 +1376,7 @@ pub fn bake_dynamic_package_arena<C>(
                 static_rules,
                 dynamic_rules: (),
                 method_count,
-                structural_default: iface.structural_default.as_ref().map(|(s, _)| *s),
+                is_tuple_compare: u8::from(iface.tuple_compare_default.is_some()),
                 has_default_impl,
                 default_impl_methods,
                 methods,

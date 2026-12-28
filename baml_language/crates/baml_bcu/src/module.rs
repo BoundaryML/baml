@@ -5,7 +5,7 @@ use std::fmt;
 
 use baml_base::{Name, RustPayloadKind};
 use baml_type::{
-    ClassCrossing, MediaKind, StructuralInterface, WireName,
+    ClassCrossing, MediaKind, WireName,
     wire::{DepSlot, Dependencies, Digest},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -407,9 +407,9 @@ pub struct LocalInterfaceDecl {
     pub fields: Vec<LocalInterfaceField>,
     /// Required methods followed by default methods, each group in declaration order.
     pub methods: Vec<LocalInterfaceMethod>,
-    /// Shared native structural default implementation (`kind`, `(method_name, func_id)`
-    /// pairs), if this is a structural language interface (e.g. `Equals`, `ToJson`).
-    pub structural_default: Option<(StructuralInterface, Vec<(Name, FuncId)>)>,
+    /// Conditional tuple-`Compare` fallback (`baml._compare_structural_default`),
+    /// present only on `baml.ops.Compare`.
+    pub tuple_compare_default: Option<FuncId>,
     /// Universal `default implements<T> I for T` method bodies (`(method_name, func_id)`
     /// pairs), if this interface's owning package defines one (BEP-104).
     /// `Some(vec)` marks that every type unconditionally implements this interface
@@ -421,14 +421,12 @@ pub struct LocalInterfaceDecl {
 
 impl LocalInterfaceDecl {
     /// The default implementation of `method`: its own default body, else the
-    /// structural default's.
+    /// conditional tuple-`Compare` helper for `cmp`.
     pub fn method_default(&self, method: &LocalInterfaceMethod) -> Option<FuncId> {
         method.default.or_else(|| {
-            let (_, methods) = self.structural_default.as_ref()?;
-            methods
-                .iter()
-                .find(|(n, _)| n == &method.name)
-                .map(|&(_, f)| f)
+            (method.name.as_str() == "cmp")
+                .then_some(self.tuple_compare_default)
+                .flatten()
         })
     }
 
@@ -444,10 +442,10 @@ impl LocalInterfaceDecl {
             .or(method.default)
     }
 
-    /// True if this interface has either a `default implements` or a built-in
-    /// structural default fallback.
+    /// True if this interface has either a `default implements` or a conditional
+    /// tuple-`Compare` fallback.
     pub fn has_fallback_default(&self) -> bool {
-        self.default_impl.is_some() || self.structural_default.is_some()
+        self.default_impl.is_some() || self.tuple_compare_default.is_some()
     }
 }
 

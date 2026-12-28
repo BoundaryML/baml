@@ -5730,7 +5730,7 @@ unsafe fn resolve_virtual_uncached(
             );
         }
         return fn_ptr.cast::<c_void>();
-    } else if iface_ref.structural_default().is_some()
+    } else if *iface_ref.is_tuple_compare() != 0
         && ctx.type_implements(&self_ty, iface_head, &iface_args, &[])
         && let Some(default_fn) = iface_ref.methods().get(idx).and_then(|m| m.default_fn)
     {

@@ -732,13 +732,13 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
     // than unconditional `ClassObject` `$hook.*` entries, so check retained
     // structural interface rules as well before selecting the lean codec.
     for (&iface_id, rule_indices) in &cx.reach.interface_rules {
-        let Some(kind) = baml_native_plan::reach::structural_interface_kind(cx.program, iface_id)
+        let Some(kind) = baml_native_plan::reach::builtin_hook_interface(cx.program, iface_id)
         else {
             continue;
         };
         for &rule_idx in rule_indices {
             let (_, rule) = &cx.program.impl_rules[rule_idx];
-            let has_custom_method = kind.native_methods().iter().any(|&(method_name, _)| {
+            let has_custom_method = kind.hook_methods().iter().any(|&method_name| {
                 rule.methods.iter().any(|(n, fid)| {
                     n.as_str() == method_name
                         && !cx.program.func(*fid).1.body.origin.is_auto_derived()
@@ -748,9 +748,9 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
                 continue;
             }
             match kind {
-                baml_type::StructuralInterface::FromJson
-                | baml_type::StructuralInterface::ToJson => return true,
-                baml_type::StructuralInterface::ToString => {
+                baml_native_plan::reach::BuiltinHookInterface::FromJson
+                | baml_native_plan::reach::BuiltinHookInterface::ToJson => return true,
+                baml_native_plan::reach::BuiltinHookInterface::ToString => {
                     let is_builtin_error = match &rule.for_ty_pattern {
                         baml_bcu::mir::TyTemplate::Class(tid, _)
                         | baml_bcu::mir::TyTemplate::Enum(tid) => {
@@ -766,8 +766,7 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
                         return true;
                     }
                 }
-                baml_type::StructuralInterface::Equals
-                | baml_type::StructuralInterface::Compare => {}
+                baml_native_plan::reach::BuiltinHookInterface::Equals => {}
             }
         }
     }

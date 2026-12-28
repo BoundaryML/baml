@@ -87,8 +87,8 @@ pub enum FuncUse {
     Cleanup,
     /// An interface method's default body.
     InterfaceDefault,
-    /// A structural interface's shared default implementation.
-    StructuralDefault,
+    /// Conditional tuple-`Compare` fallback helper.
+    TupleCompareDefault,
     /// A method an `implements` block provides.
     ImplMethod,
     /// A typed tag's zero-arg pure builder thunk.
@@ -916,10 +916,8 @@ macro_rules! make_mir_visitor {
                                 flow!($mode, self.visit_func(func, FuncUse::InterfaceDefault));
                             }
                         }
-                        if let Some((_, methods)) = &$($mut)? iface.structural_default {
-                            for (_, func) in methods {
-                                flow!($mode, self.visit_func(func, FuncUse::StructuralDefault));
-                            }
+                        if let Some(func) = &$($mut)? iface.tuple_compare_default {
+                            flow!($mode, self.visit_func(func, FuncUse::TupleCompareDefault));
                         }
                         if let Some(methods) = &$($mut)? iface.default_impl {
                             for (_, func) in methods {

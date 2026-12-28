@@ -24,7 +24,7 @@ use baml_bcu::{
 };
 pub use baml_bcu::{RustCallAbi, ScalarAbi};
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
-use baml_type::{Literal, StructuralInterface};
+use baml_type::Literal;
 use bex2_abi::WellKnownClass;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -1301,27 +1301,46 @@ fn normalize_union_keys(members: Vec<TypeKey>) -> TypeKey {
     }
 }
 
-/// Identifies whether `iface_id` is one of the structural hook interfaces
-/// (`FromJson`, `ToJson`, `Equals`, `ToString`).
-pub fn structural_interface_kind(
+/// Built-in `baml` interfaces whose explicit class/enum overrides are cached
+/// as fast-path runtime hooks (`ClassObject::$hook.*`) and checked by WASM
+/// codec tree-shaking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltinHookInterface {
+    FromJson,
+    ToJson,
+    Equals,
+    ToString,
+}
+
+impl BuiltinHookInterface {
+    pub const fn hook_methods(self) -> &'static [&'static str] {
+        match self {
+            Self::FromJson => &["from_json"],
+            Self::ToJson => &["to_json"],
+            Self::Equals => &["eq", "hash"],
+            Self::ToString => &["to_string"],
+        }
+    }
+}
+
+/// Identifies whether `iface_id` is one of the built-in runtime hook interfaces
+/// (`baml.FromJson`, `baml.ToJson`, `baml.ops.Equals`, `baml.ToString`).
+pub fn builtin_hook_interface(
     program: &LinkedMirProgram,
     iface_id: TypeDefId,
-) -> Option<StructuralInterface> {
+) -> Option<BuiltinHookInterface> {
     let (pkg_idx, td) = program.type_def(iface_id);
-    let LocalTypeDecl::Interface(decl) = &td.decl else {
+    if !matches!(td.decl, LocalTypeDecl::Interface(_)) {
         return None;
-    };
-    if let Some((kind, _)) = &decl.structural_default {
-        return Some(*kind);
     }
     if program.package(*pkg_idx).kind != PackageKind::Language(LangPackage::Baml) {
         return None;
     }
-    match td.name.as_str() {
-        "FromJson" => Some(StructuralInterface::FromJson),
-        "ToJson" => Some(StructuralInterface::ToJson),
-        "Equals" => Some(StructuralInterface::Equals),
-        "ToString" => Some(StructuralInterface::ToString),
+    match (td.namespace.as_slice(), td.name.as_str()) {
+        ([], "FromJson") => Some(BuiltinHookInterface::FromJson),
+        ([], "ToJson") => Some(BuiltinHookInterface::ToJson),
+        ([], "ToString") => Some(BuiltinHookInterface::ToString),
+        ([ns], "Equals") if ns.as_str() == "ops" => Some(BuiltinHookInterface::Equals),
         _ => None,
     }
 }
@@ -2023,7 +2042,7 @@ impl<'a> ReachState<'a> {
         // structural behavior.
         for &rule_idx in self.impl_rules.for_implementor(tid) {
             let (_, rule) = &program.impl_rules[rule_idx];
-            let Some(kind) = structural_interface_kind(program, rule.interface) else {
+            let Some(kind) = builtin_hook_interface(program, rule.interface) else {
                 continue;
             };
             let applies_unconditionally = rule.interface_args.is_empty()
@@ -2035,7 +2054,7 @@ impl<'a> ReachState<'a> {
                     ),
                     _ => false,
                 };
-            for &(method_name, _) in kind.native_methods() {
+            for &method_name in kind.hook_methods() {
                 let Some(&(_, fid)) = rule.methods.iter().find(|(n, _)| n.as_str() == method_name)
                 else {
                     continue;
@@ -2045,19 +2064,19 @@ impl<'a> ReachState<'a> {
                     // `FromJson` impls in `CLASS_HOOK_FROM_JSON`: `json.rs`'s
                     // `decode_class` already decodes fields structurally with
                     // full `child_type_args` (`NB-46`).
-                    (StructuralInterface::FromJson, _)
+                    (BuiltinHookInterface::FromJson, _)
                         if program.func(fid).1.body.origin.is_auto_derived() =>
                     {
                         continue;
                     }
-                    (StructuralInterface::FromJson, _) => HookKind::FromJson,
-                    (StructuralInterface::ToJson, _) => HookKind::ToJson,
-                    (StructuralInterface::Equals, "eq") => HookKind::Eq,
-                    (StructuralInterface::Equals, "hash") => {
+                    (BuiltinHookInterface::FromJson, _) => HookKind::FromJson,
+                    (BuiltinHookInterface::ToJson, _) => HookKind::ToJson,
+                    (BuiltinHookInterface::Equals, "eq") => HookKind::Eq,
+                    (BuiltinHookInterface::Equals, "hash") => {
                         self.use_default_hasher(&[HASHER_NEW, HASHER_FINISH]);
                         HookKind::Hash
                     }
-                    (StructuralInterface::ToString, _) => HookKind::ToString,
+                    (BuiltinHookInterface::ToString, _) => HookKind::ToString,
                     _ => continue,
                 };
                 // `FromJson` is static (there is no `self` instance carrying

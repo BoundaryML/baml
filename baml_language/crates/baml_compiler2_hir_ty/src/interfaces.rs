@@ -1894,8 +1894,7 @@ fn check_head_args(
             let admissible = crate::impls::has_unconditional_default(
                 db,
                 &baml_type::interned::InferInterface::from_constraint(&bound),
-            ) || (crate::impls::structural_interface(db, &bound.name)
-                .is_some_and(baml_type::StructuralInterface::is_conditional)
+            ) || (crate::impls::is_compare_interface(db, &bound.name)
                 && normalized_arg_implements_bound(facts, &arg, &bound))
                 || arg.is_concrete()
                 || matches!(
@@ -2683,7 +2682,7 @@ fn concrete_realized_interface(
     let resolved = match crate::impls::resolve_implementation(db, &interned, &goal)? {
         crate::impls::ResolvedImplementation::Explicit(resolved) => resolved,
         crate::impls::ResolvedImplementation::DefaultImpl(_)
-        | crate::impls::ResolvedImplementation::StructuralDefault(_) => {
+        | crate::impls::ResolvedImplementation::DerivedTupleCompare => {
             return Some(qualifier.clone());
         }
     };

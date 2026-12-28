@@ -1294,15 +1294,23 @@ dependency's `{partner}`)"
                     }
                     // HIR's `MagicMethodMustImplementInterface` already reports
                     // bare `to_string` / `to_json` / `from_json` against `baml.*`.
-                    if matches!(
-                        baml_compiler2_hir_ty::impls::structural_interface(db, &iface.name),
-                        Some(
-                            baml_type::StructuralInterface::ToString
-                                | baml_type::StructuralInterface::ToJson
-                                | baml_type::StructuralInterface::FromJson
-                        )
-                    ) && baml_compiler2_hir::diagnostic::MagicMethod::named(method_name.as_str())
-                        .is_some()
+                    let lang = baml_compiler2_hir::package::lang_roots(db);
+                    if (iface.name.is_lang_root_type(
+                        lang,
+                        baml_base::LangPackage::Baml,
+                        "ToString",
+                    ) || iface.name.is_lang_root_type(
+                        lang,
+                        baml_base::LangPackage::Baml,
+                        "ToJson",
+                    ) || iface.name.is_lang_root_type(
+                        lang,
+                        baml_base::LangPackage::Baml,
+                        "FromJson",
+                    )) && baml_compiler2_hir::diagnostic::MagicMethod::named(
+                        method_name.as_str(),
+                    )
+                    .is_some()
                     {
                         continue;
                     }
