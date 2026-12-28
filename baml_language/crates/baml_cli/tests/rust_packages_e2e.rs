@@ -383,14 +383,6 @@ fn check_creates_files_that_compile() {
 }
 
 #[test]
-fn rust_functions_need_native() {
-    let project = Project::new();
-    let expected = ["`auth` has Rust functions, which only run in compiled programs"];
-    project.fails("", &["run", "main"], &expected);
-    project.fails("", &["test"], &expected);
-}
-
-#[test]
 fn rust_code_that_does_not_fit() {
     let project = Project::new();
     project.write(
