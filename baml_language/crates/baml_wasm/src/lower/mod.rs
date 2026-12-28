@@ -353,6 +353,7 @@ pub fn compile_dynamic_scion(
             FuncKey::Free(_) => lf.body.origin != baml_bcu::mir::FunctionOrigin::Internal,
             FuncKey::Method { .. }
             | FuncKey::InterfaceDefault { .. }
+            | FuncKey::DefaultImplMethod { .. }
             | FuncKey::ImplMethod { .. } => true,
             _ => false,
         };

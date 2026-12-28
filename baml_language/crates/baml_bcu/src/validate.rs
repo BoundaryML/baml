@@ -676,6 +676,9 @@ impl crate::BcuModuleTables {
                 FuncKey::Method { class: owner, .. }
                 | FuncKey::InterfaceDefault {
                     interface: owner, ..
+                }
+                | FuncKey::DefaultImplMethod {
+                    interface: owner, ..
                 } => {
                     v.check(ctx.clone(), |v| v.type_def(*owner))?;
                     foreign(self.type_defs.is_local(*owner), &ctx)?;

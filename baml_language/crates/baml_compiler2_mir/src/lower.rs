@@ -1706,6 +1706,11 @@ pub fn function_display_name<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>
                         &[&segment, method.as_str()],
                     )
                 }
+                ExternRowAddr::DefaultImplProvided { interface, method } => dotted_name(
+                    &viewpoint.display_label(interface.root()),
+                    interface.namespace(),
+                    &[interface.name().as_str(), "$default_impl", method.as_str()],
+                ),
             }
         }
     }

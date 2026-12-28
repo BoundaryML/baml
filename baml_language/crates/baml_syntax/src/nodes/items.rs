@@ -283,10 +283,11 @@ pub struct ImplementsBlock {
     pub r: Result<Token!["}"], Missing>,
 }
 
-/// `implements<G> I for T { … }` at the top level.
+/// `[default] implements<G> I for T { … }` at the top level.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImplementsFor {
     pub docs: List<AnyDoc>,
+    pub default_kw: Option<Token!["default"]>,
     pub kw: Token![ImplementsKw],
     pub generics: Option<Id<GenericParamList>>,
     pub target: Result<AnyType, Missing>,

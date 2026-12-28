@@ -451,6 +451,7 @@ pub fn interface(
             })
             .collect(),
         structural_default: None,
+        default_impl: None,
     })
 }
 

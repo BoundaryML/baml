@@ -315,6 +315,28 @@ impl<'a> DynamicPackagePlan<'a> {
                     member,
                 }
             }
+            FuncKey::DefaultImplMethod {
+                interface,
+                name: mname,
+            } => {
+                let (iface_pkg, td) = self.program.type_def(*interface);
+                let iface_dep = self.package_dep(*iface_pkg);
+                let ns = format_ns_joined(&td.namespace);
+                let namespace = arena.text(&ns);
+                let name = arena.text(td.name.as_str());
+                let member = Some(arena.text(mname.as_str()));
+                HostSymbol::DependencyItem {
+                    dep: iface_dep,
+                    kind: if entry {
+                        DependencyItemKind::DefaultImplMethodEntry
+                    } else {
+                        DependencyItemKind::DefaultImplMethod
+                    },
+                    namespace,
+                    name,
+                    member,
+                }
+            }
             FuncKey::ImplMethod {
                 impl_key,
                 name: mname,
@@ -918,7 +940,8 @@ pub fn bake_dynamic_package_arena<C>(
                     None,
                 )
             }
-            FuncKey::InterfaceDefault { interface, name } => (
+            FuncKey::InterfaceDefault { interface, name }
+            | FuncKey::DefaultImplMethod { interface, name } => (
                 FunctionIdentityRecipe::InterfaceDefaultMethod {
                     interface: resolve_iface_ptr(arena, *interface),
                     name: name.as_str().to_owned(),
@@ -1324,6 +1347,20 @@ pub fn bake_dynamic_package_arena<C>(
                     .and_then(|fid| resolve_func_ptr(arena, fid)),
             })
             .collect();
+        let (has_default_impl, default_impl_methods) = if iface.default_impl.is_some() {
+            let fns = iface
+                .methods
+                .iter()
+                .map(|m| {
+                    iface
+                        .default_impl_method(m)
+                        .and_then(|fid| resolve_func_ptr(arena, fid))
+                })
+                .collect();
+            (1u8, fns)
+        } else {
+            (0u8, Vec::new())
+        };
         let method_count = u32::try_from(methods.len()).expect("method count fits u32");
         place.fill_tailed(
             InterfaceObjectRecipe {
@@ -1340,6 +1377,8 @@ pub fn bake_dynamic_package_arena<C>(
                 dynamic_rules: (),
                 method_count,
                 structural_default: iface.structural_default.as_ref().map(|(s, _)| *s),
+                has_default_impl,
+                default_impl_methods,
                 methods,
             },
             arena,

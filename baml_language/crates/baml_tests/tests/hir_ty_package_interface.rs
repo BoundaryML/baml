@@ -1635,7 +1635,8 @@ fn a_declared_mint_address_equals_the_row_target() {
             rows += 1;
             match loc.addr(&db) {
                 ExternRowAddr::Declared(target) => assert_eq!(&row.target, target, "{}", row.name),
-                ExternRowAddr::ImplProvided { method, .. } => {
+                ExternRowAddr::ImplProvided { method, .. }
+                | ExternRowAddr::DefaultImplProvided { method, .. } => {
                     assert_eq!(*method, row.name);
                     assert!(
                         matches!(row.target, ExternalCallTarget::Interface { .. }),

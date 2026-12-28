@@ -258,13 +258,18 @@ pub enum InterfaceMemberLookup<'db> {
 /// interfaces are in play.
 pub(crate) fn member_roots<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
     facts: &Facts<'db>,
     receiver: &Ty,
 ) -> Option<(Vec<InferInterface>, bool)> {
     let (mut roots, existential) = declared_member_roots(db, facts, receiver)?;
-    for interface in crate::impls::applicable_structural_interface_roots(db, facts, receiver) {
-        if !roots.contains(&interface) {
-            roots.push(interface);
+    if !existential {
+        for interface in
+            crate::impls::applicable_default_interface_roots(db, viewer, facts, receiver)
+        {
+            if !roots.contains(&interface) {
+                roots.push(interface);
+            }
         }
     }
     Some((roots, existential))
@@ -301,56 +306,6 @@ fn declared_member_roots<'db>(
     }
 }
 
-/// A declared bound or applicable explicit impl outranks a structural fallback.
-/// Interface identity alone cannot distinguish those sources.
-/// A shared union view is a fallback only if every arm gets it implicitly.
-pub(crate) fn prefer_explicit_members<'db, T>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    viewer: baml_base::SourceRoot,
-    facts: &Facts<'db>,
-    receiver: &Ty,
-    candidates: &mut Vec<T>,
-    interface: impl Fn(&T) -> InferInterface,
-) {
-    fn explicit<'db>(
-        db: &'db dyn baml_compiler2_hir::Db,
-        viewer: baml_base::SourceRoot,
-        facts: &Facts<'db>,
-        receiver: &Ty,
-        interface: &InferInterface,
-    ) -> bool {
-        if let InferTy::Union(arms) = receiver.kind() {
-            return arms
-                .iter()
-                .any(|arm| explicit(db, viewer, facts, arm, interface));
-        }
-        if let Some((roots, _)) = declared_member_roots(db, facts, receiver) {
-            return roots.iter().any(|root| {
-                root == interface
-                    || crate::impls::direct_requires_closure(db, root, receiver, 8)
-                        .contains(interface)
-            });
-        }
-        impls_for_receiver(db, viewer, receiver)
-            .iter()
-            .any(|resolved| {
-                env_discharges_rigid_bounds(db, facts, resolved)
-                    && resolved.implemented() == *interface
-            })
-    }
-    if candidates.len() < 2 {
-        return;
-    }
-    let priorities: Vec<_> = candidates
-        .iter()
-        .map(|candidate| explicit(db, viewer, facts, receiver, &interface(candidate)))
-        .collect();
-    if priorities.iter().any(|explicit| *explicit) {
-        let mut priorities = priorities.into_iter();
-        candidates.retain(|_| priorities.next().expect("one priority per candidate"));
-    }
-}
-
 /// Resolves `name` as an interface member of `receiver` - an interface
 /// existential (`Self` = the existential, one-`Self` gated) or a rigid
 /// bounded var (`Self` = the variable; `Self`-typed params are sound).
@@ -369,7 +324,7 @@ pub fn lookup_interface_member<'db>(
     receiver: &Ty,
     name: &Name,
 ) -> InterfaceMemberLookup<'db> {
-    let Some((roots, existential)) = member_roots(db, facts, receiver) else {
+    let Some((roots, existential)) = member_roots(db, viewer, facts, receiver) else {
         // Concrete receivers resolve through the impls they match - the
         // trait-impl candidate tier (I6).
         return lookup_impl_member(db, viewer, facts, receiver, name);
@@ -386,33 +341,55 @@ pub fn lookup_interface_member<'db>(
     let concrete_type = |interface: &InferInterface| {
         crate::impls::is_concrete_type_member(facts.lang(), &interface.name, name)
     };
-    for root in &roots {
-        // Root-wins: the directly-named interface shadows its own closure.
-        if !concrete_type(root)
-            && let Some(member) = member_on_interface(db, facts, root, receiver, name, existential)
-        {
-            push(&mut declarers, root, member);
-            continue;
-        }
-        for required in crate::impls::direct_requires_closure(db, root, receiver, 8) {
-            if concrete_type(&required) {
-                continue;
+    let collect_from_roots =
+        |roots: &[InferInterface], declarers: &mut Vec<(InferInterface, InterfaceMember<'db>)>| {
+            for root in roots {
+                // Root-wins: the directly-named interface shadows its own closure.
+                if !concrete_type(root)
+                    && let Some(member) =
+                        member_on_interface(db, facts, root, receiver, name, existential)
+                {
+                    push(declarers, root, member);
+                    continue;
+                }
+                for required in crate::impls::direct_requires_closure(db, root, receiver, 8) {
+                    if concrete_type(&required) {
+                        continue;
+                    }
+                    if let Some(member) =
+                        member_on_interface(db, facts, &required, receiver, name, existential)
+                    {
+                        push(declarers, &required, member);
+                    }
+                }
             }
-            if let Some(member) =
-                member_on_interface(db, facts, &required, receiver, name, existential)
-            {
-                push(&mut declarers, &required, member);
-            }
-        }
+        };
+    collect_from_roots(&roots, &mut declarers);
+    // An existential receiver (`x.upcast<I>()` or `v: I`) IS BAML's explicit
+    // interface disambiguation view: if `I` (or its `requires` closure)
+    // declares `name`, resolve within `I` without interference from unrelated
+    // `default implements`. If `I` does not declare `name`, fall back to
+    // directly visible `default implements` interfaces (still E0121 if 2+ collide).
+    if existential && declarers.is_empty() {
+        let default_roots: Vec<InferInterface> =
+            crate::impls::applicable_default_interface_roots(db, viewer, facts, receiver)
+                .into_iter()
+                .filter(|iface| !roots.contains(iface))
+                .collect();
+        collect_from_roots(&default_roots, &mut declarers);
     }
-    prefer_explicit_members(
-        db,
-        viewer,
-        facts,
-        receiver,
-        &mut declarers,
-        |(interface, _)| interface.clone(),
-    );
+    // Root-wins across distinct roots (e.g. a declared bound `Sub` that
+    // `requires` a default-impl interface `Base` shadows `Base`).
+    if declarers.len() > 1 {
+        let heads: Vec<InferInterface> =
+            declarers.iter().map(|(target, _)| target.clone()).collect();
+        declarers.retain(|(target, _)| {
+            !heads.iter().any(|other| {
+                other.name != target.name
+                    && crate::impls::interface_requires(db, other, target, receiver, 8)
+            })
+        });
+    }
     match declarers.len() {
         0 => {
             // No resolvable declarer - but an existential receiver may
@@ -475,19 +452,37 @@ pub(crate) fn declared_method_self_restriction<'db>(
 }
 
 /// The concrete-receiver impl tier's AMBIGUITY verdict alone - consulted
-/// even when the class-inherent tier found a method, because an own
-/// method does not arbitrate an interface clash: two implemented
-/// interfaces declaring the name still need `upcast<I>()` qualification
-/// (E0121, TIR's rule).
+/// even when the class-inherent tier found a method, because:
+/// 1. Two implemented interfaces declaring the name still need `upcast<I>()`
+///    qualification (E0121, TIR's rule).
+/// 2. BEP-104 Rule 4: an upstream inherent method colliding with a directly
+///    visible `default implements` interface is also E0121-ambiguous,
+///    disambiguated by UFCS `Type.method(x)` or `x.upcast<I>().method()`.
+///
+/// Returns `Some((sources, is_field, includes_inherent))`.
 pub fn concrete_member_ambiguity<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     facts: &Facts<'db>,
     receiver: &Ty,
     name: &Name,
-) -> Option<(Vec<InferInterface>, bool)> {
+) -> Option<(Vec<InferInterface>, bool, bool)> {
     match lookup_impl_member(db, viewer, facts, receiver, name) {
-        InterfaceMemberLookup::Ambiguous { sources, is_field } => Some((sources, is_field)),
+        InterfaceMemberLookup::Ambiguous { sources, is_field } => {
+            let includes_inherent = !is_field
+                && sources
+                    .iter()
+                    .any(|iface| crate::impls::has_unconditional_default(db, iface));
+            Some((sources, is_field, includes_inherent))
+        }
+        InterfaceMemberLookup::Found(member) if member.is_method => {
+            if let MemberDeclarer::VirtualMethod { realized, .. } = &member.declarer
+                && crate::impls::has_unconditional_default(db, realized)
+            {
+                return Some((vec![realized.clone()], false, true));
+            }
+            None
+        }
         _ => None,
     }
 }
@@ -560,11 +555,15 @@ fn lookup_impl_member<'db>(
     // a second `"a"` rather than any `string`.
     let receiver = &receiver.widen_literal();
     let mut providers: Vec<(InferInterface, InterfaceMember<'db>)> = Vec::new();
+    let mut explicit_interfaces: Vec<InferInterface> = Vec::new();
     for resolved in impls_for_receiver(db, viewer, receiver) {
         if !env_discharges_rigid_bounds(db, facts, &resolved) {
             continue;
         }
         let implemented = resolved.implemented();
+        if !explicit_interfaces.contains(&implemented) {
+            explicit_interfaces.push(implemented.clone());
+        }
         if crate::impls::is_concrete_type_member(facts.lang(), &implemented.name, name) {
             continue;
         }
@@ -679,12 +678,19 @@ fn lookup_impl_member<'db>(
             providers.push((implemented, member));
         }
     }
-    if providers.is_empty() && !receiver.has_error() {
-        // Member first: proving a conditional root (`Hash`) can walk the
-        // receiver's whole type graph, and most names are not on it.
-        for interface in crate::impls::structural_interface_candidates(db) {
+    if !receiver.has_error() {
+        // BEP-104 Rule 4: directly visible `default implements` interfaces
+        // compete on equal footing with unrelated explicit interfaces —
+        // excluding any interface `D` for which `receiver` already has an
+        // explicit `implements D` (Rule 2: same-interface explicit replaces default).
+        for interface in crate::impls::visible_default_interface_candidates(db, viewer) {
+            if explicit_interfaces.contains(&interface)
+                || providers.iter().any(|(seen, _)| *seen == interface)
+            {
+                continue;
+            }
             if let Some(member) = member_on_interface(db, facts, &interface, receiver, name, false)
-                && crate::impls::structural_root_applies(db, facts, receiver, &interface)
+                && crate::impls::default_root_applies(db, facts, receiver, &interface)
             {
                 providers.push((interface, member));
             }
@@ -863,14 +869,14 @@ fn extend_from_impls<'db>(
     explicit.sort_by_key(|interface| {
         crate::impls::is_concrete_type_member(facts.lang(), &interface.name, &Name::new("type"))
     });
-    for implemented in
-        explicit
-            .into_iter()
-            .chain(crate::impls::applicable_structural_interface_roots(
-                db,
-                &facts,
-                &Ty::from_plain(self_ty),
-            ))
+    for implemented in explicit
+        .into_iter()
+        .chain(crate::impls::applicable_default_interface_roots(
+            db,
+            viewer,
+            &facts,
+            &Ty::from_plain(self_ty),
+        ))
     {
         for (name, is_method, is_static, decl) in
             interface_member_rows(db, &facts, &implemented, false)
@@ -981,7 +987,7 @@ fn env_proves<'db>(
     actual: &Ty,
     goal: &InferInterface,
 ) -> bool {
-    if crate::impls::is_structural_interface(db, goal) {
+    if crate::impls::has_unconditional_default(db, goal) {
         return true;
     }
     if let Some(eligible) = crate::impls::conditional_structural_verdict(db, facts, actual, goal) {
@@ -1374,12 +1380,21 @@ pub fn member_candidates<'db>(
     // Tier 2: the interfaces the receiver reaches — the same split the
     // lookups make between symbolic receivers (bounds) and concrete ones
     // (the impls they match).
-    match member_roots(db, facts, receiver) {
+    match member_roots(db, viewer, facts, receiver) {
         Some((roots, existential)) => {
             for root in &roots {
                 extend_from_interface(db, facts, &mut out, root, existential);
                 for required in crate::impls::direct_requires_closure(db, root, receiver, 8) {
                     extend_from_interface(db, facts, &mut out, &required, existential);
+                }
+            }
+            if existential {
+                for interface in
+                    crate::impls::applicable_default_interface_roots(db, viewer, facts, receiver)
+                {
+                    if !roots.contains(&interface) {
+                        extend_from_interface(db, facts, &mut out, &interface, true);
+                    }
                 }
             }
         }
@@ -1395,7 +1410,7 @@ pub fn member_candidates<'db>(
                 extend_from_interface(db, facts, &mut out, &implemented, false);
             }
             for interface in
-                crate::impls::applicable_structural_interface_roots(db, facts, receiver)
+                crate::impls::applicable_default_interface_roots(db, viewer, facts, receiver)
             {
                 extend_from_interface(db, facts, &mut out, &interface, false);
             }
@@ -1779,14 +1794,19 @@ pub fn lookup_union_member<'db>(
             declarers.push((iface, is_field));
         }
     }
-    prefer_explicit_members(
-        db,
-        viewer,
-        facts,
-        union_ty,
-        &mut declarers,
-        |(interface, _)| interface.clone(),
-    );
+    // Root-wins across shared interfaces (a sub-interface shadows one it
+    // `requires`). BEP-104: no `prefer_explicit_members` tie-breaking across
+    // unrelated interfaces; distinct surviving providers are E0121 Ambiguous.
+    if declarers.len() > 1 {
+        let heads: Vec<InferInterface> =
+            declarers.iter().map(|(target, _)| target.clone()).collect();
+        declarers.retain(|(target, _)| {
+            !heads.iter().any(|other| {
+                other.name != target.name
+                    && crate::impls::interface_requires(db, other, target, union_ty, 8)
+            })
+        });
+    }
     match declarers.len() {
         0 => UnionMemberLookup::NoCommonInterface,
         1 => {
@@ -2026,12 +2046,12 @@ fn union_arm_interfaces<'db>(
             out
         }
     };
-    // Only structural roots declaring `name` can matter to the caller, and
-    // proving a conditional one (`Hash`) can walk the arm's whole type graph.
-    for interface in crate::impls::structural_interface_candidates(db) {
+    // Only default roots declaring `name` can matter to the caller, and
+    // proving a conditional one (`Compare`) can walk the arm's whole type graph.
+    for interface in crate::impls::visible_default_interface_candidates(db, viewer) {
         if !interfaces.contains(&interface)
             && interface_declares_member(db, &interface, name).is_some()
-            && crate::impls::structural_root_applies(db, facts, arm, &interface)
+            && crate::impls::default_root_applies(db, facts, arm, &interface)
         {
             interfaces.push(interface);
         }

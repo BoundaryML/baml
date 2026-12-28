@@ -356,6 +356,7 @@ impl Printer<'_> {
                 FuncKey::Free { .. }
                 | FuncKey::Method { .. }
                 | FuncKey::InterfaceDefault { .. }
+                | FuncKey::DefaultImplMethod { .. }
                 | FuncKey::ImplMethod { .. } => {
                     (resolver.func_display_name(func_id), ItemKind::Function)
                 }

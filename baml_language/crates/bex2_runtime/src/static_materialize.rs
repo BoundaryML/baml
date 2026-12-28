@@ -934,6 +934,9 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata, binding: &Binding) -> Ar
             continue;
         }
         sizer.alloc_slice::<ImplRuleObject>(new_rules);
+        if let Some(indices) = &iface.default_impl_fn_indices {
+            sizer.alloc_slice::<Option<ThinPtr<RawFunctionObject>>>(indices.len());
+        }
         if const { needs_drop::<InterfaceObject>() } {
             sizer.alloc_drop_node();
         }
@@ -1597,6 +1600,17 @@ pub(crate) unsafe fn materialize_bound(
             continue;
         };
         let static_rules = builder.write_slice(rules_vec.into_iter());
+        let (has_default_impl, default_impl_methods) = match &iface.default_impl_fn_indices {
+            Some(indices) => (
+                1u8,
+                builder.write_slice(
+                    indices
+                        .iter()
+                        .map(|opt| opt.map(|fi| func_ptrs[fi as usize])),
+                ),
+            ),
+            None => (0u8, builder.write_slice(std::iter::empty())),
+        };
 
         let method_count =
             u32::try_from(iface.method_names.len()).expect("interface method count fits in u32");
@@ -1617,6 +1631,8 @@ pub(crate) unsafe fn materialize_bound(
             (&raw mut (*prefix).dynamic_rules).write(AtomicOptionThinPtr::none());
             (&raw mut (*prefix).method_count).write(method_count);
             (&raw mut (*prefix).structural_default).write(iface.structural_default.into());
+            (&raw mut (*prefix).has_default_impl).write(has_default_impl);
+            (&raw mut (*prefix).default_impl_methods).write(default_impl_methods);
             let methods_ptr = (&raw mut (*prefix).methods).cast::<InterfaceMethod>();
             for (mi, name) in iface.method_names.iter().enumerate() {
                 let default_fn = iface

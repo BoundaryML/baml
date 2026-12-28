@@ -108,6 +108,10 @@ fn rust_functions(bcu: &BcuModule) -> Vec<RustFunction<'_>> {
             | FuncKey::InterfaceDefault {
                 interface: ty,
                 name,
+            }
+            | FuncKey::DefaultImplMethod {
+                interface: ty,
+                name,
             } => {
                 let ty = &bcu.type_defs.locals()[ty.as_usize()];
                 (ty.namespace.clone(), Some(ty.name.clone()), name.clone())

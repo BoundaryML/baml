@@ -1089,6 +1089,9 @@ fn check_interfaces(
     // editable source side and retaining a structural description of its
     // mounted partner in the message.
     for &impl_loc in baml_compiler2_hir::item_data::file_impls(db, file) {
+        if baml_compiler2_hir::item_data::impl_block_data(db, impl_loc).is_default {
+            continue;
+        }
         let Some(source) = baml_compiler2_hir_ty::impls::impl_facts(db, impl_loc).resolved() else {
             continue;
         };
@@ -1263,6 +1266,72 @@ dependency's `{partner}`)"
                         .with_primary_span(span)
                         .with_phase(DiagnosticPhase::Type),
                 );
+            }
+        }
+    }
+
+    // ── 4. BEP-104 Rule 3: bare inherent methods colliding with directly
+    //        visible `default implements` interfaces ─────────────────────────
+    let default_roots = baml_compiler2_hir_ty::impls::direct_default_impl_roots(db, pkg_id);
+    if !default_roots.is_empty() {
+        for &class_loc in baml_compiler2_hir::item_data::file_classes(db, file) {
+            let class_data = baml_compiler2_hir::item_data::class_data(db, class_loc);
+            for &method_loc in &class_data.methods {
+                let func_data = baml_compiler2_hir::item_data::function_data(db, method_loc);
+                let method_name = &func_data.name;
+                for iface in &default_roots {
+                    if baml_compiler2_hir_ty::interfaces::interface_declared_kind(
+                        db,
+                        &iface.name,
+                        method_name,
+                        baml_compiler2_hir_ty::interfaces::MemberNamespace::Value,
+                    ) != Some(
+                        baml_compiler2_hir_ty::interfaces::InterfaceMemberKind::Value(
+                            baml_compiler2_hir_ty::interfaces::ValueMemberKind::Method,
+                        ),
+                    ) {
+                        continue;
+                    }
+                    // HIR's `MagicMethodMustImplementInterface` already reports
+                    // bare `to_string` / `to_json` / `from_json` against `baml.*`.
+                    if matches!(
+                        baml_compiler2_hir_ty::impls::structural_interface(db, &iface.name),
+                        Some(
+                            baml_type::StructuralInterface::ToString
+                                | baml_type::StructuralInterface::ToJson
+                                | baml_type::StructuralInterface::FromJson
+                        )
+                    ) && baml_compiler2_hir::diagnostic::MagicMethod::named(method_name.as_str())
+                        .is_some()
+                    {
+                        continue;
+                    }
+                    let err = baml_compiler2_hir_ty::diagnostics::TirTypeError::InherentMethodCollidesWithDefaultImpl {
+                        class_name: class_data.name.clone(),
+                        method_name: method_name.clone(),
+                        interface: iface.name.clone(),
+                    };
+                    let span = Span::new(
+                        file_id,
+                        baml_compiler2_hir::item_data::function_source_map(db, method_loc)
+                            .name_span,
+                    );
+                    diagnostics.push(
+                        Diagnostic::error(
+                            DiagnosticId::InherentMethodCollidesWithDefaultImpl,
+                            err.render(&vp),
+                        )
+                        .with_primary(
+                            span,
+                            format!(
+                                "implement `{}` instead of declaring a bare method",
+                                vp.path(&iface.name)
+                            ),
+                        )
+                        .with_phase(DiagnosticPhase::Type),
+                    );
+                    break;
+                }
             }
         }
     }
@@ -2481,7 +2550,16 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::ImplTargetNotInterface { .. } => DiagnosticId::NotAnInterface,
         TirTypeError::ImplTargetNotConcrete { .. } => DiagnosticId::ImplTargetNotConcrete,
         TirTypeError::UnconstrainedImplTypeParam { .. } => DiagnosticId::UnconstrainedImplTypeParam,
-        TirTypeError::ImplViolatesOrphanRule { .. } => DiagnosticId::ImplViolatesOrphanRule,
+        TirTypeError::ImplViolatesOrphanRule { .. } | TirTypeError::DefaultImplOrphan { .. } => {
+            DiagnosticId::ImplViolatesOrphanRule
+        }
+        TirTypeError::InvalidDefaultImplTarget { .. }
+        | TirTypeError::DefaultImplAbstractAssociatedType { .. } => {
+            DiagnosticId::InvalidDefaultImpl
+        }
+        TirTypeError::InherentMethodCollidesWithDefaultImpl { .. } => {
+            DiagnosticId::InherentMethodCollidesWithDefaultImpl
+        }
         TirTypeError::UnknownInterfaceFieldLink { .. } => DiagnosticId::UnknownInterfaceFieldLink,
         TirTypeError::UnknownClassFieldInInterfaceLink { .. } => {
             DiagnosticId::UnknownClassFieldInInterfaceLink

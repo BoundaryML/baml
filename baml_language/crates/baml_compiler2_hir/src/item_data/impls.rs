@@ -20,6 +20,8 @@ pub struct ImplBlockData<'db> {
     pub for_target: TypeRefId,
     pub generics: Vec<GenericParamData>,
     pub origin: baml_compiler2_ast::ImplOrigin,
+    /// True when declared as `default implements<T> I for T { ... }` (BEP-104).
+    pub is_default: bool,
     /// Every type reference in this block's header — the for-target, its generic
     /// bounds, the interface target, and any associated-type bindings.
     pub type_refs: TypeRefStore,
@@ -99,6 +101,7 @@ fn lower<'db>(
             for_target,
             generics,
             origin: data.origin,
+            is_default: data.is_default,
             type_refs: store,
             interface_target,
             field_links: data

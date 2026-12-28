@@ -289,6 +289,7 @@ impl MirVisitorMut for Renumber<'_> {
             FuncKey::ImplMethod { slot, .. } => *slot = self.slots.remap(*slot),
             FuncKey::Method { .. }
             | FuncKey::InterfaceDefault { .. }
+            | FuncKey::DefaultImplMethod { .. }
             | FuncKey::GlobalInit(_)
             | FuncKey::PackageInit
             | FuncKey::TestInit

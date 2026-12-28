@@ -2167,6 +2167,8 @@ pub struct ImplementsForDef {
     /// Method definitions inside the block.
     pub methods: Vec<FunctionDef>,
     pub origin: ImplOrigin,
+    /// True when written as `default implements<T> I for T { ... }` (BEP-104).
+    pub is_default: bool,
     pub span: TextRange,
     pub docstring: Option<String>,
 }

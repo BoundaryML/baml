@@ -2043,7 +2043,8 @@ impl<'db> InferenceContext<'db> {
                 let qtn = self
                     .lower
                     .qualify_definition(Definition::Interface(interface), short);
-                crate::impls::structural_interface(self.db, &qtn).is_some()
+                crate::impls::interface_default_impl(self.db, &qtn).is_some()
+                    || crate::impls::structural_interface(self.db, &qtn).is_some()
                     || !crate::impls::impl_candidates(self.db, ty, &qtn).is_empty()
             }
             Some(_) | None => true,

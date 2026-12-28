@@ -422,6 +422,11 @@ impl TypeContext for Facts<'_> {
         crate::impls::implements_interface(self.db, &concrete, &target)
     }
 
+    fn interface_has_unconditional_default(&self, interface: &Interface) -> bool {
+        let target = InferInterface::from_constraint(interface);
+        crate::impls::has_unconditional_default(self.db, &target)
+    }
+
     fn type_var_bound(&self, param: &ParamTy) -> Vec<Interface> {
         self.bounds.get(param).cloned().unwrap_or_default()
     }

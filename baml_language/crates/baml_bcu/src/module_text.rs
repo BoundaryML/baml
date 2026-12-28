@@ -189,6 +189,13 @@ impl<'a> ModuleRenderer<'a> {
                     name.as_str()
                 )
             }
+            FuncKey::DefaultImplMethod { interface, name } => {
+                format!(
+                    "{}.$default_impl.{}",
+                    self.type_def_name(*interface),
+                    name.as_str()
+                )
+            }
             FuncKey::ImplMethod {
                 slot,
                 impl_key,
@@ -596,6 +603,16 @@ fn fmt_local_interface(
             )?;
         }
     }
+    if let Some(methods) = &iface.default_impl {
+        for (method_name, func_id) in methods {
+            writeln!(
+                f,
+                "      default_impl {} = {}",
+                method_name,
+                renderer.func(*func_id)
+            )?;
+        }
+    }
     writeln!(f, "    }}")
 }
 
@@ -879,6 +896,7 @@ mod tests {
                         StructuralInterface::Equals,
                         vec![(Name::new("eq"), builtin_eq_fn)],
                     )),
+                    default_impl: None,
                 }),
             }),
             show_id

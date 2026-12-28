@@ -1455,6 +1455,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             for_target: imp.for_target.clone(),
             generics: imp.generic_params.clone(),
             origin: imp.origin,
+            is_default: imp.is_default,
             owner,
             interface_target: imp.interface_target.clone(),
             field_links: imp

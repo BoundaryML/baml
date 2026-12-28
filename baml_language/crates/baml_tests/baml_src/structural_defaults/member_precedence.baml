@@ -1,59 +1,23 @@
-class InherentEquality {
-    value int
-
-    function eq(self, other: Self) -> bool throws never {
-        false
-    }
-
-    function neq(self, other: Self) -> bool throws never {
-        false
-    }
-}
-
-class EqualityHolder {
-    item InherentEquality
-}
-
-function make_equality(calls: int[]) -> InherentEquality {
-    calls[0] += 1;
-    InherentEquality { value: 1 }
-}
-
-function optional_equality(value: InherentEquality?) -> bool? throws never {
-    value?.eq(InherentEquality { value: 1 })
-}
-
-test "inherent methods win across call spellings" {
-    let value = InherentEquality { value: 1 };
-    let other = InherentEquality { value: 2 };
-    let holder = EqualityHolder { item: value };
-    assert.equal(value.eq(value), false)
-    assert.equal((value).eq(value), false)
-    assert.equal(holder.item.eq(value), false)
-    assert.equal((holder.item).eq(value), false)
-    assert.equal(value.neq(other), false)
-    assert.equal((value).neq(other), false)
-    assert.equal(InherentEquality.eq(value, value), false)
-    assert.equal(value == value, true)
-    assert.equal(value != other, true)
-}
-
-test "inherent method references retain their selected body" {
-    let value = InherentEquality { value: 1 };
-    let path_method = value.eq;
-    let expression_method = (value).eq;
-    let unbound_method = InherentEquality.eq;
-    assert.equal(path_method(value), false)
-    assert.equal(expression_method(value), false)
-    assert.equal(unbound_method(value, value), false)
-}
-
-test "inherent calls evaluate receivers once and preserve optional chains" {
-    let calls = [0];
-    assert.equal(make_equality(calls).eq(InherentEquality { value: 1 }), false)
-    assert.equal(calls[0], 1)
-    assert.equal(optional_equality(InherentEquality { value: 1 }), false)
-    assert.equal(optional_equality(null), null)
+// BEP-104 Rule 3: declaring bare inherent `eq` / `neq` in a package that sees
+// `baml.ops.Equals` (a default-implemented interface) is a compile error (E0199)
+// directing the user to write `implements baml.ops.Equals { ... }` instead.
+test "bare inherent eq and neq colliding with default implements are rejected" {
+    root.compiler.AssertHasCode({
+        "bad_eq.baml": `
+            class BadEq {
+                value int
+                function eq(self, other: Self) -> bool throws never { false }
+            }
+        `,
+    }, "E0199");
+    root.compiler.AssertHasCode({
+        "bad_neq.baml": `
+            class BadNeq {
+                value int
+                function neq(self, other: Self) -> bool throws never { false }
+            }
+        `,
+    }, "E0199");
 }
 
 class StructuralNameFields {

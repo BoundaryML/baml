@@ -822,7 +822,7 @@ impl<'a> FnCx<'_, 'a> {
         let mut max_frame = 0usize;
         if let LocalTypeDecl::Interface(idecl) = &program.type_def(iface).1.decl
             && let Some(m) = idecl.methods.get(midx as usize)
-            && (m.default.is_some() || idecl.structural_default.is_some())
+            && (m.default.is_some() || idecl.has_fallback_default())
         {
             max_frame = max_frame.max(1 + iface_args.len());
         }

@@ -253,6 +253,8 @@ pub enum FuncKey {
     Method { class: TypeDefId, name: Name },
     /// Default method body on an interface ([`TypeDefId`] resolves to its `WireName`).
     InterfaceDefault { interface: TypeDefId, name: Name },
+    /// Method provided by an interface's `default implements<T> I for T` (BEP-104).
+    DefaultImplMethod { interface: TypeDefId, name: Name },
     /// Method provided by an `implements` block in `slot`.
     ImplMethod {
         slot: DepSlot,
@@ -408,6 +410,11 @@ pub struct LocalInterfaceDecl {
     /// Shared native structural default implementation (`kind`, `(method_name, func_id)`
     /// pairs), if this is a structural language interface (e.g. `Equals`, `ToJson`).
     pub structural_default: Option<(StructuralInterface, Vec<(Name, FuncId)>)>,
+    /// Universal `default implements<T> I for T` method bodies (`(method_name, func_id)`
+    /// pairs), if this interface's owning package defines one (BEP-104).
+    /// `Some(vec)` marks that every type unconditionally implements this interface
+    /// through this fallback when no explicit `implements` block applies.
+    pub default_impl: Option<Vec<(Name, FuncId)>>,
     /// True when the interface carries `//baml:in_class_only`.
     pub in_class_only: bool,
 }
@@ -423,6 +430,24 @@ impl LocalInterfaceDecl {
                 .find(|(n, _)| n == &method.name)
                 .map(|&(_, f)| f)
         })
+    }
+
+    /// The fallback implementation of `method` provided by `default implements<T> I for T`
+    /// (falling back to the interface's own default method body if the `default implements`
+    /// block inherits it), or `None` if this interface has no `default implements`.
+    pub fn default_impl_method(&self, method: &LocalInterfaceMethod) -> Option<FuncId> {
+        let methods = self.default_impl.as_ref()?;
+        methods
+            .iter()
+            .find(|(n, _)| n == &method.name)
+            .map(|&(_, f)| f)
+            .or(method.default)
+    }
+
+    /// True if this interface has either a `default implements` or a built-in
+    /// structural default fallback.
+    pub fn has_fallback_default(&self) -> bool {
+        self.default_impl.is_some() || self.structural_default.is_some()
     }
 }
 

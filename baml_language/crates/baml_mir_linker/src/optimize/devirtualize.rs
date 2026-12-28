@@ -221,7 +221,20 @@ impl<'a> ImplIndex<'a> {
                     )
                     .is_none()
                 {
-                    return false;
+                    let has_default = req_args.is_empty()
+                        && req_assoc.is_empty()
+                        && self
+                            .type_defs
+                            .get(bound.interface.as_usize())
+                            .is_some_and(|(_, td)| {
+                                matches!(
+                                    &td.decl,
+                                    LocalTypeDecl::Interface(decl) if decl.default_impl.is_some()
+                                )
+                            });
+                    if !has_default {
+                        return false;
+                    }
                 }
             }
         }
@@ -254,38 +267,57 @@ impl<'a> ImplIndex<'a> {
         method: &str,
     ) -> Option<ResolvedMethod> {
         let concrete = RealizedTy::Class(class.class, class.args.clone().into_boxed_slice());
-        let (rule, bound_args) = self.resolve_rule(&concrete, iface)?;
+        if let Some((rule, bound_args)) = self.resolve_rule(&concrete, iface) {
+            if let Some(&(_, func_id)) = rule.methods.iter().find(|(n, _)| n.as_str() == method) {
+                let owner_frame = bound_args.into_iter().map(TyTemplate::from).collect();
+                return Some(ResolvedMethod {
+                    func_id,
+                    owner_frame,
+                });
+            }
 
-        if let Some(&(_, func_id)) = rule.methods.iter().find(|(n, _)| n.as_str() == method) {
-            let owner_frame = bound_args.into_iter().map(TyTemplate::from).collect();
+            // Fall back to interface default method (`[Self, interface_args..]`).
+            let (_, td) = self.type_defs.get(iface.name.as_usize())?;
+            let LocalTypeDecl::Interface(iface_decl) = &td.decl else {
+                return None;
+            };
+            let default_fn = iface_decl
+                .methods
+                .iter()
+                .find(|m| m.name.as_str() == method)
+                .and_then(|m| m.default)?;
+
+            let mut owner_frame = Vec::with_capacity(1 + rule.interface_args.len());
+            owner_frame.push(TyTemplate::from(concrete));
+            for arg in &rule.interface_args {
+                let realized = substitute_template_realized(arg, &bound_args)?;
+                owner_frame.push(TyTemplate::from(realized));
+            }
+
             return Some(ResolvedMethod {
-                func_id,
+                func_id: default_fn,
                 owner_frame,
             });
         }
 
-        // Fall back to interface default method (`[Self, interface_args..]`).
-        let (_, td) = self.type_defs.get(iface.name.as_usize())?;
-        let LocalTypeDecl::Interface(iface_decl) = &td.decl else {
-            return None;
-        };
-        let default_fn = iface_decl
-            .methods
-            .iter()
-            .find(|m| m.name.as_str() == method)
-            .and_then(|m| m.default)?;
-
-        let mut owner_frame = Vec::with_capacity(1 + rule.interface_args.len());
-        owner_frame.push(TyTemplate::from(concrete));
-        for arg in &rule.interface_args {
-            let realized = substitute_template_realized(arg, &bound_args)?;
-            owner_frame.push(TyTemplate::from(realized));
+        // BEP-104: no explicit impl matched — fall back to the interface's
+        // `default implements<T> I for T` with `frame = [Self]`.
+        if iface.generics.is_empty()
+            && let Some((_, td)) = self.type_defs.get(iface.name.as_usize())
+            && let LocalTypeDecl::Interface(iface_decl) = &td.decl
+            && let Some(func_id) = iface_decl
+                .methods
+                .iter()
+                .find(|m| m.name.as_str() == method)
+                .and_then(|m| iface_decl.default_impl_method(m))
+        {
+            return Some(ResolvedMethod {
+                func_id,
+                owner_frame: vec![TyTemplate::from(concrete)],
+            });
         }
 
-        Some(ResolvedMethod {
-            func_id: default_fn,
-            owner_frame,
-        })
+        None
     }
 
     /// Resolve the physical class field slot for an interface field access.
@@ -572,6 +604,23 @@ pub(crate) fn trace_concrete_class(
     only_class(body, arity, *start_local)
 }
 
+fn concrete_class_from_local_ty(decl: &LocalDecl) -> Option<KnownClass> {
+    if decl.maybe_omitted {
+        return None;
+    }
+    let RuntimeTy::Class(class, args) = &decl.ty else {
+        return None;
+    };
+    let realized_args: Vec<RealizedTy> = args
+        .iter()
+        .map(|arg| RealizedTy::try_from(arg).ok())
+        .collect::<Option<_>>()?;
+    Some(KnownClass {
+        class: *class,
+        args: realized_args,
+    })
+}
+
 fn concrete_class_from_rvalue(value: &Rvalue) -> Option<KnownClass> {
     let Rvalue::Aggregate {
         kind:
@@ -603,6 +652,13 @@ fn trace_along_chain(
 ) -> Option<KnownClass> {
     let mut visited = vec![block];
     for _ in 0..MAX_TRACE {
+        if let Some(known) = body
+            .locals
+            .get(local.0)
+            .and_then(concrete_class_from_local_ty)
+        {
+            return Some(known);
+        }
         let statements = &body.blocks[block.0].statements[..end];
         if let Some(index) = statements
             .iter()

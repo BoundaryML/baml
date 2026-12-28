@@ -294,6 +294,15 @@ fn resolve_interface_method<'db>(
                 structural: false,
             })
         }
+        ResolvedImplementation::DefaultImpl(default_impl) => {
+            let func = default_impl.method_body(db, iface_tn, method)?;
+            let frame = vec![self_ty.clone()];
+            Some(Selection {
+                resolved: Resolved { func, frame },
+                unbounded_explicit: false,
+                structural: true,
+            })
+        }
         ResolvedImplementation::StructuralDefault(kind) => {
             let resolved = if let Some(native_fn) = kind.native_function_for(method.as_str()) {
                 let func = baml_compiler2_hir_ty::callable::lang_function(

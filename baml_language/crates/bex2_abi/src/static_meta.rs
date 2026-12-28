@@ -350,6 +350,10 @@ pub struct StaticInterfaceDesc {
     /// `type_args..type_args + assoc_count` refer to `Self.<Assoc>` pins.
     pub requires: Vec<StaticInterfaceBoundDesc>,
     pub structural_default: Option<StructuralInterface>,
+    /// Universal `default implements<T> I for T` fallback function indices into
+    /// [`StaticProgramMetadata::functions`], parallel to `method_names` (BEP-104).
+    /// `None` when the interface has no `default implements`.
+    pub default_impl_fn_indices: Option<Vec<Option<u32>>>,
     pub method_names: Vec<String>,
     /// Per-method default function index into [`StaticProgramMetadata::functions`].
     pub default_fn_indices: Vec<Option<u32>>,

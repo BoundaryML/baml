@@ -1400,6 +1400,7 @@ impl<'t> Items<'t> {
             associated_type_bindings,
             methods,
             origin: ImplOrigin::InBody,
+            is_default: false,
             span: span_from(v.token_range(block.kw.idx), v.range_of(id)),
             docstring: None,
         })
@@ -1422,6 +1423,7 @@ impl<'t> Items<'t> {
         let label = Self::interface_label(&interface_target);
         let (field_links, associated_type_bindings, methods) =
             self.impl_members(imp.members, &label);
+        let start_tok = imp.default_kw.map_or(imp.kw.idx, |kw| kw.idx);
         Some(ImplementsForDef {
             generic_params,
             interface_target,
@@ -1430,7 +1432,8 @@ impl<'t> Items<'t> {
             associated_type_bindings,
             methods,
             origin: ImplOrigin::OutOfBody,
-            span: span_from(v.token_range(imp.kw.idx), v.range_of(id)),
+            is_default: imp.default_kw.is_some(),
+            span: span_from(v.token_range(start_tok), v.range_of(id)),
             docstring: self.docstring(imp.docs),
         })
     }
