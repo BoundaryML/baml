@@ -9,8 +9,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow, bail};
 use baml_bcu::BcuModule;
 use baml_db::{
-    ProjectDatabase, SourceRoot,
-    baml_compiler2_emit::OptLevel,
+    OptLevel, ProjectDatabase, SourceRoot,
     baml_compiler2_hir::package::{lang_roots, visible_packages},
     baml_compiler2_mir::lower_package_local,
     discover_rust_files, outside_suffix,

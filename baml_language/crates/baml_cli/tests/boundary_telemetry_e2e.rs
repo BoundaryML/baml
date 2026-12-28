@@ -276,14 +276,28 @@ fn baml_run_uploads_from_boundary_env() {
             assert!(files["baml_src/main.baml"].contains("function main() -> int"));
             assert_eq!(
                 build["source_hash"],
-                hex::encode(
-                    bex_vm_types::identity::package_source_hash(
-                        files
-                            .iter()
-                            .map(|(path, text)| (path.as_str(), text.as_bytes()))
-                    )
-                    .0
-                )
+                hex::encode({
+                    use sha2::Digest;
+                    let mut sorted: Vec<(&str, &[u8])> = files
+                        .iter()
+                        .map(|(path, text)| (path.as_str(), text.as_bytes()))
+                        .collect();
+                    sorted.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
+                    let mut hasher = sha2::Sha256::new();
+                    hasher.update(b"baml-package-source-v1");
+                    for (path, bytes) in sorted {
+                        hasher.update(
+                            u64::try_from(path.len()).unwrap_or(u64::MAX).to_be_bytes(),
+                        );
+                        hasher.update(path.as_bytes());
+                        hasher.update(
+                            u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_be_bytes(),
+                        );
+                        hasher.update(bytes);
+                    }
+                    let digest: [u8; 32] = hasher.finalize().into();
+                    digest
+                })
             );
 
             // The recording names the program and the build in its header.
@@ -950,7 +964,7 @@ async fn standalone_binary_reports_initial_refusal_after_a_fast_main() {
         temp.path(),
         "http://127.0.0.1:1",
         KEY,
-        &["build", "--vm", "main", "-o", binary.to_str().unwrap()],
+        &["build", "main", "-o", binary.to_str().unwrap()],
     );
     assert!(packed.status.success(), "{packed:?}");
     let server = MockServer::start().await;

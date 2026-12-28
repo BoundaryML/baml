@@ -5332,19 +5332,19 @@ mod tests {
     }
 
     #[test]
-    fn default_backend_output_is_unchanged() {
+    fn default_backend_output_is_native() {
         let pool = person_pool();
         let before = try_to_source_code_with_bytecode_and_options(&pool, &[1, 2], &options())
-            .expect("bridge generation");
+            .expect("native generation");
         let after = try_to_source_code_with_backend(
             &pool,
             &[1, 2],
             None,
             &options(),
-            Backend::Bridge,
+            Backend::Native,
             None,
         )
-        .expect("bridge generation");
+        .expect("native generation");
         assert_eq!(before.files, after.files);
         assert_eq!(before.warnings, after.warnings);
     }

@@ -12,7 +12,6 @@
 
 pub(crate) mod auth;
 pub(crate) mod boundary_manifest;
-pub(crate) mod build_record;
 pub(crate) mod check_command;
 pub(crate) mod cloud;
 mod cloud_config;
@@ -25,7 +24,6 @@ mod embed_telemetry;
 pub(crate) mod format;
 pub(crate) mod generate;
 pub(crate) mod help_command;
-pub(crate) mod hot_reload;
 pub(crate) mod ide_command;
 pub(crate) mod init_command;
 pub(crate) mod lsp;
@@ -42,10 +40,8 @@ pub(crate) mod recipe;
 pub(crate) mod recordings;
 pub mod reporter;
 pub(crate) mod run_command;
-pub(crate) mod runtime_telemetry;
 pub(crate) mod rust;
 pub mod sdk_pool;
-pub(crate) mod shutdown;
 pub(crate) mod since;
 pub(crate) mod skill_check;
 pub(crate) mod skill_command;

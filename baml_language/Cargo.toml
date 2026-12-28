@@ -1,51 +1,18 @@
 [workspace]
 members = [
   "crates/*",
-  "sdks/cpp/sdkgen_cpp",
-  "sdks/csharp/sdkgen_csharp",
   "sdks/go/sdkgen_go",
-  "sdks/java/bridge_java",
-  "sdks/java/sdkgen_java",
-  "sdks/typescript/bridge_typescript",
-  "sdks/typescript/bridge_typescript_web",
   "sdks/typescript/sdkgen_typescript_shared",
   "sdks/python/rust/*",
-  "sdks/swift/rust/*",
   "sdks/rust/*",
-  # SDK codegen, as a normal binary rather than a build script: as a
-  # `[build-dependencies]` its compiler and sdkgen closure was *built*, not
-  # merely checked, by every `cargo check` of the workspace. Each generator
-  # crate below runs it from its own `setup.sh`, so a workspace build
-  # generates nothing and needs no SDK toolchain installed.
-  "sdk_tests/codegen",
-  "sdk_tests/harness_runner",
-  "sdk_tests/harness/llm_recordings",
-  "sdk_tests/crates/java",
-  "sdk_tests/crates/cpp",
-  "sdk_tests/crates/csharp",
-  "sdk_tests/crates/python_pydantic2",
-  "sdk_tests/crates/ruby_sorbet",
-  # Swift's toolchain tests are macOS-only, and its setup.sh (codegen +
-  # xcframework assembly) is bound in .config/nextest.toml for macOS hosts
-  # alone — so CI, which drops every macOS matrix entry, does not run them.
-  "sdk_tests/crates/swift",
-  "sdk_tests/crates/go",
-  "sdk_tests/crates/typescript",
-  "sdk_tests/crates/typescript_web",
-  "sdk_tests/crates/rust",
   # Native RUSTC_WRAPPER shim (see tools_sccache/src/main.rs); the Windows
   # counterpart to the tools/baml-sccache POSIX script, built explicitly in CI.
   "tools_sccache",
 ]
 exclude = [
-  "vendor/libsui",
   "vendor/quanta",
   "vendor/cranelift-codegen",
   "vendor/cranelift-codegen-meta",
-  # Rust SDK release-verification fixtures (a `baml.toml` BAML project + a
-  # consumer smoke, not a crate); the `sdks/rust/*` members glob would
-  # otherwise try to load it as a workspace member.
-  "sdks/rust/verify",
 ]
 resolver = "2"
 
@@ -87,8 +54,6 @@ baml_wasm = { path = "crates/baml_wasm" }
 baml_wasm_compiler = { path = "crates/baml_wasm_compiler" }
 bex2_wasm = { path = "crates/bex2_wasm" }
 baml_mir_linker = { path = "crates/baml_mir_linker" }
-baml_linker = { path = "crates/baml_linker" }
-baml_linker_types = { path = "crates/baml_linker_types" }
 baml_type = { path = "crates/baml_type", default-features = false }
 baml_type_runtime = { path = "crates/baml_type_runtime" }
 baml_type_macros = { path = "crates/baml_type_macros" }
@@ -97,33 +62,20 @@ baml_syntax = { path = "crates/baml_syntax" }
 baml_syntax_macros = { path = "crates/baml_syntax_macros" }
 baml_builtins2 = { path = "crates/baml_builtins2" }
 baml_builtins2_codegen = { path = "crates/baml_builtins2_codegen" }
-sdkgen_cpp = { path = "sdks/cpp/sdkgen_cpp" }
-sdkgen_csharp = { path = "sdks/csharp/sdkgen_csharp" }
 sdkgen_typescript_shared = { path = "sdks/typescript/sdkgen_typescript_shared" }
 sdkgen_python_pydantic2 = { path = "sdks/python/rust/sdkgen_python_pydantic2" }
-sdkgen_java = { path = "sdks/java/sdkgen_java" }
-bridge_java = { path = "sdks/java/bridge_java" }
-sdkgen_swift = { path = "sdks/swift/rust/sdkgen_swift" }
 sdkgen_go = { path = "sdks/go/sdkgen_go" }
 sdkgen_rust = { path = "sdks/rust/sdkgen_rust" }
 baml_sdkgen_types = { path = "crates/baml_sdkgen_types" }
 baml_sdkpool = { path = "crates/baml_sdkpool" }
-bridge_encode = { path = "crates/bridge_encode" }
 baml_compiler2_ast = { path = "crates/baml_compiler2_ast" }
 baml_compiler2_hir = { path = "crates/baml_compiler2_hir" }
 baml_compiler2_hir_ty = { path = "crates/baml_compiler2_hir_ty" }
 baml_test_impact = { path = "crates/baml_test_impact" }
 baml_compiler2_metrics = { path = "crates/baml_compiler2_metrics" }
 baml_compiler2_mir = { path = "crates/baml_compiler2_mir" }
-baml_compiler2_emit = { path = "crates/baml_compiler2_emit" }
 baml_compiler_diagnostics = { path = "crates/baml_compiler_diagnostics" }
-bex_project = { path = "crates/bex_project", default-features = false }
-bex_engine = { path = "crates/bex_engine", default-features = false }
-sys_glob = { path = "crates/sys_glob" }
 sys_regex = { path = "crates/sys_regex" }
-sys_ops = { path = "crates/sys_ops", default-features = false }
-sys_types = { path = "crates/sys_types" }
-sys_native = { path = "crates/sys_native", default-features = false }
 baml_env = { path = "crates/baml_env" }
 baml_project_root = { path = "crates/baml_project_root" }
 baml_path = { path = "crates/baml_path" }
@@ -171,8 +123,6 @@ std_yaml = { path = "crates/std_yaml" }
 baml_tests = { path = "crates/baml_tests" }
 baml_test_support = { path = "crates/baml_test_support" }
 baml_version = { path = "crates/baml_version" }
-bex_vm = { path = "crates/bex_vm" }
-bex_vm_types = { path = "crates/bex_vm_types" }
 btel_settings = { path = "crates/btel_settings" }
 btel_types = { path = "crates/btel_types" }
 btel_clock = { path = "crates/btel_clock" }
@@ -183,17 +133,8 @@ btel_file = { path = "crates/btel_file" }
 btel_ringbuffer = { path = "crates/btel_ringbuffer" }
 bex_chunkedringbuffer = { path = "crates/bex_chunkedringbuffer" }
 quanta = { path = "vendor/quanta", version = "=0.12.6", default-features = false }
-bex_external_types = { path = "crates/bex_external_types" }
-bex_heap = { path = "crates/bex_heap" }
-bex_sap = { path = "crates/bex_sap" }
-bridge_ctypes = { path = "crates/bridge_ctypes", default-features = false }
-bridge_cffi = { path = "crates/bridge_cffi", default-features = false }
-sys_wasm = { path = "crates/sys_wasm" }
 baml_cli = { path = "crates/baml_cli" }
-baml_exec = { path = "crates/baml_exec" }
-bex_events = { path = "crates/bex_events" }
 baml_query_btel = { path = "crates/baml_query_btel" }
-bex_resource_types = { path = "crates/bex_resource_types" }
 darwin-kperf = "0.1.0"
 darwin-kperf-events = "0.1.0"
 
@@ -259,7 +200,6 @@ la-arena = { version = "0.3" }
 junction = "2.0.0"
 libc = "0.2.169"
 libloading = "0.8"
-libsui = { path = "vendor/libsui", version = "=0.16.4" }
 log = "0.4.20"
 os_info = { version = "3.15.0", default-features = false }
 logos = { version = "0.15" }

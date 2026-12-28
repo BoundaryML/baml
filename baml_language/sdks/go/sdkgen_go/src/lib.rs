@@ -288,7 +288,7 @@ fn render_source_code_with_bytecode_and_options(
         baml_bytecode,
         embedded_baml_toml,
         options,
-        Backend::Bridge,
+        Backend::Native,
         None,
     )
 }

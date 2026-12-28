@@ -13,8 +13,7 @@
 //!   - [`FallibleHeapOp`] — may throw/panic or invoke BAML callbacks; never suspends.
 //!   - [`SuspendHeapOp`] — may suspend/yield the task on the scheduler (and may throw/cancel).
 //!
-//! This module is 100% pure MIR — zero `bex_vm` strings or legacy builtin keys.
-//! The temporary `bex_vm` bridge lives in [`super::legacy_vm_bridge`].
+//! This module is 100% pure MIR.
 
 use std::fmt;
 

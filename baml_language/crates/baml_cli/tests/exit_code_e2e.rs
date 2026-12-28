@@ -22,11 +22,6 @@ use common::git;
 ///
 /// `BAML_HOME` and `HOME` are pointed inside the project so tests never read
 /// developer state.
-///
-/// Tests here take the CLI from `common::baml_cli()`, never `ensure_built()`:
-/// nothing in this suite runs `baml pack`, and `ensure_built`'s in-test
-/// `cargo build -p baml_pack_host` freshness check costs ~10s per test
-/// process under nextest even when fully fresh.
 fn run_baml_cli(built: &Path, dir: &Path, args: &[&str]) -> Output {
     run_baml_cli_with_env(built, dir, args, &[])
 }

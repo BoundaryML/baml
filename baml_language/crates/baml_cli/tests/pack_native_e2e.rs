@@ -49,7 +49,6 @@ function main(name: string, times: int = 2, excited: bool = false) -> string thr
         &[
             "build",
             "main",
-            "--native",
             "--project-dir",
             project.path().to_str().unwrap(),
             "-o",
@@ -110,7 +109,7 @@ fn pack_native_parameterless_main_owns_argv() {
 }"#,
     );
     let bin = project.path().join("args");
-    let pack = baml_cli_cmd(&built.baml_cli, &["build", "main", "--native"])
+    let pack = baml_cli_cmd(&built.baml_cli, &["build", "main"])
         .current_dir(project.path())
         .arg("-o")
         .arg(&bin)
@@ -164,7 +163,6 @@ function greet(who: string = "world") -> string throws never {
             "build",
             "--file",
             script.to_str().unwrap(),
-            "--native",
             "--runtime-lib",
             copied_lib.to_str().unwrap(),
             "greet",
@@ -236,7 +234,6 @@ function echo() -> string {
         &built.baml_cli,
         &[
             "build",
-            "--native",
             "--project-dir",
             project.path().to_str().unwrap(),
             "-f",
@@ -339,7 +336,6 @@ function summarize(t: Temp, label: string = "sensor") -> Report throws never {
         &[
             "build",
             "summarize",
-            "--native",
             "--project-dir",
             project.path().to_str().unwrap(),
             "-o",
@@ -405,7 +401,6 @@ function main() -> int throws never {
         &[
             "build",
             "main",
-            "--native",
             "--project-dir",
             project.path().to_str().unwrap(),
             "-o",
@@ -657,7 +652,6 @@ function main(dir: string, http_port: int, tcp_port: int) -> string throws baml.
         &[
             "build",
             "main",
-            "--native",
             "--project-dir",
             project.path().to_str().unwrap(),
             "-o",
@@ -760,7 +754,6 @@ function main(path: string) -> bool throws baml.errors.Io {
         &[
             "build",
             "main",
-            "--native",
             "--project-dir",
             project.path().to_str().unwrap(),
             "-o",
@@ -891,7 +884,6 @@ function echo_bigint(n: bigint) -> bigint throws never {
         &built.baml_cli,
         &[
             "build",
-            "--native",
             "--project-dir",
             project.path().to_str().unwrap(),
             "-f",
@@ -999,7 +991,6 @@ test "unreachable test using unimplemented builtin" {
         &[
             "build",
             "main",
-            "--native",
             "--project-dir",
             project.path().to_str().unwrap(),
             "-o",
@@ -1063,7 +1054,6 @@ test "url_smoke" {
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--all",
             "--project-dir",
             project.path().to_str().unwrap(),
@@ -1097,7 +1087,6 @@ function main() -> string throws never {
         &[
             "build",
             "main",
-            "--native",
             "--project-dir",
             plain_proj.path().to_str().unwrap(),
             "-o",
@@ -1170,7 +1159,6 @@ function main() -> int {
         &[
             "build",
             "main",
-            "--native",
             "--project-dir",
             dyn_proj.path().to_str().unwrap(),
             "-o",
@@ -1210,7 +1198,6 @@ function main() -> int throws never { 123 }
             &[
                 "build",
                 "main",
-                "--native",
                 "--project-dir",
                 plain_proj.path().to_str().unwrap(),
                 "-o",
@@ -1286,7 +1273,6 @@ test "spawn deep recursion" {{
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--all",
             "--project-dir",
             project.path().to_str().unwrap(),
@@ -1449,7 +1435,6 @@ test "specialized generic structural hooks fire when nested and stay safe for no
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--all",
             "--project-dir",
             project.path().to_str().unwrap(),
@@ -1602,7 +1587,6 @@ test "dense br_table, sparse bsearch, capped virtual dispatch, and nested closur
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--all",
             "--project-dir",
             project.path().to_str().unwrap(),
@@ -1656,7 +1640,6 @@ test "pure math" {
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--all",
             "--project-dir",
             pure_project.path().to_str().unwrap(),
@@ -1682,7 +1665,6 @@ test "pure math" {
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--all",
             "--project-dir",
             pure_project.path().to_str().unwrap(),
@@ -1703,7 +1685,6 @@ test "pure math" {
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--opt",
             "2",
             "--all",
@@ -1726,7 +1707,6 @@ test "pure math" {
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--no-cache",
             "--all",
             "--project-dir",
@@ -1742,7 +1722,6 @@ test "pure math" {
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--all",
             "--project-dir",
             pure_project.path().to_str().unwrap(),
@@ -1781,7 +1760,6 @@ test "pure math" {
             &built.baml_cli,
             &[
                 "test",
-                "--native",
                 "--all",
                 "--project-dir",
                 pure_project.path().to_str().unwrap(),
@@ -1822,7 +1800,6 @@ test "pure math" {
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--all",
             "--project-dir",
             pure_project.path().to_str().unwrap(),
@@ -1858,7 +1835,6 @@ test "reads env" {
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--all",
             "--project-dir",
             impure_project.path().to_str().unwrap(),
@@ -1886,7 +1862,6 @@ test "reads env" {
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--all",
             "--project-dir",
             impure_project.path().to_str().unwrap(),
@@ -1945,7 +1920,7 @@ fn test_native_workspace_unified_single_binary_and_cache() {
     );
 
     let run_ws = |extra_args: &[&str]| {
-        let mut args = vec!["test", "--native", "--all", "--workspace"];
+        let mut args = vec!["test", "--all", "--workspace"];
         args.extend_from_slice(extra_args);
         baml_cli_cmd(&built.baml_cli, &args)
             .current_dir(ws.path())
@@ -2002,15 +1977,7 @@ fn test_native_workspace_unified_single_binary_and_cache() {
 
     let out_desk_alone = baml_cli_cmd(
         &built.baml_cli,
-        &[
-            "test",
-            "--native",
-            "--all",
-            "-p",
-            "desk",
-            "--output-format",
-            "json",
-        ],
+        &["test", "--all", "-p", "desk", "--output-format", "json"],
     )
     .current_dir(ws.path())
     .env("BAML_TEST_CACHE_DIR", cache_dir.path())
@@ -2041,15 +2008,7 @@ fn test_native_workspace_unified_single_binary_and_cache() {
     };
     let out_rev_desk = baml_cli_cmd(
         &built.baml_cli,
-        &[
-            "test",
-            "--native",
-            "--all",
-            "-p",
-            "desk",
-            "--output-format",
-            "json",
-        ],
+        &["test", "--all", "-p", "desk", "--output-format", "json"],
     )
     .current_dir(ws.path())
     .env("BAML_TEST_CACHE_DIR", cache_dir_rev.path())
@@ -2075,14 +2034,7 @@ fn test_native_workspace_unified_single_binary_and_cache() {
 
     let out_rev_ws = baml_cli_cmd(
         &built.baml_cli,
-        &[
-            "test",
-            "--native",
-            "--all",
-            "--workspace",
-            "--output-format",
-            "json",
-        ],
+        &["test", "--all", "--workspace", "--output-format", "json"],
     )
     .current_dir(ws.path())
     .env("BAML_TEST_CACHE_DIR", cache_dir_rev.path())
@@ -2153,7 +2105,6 @@ fn test_native_workspace_unified_single_binary_and_cache() {
         &built.baml_cli,
         &[
             "test",
-            "--native",
             "--all",
             "--no-cache",
             "--fail-fast=immediate",
@@ -2219,14 +2170,7 @@ fn test_native_workspace_unified_single_binary_and_cache() {
     let cache_dir_iso = tempfile::tempdir().expect("fresh isolated-mix cache dir");
     let out_iso = baml_cli_cmd(
         &built.baml_cli,
-        &[
-            "test",
-            "--native",
-            "--all",
-            "--workspace",
-            "--output-format",
-            "json",
-        ],
+        &["test", "--all", "--workspace", "--output-format", "json"],
     )
     .current_dir(ws.path())
     .env("BAML_TEST_CACHE_DIR", cache_dir_iso.path())
@@ -2299,7 +2243,6 @@ fn test_native_tier2_per_test_scc_cache_and_mixed_purity() {
             &built.baml_cli,
             &[
                 "test",
-                "--native",
                 "--all",
                 "--project-dir",
                 project.to_str().unwrap(),
@@ -2419,7 +2362,6 @@ fn test_native_tier2_per_test_scc_cache_and_mixed_purity() {
             &built.baml_cli,
             &[
                 "test",
-                "--native",
                 "--all",
                 "--project-dir",
                 mixed_dir.to_str().unwrap(),

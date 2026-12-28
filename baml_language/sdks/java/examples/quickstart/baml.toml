@@ -1,7 +1,0 @@
-[package]
-name = "java_quickstart"
-
-[bridge.java_client]
-language = "java"
-destination = "."
-naming_convention = "preserve-case"

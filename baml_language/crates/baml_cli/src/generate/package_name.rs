@@ -44,14 +44,11 @@ pub(super) fn validate(output_type: OutputType, name: &str) -> Result<(), Packag
              crate, a crate the SDK depends on (`baml_bridge`, `baml_rs`, `serde`), or a \
              reserved Windows file name",
         ),
-        OutputType::TypescriptNode | OutputType::TypescriptWeb => (
+        OutputType::TypescriptNode => (
             is_directory_name(name),
             "expected a single directory name of ASCII letters, digits, `_` and `-` that is not \
              a reserved Windows file name",
         ),
-        OutputType::Swift | OutputType::Java | OutputType::Cpp | OutputType::CSharp => {
-            return Err(PackageNameError::Unsupported);
-        }
     };
     // The name is also the SDK's directory, which must open on every platform.
     if valid && is_safe_portable_segment(name) {
@@ -342,15 +339,11 @@ mod tests {
             (OutputType::Rust, "baml_rs"),
             (OutputType::TypescriptNode, "a/b"),
             (OutputType::TypescriptNode, "a.b"),
-            (OutputType::TypescriptWeb, ".."),
-            (OutputType::TypescriptWeb, ""),
-            (OutputType::TypescriptWeb, "a b"),
             (OutputType::Go, "con"),
             (OutputType::Go, "com1"),
             (OutputType::Rust, "nul"),
             (OutputType::Rust, "lpt9"),
             (OutputType::TypescriptNode, "CON"),
-            (OutputType::TypescriptWeb, "aux"),
         ] {
             assert!(
                 matches!(
@@ -358,23 +351,6 @@ mod tests {
                     Err(PackageNameError::Invalid(_))
                 ),
                 "{output_type} accepted {invalid:?}"
-            );
-        }
-        assert!(accepts(OutputType::TypescriptWeb, "My-SDK_2"));
-    }
-
-    #[test]
-    fn targets_without_package_name_support_reject_it() {
-        for output_type in [
-            OutputType::Swift,
-            OutputType::Java,
-            OutputType::Cpp,
-            OutputType::CSharp,
-        ] {
-            assert_eq!(
-                validate(output_type, "baml_sdk"),
-                Err(PackageNameError::Unsupported),
-                "{output_type}"
             );
         }
     }
@@ -395,12 +371,7 @@ mod tests {
             relative_directory(OutputType::PythonPydanticV1, Some("pkg")),
             PathBuf::from("pkg")
         );
-        for output_type in [
-            OutputType::Go,
-            OutputType::Rust,
-            OutputType::TypescriptNode,
-            OutputType::TypescriptWeb,
-        ] {
+        for output_type in [OutputType::Go, OutputType::Rust, OutputType::TypescriptNode] {
             assert_eq!(
                 relative_directory(output_type, Some("alien_api")),
                 PathBuf::from("alien_api")

@@ -57,8 +57,6 @@ fn canonical_commands_join_local_process_outcomes_with_posthog_disabled() {
             .arg(repo.join("baml_language/wrapper/build"))
             .arg("--cli")
             .arg(&built.baml_cli)
-            .arg("--pack-host")
-            .arg(&built.baml_pack_host)
             .arg("--output")
             .arg(&binary)
             .output()
