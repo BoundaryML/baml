@@ -1189,18 +1189,6 @@ fn named_nodes<'db>(
     index: &HashMap<Node<'db>, usize>,
     out: &mut Vec<usize>,
 ) {
-    let owner_body = baml_compiler2_hir::body::body(db, owner);
-    let Some(expr_body) = owner_body.expr_body() else {
-        return;
-    };
-    if expr_body
-        .exprs
-        .iter()
-        .any(|(_, e)| matches!(e, Expr::SiteToken(baml_compiler2_ast::SiteToken::Package)))
-        && let Some(&i) = index.get(&Node::Package)
-    {
-        out.push(i);
-    }
     let inference = crate::infer::infer_body(db, owner);
     let paths = inference.path_resolutions.values().flat_map(|path| {
         path.segments
@@ -3185,7 +3173,7 @@ impl<'db> Walker<'_, 'db> {
                         }
                     }
                 }
-                // A call-site-sensitive `inline function` reading `__PACKAGE__`
+                // A call-site-sensitive `inline function` capturing `reflect.Package`
                 // can look up and invoke functions from the caller's package
                 // even when its own return type is not `reflect.Package`.
                 if !self.definite.get()
@@ -3440,9 +3428,6 @@ impl<'db> Walker<'_, 'db> {
             Expr::Call { callee, .. } | Expr::OptionalCall { callee, .. } => {
                 out.join(&self.call_result(expr, self.peel(*callee), scope));
             }
-            Expr::SiteToken(baml_compiler2_ast::SiteToken::Package) => {
-                out.join(&self.table.package(self.db, self.package));
-            }
             Expr::Literal(_)
             | Expr::Null
             | Expr::ByteStringLiteral(_)
@@ -3530,7 +3515,7 @@ impl<'db> Walker<'_, 'db> {
                     }
                 };
                 // Join (never replace!) caller-package effects when an `inline`
-                // function reads `__PACKAGE__` so returned callback holes
+                // function captures `reflect.Package` so returned callback holes
                 // (`Hole::Param(f)`) are always preserved.
                 if !self.definite.get()
                     && crate::inline_analysis::function_uses_package_token(self.db, *func)

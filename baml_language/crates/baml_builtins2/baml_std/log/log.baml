@@ -10,7 +10,7 @@ rust function _emit(
     line: int,
     column: int,
     function_name: string,
-    package: unknown,
+    package_name: string,
 ) -> void throws never
 
 /// Log an info-level event with any BAML value.
@@ -28,7 +28,7 @@ inline function info(data: unknown, event_name: string? = null) -> void throws n
         __LINE__,
         __COLUMN__,
         __FUNCTION__,
-        __PACKAGE__,
+        __PACKAGE_NAME__,
     )
 }
 
@@ -47,7 +47,7 @@ inline function debug(data: unknown, event_name: string? = null) -> void throws 
         __LINE__,
         __COLUMN__,
         __FUNCTION__,
-        __PACKAGE__,
+        __PACKAGE_NAME__,
     )
 }
 
@@ -66,7 +66,7 @@ inline function warn(data: unknown, event_name: string? = null) -> void throws n
         __LINE__,
         __COLUMN__,
         __FUNCTION__,
-        __PACKAGE__,
+        __PACKAGE_NAME__,
     )
 }
 
@@ -85,6 +85,6 @@ inline function error(data: unknown, event_name: string? = null) -> void throws 
         __LINE__,
         __COLUMN__,
         __FUNCTION__,
-        __PACKAGE__,
+        __PACKAGE_NAME__,
     )
 }

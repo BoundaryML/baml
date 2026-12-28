@@ -1229,22 +1229,19 @@ impl<'db> Builder<'db> {
             baml_compiler2_hir::package::lang_roots(db).package_of(owner.file(db).source_root(db));
         let is_log_pkg_owner = matches!(owner_lang, Some(LangPackage::Log));
         let is_assert_pkg_owner = matches!(owner_lang, Some(LangPackage::Assert));
-        if !is_log_pkg_owner && let Some(expr_body) = owner_body.expr_body() {
+        if !is_log_pkg_owner
+            && !is_assert_pkg_owner
+            && let Some(expr_body) = owner_body.expr_body()
+        {
             for (expr, kind) in expr_body.exprs.iter() {
-                match kind {
-                    baml_compiler2_ast::Expr::SiteToken(baml_compiler2_ast::SiteToken::Package) => {
-                        if let Some(node) = sink(route.expr(expr)) {
-                            flags.entry(node).or_default().current_package = true;
-                        }
-                    }
+                if matches!(
+                    kind,
                     baml_compiler2_ast::Expr::SiteToken(
                         baml_compiler2_ast::SiteToken::Line | baml_compiler2_ast::SiteToken::Column,
-                    ) if !is_assert_pkg_owner => {
-                        if let Some(node) = sink(route.expr(expr)) {
-                            flags.entry(node).or_default().position_sensitive = true;
-                        }
-                    }
-                    _ => {}
+                    )
+                ) && let Some(node) = sink(route.expr(expr))
+                {
+                    flags.entry(node).or_default().position_sensitive = true;
                 }
             }
         }

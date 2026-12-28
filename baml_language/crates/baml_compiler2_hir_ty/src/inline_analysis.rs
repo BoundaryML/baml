@@ -63,6 +63,14 @@ pub fn inline_target_violation<'db>(
     if function_trace_hook(db, function).is_some() {
         return Some("`inline` is not allowed on trace-hooked functions".to_string());
     }
+    if function_data(db, function).trust_me_bro.is_some()
+        && function.file(db).source_root(db).kind(db) != baml_base::SourceRootKind::Stdlib
+    {
+        return Some(
+            "`inline` is only allowed on `//baml:trust_me_bro` functions in the standard library"
+                .to_string(),
+        );
+    }
     None
 }
 
@@ -100,26 +108,19 @@ pub fn function_uses_call_site<'db>(
     }
 }
 
-/// Returns `true` iff `func` is a valid `inline` function that reads
-/// `__PACKAGE__` directly or transitively (excluding `LangPackage::Log`,
-/// which only forwards `__PACKAGE__` as passive log metadata).
+/// Returns `true` iff `func` is a valid `inline` function that captures the
+/// caller's `reflect.Package` (via `site_package()` in `reflect.Package.current()`
+/// or transitively through another `inline` call).
 pub fn function_uses_package_token<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     func: FunctionRef<'db>,
 ) -> bool {
-    let lang = baml_compiler2_hir::package::lang_roots(db);
-    let pkg_root = match func {
-        DeclRef::Source(loc) => loc.file(db).source_root(db),
-        DeclRef::External(ext) => ext.package(db),
-    };
-    if lang.is(baml_base::LangPackage::Log, pkg_root) {
-        return false;
-    }
     match func {
         DeclRef::Source(loc) => {
             if !function_data(db, loc).is_inline || inline_target_violation(db, loc).is_some() {
                 return false;
             }
+            let pkg_root = loc.file(db).source_root(db);
             package_inline_analysis(db, pkg_root)
                 .uses_package
                 .contains(&loc)
@@ -233,8 +234,8 @@ pub struct PackageInlineAnalysis<'db> {
     /// Local `inline` functions that read a site token directly or transitively
     /// through another `inline` call.
     pub uses_call_site: FxHashSet<FunctionLoc<'db>>,
-    /// Local `inline` functions that read `__PACKAGE__` directly or transitively
-    /// through another `inline` call (excluding `LangPackage::Log`).
+    /// Local `inline` functions that capture the caller's `reflect.Package`
+    /// directly (`site_package()`) or transitively through another `inline` call.
     pub uses_package: FxHashSet<FunctionLoc<'db>>,
     /// Recursion cycles detected in the intra-package `inline` call graph:
     /// each entry is the canonical list of functions forming the cycle (without
@@ -276,11 +277,10 @@ pub fn package_inline_analysis<'db>(
     let mut edges: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut uses_site: Vec<bool> = vec![false; n];
     let mut uses_pkg: Vec<bool> = vec![false; n];
-    let is_log_pkg =
-        baml_compiler2_hir::package::lang_roots(db).is(baml_base::LangPackage::Log, root);
 
     for (idx, &func) in inline_funcs.iter().enumerate() {
         let mut seen_callees: FxHashSet<usize> = FxHashSet::default();
+        let is_trust_me_bro = function_data(db, func).trust_me_bro.is_some();
         for owner in [
             BodyOwnerId::Function(func),
             BodyOwnerId::ParameterDefaults(func),
@@ -289,14 +289,19 @@ pub fn package_inline_analysis<'db>(
             let Some(expr_body) = owner_body.expr_body() else {
                 continue;
             };
+            if is_trust_me_bro
+                && matches!(owner, BodyOwnerId::Function(_))
+                && trust_me_bro_uses_site_package(expr_body)
+            {
+                uses_site[idx] = true;
+                uses_pkg[idx] = true;
+                continue;
+            }
             // Check for direct `Expr::SiteToken(_)` anywhere in the body or its
             // nested lambdas (all live in the same `ExprBody::exprs` arena).
             for (_, e) in expr_body.exprs.iter() {
-                if let Expr::SiteToken(tok) = e {
+                if matches!(e, Expr::SiteToken(_)) {
                     uses_site[idx] = true;
-                    if !is_log_pkg && matches!(tok, baml_compiler2_ast::SiteToken::Package) {
-                        uses_pkg[idx] = true;
-                    }
                 }
             }
             let infer = infer_body(db, owner);
@@ -323,7 +328,7 @@ pub fn package_inline_analysis<'db>(
                             if function_uses_call_site(db, callee_ref) {
                                 uses_site[idx] = true;
                             }
-                            if !is_log_pkg && function_uses_package_token(db, callee_ref) {
+                            if function_uses_package_token(db, callee_ref) {
                                 uses_pkg[idx] = true;
                             }
                         }
@@ -332,7 +337,7 @@ pub fn package_inline_analysis<'db>(
                         if function_uses_call_site(db, callee_ref) {
                             uses_site[idx] = true;
                         }
-                        if !is_log_pkg && function_uses_package_token(db, callee_ref) {
+                        if function_uses_package_token(db, callee_ref) {
                             uses_pkg[idx] = true;
                         }
                     }
@@ -368,7 +373,7 @@ pub fn package_inline_analysis<'db>(
                 uses_site[u] = true;
                 changed = true;
             }
-            if !is_log_pkg && !uses_pkg[u] && edges[u].iter().any(|&v| uses_pkg[v]) {
+            if !uses_pkg[u] && edges[u].iter().any(|&v| uses_pkg[v]) {
                 uses_pkg[u] = true;
                 changed = true;
             }
@@ -672,4 +677,58 @@ fn synthesize_closure_hint<'db>(
     let param_list = required_or_all.join(", ");
     let arg_list = required_or_all.join(", ");
     format!("({param_list}) -> {{ {reference}({arg_list}) }}")
+}
+
+/// Returns `true` iff a `//baml:trust_me_bro` body's inline MIR text invokes
+/// `site_package()` (outside line comments).
+fn trust_me_bro_uses_site_package(expr_body: &ExprBody) -> bool {
+    let Some(root) = expr_body.root_expr else {
+        return false;
+    };
+    let Expr::Block {
+        stmts,
+        tail_expr: Some(tail),
+        ..
+    } = &expr_body.exprs[root]
+    else {
+        return false;
+    };
+    if !stmts.is_empty() {
+        return false;
+    }
+    let mir_text: String = match &expr_body.exprs[*tail] {
+        Expr::Literal(baml_compiler2_ast::Literal::String(s)) => s.clone(),
+        Expr::Template {
+            tag: baml_compiler2_ast::TemplateTag::Default { .. },
+            segments,
+        } => {
+            let mut out = String::new();
+            for seg in segments {
+                match seg {
+                    baml_compiler2_ast::TemplateSegment::Text(t) => out.push_str(t),
+                    _ => return false,
+                }
+            }
+            out
+        }
+        _ => return false,
+    };
+    for line in mir_text.lines() {
+        let code = line.split("//").next().unwrap_or(line);
+        let bytes = code.as_bytes();
+        let needle = b"site_package";
+        let mut pos = 0;
+        while let Some(idx) = code[pos..].find("site_package") {
+            let start = pos + idx;
+            let end = start + needle.len();
+            let before_ok = start == 0
+                || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+            let after_rest = code[end..].trim_start();
+            if before_ok && after_rest.starts_with('(') {
+                return true;
+            }
+            pos = end;
+        }
+    }
+    false
 }

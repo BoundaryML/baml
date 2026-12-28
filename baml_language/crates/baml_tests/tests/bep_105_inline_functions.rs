@@ -1,6 +1,6 @@
 //! Comprehensive compiler, diagnostic, formatter, IDE (`baml describe`),
 //! `.bmeta` (`InlineMirSection` determinism & slot omission), and `baml_bcu::validate`
-//! tests for BEP-105 (`inline function` + `__FILE__`/`__LINE__`/`__COLUMN__`/`__FUNCTION__`/`__PACKAGE__`).
+//! tests for BEP-105 (`inline function` + `__FILE__`/`__LINE__`/`__COLUMN__`/`__FUNCTION__`/`__PACKAGE_NAME__`).
 
 use std::path::Path;
 
@@ -341,7 +341,7 @@ fn internal_log_emit_is_not_directly_callable_by_user_code() {
     let errs = single_pkg_errors(
         r#"
 function bad() -> void throws never {
-    log._emit(2, "hi", null, "main.baml", 1, 1, "bad", __PACKAGE__)
+    log._emit(2, "hi", null, "main.baml", 1, 1, "bad", __PACKAGE_NAME__)
 }
 "#,
     );
@@ -351,10 +351,6 @@ function bad() -> void throws never {
     );
 }
 
-// ============================================================================
-// 5. Formatter (`baml_fmt`) idempotency & IDE (`baml describe`) rendering
-// ============================================================================
-
 #[test]
 fn formatter_preserves_inline_function_and_site_tokens_idempotently() {
     let src = r#"inline function trace_here(msg: string, line: int = __LINE__) -> string throws never {
@@ -362,8 +358,8 @@ fn formatter_preserves_inline_function_and_site_tokens_idempotently() {
 }
 
 class Helper {
-    inline function pkg(self) -> reflect.Package throws never {
-        __PACKAGE__
+    inline function pkg_name(self) -> string throws never {
+        __PACKAGE_NAME__
     }
 }
 "#;
@@ -378,7 +374,7 @@ class Helper {
             && formatted1.contains("__LINE__")
             && formatted1.contains("__COLUMN__")
             && formatted1.contains("__FUNCTION__")
-            && formatted1.contains("__PACKAGE__"),
+            && formatted1.contains("__PACKAGE_NAME__"),
         "formatted output should preserve all 5 site tokens: {formatted1}"
     );
     let formatted2 = baml_fmt::format(&formatted1, &opts).expect("second format succeeds");
@@ -632,7 +628,7 @@ fn bcu_validate_rejects_out_of_bounds_package_const() {
 
 #[test]
 fn effects_purity_tracks_package_token_and_inline_package_wrapper() {
-    // Direct `__PACKAGE__` used to look up and call an impure function inside `$init`.
+    // Direct `reflect.Package.current()` used to look up and call an impure function inside `$init`.
     let direct_src = r#"
 function impure_io() -> int {
     let _ = baml.fs.read("x");
@@ -640,7 +636,7 @@ function impure_io() -> int {
 }
 
 let BAD_DIRECT: int = {
-    let p = __PACKAGE__;
+    let p = reflect.Package.current();
     let f = p.get_function<() -> int>("root.impure_io");
     f()
 };
@@ -661,10 +657,10 @@ let BAD_DIRECT: int = {
     .expect("file");
     assert!(
         !baml_compiler2_hir_ty::effects::source_package_has_pure_init_and_impls(&db, root),
-        "direct `__PACKAGE__` calling an impure function in `$init` must NOT be pure"
+        "direct `reflect.Package.current()` calling an impure function in `$init` must NOT be pure"
     );
 
-    // User `inline function` returning `__PACKAGE__` used inside `$init`.
+    // User `inline function` returning `reflect.Package.current()` used inside `$init`.
     let wrapper_src = r#"
 function impure_io() -> int {
     let _ = baml.fs.read("x");
@@ -672,7 +668,7 @@ function impure_io() -> int {
 }
 
 inline function my_pkg() -> reflect.Package throws never {
-    __PACKAGE__
+    reflect.Package.current()
 }
 
 let BAD_WRAPPER: int = {
@@ -697,7 +693,7 @@ let BAD_WRAPPER: int = {
     .expect("file");
     assert!(
         !baml_compiler2_hir_ty::effects::source_package_has_pure_init_and_impls(&db2, root2),
-        "inline wrapper returning `__PACKAGE__` calling an impure function in `$init` must NOT be pure"
+        "inline wrapper returning `reflect.Package.current()` calling an impure function in `$init` must NOT be pure"
     );
 }
 
@@ -850,7 +846,7 @@ function impure_io() -> int {
 }
 
 inline function run_via_pkg() -> int {
-    let f = __PACKAGE__.get_function<() -> int>("root.impure_io");
+    let f = reflect.Package.current().get_function<() -> int>("root.impure_io");
     f()
 }
 
@@ -878,7 +874,7 @@ let BAD_NON_PKG: int = run_via_pkg();
         .expect("file");
     assert!(
         !baml_compiler2_hir_ty::effects::source_package_has_pure_init_and_impls(&db, root),
-        "inline function calling __PACKAGE__.get_function and returning int must taint $init"
+        "inline function calling reflect.Package.current().get_function and returning int must taint $init"
     );
     let invoke_loc = baml_compiler2_hir::item_data::file_functions(&db, file)
         .iter()
@@ -1071,5 +1067,123 @@ function caller() -> void throws never {
     assert!(
         baml_compiler2_hir_ty::effects::source_package_has_pure_init_and_impls(&dst_db, app),
         "calling mounted `log.info` wrapper from `$init` must not taint `$init` with unrelated caller package effects"
+    );
+}
+
+#[test]
+fn log_info_emits_zero_package_const_in_expanded_bcu() {
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let root = db
+        .add_source_root(
+            SourceRootSpec::new(
+                Path::new("/bep105-log-no-pkgconst"),
+                SourceRootKind::Workspace,
+            )
+            .named(Name::new("shop")),
+        )
+        .expect("root");
+    db.add_or_update_file_in(
+        root,
+        Path::new("/bep105-log-no-pkgconst/main.baml"),
+        r#"
+function greet() -> void throws never {
+    log.info("hello");
+    log.debug("dbg");
+}
+"#,
+    )
+    .expect("file");
+
+    for opt in [OptLevel::Zero, OptLevel::Two] {
+        let bcu = baml_compiler2_mir::lower_package(&db, root, opt)
+            .as_ref()
+            .expect("lowering succeeds");
+        bcu.validate(false).expect("bcu validates");
+        for func in bcu.funcs.locals() {
+            if let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &func.body.kind {
+                for block in &body.blocks {
+                    for stmt in &block.statements {
+                        assert!(
+                            !matches!(
+                                stmt.kind,
+                                baml_bcu::mir::StatementKind::Assign {
+                                    value: baml_bcu::mir::Rvalue::PackageConst(_),
+                                    ..
+                                }
+                            ),
+                            "log.* expansion at {opt:?} must NOT emit Rvalue::PackageConst (found in {:?}): {stmt:?}",
+                            func.key
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn inline_trust_me_bro_rejected_outside_stdlib() {
+    let errs = single_pkg_errors(
+        r#"
+//baml:trust_me_bro
+inline function user_tmb() -> int throws never {
+    `
+        bb0: {
+            _0 = const 1;
+            return;
+        }
+    `
+}
+"#,
+    );
+    assert!(
+        errs.iter()
+            .any(|d| d.id == DiagnosticId::InvalidInlineTarget),
+        "expected E0200 on non-stdlib `//baml:trust_me_bro inline function`, got: {errs:?}"
+    );
+}
+
+#[test]
+fn bare_capture_of_reflect_package_current_and_wrapper_rejected_with_e0202() {
+    let errs = single_pkg_errors(
+        r#"
+inline function my_pkg() -> reflect.Package throws never {
+    reflect.Package.current()
+}
+
+function bad1() -> void {
+    let f = reflect.Package.current;
+    let _ = f;
+}
+
+function bad2() -> void {
+    let g = my_pkg;
+    let _ = g;
+}
+"#,
+    );
+    let e0202_count = errs
+        .iter()
+        .filter(|d| d.id == DiagnosticId::CallSiteInlineFunctionValue)
+        .count();
+    assert_eq!(
+        e0202_count, 2,
+        "expected E0202 for both bare `reflect.Package.current` and bare `my_pkg`, got: {errs:?}"
+    );
+}
+
+#[test]
+fn old_double_underscore_package_is_not_a_site_token() {
+    let errs = single_pkg_errors(
+        r#"
+function bad() -> unknown {
+    __PACKAGE__
+}
+"#,
+    );
+    assert!(
+        !errs.is_empty(),
+        "`__PACKAGE__` must not resolve as a built-in site token (only `__PACKAGE_NAME__` exists)"
     );
 }

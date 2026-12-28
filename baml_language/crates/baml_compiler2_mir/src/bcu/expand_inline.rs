@@ -1611,6 +1611,12 @@ fn materialize_site_rvalue<'db>(
         SiteToken::Function => Rvalue::Use(Operand::Constant(Constant::String(
             caller_function_name.to_owned(),
         ))),
+        SiteToken::PackageName => {
+            let pkg_name = baml_compiler2_hir_ty::render::Viewpoint::canonical(db)
+                .display_package(interner.root)
+                .into_owned();
+            Rvalue::Use(Operand::Constant(Constant::String(pkg_name)))
+        }
         SiteToken::Package => Rvalue::PackageConst(DepSlot::SELF),
     }
 }

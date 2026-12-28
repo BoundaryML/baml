@@ -1047,6 +1047,12 @@ impl<'a> MirParser<'a> {
             });
         }
 
+        if self.eat_keyword("site_package") {
+            self.expect_char('(')?;
+            self.expect_char(')')?;
+            return Ok(Rvalue::Site(baml_bcu::mir::SiteToken::Package));
+        }
+
         if self.eat_keyword("current_package") {
             return Ok(Rvalue::PackageConst(baml_type::wire::DepSlot::SELF));
         }

@@ -1033,20 +1033,20 @@ fn e2e_inline_functions_multipackage_o0_vs_o2() {
         baml_base::SourceRootKind::Dependency,
         vec![],
         r#"
-function regular_origin() -> (string, reflect.Package) throws never {
-    (`${__FILE__}:${__LINE__}:${__FUNCTION__}`, __PACKAGE__)
+function regular_origin() -> (string, string, reflect.Package) throws never {
+    (`${__FILE__}:${__LINE__}:${__FUNCTION__}`, __PACKAGE_NAME__, reflect.Package.current())
 }
 
 function lib_a_pkg() -> reflect.Package throws never {
-    __PACKAGE__
+    reflect.Package.current()
 }
 
-function _format_site(tag: string, file: string, line: int, func: string, pkg: reflect.Package) -> (string, reflect.Package) throws never {
-    (`${tag}|${file}:${line}|${func}`, pkg)
+function _format_site(tag: string, file: string, line: int, func: string, pkg_name: string, pkg: reflect.Package) -> (string, string, reflect.Package) throws never {
+    (`${tag}|${file}:${line}|${func}`, pkg_name, pkg)
 }
 
-inline function leaf_site(tag: string) -> (string, reflect.Package) throws never {
-    _format_site(tag, __FILE__, __LINE__, __FUNCTION__, __PACKAGE__)
+inline function leaf_site(tag: string) -> (string, string, reflect.Package) throws never {
+    _format_site(tag, __FILE__, __LINE__, __FUNCTION__, __PACKAGE_NAME__, reflect.Package.current())
 }
 "#,
     );
@@ -1057,7 +1057,7 @@ inline function leaf_site(tag: string) -> (string, reflect.Package) throws never
         baml_base::SourceRootKind::Dependency,
         vec![("lib_a", lib_a)],
         r#"
-inline function mid_site(tag: string) -> (string, reflect.Package) throws never {
+inline function mid_site(tag: string) -> (string, string, reflect.Package) throws never {
     lib_a.leaf_site(tag)
 }
 "#,
@@ -1075,12 +1075,14 @@ function main_test() -> string throws never {
     let inl = lib_b.mid_site("HOP");
     let expected_inl = `HOP|app.baml:${expected_inline_line}|main_test`;
     assert.equal(inl.0, expected_inl);
-    assert.equal(inl.1, __PACKAGE__);
-    assert.equal(inl.1, reflect.Package.current());
+    assert.equal(inl.1, "app");
+    assert.equal(inl.1, __PACKAGE_NAME__);
+    assert.equal(inl.2, reflect.Package.current());
     assert.equal(reg.0, "lib_a.baml:3:regular_origin");
-    assert.equal(reg.1, lib_a.lib_a_pkg());
-    assert.is_true(reg.1 != __PACKAGE__);
-    `${reg.0}::${inl.0}`
+    assert.equal(reg.1, "lib_a");
+    assert.equal(reg.2, lib_a.lib_a_pkg());
+    assert.is_true(reg.2 != reflect.Package.current());
+    `${reg.0}@${reg.1}::${inl.0}@${inl.1}`
 }
 "#,
     );
@@ -1101,7 +1103,7 @@ function main_test() -> string throws never {
     );
     assert_eq!(
         outputs[0],
-        "lib_a.baml:3:regular_origin::HOP|app.baml:5|main_test"
+        "lib_a.baml:3:regular_origin@lib_a::HOP|app.baml:5|main_test@app"
     );
 }
 
@@ -1152,8 +1154,8 @@ function _priv_tag(tag: string, file: string, line: int, func: string) -> string
     `${tag}@${file}:${line}#${func}`
 }
 
-inline function leaf_tag(tag: string) -> (string, reflect.Package) throws never {
-    (_priv_tag(tag, __FILE__, __LINE__, __FUNCTION__), __PACKAGE__)
+inline function leaf_tag(tag: string) -> (string, string, reflect.Package) throws never {
+    (_priv_tag(tag, __FILE__, __LINE__, __FUNCTION__), __PACKAGE_NAME__, reflect.Package.current())
 }
 "#,
     );
@@ -1164,7 +1166,7 @@ inline function leaf_tag(tag: string) -> (string, reflect.Package) throws never 
         baml_base::SourceRootKind::Dependency,
         vec![("lib_a", lib_a)],
         r#"
-inline function mid_tag(tag: string) -> (string, reflect.Package) throws never {
+inline function mid_tag(tag: string) -> (string, string, reflect.Package) throws never {
     lib_a.leaf_tag(tag)
 }
 "#,
@@ -1180,7 +1182,8 @@ function main_test() -> string throws never {
     let expected_line = __LINE__ + 1;
     let res = lib_b.mid_tag("TRANSITIVE");
     assert.equal(res.0, `TRANSITIVE@app.baml:${expected_line}#main_test`);
-    assert.equal(res.1, __PACKAGE__);
+    assert.equal(res.1, "app");
+    assert.equal(res.2, reflect.Package.current());
     res.0
 }
 "#,

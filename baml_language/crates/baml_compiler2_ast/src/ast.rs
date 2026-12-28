@@ -1024,14 +1024,14 @@ impl ArrayExprElement {
     }
 }
 
-/// Compile-time site token (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE__`).
+/// Compile-time site token (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SiteToken {
     File,
     Line,
     Column,
     Function,
-    Package,
+    PackageName,
 }
 
 impl SiteToken {
@@ -1041,7 +1041,7 @@ impl SiteToken {
             Self::Line => "__LINE__",
             Self::Column => "__COLUMN__",
             Self::Function => "__FUNCTION__",
-            Self::Package => "__PACKAGE__",
+            Self::PackageName => "__PACKAGE_NAME__",
         }
     }
 }
@@ -1050,7 +1050,7 @@ impl SiteToken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
     Literal(Literal),
-    /// Compile-time source site token (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE__`).
+    /// Compile-time source site token (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`).
     SiteToken(SiteToken),
     /// Byte string literal: `b"hello"`, `b"\x00\xFF"`.
     /// Stores the fully-resolved bytes (escape sequences already processed).

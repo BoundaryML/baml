@@ -188,8 +188,8 @@ pub enum TokenKind {
     #[token("__FUNCTION__")]
     SiteFunction,
     #[group(keyword)]
-    #[token("__PACKAGE__")]
-    SitePackage,
+    #[token("__PACKAGE_NAME__")]
+    SitePackageName,
 
     // ----- contextual keywords: a name anywhere the grammar does not give
     // ----- them meaning. Logos prefers a `#[token]` over a regex of the same
@@ -682,8 +682,8 @@ pub mod sets {
         /// The keyword of a removed item form, kept only for its diagnostic.
         RemovedKw = RetryPolicy | TemplateString | Generator | TypeBuilder | Dynamic | Test;
         LiteralExprToken = Integer | Float | Bigint | True | False | Null;
-        /// Compile-time site tokens (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE__`).
-        SiteToken = SiteFile | SiteLine | SiteColumn | SiteFunction | SitePackage;
+        /// Compile-time site tokens (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`).
+        SiteToken = SiteFile | SiteLine | SiteColumn | SiteFunction | SitePackageName;
         /// A string literal, closed or not: the parser accepts an unclosed one
         /// as the literal it was meant to be and reports the missing closer.
         StringToken = String | RawString | ByteString | LegacyHashString

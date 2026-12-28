@@ -5128,7 +5128,7 @@ pub unsafe extern "C" fn baml_rt_log_emit_start(
     };
     // Signature of `log._emit`:
     //   (level: int, data: unknown, event_name: string?,
-    //    file: string, line: int, column: int, function_name: string, package: unknown)
+    //    file: string, line: int, column: int, function_name: string, package_name: string)
     let level: u8 = args
         .first()
         .and_then(|v| v.as_int())

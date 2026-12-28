@@ -505,10 +505,10 @@ pub struct ExportedInline {
     /// When `true`, bare value capture is a compile error and no `.bcu` slot is emitted.
     /// When `false`, the function also has an ordinary `.bcu` slot for value captures.
     pub uses_call_site: bool,
-    /// True iff the function reads `__PACKAGE__` directly or transitively
-    /// (excluding `LangPackage::Log`, which only forwards `__PACKAGE__` as
-    /// passive log metadata). Preserved from source analysis so downstream
-    /// mounted wrappers that call `log.*` do not inherit whole-package effects.
+    /// True iff the function captures the caller's `reflect.Package` directly
+    /// (via `site_package()` in `reflect.Package.current()`) or transitively
+    /// through another `inline` call. Preserved from source analysis so
+    /// downstream callers inherit caller-package effects accurately.
     pub uses_package: bool,
 }
 

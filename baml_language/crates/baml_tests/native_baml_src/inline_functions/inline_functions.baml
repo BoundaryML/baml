@@ -35,7 +35,8 @@ inline function site_file() -> string throws never { __FILE__ }
 inline function site_line() -> int throws never { __LINE__ }
 inline function site_col() -> int throws never { __COLUMN__ }
 inline function site_func() -> string throws never { __FUNCTION__ }
-inline function site_pkg() -> reflect.Package throws never { __PACKAGE__ }
+inline function site_pkg_name() -> string throws never { __PACKAGE_NAME__ }
+inline function site_pkg() -> reflect.Package throws never { reflect.Package.current() }
 
 inline function site_tuple() -> (string, int, int, string) throws never {
     (__FILE__, __LINE__, __COLUMN__, __FUNCTION__)
@@ -78,7 +79,9 @@ class Logger {
 const INIT_FUNC_DIRECT: string = __FUNCTION__;
 const INIT_FUNC_INLINE: string = site_func();
 const INIT_FILE_INLINE: string = site_file();
-const INIT_PKG_DIRECT: reflect.Package = __PACKAGE__;
+const INIT_PKG_NAME_DIRECT: string = __PACKAGE_NAME__;
+const INIT_PKG_NAME_INLINE: string = site_pkg_name();
+const INIT_PKG_DIRECT: reflect.Package = reflect.Package.current();
 const INIT_PKG_INLINE: reflect.Package = site_pkg();
 
 // --- 5. `catch` / `throw`, `defer`, closures/captured locals, `spawn`/`await`, generics ---
@@ -174,12 +177,15 @@ test "all_five_site_tokens_direct_inline_and_chain" {
     let direct_file = __FILE__;
     let direct_line = __LINE__;
     let direct_fn = __FUNCTION__;
-    let direct_pkg = __PACKAGE__;
+    let direct_pkg_name = __PACKAGE_NAME__;
+    let direct_pkg = reflect.Package.current();
 
     assert.is_true(direct_file.ends_with("inline_functions.baml"));
     assert.equal(site_file(), direct_file);
-    assert.equal(site_line(), direct_line + 6);
+    assert.equal(site_line(), direct_line + 7);
     assert.equal(site_func(), direct_fn);
+    assert.equal(site_pkg_name(), direct_pkg_name);
+    assert.is_true(direct_pkg_name.length() > 0);
     assert.equal(site_pkg(), direct_pkg);
     assert.equal(reflect.Package.current(), direct_pkg);
 
@@ -239,8 +245,10 @@ test "top_level_init_and_lambda_function_names" {
     assert.equal(INIT_FUNC_DIRECT, "$init");
     assert.equal(INIT_FUNC_INLINE, "$init");
     assert.is_true(INIT_FILE_INLINE.ends_with("inline_functions.baml"));
-    assert.equal(INIT_PKG_DIRECT, __PACKAGE__);
-    assert.equal(INIT_PKG_INLINE, __PACKAGE__);
+    assert.equal(INIT_PKG_NAME_DIRECT, __PACKAGE_NAME__);
+    assert.equal(INIT_PKG_NAME_INLINE, __PACKAGE_NAME__);
+    assert.equal(INIT_PKG_DIRECT, reflect.Package.current());
+    assert.equal(INIT_PKG_INLINE, reflect.Package.current());
 
     let outer_fn = __FUNCTION__;
     let lam = () -> (string, string) {
@@ -428,8 +436,8 @@ function run_dyn() -> string throws never {
     assert.equal(chain.2, "run_dyn");
 
     let cur_pkg = reflect.Package.current();
-    assert.equal(cur_pkg, __PACKAGE__);
     assert.equal(host.inline_functions.site_pkg(), cur_pkg);
+    assert.equal(host.inline_functions.site_pkg_name(), __PACKAGE_NAME__);
 
     let assert_line = __LINE__ + 1;
     let msg = ({ assert.equal(10, 20); "" }) catch (e) {

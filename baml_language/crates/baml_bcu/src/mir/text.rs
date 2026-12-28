@@ -793,7 +793,8 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                 SiteToken::Line => self.f.write_str("site(__LINE__)"),
                 SiteToken::Column => self.f.write_str("site(__COLUMN__)"),
                 SiteToken::Function => self.f.write_str("site(__FUNCTION__)"),
-                SiteToken::Package => self.f.write_str("site(__PACKAGE__)"),
+                SiteToken::PackageName => self.f.write_str("site(__PACKAGE_NAME__)"),
+                SiteToken::Package => self.f.write_str("site_package()"),
             },
             Rvalue::PackageConst(slot) => write!(self.f, "package_const({})", slot.0),
             Rvalue::MakeGenericFunction {

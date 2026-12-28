@@ -423,8 +423,14 @@ class Package {
     _inner: unknown,
 
     /// The package lexically enclosing this call site.
+    //baml:trust_me_bro
     inline function current() -> Package throws never {
-        __PACKAGE__
+        `
+            bb0: {
+                _0 = site_package();
+                return;
+            }
+        `
     }
 
     /// The program's root package: the one the host loaded, whichever

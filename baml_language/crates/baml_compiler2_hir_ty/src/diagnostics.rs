@@ -3244,7 +3244,7 @@ impl TirTypeError {
                 }
                 TirTypeError::CallSiteInlineFunctionValue { name, closure_hint } => write!(
                     f,
-                    "`inline function` `{name}` depends on its call site (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, or `__PACKAGE__`) and cannot be used as a bare function value; wrap it in a closure to make the captured call site explicit: `{closure_hint}`"
+                    "`inline function` `{name}` depends on its call site (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`, or `reflect.Package.current()`) and cannot be used as a bare function value; wrap it in a closure to make the captured call site explicit: `{closure_hint}`"
                 ),
                 TirTypeError::UnknownInterfaceFieldLink { interface, field } => {
                     write!(

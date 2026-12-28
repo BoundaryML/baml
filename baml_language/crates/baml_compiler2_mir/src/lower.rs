@@ -5516,7 +5516,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             })?;
             let type_param_names = frame_type_param_names(&self.enclosing_generic_params());
             let preseeded_locals = self.builder.take_locals();
-            let parsed_body =
+            let mut parsed_body =
                 crate::parse::parse_mir_body_text(&mir_text, preseeded_locals, &type_param_names)
                     .and_then(|body| {
                         crate::parse::validate_trust_me_bro_kind(&body, tmb_kind)?;
@@ -5529,6 +5529,17 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                         ),
                         span: Some(baml_base::Span::new(self.file.file_id(self.db), func_span)),
                     })?;
+            if !self.is_inline_lowering {
+                for block in &mut parsed_body.blocks {
+                    for stmt in &mut block.statements {
+                        if let StatementKind::Assign { value, .. } = &mut stmt.kind
+                            && matches!(value, Rvalue::Site(SiteToken::Package))
+                        {
+                            *value = Rvalue::PackageConst(baml_type::wire::DepSlot::SELF);
+                        }
+                    }
+                }
+            }
             let callee = self.builder.callee().clone();
             let mut mir = self.take_builder().build_from_body(
                 crate::function_layout(self.db, DeclRef::Source(func_loc)),
@@ -7172,7 +7183,7 @@ impl LoweringContext<'_, '_> {
                     baml_compiler2_ast::SiteToken::Line => SiteToken::Line,
                     baml_compiler2_ast::SiteToken::Column => SiteToken::Column,
                     baml_compiler2_ast::SiteToken::Function => SiteToken::Function,
-                    baml_compiler2_ast::SiteToken::Package => SiteToken::Package,
+                    baml_compiler2_ast::SiteToken::PackageName => SiteToken::PackageName,
                 };
                 if self.is_inline_lowering {
                     self.builder.assign(dest, Rvalue::Site(mir_site));
@@ -10331,7 +10342,7 @@ impl<'db> LoweringContext<'_, 'db> {
     }
 
     /// Materialize a compile-time site token (`__FILE__`, `__LINE__`, `__COLUMN__`,
-    /// `__FUNCTION__`, `__PACKAGE__`) inside a non-`inline` function or global initializer.
+    /// `__FUNCTION__`, `__PACKAGE_NAME__`) inside a non-`inline` function or global initializer.
     fn materialize_site_token(&self, token: SiteToken, expr_id: AstExprId) -> Rvalue {
         match token {
             SiteToken::File => {
@@ -10356,6 +10367,12 @@ impl<'db> LoweringContext<'_, 'db> {
             SiteToken::Function => {
                 let name = self.current_site_function_name();
                 Rvalue::Use(Operand::Constant(Constant::String(name)))
+            }
+            SiteToken::PackageName => {
+                let pkg_name = Viewpoint::canonical(self.db)
+                    .display_package(self.file.source_root(self.db))
+                    .into_owned();
+                Rvalue::Use(Operand::Constant(Constant::String(pkg_name)))
             }
             SiteToken::Package => Rvalue::PackageConst(baml_type::wire::DepSlot::SELF),
         }

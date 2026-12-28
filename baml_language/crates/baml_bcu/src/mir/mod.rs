@@ -571,6 +571,10 @@ pub enum SiteToken {
     Line,
     Column,
     Function,
+    /// User-facing `__PACKAGE_NAME__`: materializes to `Constant::String(package_name)`.
+    PackageName,
+    /// Stdlib-only `site_package()` (via `//baml:trust_me_bro`, powering
+    /// `reflect.Package.current()`): materializes to `Rvalue::PackageConst(DepSlot::SELF)`.
     Package,
 }
 

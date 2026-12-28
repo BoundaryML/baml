@@ -92,7 +92,7 @@ pub struct LiteralExpr {
     pub token: Token![LiteralExprToken],
 }
 
-/// `__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE__`.
+/// `__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SiteTokenExpr {
     pub token: Token![SiteToken],

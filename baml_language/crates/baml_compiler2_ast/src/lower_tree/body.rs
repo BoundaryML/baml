@@ -601,7 +601,7 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
                 TokenKind::SiteLine => crate::ast::SiteToken::Line,
                 TokenKind::SiteColumn => crate::ast::SiteToken::Column,
                 TokenKind::SiteFunction => crate::ast::SiteToken::Function,
-                TokenKind::SitePackage => crate::ast::SiteToken::Package,
+                TokenKind::SitePackageName => crate::ast::SiteToken::PackageName,
                 other => unreachable!("non-site token in SiteTokenExpr: {other:?}"),
             };
             ctx.alloc_expr(Expr::SiteToken(site), span)
