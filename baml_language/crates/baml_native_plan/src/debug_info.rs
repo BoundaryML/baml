@@ -136,15 +136,21 @@ impl DebugTableBuilder {
         let mut cur_line = match span {
             Some(s) => span_to_line(program, s),
             None => {
-                let fallback = inline
-                    .and_then(|sid| inline_scopes.get(sid.as_usize()))
-                    .and_then(|sc| {
-                        sc.callee
+                // For `InlineCallee::Inline`, never fall back to `sc.call_span`
+                // (which lives in the caller's file, not the inline callee's
+                // definition file); use line 0 when no definition span exists.
+                let fallback = match inline.and_then(|sid| inline_scopes.get(sid.as_usize())) {
+                    Some(sc) => match &sc.callee {
+                        InlineCallee::Inline { .. } => None,
+                        _ => sc
+                            .callee
                             .root_func()
                             .and_then(|fid| program.func(fid).1.body.span)
                             .or(sc.call_span)
-                    })
-                    .or(fn_fallback_span);
+                            .or(fn_fallback_span),
+                    },
+                    None => fn_fallback_span,
+                };
                 fallback.map_or(0, |s| span_to_line(program, s))
             }
         };

@@ -757,3 +757,174 @@ fn log_emit_is_marked_internal_and_hidden_from_reflect() {
         "`//baml:internal` `log._emit` must have FunctionOrigin::Internal so reflect hides it"
     );
 }
+
+#[test]
+fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let root = db
+        .add_source_root(
+            SourceRootSpec::new(Path::new("/bep105-bad-bmeta"), SourceRootKind::Dependency)
+                .named(Name::new("bad_bmeta")),
+        )
+        .expect("root");
+    db.add_or_update_file_in(
+        root,
+        Path::new("/bep105-bad-bmeta/lib.baml"),
+        "inline function f() -> int throws never { __LINE__ }\n",
+    )
+    .expect("file");
+    let mut meta = export_interface(&db, root);
+    meta.inline_mir.bodies[0].span =
+        Some(baml_bcu::BcuSpan::new(baml_bcu::BcuFileId::new(99), 0, 1));
+    let bytes = borsh::to_vec(&meta).expect("encode corrupted meta");
+    let err = borsh::from_slice::<baml_bcu::BcuMeta>(&bytes)
+        .expect_err("corrupted inline_mir BcuFileId must be rejected on deserialize");
+    assert!(
+        err.to_string().contains("BcuFileId(99)"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn effects_handles_non_package_returning_inline_and_preserves_callback_holes() {
+    let src = r#"
+function impure_io() -> int {
+    let _ = baml.fs.read("x");
+    1
+}
+
+inline function run_via_pkg() -> int {
+    let f = __PACKAGE__.get_function<() -> int>("root.impure_io");
+    f()
+}
+
+inline function wrap_cb(f: () -> unknown throws never) -> () -> unknown throws never {
+    let _ = __LINE__;
+    f
+}
+
+function invoke_cb(f: () -> unknown throws never) -> unknown throws never {
+    wrap_cb(f)()
+}
+
+let BAD_NON_PKG: int = run_via_pkg();
+"#;
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let root = db
+        .add_source_root(SourceRootSpec::new(
+            Path::new("/bep105-effects-cb"),
+            SourceRootKind::Workspace,
+        ))
+        .expect("root");
+    let file = db
+        .add_or_update_file_in(root, Path::new("/bep105-effects-cb/main.baml"), src)
+        .expect("file");
+    assert!(
+        !baml_compiler2_hir_ty::effects::source_package_has_pure_init_and_impls(&db, root),
+        "inline function calling __PACKAGE__.get_function and returning int must taint $init"
+    );
+    let invoke_loc = baml_compiler2_hir::item_data::file_functions(&db, file)
+        .iter()
+        .copied()
+        .find(|&f| {
+            baml_compiler2_hir::item_data::function_data(&db, f)
+                .name
+                .as_str()
+                == "invoke_cb"
+        })
+        .expect("invoke_cb");
+    let analysis = baml_compiler2_hir_ty::effects::function_analysis(&db, invoke_loc);
+    assert!(
+        analysis
+            .effects
+            .holes
+            .iter()
+            .any(|h| matches!(h, baml_compiler2_hir_ty::effects::Hole::Param(_))),
+        "invoke_cb must preserve Hole::Param(f) through wrap_cb, got: {:?}",
+        analysis.effects
+    );
+}
+
+#[test]
+fn e0202_closure_hint_does_not_shadow_callee_name() {
+    let errs = single_pkg_errors(
+        r#"
+inline function emit(emit: string) -> string throws never {
+    `${__LINE__}:${emit}`
+}
+
+function bad() -> void {
+    let f = emit;
+    let _ = f;
+}
+"#,
+    );
+    let msg = errs
+        .iter()
+        .find(|d| d.id == DiagnosticId::CallSiteInlineFunctionValue)
+        .expect("E0202 expected")
+        .message
+        .clone();
+    assert!(
+        msg.contains("(emit_arg) -> { emit(emit_arg) }"),
+        "expected non-shadowing closure hint, got: {msg}"
+    );
+}
+
+#[test]
+fn o2_mounted_inline_private_helper_reconstructs_interner_without_panicking() {
+    let mut src_db = ProjectDatabase::new();
+    src_db.ensure_stdlib_sources();
+    let dep_root = src_db
+        .add_source_root(
+            SourceRootSpec::new(Path::new("/bep105-mount-priv"), SourceRootKind::Dependency)
+                .named(Name::new("privlib")),
+        )
+        .expect("dep");
+    src_db
+        .add_or_update_file_in(
+            dep_root,
+            Path::new("/bep105-mount-priv/lib.baml"),
+            r#"
+function _secret(x: int) -> int throws never { x + 1 }
+inline function wrap(x: int) -> (int, int) throws never { (_secret(x), __LINE__) }
+"#,
+        )
+        .expect("file");
+    let bytes = export_interface(&src_db, dep_root)
+        .encode_artifact()
+        .expect("encode bmeta");
+
+    let mut dst_db = ProjectDatabase::new();
+    dst_db.ensure_stdlib_sources();
+    let mounted = dst_db
+        .add_source_root(
+            SourceRootSpec::new(Path::new("/mounted/privlib"), SourceRootKind::Dependency)
+                .named(Name::new("privlib"))
+                .served_from(bytes),
+        )
+        .expect("mount");
+    let app = dst_db
+        .add_source_root(
+            SourceRootSpec::new(Path::new("/bep105-mount-app"), SourceRootKind::Workspace)
+                .named(Name::new("app"))
+                .depending_on(vec![baml_base::Dependency {
+                    name: Name::new("privlib"),
+                    root: mounted,
+                }]),
+        )
+        .expect("app");
+    dst_db
+        .add_or_update_file_in(
+            app,
+            Path::new("/bep105-mount-app/main.baml"),
+            "function main() -> (int, int) throws never { privlib.wrap(41) }\n",
+        )
+        .expect("main");
+    let bcu = baml_compiler2_mir::lower_package(&dst_db, app, OptLevel::Two)
+        .as_ref()
+        .expect("O2 lowering against mounted private helper must succeed without panicking");
+    bcu.validate(false).expect("O2 BCU validates cleanly");
+}

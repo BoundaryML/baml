@@ -100,6 +100,65 @@ pub fn function_uses_call_site<'db>(
     }
 }
 
+/// Returns `true` iff `func` is a valid `inline` function that reads
+/// `__PACKAGE__` directly or transitively (excluding `LangPackage::Log`,
+/// which only forwards `__PACKAGE__` as passive log metadata).
+pub fn function_uses_package_token<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    func: FunctionRef<'db>,
+) -> bool {
+    let lang = baml_compiler2_hir::package::lang_roots(db);
+    let pkg_root = match func {
+        DeclRef::Source(loc) => loc.file(db).source_root(db),
+        DeclRef::External(ext) => ext.package(db),
+    };
+    if lang.is(baml_base::LangPackage::Log, pkg_root) {
+        return false;
+    }
+    match func {
+        DeclRef::Source(loc) => {
+            if !function_data(db, loc).is_inline || inline_target_violation(db, loc).is_some() {
+                return false;
+            }
+            package_inline_analysis(db, pkg_root)
+                .uses_package
+                .contains(&loc)
+        }
+        DeclRef::External(ext) => {
+            let Some(exp_inline) = extern_function_row(db, ext).inline else {
+                return false;
+            };
+            if !exp_inline.uses_call_site {
+                return false;
+            }
+            let meta = crate::package_interface::export_interface_ref(db, pkg_root);
+            meta.inline_mir
+                .bodies
+                .get(exp_inline.body.as_usize())
+                .is_some_and(mir_function_uses_package_site)
+        }
+    }
+}
+
+fn mir_function_uses_package_site(func: &baml_bcu::mir::MirFunction) -> bool {
+    if let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &func.kind {
+        for block in &body.blocks {
+            for stmt in &block.statements {
+                if matches!(
+                    stmt.kind,
+                    baml_bcu::mir::StatementKind::Assign {
+                        value: baml_bcu::mir::Rvalue::Site(baml_bcu::mir::SiteToken::Package),
+                        ..
+                    }
+                ) {
+                    return true;
+                }
+            }
+        }
+    }
+    func.lambdas.iter().any(mir_function_uses_package_site)
+}
+
 /// Per-package `inline function` analysis result.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct PackageInlineAnalysis<'db> {
@@ -110,6 +169,9 @@ pub struct PackageInlineAnalysis<'db> {
     /// Local `inline` functions that read a site token directly or transitively
     /// through another `inline` call.
     pub uses_call_site: FxHashSet<FunctionLoc<'db>>,
+    /// Local `inline` functions that read `__PACKAGE__` directly or transitively
+    /// through another `inline` call (excluding `LangPackage::Log`).
+    pub uses_package: FxHashSet<FunctionLoc<'db>>,
     /// Recursion cycles detected in the intra-package `inline` call graph:
     /// each entry is the canonical list of functions forming the cycle (without
     /// repeating the first element at the end).
@@ -135,6 +197,7 @@ pub fn package_inline_analysis<'db>(
         return PackageInlineAnalysis {
             topo_order: Vec::new(),
             uses_call_site: FxHashSet::default(),
+            uses_package: FxHashSet::default(),
             cycles: Vec::new(),
         };
     }
@@ -148,6 +211,9 @@ pub fn package_inline_analysis<'db>(
 
     let mut edges: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut uses_site: Vec<bool> = vec![false; n];
+    let mut uses_pkg: Vec<bool> = vec![false; n];
+    let is_log_pkg =
+        baml_compiler2_hir::package::lang_roots(db).is(baml_base::LangPackage::Log, root);
 
     for (idx, &func) in inline_funcs.iter().enumerate() {
         let mut seen_callees: FxHashSet<usize> = FxHashSet::default();
@@ -161,12 +227,13 @@ pub fn package_inline_analysis<'db>(
             };
             // Check for direct `Expr::SiteToken(_)` anywhere in the body or its
             // nested lambdas (all live in the same `ExprBody::exprs` arena).
-            if expr_body
-                .exprs
-                .iter()
-                .any(|(_, e)| matches!(e, Expr::SiteToken(_)))
-            {
-                uses_site[idx] = true;
+            for (_, e) in expr_body.exprs.iter() {
+                if let Expr::SiteToken(tok) = e {
+                    uses_site[idx] = true;
+                    if !is_log_pkg && matches!(tok, baml_compiler2_ast::SiteToken::Package) {
+                        uses_pkg[idx] = true;
+                    }
+                }
             }
             let infer = infer_body(db, owner);
             let direct_callees = collect_direct_call_callees(expr_body);
@@ -188,13 +255,21 @@ pub fn package_inline_analysis<'db>(
                             if seen_callees.insert(callee_idx) {
                                 edges[idx].push(callee_idx);
                             }
-                        } else if function_uses_call_site(db, callee_ref) {
-                            uses_site[idx] = true;
+                        } else {
+                            if function_uses_call_site(db, callee_ref) {
+                                uses_site[idx] = true;
+                            }
+                            if !is_log_pkg && function_uses_package_token(db, callee_ref) {
+                                uses_pkg[idx] = true;
+                            }
                         }
                     }
                     DeclRef::External(_) => {
                         if function_uses_call_site(db, callee_ref) {
                             uses_site[idx] = true;
+                        }
+                        if !is_log_pkg && function_uses_package_token(db, callee_ref) {
+                            uses_pkg[idx] = true;
                         }
                     }
                 }
@@ -220,16 +295,17 @@ pub fn package_inline_analysis<'db>(
     let topo_indices = dfs_state.topo_indices;
     let cycles = dfs_state.cycles;
 
-    // Propagate `uses_call_site` to fixpoint (handles acyclic and cyclic graphs alike).
+    // Propagate `uses_call_site` and `uses_package` to fixpoint.
     let mut changed = true;
     while changed {
         changed = false;
         for u in 0..n {
-            if uses_site[u] {
-                continue;
-            }
-            if edges[u].iter().any(|&v| uses_site[v]) {
+            if !uses_site[u] && edges[u].iter().any(|&v| uses_site[v]) {
                 uses_site[u] = true;
+                changed = true;
+            }
+            if !is_log_pkg && !uses_pkg[u] && edges[u].iter().any(|&v| uses_pkg[v]) {
+                uses_pkg[u] = true;
                 changed = true;
             }
         }
@@ -241,10 +317,16 @@ pub fn package_inline_analysis<'db>(
         .enumerate()
         .filter_map(|(i, yes)| yes.then_some(inline_funcs[i]))
         .collect();
+    let uses_package = uses_pkg
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, yes)| yes.then_some(inline_funcs[i]))
+        .collect();
 
     PackageInlineAnalysis {
         topo_order,
         uses_call_site,
+        uses_package,
         cycles,
     }
 }
@@ -496,10 +578,32 @@ fn synthesize_closure_hint<'db>(
                 .collect()
         }
     };
-    let required_or_all: Vec<&str> = params
+    // Avoid shadowing the callee or receiver root identifier in `reference`.
+    let root_ident = reference
+        .split(['.', '<'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let mut used_names: FxHashSet<String> = FxHashSet::default();
+    if !root_ident.is_empty() {
+        used_names.insert(root_ident.to_owned());
+    }
+    let required_or_all: Vec<String> = params
         .iter()
         .filter(|(_, opt)| !*opt)
-        .map(|(n, _)| n.as_str())
+        .map(|(n, _)| {
+            if used_names.insert(n.clone()) {
+                n.clone()
+            } else {
+                let mut candidate = format!("{n}_arg");
+                let mut idx = 1usize;
+                while !used_names.insert(candidate.clone()) {
+                    candidate = format!("{n}_arg{idx}");
+                    idx += 1;
+                }
+                candidate
+            }
+        })
         .collect();
     let param_list = required_or_all.join(", ");
     let arg_list = required_or_all.join(", ");

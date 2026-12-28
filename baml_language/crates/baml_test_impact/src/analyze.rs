@@ -1220,20 +1220,31 @@ impl<'db> Builder<'db> {
             }
         };
 
-        // Direct `__PACKAGE__` reads (excluding `log` package internals where
-        // `__PACKAGE__` is only forwarded as passive log metadata to `log._emit`).
-        let is_log_pkg_owner = matches!(
-            baml_compiler2_hir::package::lang_roots(db).package_of(owner.file(db).source_root(db)),
-            Some(LangPackage::Log)
-        );
+        // Direct site-token reads:
+        // - Exclude `log` (passive log metadata forwarded to `log._emit`).
+        // - Exclude `assert` for `Line`/`Column` (only formatted into the panic
+        //   message on failure; marking `assert.*` position-sensitive would
+        //   taint every test in the repo!).
+        let owner_lang =
+            baml_compiler2_hir::package::lang_roots(db).package_of(owner.file(db).source_root(db));
+        let is_log_pkg_owner = matches!(owner_lang, Some(LangPackage::Log));
+        let is_assert_pkg_owner = matches!(owner_lang, Some(LangPackage::Assert));
         if !is_log_pkg_owner && let Some(expr_body) = owner_body.expr_body() {
             for (expr, kind) in expr_body.exprs.iter() {
-                if matches!(
-                    kind,
-                    baml_compiler2_ast::Expr::SiteToken(baml_compiler2_ast::SiteToken::Package)
-                ) && let Some(node) = sink(route.expr(expr))
-                {
-                    flags.entry(node).or_default().current_package = true;
+                match kind {
+                    baml_compiler2_ast::Expr::SiteToken(baml_compiler2_ast::SiteToken::Package) => {
+                        if let Some(node) = sink(route.expr(expr)) {
+                            flags.entry(node).or_default().current_package = true;
+                        }
+                    }
+                    baml_compiler2_ast::Expr::SiteToken(
+                        baml_compiler2_ast::SiteToken::Line | baml_compiler2_ast::SiteToken::Column,
+                    ) if !is_assert_pkg_owner => {
+                        if let Some(node) = sink(route.expr(expr)) {
+                            flags.entry(node).or_default().position_sensitive = true;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1798,7 +1809,9 @@ fn is_current_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) ->
                 "Package",
             )
         });
-    is_reflect_pkg_fn || baml_compiler2_hir_ty::effects::is_current_package(db, func)
+    is_reflect_pkg_fn
+        || baml_compiler2_hir_ty::effects::is_current_package(db, func)
+        || baml_compiler2_hir_ty::inline_analysis::function_uses_package_token(db, func)
 }
 
 /// Whether a global's value can change after `$init`: anything but a value

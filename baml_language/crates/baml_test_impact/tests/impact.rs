@@ -2251,3 +2251,21 @@ test "only_logs" {
          while `log.info` must NOT falsely taint unrelated logging tests"
     );
 }
+
+#[test]
+fn line_token_is_position_sensitive() {
+    let base = r#"function line_num() -> int throws never {
+    __LINE__
+}
+
+test "line" {
+    assert.equal(line_num(), 2)
+}
+
+test "plain" {
+    assert.equal(1, 1)
+}
+"#;
+    let head = format!("\n{base}");
+    assert_eq!(selected(base, &head), ["line"]);
+}

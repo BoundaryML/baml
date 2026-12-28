@@ -1216,7 +1216,8 @@ fn named_nodes<'db>(
         else {
             continue;
         };
-        if is_current_package(db, *func)
+        if (is_current_package(db, *func)
+            || crate::inline_analysis::function_uses_package_token(db, *func))
             && let Some(&i) = index.get(&Node::Package)
         {
             out.push(i);
@@ -3184,6 +3185,15 @@ impl<'db> Walker<'_, 'db> {
                         }
                     }
                 }
+                // A call-site-sensitive `inline function` reading `__PACKAGE__`
+                // can look up and invoke functions from the caller's package
+                // even when its own return type is not `reflect.Package`.
+                if !self.definite.get()
+                    && crate::inline_analysis::function_uses_package_token(self.db, *func)
+                    && !is_current_package(self.db, *func)
+                {
+                    out.join(&self.table.package(self.db, self.package));
+                }
             }
             Some(MemberResolution::Method {
                 callee:
@@ -3482,7 +3492,7 @@ impl<'db> Walker<'_, 'db> {
                 if is_current_package(self.db, *func) {
                     return self.table.package(self.db, self.package);
                 }
-                match func {
+                let mut res = match func {
                     DeclRef::Source(src) => {
                         let analysis = self.table.function(self.db, *src);
                         if self.definite.get() {
@@ -3518,7 +3528,16 @@ impl<'db> Walker<'_, 'db> {
                             self.instantiate_at(&returns, call, *func, scope)
                         }
                     }
+                };
+                // Join (never replace!) caller-package effects when an `inline`
+                // function reads `__PACKAGE__` so returned callback holes
+                // (`Hole::Param(f)`) are always preserved.
+                if !self.definite.get()
+                    && crate::inline_analysis::function_uses_package_token(self.db, *func)
+                {
+                    res.join(&self.table.package(self.db, self.package));
                 }
+                res
             }
             Some(MemberResolution::Variant { .. }) => Effects::default(),
             _ => Effects::hole(Hole::Indirect),
@@ -4122,38 +4141,16 @@ fn is_primitive_to_string_type(ty: &baml_type::Ty) -> bool {
     }
 }
 
-/// `reflect.Package.current()` or any call-site-sensitive `inline function`
-/// whose return type may carry a `reflect.Package` (i.e. `__PACKAGE__`
-/// resolved at the caller's package).
+/// `reflect.Package.current()`: the caller's package, which is `self.package`.
 pub fn is_current_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
-    let is_reflect_current = crate::callable::callable_display_name(db, func).as_str() == "current"
+    crate::callable::callable_display_name(db, func).as_str() == "current"
         && crate::callable::callable_owner_type(db, func).is_some_and(|owner| {
             owner.is_lang_root_type(
                 baml_compiler2_hir::package::lang_roots(db),
                 baml_base::LangPackage::Reflect,
                 "Package",
             )
-        });
-    if is_reflect_current {
-        return true;
-    }
-    if !crate::inline_analysis::function_uses_call_site(db, func) {
-        return false;
-    }
-    // Check whether the inline function's return type mentions `reflect.Package`
-    // (or `unknown`, excluding `void`-returning helpers like `log.*`).
-    let ret_ty = match func {
-        DeclRef::Source(loc) => crate::lower::function_signature(db, loc).ret.clone(),
-        DeclRef::External(ext) => extern_function_row(db, ext).return_type.clone(),
-    };
-    let lang = baml_compiler2_hir::package::lang_roots(db);
-    baml_type::contains_ty_where(&ret_ty, &|ty| match ty {
-        baml_type::Ty::Class(head, _) => {
-            head.is_lang_root_type(lang, baml_base::LangPackage::Reflect, "Package")
-        }
-        baml_type::Ty::Unknown => true,
-        _ => false,
-    })
+        })
 }
 
 /// `reflect.Package.root()`: the host's root package, which is not necessarily

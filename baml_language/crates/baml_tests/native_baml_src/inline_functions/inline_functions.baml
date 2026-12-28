@@ -389,6 +389,32 @@ test "inline_bind_type_and_polymorphic_load_type" {
     assert.equal(pair.1, reflect.Type.of<bool>());
 }
 
+inline function make_nested_generic_closure<T>() -> () -> () -> reflect.Type throws never throws never {
+    () -> () -> reflect.Type throws never {
+        () -> reflect.Type throws never {
+            reflect.Type.of<T>()
+        }
+    }
+}
+
+inline function make_bind_type_closure(t: reflect.Type) -> () -> reflect.Type throws never throws never {
+    let type Y = t;
+    () -> reflect.Type throws never {
+        reflect.Type.of<Y>()
+    }
+}
+
+test "inline_nested_generic_closures_and_caller_bind_type" {
+    let outer = make_nested_generic_closure<int>();
+    let inner = outer();
+    assert.equal(inner(), reflect.Type.of<int>());
+
+    let type X = reflect.Type.of<string>();
+    let c = make_bind_type_closure(reflect.Type.of<bool>());
+    assert.equal(reflect.Type.of<X>(), reflect.Type.of<string>());
+    assert.equal(c(), reflect.Type.of<bool>());
+}
+
 test "dynamic_reflect_package_compile_expands_mounted_inline_functions" {
     let dyn_pkg = reflect.Package.compile(
         {

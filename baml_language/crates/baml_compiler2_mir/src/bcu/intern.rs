@@ -632,12 +632,13 @@ impl<'db> ModuleInterner<'db> {
             interner.global_import_by_head.insert(decl, id);
         }
 
-        // Replay func imports.
+        // Replay func imports (preserving opaque private-helper imports pulled
+        // from mounted dependencies' `InlineMirSection` during Step-1 expansion).
         debug_assert_eq!(interner.local_func_specs.len(), module.funcs.local_len());
         for (id, import_key) in module.funcs.iter_imports() {
             let resolved = resolver
                 .resolve_func_key(import_key)
-                .expect("valid func import key");
+                .unwrap_or(ResolvedFunc::OpaqueImport);
             interner.func_targets.push(resolved);
             interner.func_imports.push(import_key.clone());
             interner.func_import_by_key.insert(import_key.clone(), id);

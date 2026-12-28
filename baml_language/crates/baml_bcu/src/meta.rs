@@ -80,12 +80,217 @@ impl borsh::BorshDeserialize for BcuMeta {
             inline_mir: borsh::BorshDeserialize::deserialize_reader(reader)?,
         };
         match meta.dependencies.arrangement_fault() {
-            None => Ok(meta),
-            Some(fault) => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("the interface is not in deterministic form: {fault}"),
-            )),
+            None => {}
+            Some(fault) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("the interface is not in deterministic form: {fault}"),
+                ));
+            }
         }
+        if let Err(err) = meta.validate_inline_mir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("invalid inline MIR section in .bmeta: {err}"),
+            ));
+        }
+        Ok(meta)
+    }
+}
+
+impl BcuMeta {
+    /// Validate that every inline-body ID, table reference, dependency slot,
+    /// and span in `self.inline_mir` is in bounds (while permitting deferred
+    /// `Rvalue::Site(_)` values).
+    pub fn validate_inline_mir(&self) -> Result<(), String> {
+        let sec = &self.inline_mir;
+        let dep_slots = self.dependencies.len() + 1;
+        let check_slot = |slot: baml_type::wire::DepSlot, what: &str| -> Result<(), String> {
+            if (slot.0 as usize) >= dep_slots {
+                Err(format!(
+                    "{what}: DepSlot({}) out of bounds (dependencies.len() == {})",
+                    slot.0,
+                    self.dependencies.len()
+                ))
+            } else {
+                Ok(())
+            }
+        };
+
+        if sec.file_line_starts.len() != sec.files.len() {
+            return Err(format!(
+                "file_line_starts.len() ({}) != files.len() ({})",
+                sec.file_line_starts.len(),
+                sec.files.len()
+            ));
+        }
+        for &(fid, slot) in &sec.foreign_file_owners {
+            if fid.as_usize() >= sec.files.len() {
+                return Err(format!(
+                    "foreign_file_owners BcuFileId({}) out of bounds (files.len() == {})",
+                    fid.raw(),
+                    sec.files.len()
+                ));
+            }
+            check_slot(slot, "foreign_file_owners")?;
+        }
+        for (i, td) in sec.type_defs.iter().enumerate() {
+            check_slot(td.wire_name().slot(), &format!("inline_mir.type_defs[{i}]"))?;
+        }
+        for (i, g) in sec.globals.iter().enumerate() {
+            check_slot(g.wire_name().slot(), &format!("inline_mir.globals[{i}]"))?;
+        }
+
+        // Check every ExportedFunction::inline body index in `rows`.
+        for funcs in self.rows.functions.values() {
+            for exp_fn in funcs.values() {
+                if let Some(inl) = exp_fn.inline
+                    && inl.body.as_usize() >= sec.bodies.len()
+                {
+                    return Err(format!(
+                        "exported function `{}` InlineBodyId({}) out of bounds (bodies.len() == {})",
+                        exp_fn.name,
+                        inl.body.raw(),
+                        sec.bodies.len()
+                    ));
+                }
+            }
+        }
+        for types in self.rows.types.values() {
+            for exp_ty in types.values() {
+                if let ExportedType::Class { methods, .. } = exp_ty {
+                    for m in methods {
+                        if let Some(inl) = m.inline
+                            && inl.body.as_usize() >= sec.bodies.len()
+                        {
+                            return Err(format!(
+                                "exported method `{}` InlineBodyId({}) out of bounds (bodies.len() == {})",
+                                m.name,
+                                inl.body.raw(),
+                                sec.bodies.len()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut v = InlineMirBoundsValidator {
+            dep_slots,
+            files: sec.files.len(),
+            type_defs: sec.type_defs.len(),
+            globals: sec.globals.len(),
+            funcs: sec.funcs.len(),
+        };
+        for key in &sec.funcs {
+            if let std::ops::ControlFlow::Break(err) =
+                crate::mir::visit::MirVisitor::visit_func_key(&mut v, key)
+            {
+                return Err(err);
+            }
+        }
+        for body in &sec.bodies {
+            if let std::ops::ControlFlow::Break(err) =
+                crate::mir::visit::MirVisitor::visit_function(&mut v, body)
+            {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+}
+
+struct InlineMirBoundsValidator {
+    dep_slots: usize,
+    files: usize,
+    type_defs: usize,
+    globals: usize,
+    funcs: usize,
+}
+
+impl<'m> crate::mir::visit::MirVisitor<'m, String> for InlineMirBoundsValidator {
+    fn visit_file(&mut self, id: &crate::BcuFileId) -> std::ops::ControlFlow<String> {
+        if id.as_usize() >= self.files {
+            return std::ops::ControlFlow::Break(format!(
+                "BcuFileId({}) out of bounds (files.len() == {})",
+                id.raw(),
+                self.files
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_type_def(&mut self, id: &crate::TypeDefId) -> std::ops::ControlFlow<String> {
+        if id.as_usize() >= self.type_defs {
+            return std::ops::ControlFlow::Break(format!(
+                "TypeDefId({}) out of bounds (type_defs.len() == {})",
+                id.raw(),
+                self.type_defs
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_global(
+        &mut self,
+        id: &crate::GlobalId,
+        _use: crate::mir::visit::GlobalUse,
+    ) -> std::ops::ControlFlow<String> {
+        if id.as_usize() >= self.globals {
+            return std::ops::ControlFlow::Break(format!(
+                "GlobalId({}) out of bounds (globals.len() == {})",
+                id.raw(),
+                self.globals
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_func(
+        &mut self,
+        id: &crate::FuncId,
+        _use: crate::mir::visit::FuncUse,
+    ) -> std::ops::ControlFlow<String> {
+        if id.as_usize() >= self.funcs {
+            return std::ops::ControlFlow::Break(format!(
+                "FuncId({}) out of bounds (funcs.len() == {})",
+                id.raw(),
+                self.funcs
+            ));
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn visit_rvalue(&mut self, rvalue: &'m crate::mir::Rvalue) -> std::ops::ControlFlow<String> {
+        if let crate::mir::Rvalue::PackageConst(slot) = rvalue
+            && (slot.0 as usize) >= self.dep_slots
+        {
+            return std::ops::ControlFlow::Break(format!(
+                "Rvalue::PackageConst(DepSlot({})) out of bounds (dependencies.len() == {})",
+                slot.0,
+                self.dep_slots.saturating_sub(1)
+            ));
+        }
+        self.super_rvalue(rvalue)
+    }
+
+    fn visit_func_key(&mut self, key: &'m crate::FuncKey) -> std::ops::ControlFlow<String> {
+        match key {
+            crate::FuncKey::Free(wn) if (wn.slot().0 as usize) >= self.dep_slots => {
+                return std::ops::ControlFlow::Break(format!(
+                    "FuncKey::Free DepSlot({}) out of bounds",
+                    wn.slot().0
+                ));
+            }
+            crate::FuncKey::ImplMethod { slot, .. } if (slot.0 as usize) >= self.dep_slots => {
+                return std::ops::ControlFlow::Break(format!(
+                    "FuncKey::ImplMethod DepSlot({}) out of bounds",
+                    slot.0
+                ));
+            }
+            _ => {}
+        }
+        self.super_func_key(key)
     }
 }
 
