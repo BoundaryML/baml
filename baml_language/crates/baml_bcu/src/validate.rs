@@ -167,6 +167,10 @@ pub trait IdSpace {
     fn globals(&self) -> Bounds;
     fn funcs(&self) -> Bounds;
     fn files(&self) -> usize;
+    /// Total valid dependency/package slots (`0..dep_slots()`): in a `.bcu`
+    /// module this is `dependencies.len() + 1` (slot 0 = `DepSlot::SELF`),
+    /// and in a linked program this is `packages.len()`.
+    fn dep_slots(&self) -> usize;
     /// The key of an in-bounds function.
     fn func_key(&self, id: FuncId) -> &FuncKey;
 }
@@ -195,6 +199,10 @@ impl IdSpace for crate::BcuModuleTables {
 
     fn files(&self) -> usize {
         self.files.len()
+    }
+
+    fn dep_slots(&self) -> usize {
+        self.dependencies.len() + 1
     }
 
     fn func_key(&self, id: FuncId) -> &FuncKey {
@@ -511,6 +519,13 @@ impl<'m, S: IdSpace + ?Sized> MirVisitor<'m, BcuValidationError> for Validator<'
                 return self.fail(|context| BcuValidationError::UnresolvedSiteToken {
                     context,
                     token: *token,
+                });
+            }
+            Rvalue::PackageConst(slot) if (slot.0 as usize) >= self.space.dep_slots() => {
+                return self.fail(|context| BcuValidationError::DepSlotOutOfBounds {
+                    context,
+                    slot: slot.0,
+                    len: self.space.dep_slots().saturating_sub(1),
                 });
             }
             _ => {}

@@ -240,8 +240,7 @@ impl Rule {
             Rule::NullCompare => "a `==` or `!=` against `null`",
             Rule::IntrinsicOmitted => "an intrinsic statement with an `<omitted>` operand",
             Rule::InlinedIntrinsic => {
-                "an inlined block holding an intrinsic statement, `TraceHookSettings` or \
-                 `CurrentPackage`"
+                "an inlined block holding a non-inlinable intrinsic statement or `TraceHookSettings`"
             }
             Rule::IntrinsicSignature => {
                 "an intrinsic statement whose operand count or operand types are not its op's \
@@ -1257,7 +1256,10 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                 }
                 if inlined
                     && self.wants(Rule::InlinedIntrinsic)
-                    && !matches!(op, crate::IntrinsicOp::KeepAlive)
+                    && !matches!(
+                        op,
+                        crate::IntrinsicOp::KeepAlive | crate::IntrinsicOp::BindType { .. }
+                    )
                 {
                     self.report(
                         Rule::InlinedIntrinsic,

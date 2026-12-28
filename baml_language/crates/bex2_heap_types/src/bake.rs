@@ -711,7 +711,8 @@ mod tests {
                             | FixupValue::OwnGlobal { .. }
                             | FixupValue::ForeignGlobal(_)
                             | FixupValue::OwnTypeIndex(_)
-                            | FixupValue::OwnPackageId => {
+                            | FixupValue::OwnPackageId
+                            | FixupValue::DependencyPackageId(_) => {
                                 unreachable!("the tests bake no type, tag, or global fixup")
                             }
                         }

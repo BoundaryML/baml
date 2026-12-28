@@ -551,3 +551,209 @@ fn bcu_validate_rejects_unresolved_rvalue_site() {
         "expected UnresolvedSiteToken(Line), got {err:?}"
     );
 }
+
+#[test]
+fn bcu_validate_rejects_out_of_bounds_package_const() {
+    let mut funcs = SymbolTable::new();
+    funcs.push_local(LocalFunc {
+        key: FuncKey::Free(baml_type::WireName::own(Vec::new(), Name::new("bad_pkg"))),
+        file: None,
+        body: MirFunction {
+            arity: 0,
+            span: None,
+            kind: MirFunctionKind::Bytecode(MirFunctionBody {
+                blocks: vec![BasicBlock {
+                    id: BlockId(0),
+                    statements: vec![Statement {
+                        kind: StatementKind::Assign {
+                            destination: Place::Local(Local(0)),
+                            value: Rvalue::PackageConst(baml_type::wire::DepSlot(99)),
+                        },
+                        span: None,
+                    }],
+                    terminator: Some(Terminator::Return),
+                    span: None,
+                    terminator_span: None,
+                    unwind: None,
+                    handling: None,
+                    landing: None,
+                    shielded: false,
+                    inline: None,
+                }],
+                entry: BlockId(0),
+                locals: vec![LocalDecl {
+                    name: None,
+                    ty: RuntimeTy::Unknown,
+                    span: None,
+                    scope_span: None,
+                    is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
+                }],
+                captures: Vec::new(),
+            }),
+            lambdas: Vec::new(),
+            synthetic: None,
+            scoped_type_params: Vec::new(),
+            layout: baml_type::CallLayout::default(),
+            signature: None,
+            origin: baml_bcu::mir::FunctionOrigin::UserDefined,
+            body_meta: None,
+            trace_passthrough: false,
+            has_trace_hook: false,
+            inline_scopes: Vec::new(),
+        },
+    });
+    let tables = BcuModuleTables {
+        meta_digest: Default::default(),
+        compiler_version: COMPILER_VERSION.to_owned(),
+        claimed_version: None,
+        dependencies: Default::default(),
+        files: Vec::new(),
+        file_line_starts: Vec::new(),
+        foreign_file_owners: Vec::new(),
+        type_defs: SymbolTable::new(),
+        globals: SymbolTable::new(),
+        funcs,
+        impl_rules: Vec::new(),
+        global_init_order: Vec::new(),
+        init_func: None,
+        test_init: None,
+        well_known_types: Vec::new(),
+    };
+    let err = tables
+        .validate(false)
+        .expect_err("out-of-bounds Rvalue::PackageConst must fail BCU validation");
+    assert!(
+        matches!(err, BcuValidationError::DepSlotOutOfBounds { slot: 99, .. }),
+        "expected DepSlotOutOfBounds(99), got {err:?}"
+    );
+}
+
+#[test]
+fn effects_purity_tracks_package_token_and_inline_package_wrapper() {
+    // Direct `__PACKAGE__` used to look up and call an impure function inside `$init`.
+    let direct_src = r#"
+function impure_io() -> int {
+    let _ = baml.fs.read("x");
+    1
+}
+
+let BAD_DIRECT: int = {
+    let p = __PACKAGE__;
+    let f = p.get_function<() -> int>("root.impure_io");
+    f()
+};
+"#;
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let root = db
+        .add_source_root(SourceRootSpec::new(
+            Path::new("/bep105-effects-direct"),
+            SourceRootKind::Workspace,
+        ))
+        .expect("root");
+    db.add_or_update_file_in(
+        root,
+        Path::new("/bep105-effects-direct/main.baml"),
+        direct_src,
+    )
+    .expect("file");
+    assert!(
+        !baml_compiler2_hir_ty::effects::source_package_has_pure_init_and_impls(&db, root),
+        "direct `__PACKAGE__` calling an impure function in `$init` must NOT be pure"
+    );
+
+    // User `inline function` returning `__PACKAGE__` used inside `$init`.
+    let wrapper_src = r#"
+function impure_io() -> int {
+    let _ = baml.fs.read("x");
+    1
+}
+
+inline function my_pkg() -> reflect.Package throws never {
+    __PACKAGE__
+}
+
+let BAD_WRAPPER: int = {
+    let p = my_pkg();
+    let f = p.get_function<() -> int>("root.impure_io");
+    f()
+};
+"#;
+    let mut db2 = ProjectDatabase::new();
+    db2.ensure_stdlib_sources();
+    let root2 = db2
+        .add_source_root(SourceRootSpec::new(
+            Path::new("/bep105-effects-wrapper"),
+            SourceRootKind::Workspace,
+        ))
+        .expect("root");
+    db2.add_or_update_file_in(
+        root2,
+        Path::new("/bep105-effects-wrapper/main.baml"),
+        wrapper_src,
+    )
+    .expect("file");
+    assert!(
+        !baml_compiler2_hir_ty::effects::source_package_has_pure_init_and_impls(&db2, root2),
+        "inline wrapper returning `__PACKAGE__` calling an impure function in `$init` must NOT be pure"
+    );
+}
+
+#[test]
+fn tagged_string_inline_function_participates_in_inline_analysis() {
+    let src = r#"
+//baml:tagged_string
+inline function tag_site(body: () -> baml.TaggedString) -> string throws never {
+    let _ = body;
+    `${__FILE__}:${__LINE__}`
+}
+
+function caller() -> string throws never {
+    tag_site`hello`
+}
+"#;
+    let errs = single_pkg_errors(src);
+    assert!(
+        errs.is_empty(),
+        "tagged_string inline function invocation must not trigger E0202 or errors, got: {errs:#?}"
+    );
+
+    // Recursive tagged_string inline function must be caught by E0201!
+    let rec_src = r#"
+//baml:tagged_string
+inline function bad_tag(body: () -> baml.TaggedString) -> string throws never {
+    let _ = body;
+    bad_tag`again`
+}
+"#;
+    let errs2 = single_pkg_errors(rec_src);
+    assert_has_code(&errs2, DiagnosticId::RecursiveInlineFunction);
+}
+
+#[test]
+fn log_emit_is_marked_internal_and_hidden_from_reflect() {
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let log_root = baml_compiler2_hir::package::lang_roots(&db)
+        .get(baml_base::LangPackage::Log)
+        .expect("log stdlib root");
+    let log_bcu = baml_compiler2_mir::lower_package(&db, log_root, OptLevel::Zero)
+        .as_ref()
+        .expect("lower log package");
+    let emit_fn = log_bcu
+        .funcs
+        .locals()
+        .iter()
+        .find(|lf| match &lf.key {
+            FuncKey::Free(wire) => wire.name().as_str() == "_emit",
+            _ => false,
+        })
+        .expect("log._emit local func exists in log .bcu");
+    assert_eq!(
+        emit_fn.body.origin,
+        baml_bcu::mir::FunctionOrigin::Internal,
+        "`//baml:internal` `log._emit` must have FunctionOrigin::Internal so reflect hides it"
+    );
+}

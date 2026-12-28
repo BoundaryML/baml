@@ -1220,6 +1220,24 @@ impl<'db> Builder<'db> {
             }
         };
 
+        // Direct `__PACKAGE__` reads (excluding `log` package internals where
+        // `__PACKAGE__` is only forwarded as passive log metadata to `log._emit`).
+        let is_log_pkg_owner = matches!(
+            baml_compiler2_hir::package::lang_roots(db).package_of(owner.file(db).source_root(db)),
+            Some(LangPackage::Log)
+        );
+        if !is_log_pkg_owner && let Some(expr_body) = owner_body.expr_body() {
+            for (expr, kind) in expr_body.exprs.iter() {
+                if matches!(
+                    kind,
+                    baml_compiler2_ast::Expr::SiteToken(baml_compiler2_ast::SiteToken::Package)
+                ) && let Some(node) = sink(route.expr(expr))
+                {
+                    flags.entry(node).or_default().current_package = true;
+                }
+            }
+        }
+
         for (&expr, ty) in &inference.type_of_expr {
             if let Some(node) = sink(route.expr(expr)) {
                 self.add_type(ty, &mut edges[node][TYPE], flags.entry(node).or_default());
@@ -1768,17 +1786,19 @@ fn target_file(db: &dyn baml_compiler2_hir::Db, target: Target<'_>) -> SourceFil
     }
 }
 
-/// Whether `func` is `reflect.Package.current` or `reflect.Package.root`.
-/// The analyzed package is the program's root, so both name it.
+/// Whether `func` is `reflect.Package.current`, `reflect.Package.root`, or a
+/// call-site-sensitive `inline function` that can return the caller's
+/// `reflect.Package` (while excluding `void`-returning log helpers like `log.*`).
 fn is_current_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
-    matches!(callable_display_name(db, func).as_str(), "current" | "root")
+    let is_reflect_pkg_fn = matches!(callable_display_name(db, func).as_str(), "current" | "root")
         && callable_owner_type(db, func).is_some_and(|owner| {
             owner.is_lang_root_type(
                 baml_compiler2_hir::package::lang_roots(db),
                 LangPackage::Reflect,
                 "Package",
             )
-        })
+        });
+    is_reflect_pkg_fn || baml_compiler2_hir_ty::effects::is_current_package(db, func)
 }
 
 /// Whether a global's value can change after `$init`: anything but a value

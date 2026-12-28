@@ -2217,3 +2217,37 @@ fn reindenting_a_function_selects_nothing() {
     let head = edit(MINUS, "    a\n    - 1\n", "        a\n        - 1\n");
     assert_eq!(selected(MINUS, &head), Vec::<String>::new());
 }
+
+#[test]
+fn package_token_and_inline_wrapper_select_but_log_info_does_not_taint() {
+    let base = r#"function untouched() -> int {
+    1
+}
+
+inline function cur_pkg() -> reflect.Package throws never {
+    __PACKAGE__
+}
+
+test "uses_package_token" {
+    let p = __PACKAGE__;
+    assert.is_true(p == __PACKAGE__)
+}
+
+test "uses_inline_pkg_wrapper" {
+    let p = cur_pkg();
+    assert.is_true(p == cur_pkg())
+}
+
+test "only_logs" {
+    log.info("hello");
+    assert.equal(1, 1)
+}
+"#;
+    let head = edit(base, "    1\n}", "    2\n}");
+    assert_eq!(
+        selected(base, &head),
+        ["uses_inline_pkg_wrapper", "uses_package_token"],
+        "`__PACKAGE__` and inline wrappers returning `__PACKAGE__` must select on package edits, \
+         while `log.info` must NOT falsely taint unrelated logging tests"
+    );
+}

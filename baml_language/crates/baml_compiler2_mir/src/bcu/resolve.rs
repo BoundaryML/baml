@@ -440,6 +440,27 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         self.files_table().get(file.as_usize()).copied().flatten()
     }
 
+    /// Metadata `(owner_root, rel_path, line_starts)` for a [`BcuFileId`],
+    /// working even for foreign files mounted from `.bmeta` with no `SourceFile`
+    /// in `db`.
+    pub(crate) fn file_meta(&self, file: BcuFileId) -> Option<(SourceRoot, &str, &[u32])> {
+        let idx = file.as_usize();
+        let path = self.module.files.get(idx)?.as_str();
+        let line_starts = self
+            .module
+            .file_line_starts
+            .get(idx)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let owner = self
+            .module
+            .foreign_file_owners
+            .iter()
+            .find_map(|&(fid, slot)| (fid == file).then(|| self.resolve_dep_slot(slot)))
+            .unwrap_or(self.root);
+        Some((owner, path, line_starts))
+    }
+
     /// Resolve a [`BcuSpan`] back to a `baml_base::Span`.
     pub fn resolve_span(&self, span: BcuSpan) -> Option<Span> {
         let source_file = self.resolve_file(span.file)?;

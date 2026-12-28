@@ -411,13 +411,19 @@ impl<'db> InlineCycleDfs<'_, 'db> {
     }
 }
 
-/// Expressions that sit directly in the `callee` position of an `Expr::Call` or
-/// `Expr::OptionalCall` (including the `base` of a called `Expr::GenericApply`).
+/// Expressions that sit directly in the `callee` position of an `Expr::Call`,
+/// `Expr::OptionalCall`, or custom tagged template `` tag`...` `` (including
+/// the `base` of a called `Expr::GenericApply`).
 fn collect_direct_call_callees(body: &ExprBody) -> FxHashSet<ExprId> {
     let mut callees = FxHashSet::default();
     for (_, expr) in body.exprs.iter() {
         let callee = match expr {
-            Expr::Call { callee, .. } | Expr::OptionalCall { callee, .. } => *callee,
+            Expr::Call { callee, .. }
+            | Expr::OptionalCall { callee, .. }
+            | Expr::Template {
+                tag: baml_compiler2_ast::TemplateTag::Custom { tag: callee, .. },
+                ..
+            } => *callee,
             _ => continue,
         };
         callees.insert(callee);

@@ -1029,6 +1029,33 @@ impl Registry {
         host_packages.get(id as usize).copied().or_else(dyn_pkg)
     }
 
+    /// Inverse of [`Self::package_by_runtime_id`]: returns the runtime id of a
+    /// live `PackageObject` (static host or dynamically grafted).
+    pub(crate) fn runtime_id_of_package(
+        &self,
+        pkg: ThinPtr<PackageObject>,
+        host_packages: &[ThinPtr<PackageObject>],
+    ) -> Option<u32> {
+        let inner = self.read();
+        let dyn_id = || {
+            inner
+                .packages
+                .iter()
+                .chain(inner.rolled_back_packages.iter())
+                .find_map(|(&id, &p)| (p == pkg).then_some(id))
+        };
+        if inner.indexed_host {
+            return dyn_id();
+        }
+        if let Some(idx) = host_packages.iter().position(|&p| p == pkg) {
+            if let Some(keys) = &inner.host_keys {
+                return keys.packages.get(idx).copied().or_else(dyn_id);
+            }
+            return u32::try_from(idx).ok();
+        }
+        dyn_id()
+    }
+
     /// The dynamically loaded packages, in load order, with their runtime ids.
     pub fn loaded_packages(&self) -> Vec<(u32, ThinPtr<PackageObject>)> {
         self.read().loaded.clone()

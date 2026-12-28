@@ -93,7 +93,8 @@ impl ImageLayout {
                 | FixupValue::OwnGlobal { .. }
                 | FixupValue::ForeignGlobal(_)
                 | FixupValue::OwnTypeIndex(_)
-                | FixupValue::OwnPackageId => None,
+                | FixupValue::OwnPackageId
+                | FixupValue::DependencyPackageId(_) => None,
             })
             .max()
             .map_or(Some(0), |largest| largest.checked_add(1))

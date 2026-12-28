@@ -392,6 +392,9 @@ pub(crate) struct ScionSlots {
     pub global_slot_slots: FxHashMap<GlobalId, DataId>,
     /// 4-byte `data` slot patched with `FixupValue::OwnPackageId`.
     pub own_package_id_slot: DataId,
+    /// Per mounted dependency package: 4-byte `data` slot patched with
+    /// `FixupValue::DependencyPackageId(dep_id)`.
+    pub dep_package_id_slots: FxHashMap<baml_mir_linker::PackageIdx, DataId>,
     /// Direct address of baked `TypeKey::Unknown` (`TypeObject`).
     pub unknown_type_data: DataId,
     /// Per local interface with associated types or `requires` edges:
@@ -1342,6 +1345,18 @@ impl CompiledSymbols {
 
         let own_package_id_slot =
             module.register_rw_data("__baml_own_pkg_id", baked.own_package_id_slot)?;
+        let mut dep_package_id_slots = FxHashMap::default();
+        let mut dep_pkg_entries: Vec<(baml_mir_linker::PackageIdx, _)> = baked
+            .dep_package_id_slots
+            .iter()
+            .map(|(&p, &s)| (p, s))
+            .collect();
+        dep_pkg_entries.sort_unstable_by_key(|(p, _)| p.raw());
+        for (pkg_idx, slot) in dep_pkg_entries {
+            let did =
+                module.register_rw_data(&format!("__baml_dep_pkg_id_{}", pkg_idx.raw()), slot)?;
+            dep_package_id_slots.insert(pkg_idx, did);
+        }
         let unknown_type_data = type_ptrs[reach.static_types.index(&TypeKey::Unknown)];
 
         // Snapshot all declarations into a read-only table for parallel workers.
@@ -1397,6 +1412,7 @@ impl CompiledSymbols {
                 type_tag_slots,
                 global_slot_slots,
                 own_package_id_slot,
+                dep_package_id_slots,
                 unknown_type_data,
                 interface_meta: baked
                     .interface_meta
