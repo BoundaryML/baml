@@ -845,8 +845,8 @@ function run_tuple() -> string throws never {
         .serialize()
         .expect("serialize");
     let linked = serialized
-        .decode_and_link(OptLevel::Two, false)
-        .expect("link + optimize(Two)");
+        .decode_and_link(OptLevel::One, false)
+        .expect("link + optimize(One)");
 
     let check_default_fn = linked
         .type_defs
@@ -883,9 +883,15 @@ function run_tuple() -> string throws never {
             }) if *callee == check_default_fn
         )
     });
+    let has_virtual = body.blocks.iter().any(|bb| {
+        matches!(
+            &bb.terminator,
+            Some(baml_bcu::mir::Terminator::VirtualCall { .. })
+        )
+    });
     assert!(
-        !calls_default_impl,
-        "`run_tuple` miscompiled `Wrap<(int, int)>` to `Check`'s `default implements` instead of keeping virtual/explicit dispatch:\n{body:?}"
+        !calls_default_impl && has_virtual,
+        "`run_tuple` at O1 must preserve VirtualCall for indeterminate `Wrap<(int, int)>` instead of falling back to `Check`'s `default implements`:\n{body:?}"
     );
 }
 
@@ -1156,5 +1162,190 @@ function f(a: Foo, b: Foo) -> bool throws never {
     assert!(
         errs.iter().any(|d| d.message.contains("Self")),
         "expected Self-restricted diagnostic for `a.eq(b)` on existential `Foo`, got:\n{errs:#?}"
+    );
+}
+
+// ── 6. CodeRabbit review regressions ─────────────────────────────────────────
+
+/// `const cfg = env.default;` must lower to `baml.env.ref("default")` (not fail
+/// parsing or resolve as an ordinary path) after `default` became a token kind.
+#[test]
+fn env_default_shorthand_lowers_to_env_ref() {
+    let mut db = ProjectDatabase::new();
+    db.workspace(Path::new("/bep-104-env-default"));
+    db.file(
+        "main.baml",
+        r#"
+const cfg = env.default;
+
+function get_ref() -> baml.env.Ref throws never {
+    cfg
+}
+"#,
+    );
+    assert_clean(&db);
+}
+
+/// Coherence must report E0132 for `implements<T extends dep.Check> J for T[]`
+/// overlapping `implements J for int[]` for BOTH source and mounted `.bmeta`
+/// dependencies.
+#[test]
+fn coherence_overlap_recognizes_universal_default_in_source_and_mounted_dep() {
+    let dep_src = r#"
+interface Check {
+    function check(self) -> bool throws never;
+}
+default implements<T> Check for T {
+    function check(self) -> bool throws never { true }
+}
+"#;
+    let consumer_src = r#"
+interface J {
+    function j(self) -> int throws never;
+}
+implements<T extends dep.Check> J for T[] {
+    function j(self) -> int throws never { 1 }
+}
+implements J for int[] {
+    function j(self) -> int throws never { 2 }
+}
+"#;
+
+    // 1. Source dependency
+    let mut src_db = ProjectDatabase::new();
+    src_db.ensure_stdlib_sources();
+    let dep_root = add_pkg(
+        &mut src_db,
+        "dep",
+        SourceRootKind::Dependency,
+        vec![],
+        "dep.baml",
+        dep_src,
+    );
+    let _src_app = add_pkg(
+        &mut src_db,
+        "src_app",
+        SourceRootKind::Workspace,
+        vec![("dep", dep_root)],
+        "main.baml",
+        consumer_src,
+    );
+    assert_has_code(
+        &error_diagnostics(&src_db),
+        DiagnosticId::OverlappingImplements,
+    );
+
+    // 2. Mounted `.bmeta` dependency
+    let mut export_db = ProjectDatabase::new();
+    export_db.workspace(Path::new("/export-dep-overlap"));
+    let export_dep = export_db.dependency("dep");
+    export_db.file("<builtin>/dep/dep.baml", dep_src);
+    assert_clean(&export_db);
+    let bytes = export_interface(&export_db, export_dep)
+        .encode_artifact()
+        .expect("encode dep .bmeta");
+
+    let mut mnt_db = ProjectDatabase::new();
+    mnt_db.ensure_stdlib_sources();
+    let mounted_dep = mnt_db
+        .add_source_root(
+            SourceRootSpec::new(Path::new("/mounted/dep"), SourceRootKind::Dependency)
+                .named(Name::new("dep"))
+                .served_from(bytes),
+        )
+        .expect("mount dep .bmeta");
+    let _mnt_app = add_pkg(
+        &mut mnt_db,
+        "mnt_app",
+        SourceRootKind::Workspace,
+        vec![("dep", mounted_dep)],
+        "main.baml",
+        consumer_src,
+    );
+    assert_has_code(
+        &error_diagnostics(&mnt_db),
+        DiagnosticId::OverlappingImplements,
+    );
+}
+
+/// `identity(x).upcast<Check>()` with `x: unknown` must NOT retain a
+/// contradictory `Check` upper bound on the generic inference variable.
+#[test]
+fn upcast_to_default_impl_interface_through_generic_identity_on_unknown() {
+    let errs = single_pkg_errors(
+        r#"
+interface Check {
+    function check(self) -> bool throws never;
+}
+default implements<T> Check for T {
+    function check(self) -> bool throws never { true }
+}
+function identity<T>(x: T) -> T throws never {
+    x
+}
+function f(x: unknown) -> bool throws never {
+    identity(x).upcast<Check>().check()
+}
+"#,
+    );
+    assert!(
+        errs.is_empty(),
+        "expected zero diagnostics for `identity(x).upcast<Check>()`, got:\n{errs:#?}"
+    );
+}
+
+/// Type-qualified generic call `T.m(v)` when `Sub requires Base` and both have
+/// `default implements` must resolve to `Sub` via root-wins (matching `v.m()`).
+#[test]
+fn type_qualified_generic_call_applies_requires_precedence_for_default_impls() {
+    let errs = single_pkg_errors(
+        r#"
+interface Base {
+    function m(self) -> int throws never;
+}
+default implements<T> Base for T {
+    function m(self) -> int throws never { 1 }
+}
+interface Sub requires Base {
+    function m(self) -> int throws never;
+}
+default implements<T> Sub for T {
+    function m(self) -> int throws never { 2 }
+}
+function f<T>(v: T) -> int throws never {
+    T.m(v)
+}
+"#,
+    );
+    assert!(
+        errs.is_empty(),
+        "expected `T.m(v)` to resolve to `Sub` via requires-precedence, got:\n{errs:#?}"
+    );
+}
+
+/// Existential receiver `x: I` where `I` declares a `Self`-restricted method
+/// `I.m(self, other: Self)` must report the `Self` restriction rather than
+/// falling back to an unrelated universal default `D.m(self, other: unknown)`.
+#[test]
+fn existential_self_restricted_method_does_not_fall_back_to_unrelated_default() {
+    let errs = single_pkg_errors(
+        r#"
+interface I {
+    function m(self, other: Self) -> bool throws never;
+}
+interface D {
+    function m(self, other: unknown) -> bool throws never;
+}
+default implements<T> D for T {
+    function m(self, other: unknown) -> bool throws never { false }
+}
+function f(x: I) -> bool throws never {
+    x.m(x)
+}
+"#,
+    );
+    assert!(
+        errs.iter().any(|d| d.message.contains("Self")),
+        "expected Self-restricted diagnostic for `x.m(x)` on `I`, got:\n{errs:#?}"
     );
 }

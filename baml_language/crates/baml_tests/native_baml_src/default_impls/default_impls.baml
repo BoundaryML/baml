@@ -396,6 +396,33 @@ test "bounded Compare blanket impl on Wrap<(int, int)> calls explicit impl, not 
     assert.equal(order_errs[0].field, "value.total_cents");
 }
 
+// Regression test: required function parameter names are documentation-only, so
+// `Wrap<(right: int) -> int throws never>` must match `implements Check for
+// Wrap<(left: int) -> int throws never>` at O2 instead of falling back to `default implements`.
+type LeftFn = (left: int) -> int throws never;
+type RightFn = (right: int) -> int throws never;
+
+implements Check for Wrap<LeftFn> {
+    function check(self) -> ValidationError[] throws never {
+        [
+            ValidationError {
+                field: "fn_param_name",
+                message: "explicit-fn-impl",
+            },
+        ]
+    }
+}
+
+test "devirtualize matches required function parameter names positionally" {
+    let w = Wrap<RightFn> {
+        value: (right: int) -> int throws never { right + 1 },
+    };
+    let errs = w.upcast<Check>().check();
+    assert.equal(errs.length(), 1);
+    assert.equal(errs[0].field, "fn_param_name");
+    assert.equal(errs[0].message, "explicit-fn-impl");
+}
+
 test "dynamic reflect.Package.compile class dispatches through host default implements" {
     let dyn_pkg = reflect.Package.compile(
         {
@@ -415,6 +442,11 @@ function make_good() -> unknown throws never {
 function check_dyn(x: unknown) -> host.default_impls.ValidationError[] throws never {
     x.check()
 }
+
+function check_host_money_override() -> host.default_impls.ValidationError[] throws never {
+    let m = host.default_impls.Money { cents: 10, currency: "US" };
+    m.upcast<host.default_impls.Check>().check()
+}
 `,
         },
         packages = { "host": reflect.Package.current() },
@@ -423,6 +455,8 @@ function check_dyn(x: unknown) -> host.default_impls.ValidationError[] throws ne
     let make_bad = dyn_pkg.get_function<() -> unknown>("root.make_bad");
     let make_good = dyn_pkg.get_function<() -> unknown>("root.make_good");
     let check_dyn = dyn_pkg.get_function<(unknown) -> ValidationError[]>("root.check_dyn");
+    let check_host_money_override =
+        dyn_pkg.get_function<() -> ValidationError[]>("root.check_host_money_override");
 
     let bad_val: unknown = make_bad();
     let good_val: unknown = make_good();
@@ -441,4 +475,10 @@ function check_dyn(x: unknown) -> host.default_impls.ValidationError[] throws ne
     let dyn_errs = check_dyn(bad_val);
     assert.equal(dyn_errs.length(), 1);
     assert.equal(dyn_errs[0].field, "qty");
+
+    // Optimized dynamic compilation MUST preserve host explicit overrides (`Money.check`)!
+    let money_errs = check_host_money_override();
+    assert.equal(money_errs.length(), 1);
+    assert.equal(money_errs[0].field, "currency");
+    assert.equal(money_errs[0].message, "must be ISO-4217");
 }

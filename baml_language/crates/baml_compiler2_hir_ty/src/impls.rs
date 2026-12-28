@@ -2257,8 +2257,12 @@ pub fn resolve_implementation<'db>(
     concrete: &Ty,
     interface: &InferInterface,
 ) -> Option<ResolvedImplementation<'db>> {
-    if let Some(implementation) = resolve_impl(db, concrete, interface) {
-        return Some(ResolvedImplementation::Explicit(implementation));
+    match resolve_impl_checked(db, concrete, interface) {
+        ImplResolution::Resolved(implementation) => {
+            return Some(ResolvedImplementation::Explicit(implementation));
+        }
+        ImplResolution::Exhausted => return None,
+        ImplResolution::NotFound => {}
     }
     if concrete.has_infer()
         || concrete.has_error()

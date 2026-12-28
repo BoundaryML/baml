@@ -2295,6 +2295,30 @@ fn resolve_via_roots<'db>(
                     &mut candidates,
                     |iface| &iface.name,
                 );
+                // Root-wins across distinct roots (e.g. `Sub requires Base`
+                // shadows `Base` when both have universal defaults), matching
+                // value-receiver lookup in `method_resolution.rs`.
+                if candidates.len() > 1 {
+                    let subject_ty = crate::impls::interned_ty(subject);
+                    let heads: Vec<baml_type::interned::InferInterface> = candidates
+                        .iter()
+                        .map(baml_type::interned::InferInterface::from_constraint)
+                        .collect();
+                    candidates.retain(|target| {
+                        let target_inf =
+                            baml_type::interned::InferInterface::from_constraint(target);
+                        !heads.iter().any(|other| {
+                            other.name != target_inf.name
+                                && crate::impls::interface_requires(
+                                    db,
+                                    other,
+                                    &target_inf,
+                                    &subject_ty,
+                                    8,
+                                )
+                        })
+                    });
+                }
                 if candidates.len() == 1 {
                     Determination::Determined(candidates.remove(0))
                 } else {

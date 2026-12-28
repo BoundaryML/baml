@@ -106,7 +106,8 @@ pub fn link_dynamic(
         module: root_bcu,
     });
 
-    let program = crate::link(&inputs, root_package)?;
+    let mut program = crate::link(&inputs, root_package)?;
+    program.has_stub_packages = true;
 
     let mut external_impl_methods = FxHashMap::default();
     for (pkg_idx_usize, impl_methods) in per_pkg_impl_methods.into_iter().enumerate() {

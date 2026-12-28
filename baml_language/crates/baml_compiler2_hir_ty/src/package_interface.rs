@@ -727,6 +727,28 @@ fn validate_row_identities(
                                 method: name.clone(),
                             },
                         )?;
+                        if let Some(undeclared) = default_impl.methods.iter().find(|provided| {
+                            !required_methods
+                                .iter()
+                                .chain(default_methods)
+                                .any(|declared| declared.name == provided.name)
+                        }) {
+                            return Err(ImportError::UndeclaredImplMethod {
+                                interface: spell(&key),
+                                method: undeclared.name.to_string(),
+                            });
+                        }
+                        if let Some(missing) = required_methods.iter().find(|required| {
+                            !default_impl
+                                .methods
+                                .iter()
+                                .any(|provided| provided.name == required.name)
+                        }) {
+                            return Err(ImportError::MissingImplMethod {
+                                interface: spell(&key),
+                                method: missing.name.to_string(),
+                            });
+                        }
                     }
                 }
                 ExportedType::Enum { .. } | ExportedType::TypeAlias { .. } => {}

@@ -367,11 +367,28 @@ pub fn lookup_interface_member<'db>(
     collect_from_roots(&roots, &mut declarers);
     // An existential receiver (`x.upcast<I>()` or `v: I`) IS BAML's explicit
     // interface disambiguation view: if `I` (or its `requires` closure)
-    // declares `name`, resolve within `I` without interference from unrelated
-    // `default implements`. If `I` does not declare `name`, fall back to
-    // directly visible `default implements` interfaces (still E0121 if 2+ collide).
-    let mut default_roots: Vec<InferInterface> = Vec::new();
+    // declares `name` — even if `name` is uncallable through an existential due
+    // to the one-`Self` rule — resolve within `I` without falling through to an
+    // unrelated `default implements`. Only when `I` does not declare `name` at
+    // all do we fall back to directly visible `default implements` interfaces.
+    let mut restricted_root: Option<(InferInterface, crate::diagnostics::SelfCallPosition)> = None;
     if existential && declarers.is_empty() {
+        'check_restricted: for root in &roots {
+            if let Some(position) = declared_method_self_restriction(db, facts, root, name) {
+                restricted_root = Some((root.clone(), position));
+                break;
+            }
+            for required in crate::impls::direct_requires_closure(db, root, receiver, 8) {
+                if let Some(position) = declared_method_self_restriction(db, facts, &required, name)
+                {
+                    restricted_root = Some((required, position));
+                    break 'check_restricted;
+                }
+            }
+        }
+    }
+    let mut default_roots: Vec<InferInterface> = Vec::new();
+    if existential && declarers.is_empty() && restricted_root.is_none() {
         default_roots =
             crate::impls::applicable_default_interface_roots(db, viewer, facts, receiver)
                 .into_iter()
@@ -395,11 +412,17 @@ pub fn lookup_interface_member<'db>(
         0 => {
             // No resolvable declarer - but an existential receiver may
             // have SKIPPED a declared method for using `Self` outside
-            // the receiver position. Check both the explicit existential
-            // roots and directly visible `default implements` roots so
+            // the receiver position. Check explicit existential roots first,
+            // then directly visible `default implements` roots so
             // `some_iface.eq(other)` keeps its `Self`-restricted diagnostic.
             if existential {
-                for root in roots.iter().chain(&default_roots) {
+                if let Some((interface, position)) = restricted_root {
+                    return InterfaceMemberLookup::SelfRestricted {
+                        interface,
+                        position,
+                    };
+                }
+                for root in &default_roots {
                     if let Some(position) = declared_method_self_restriction(db, facts, root, name)
                     {
                         return InterfaceMemberLookup::SelfRestricted {
