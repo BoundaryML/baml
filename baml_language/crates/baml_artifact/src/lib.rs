@@ -241,9 +241,7 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// (replacing `CurrentPackage`), `InlineCallee` gained `Inline`, and
 /// `IntrinsicOp::Log` / `LogLevel` were retired.
 /// Version 58: BEP-091 effect system removed — `ExportedFunction` dropped
-/// `effects: ExportedEffects`, `ExportedInline` dropped `uses_package`, and
-/// `DiagnosticId::InitIoNotAllowed` / `InitSuspendNotAllowed` were removed
-/// (shifting subsequent `DiagnosticId` Borsh discriminants).
+/// `effects: ExportedEffects` and `ExportedInline` dropped `uses_package`.
 pub const FORMAT_VERSION: u32 = 58;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's

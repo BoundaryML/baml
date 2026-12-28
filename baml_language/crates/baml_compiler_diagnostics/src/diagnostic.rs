@@ -343,6 +343,11 @@ pub enum DiagnosticId {
     /// Two non-equivalent definitions with the same displayed qualified name
     /// reached one LLM render/parse context.
     ConflictingTypeDefinitionAtRender,
+    /// Retired (E0163): a top-level declaration (`$init`) could reach a
+    /// yielding io sysop. Nothing produces it since the BEP-091 effect system
+    /// was removed; the variant stays so later variants keep their cached
+    /// discriminants.
+    InitIoNotAllowed,
 
     /// A non-data type reached an LLM output schema renderer. These types are
     /// valid in BAML's type system but have no output-format representation.
@@ -422,6 +427,11 @@ pub enum DiagnosticId {
     /// Global variables whose initializers depend on each other, directly or
     /// through the functions they call, so no initialization order exists.
     GlobalInitializationCycle,
+    /// Retired (E0182): a top-level initializer could reach `spawn` or
+    /// `await`. Nothing produces it since the BEP-091 effect system was
+    /// removed; the variant stays so later variants keep their cached
+    /// discriminants.
+    InitSuspendNotAllowed,
     /// A global variable's initializer can throw, and nothing catches it
     /// (a warning). An uncaught throw in `$init` stops the engine from being
     /// created at all.
@@ -641,6 +651,7 @@ impl DiagnosticId {
             DiagnosticId::RuntimeEmptyUnion => "E0160",
             DiagnosticId::OpenInterfaceAtRender => "E0161",
             DiagnosticId::ConflictingTypeDefinitionAtRender => "E0162",
+            DiagnosticId::InitIoNotAllowed => "E0163",
             DiagnosticId::NonDataTypeAtRender => "E0164",
             DiagnosticId::ConditionAlwaysConstant => "E0167",
             DiagnosticId::GenericBoundNotInterface => "E0145",
@@ -683,6 +694,7 @@ impl DiagnosticId {
             DiagnosticId::AssignmentToGlobal => "E0179",
             DiagnosticId::ReturnOutsideFunctionBody => "E0180",
             DiagnosticId::GlobalInitializationCycle => "E0181",
+            DiagnosticId::InitSuspendNotAllowed => "E0182",
             DiagnosticId::InitThrowNotHandled => "E0183",
             DiagnosticId::LlmOutputMemberDropped => "E0184",
             DiagnosticId::LlmOutputFieldAlwaysNull => "E0185",
@@ -1008,7 +1020,7 @@ mod tests {
         // new variants are appended.
         assert_eq!(
             borsh::to_vec(&DiagnosticId::ScopedTypeEscapesBlock).unwrap(),
-            vec![122]
+            vec![123]
         );
         assert_eq!(borsh::to_vec(&Severity::Error).unwrap(), vec![0]);
         assert_eq!(borsh::to_vec(&Severity::Warning).unwrap(), vec![1]);
