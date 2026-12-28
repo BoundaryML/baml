@@ -2475,6 +2475,21 @@ fn packed_arrays_of_objects_are_traced() {
     }
 }
 
+/// A host's panic may be a string. Caught, it goes in a `string[]` like any other,
+/// without the mark.
+#[test]
+fn a_packed_array_takes_a_string_marked_as_a_panic() {
+    let mut mutator = Mutator::standalone(256 * 1024);
+    let elem_ty = mutator.alloc_type(None, RealizedTy::String);
+    let text = mutator.alloc_string("boom");
+    let text = unsafe { Value::object(TAG_OBJ_STRING, text) }.with_panic();
+    let arr = mutator.alloc_array(elem_ty, &[text]);
+    let storage = unsafe { arr.as_ref() }.ptr;
+    let elem = unsafe { ElemsPtr::new(storage.addr().as_ptr().cast()).get(0) };
+    assert_eq!(elem.as_ptr(), text.as_ptr());
+    assert!(!elem.is_panic());
+}
+
 #[test]
 #[should_panic(expected = "stored another type in a packed array")]
 fn a_packed_array_rejects_a_value_of_another_type() {

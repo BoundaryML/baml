@@ -224,9 +224,12 @@ impl ElemsPtr {
         // SAFETY: the caller's contract.
         unsafe {
             if self.is_packed() {
-                let [header, payload] = value.to_words();
+                let [_, payload] = value.to_words();
+                // The flags are dropped: only the mark of a caught panic that is a
+                // string can be set here.
                 assert!(
-                    header == u64::from(self.tag.raw()) || value.is_null() && self.tag.is_object(),
+                    value.type_tag().raw() == self.tag.raw()
+                        || value.is_null() && self.tag.is_object(),
                     "stored another type in a packed array"
                 );
                 let slot = self.payload(i);
