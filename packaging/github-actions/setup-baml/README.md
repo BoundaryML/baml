@@ -47,6 +47,18 @@ If no project selector exists, the wrapper's configured default is used; an isol
 | `version` | Resolved concrete BAML toolchain version |
 | `path` | Absolute path to the `baml` wrapper added to `PATH` |
 | `toolchain-path` | Absolute path to the resolved `baml-cli` binary |
+| `needs-rust` | `"true"` when the project (or any transitive BAML dependency) uses Rust |
+| `rust-version` | Pinned Rust toolchain version installed for the project (empty when `needs-rust` is `"false"`) |
+| `rust-profile` | Resolved Cargo profile (`release` or `dev`) used to key the shared Rust cache |
+
+## Rust auto-detection and caching
+
+After installing BAML, `setup-baml` asks `baml --project-dir <project> __rust-info` whether the project (or any transitive BAML dependency) uses Rust:
+
+- For pure-BAML repositories (even inside an unrelated Rust monorepo), `needs-rust` is `"false"` and no Rust toolchain or Cargo cache step runs.
+- When `needs-rust` is `"true"` and `cache-rust` is `"true"` (the default), `setup-baml` installs the exact Rust toolchain pinned by the BAML release (`rustup toolchain install <version> --profile minimal`) and restores/saves a shared Cargo + `.baml/rust/target` cache keyed by OS, architecture, Rust version, Cargo profile (`release` by default), and `Cargo.lock`.
+
+Pass `cache-rust: false` to disable automatic Rust setup and caching.
 
 ```yaml
 - uses: BoundaryML/setup-baml@v1

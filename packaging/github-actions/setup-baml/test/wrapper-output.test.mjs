@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
-import { resolveSelector, resolveVersion, validateSelector } from "../lib/wrapper-output.mjs";
+import {
+  parseRustInfo,
+  resolveSelector,
+  resolveVersion,
+  validateRustProfile,
+  validateSelector,
+} from "../lib/wrapper-output.mjs";
 
 test("accepts supported channels and exact versions", () => {
   for (const selector of ["canary", "nightly", "0.16.0", "0.15.1-nightly.20260810.b", "1.0.0+build_7"]) {
@@ -54,4 +63,78 @@ test("rejects unresolved version output", () => {
   assert.throws(() => resolveVersion("baml wrapper 0.2.4\nbaml toolchain not installed\n"));
   assert.throws(() => resolveVersion("baml wrapper 0.2.4\nbaml toolchain canary\n"));
   assert.throws(() => resolveVersion("baml wrapper 0.2.4\nbaml toolchain nightly\n"));
+});
+
+test("validates rust-profile values", () => {
+  assert.equal(validateRustProfile("release"), "release");
+  assert.equal(validateRustProfile("dev"), "dev");
+  assert.throws(() => validateRustProfile("debug"));
+  assert.throws(() => validateRustProfile("release\nfoo=bar"));
+});
+
+test("parses baml __rust-info output for pure and Rust-backed projects", () => {
+  const pure = parseRustInfo(
+    JSON.stringify({
+      needs_rust: false,
+      rust_version: "1.100.1",
+      rust_profile: "release",
+      home: "/work",
+      lockfile: null,
+      target_dir: "/work/.baml/rust/target",
+    }),
+  );
+  assert.deepEqual(pure, {
+    needsRust: false,
+    rustVersion: "",
+    rustProfile: "release",
+    targetDir: "",
+    lockfileHash: "unlocked",
+  });
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "setup-baml-test-"));
+  try {
+    const lockfile = path.join(tmp, "Cargo.lock");
+    fs.writeFileSync(lockfile, "version = 4\n");
+    const withRust = parseRustInfo(
+      JSON.stringify({
+        needs_rust: true,
+        rust_version: "1.100.1",
+        rust_profile: "dev",
+        home: tmp,
+        lockfile,
+        target_dir: path.join(tmp, ".baml/rust/target"),
+      }),
+    );
+    assert.equal(withRust.needsRust, true);
+    assert.equal(withRust.rustVersion, "1.100.1");
+    assert.equal(withRust.rustProfile, "dev");
+    assert.equal(withRust.targetDir, path.join(tmp, ".baml/rust/target"));
+    assert.match(withRust.lockfileHash, /^[0-9a-f]{16}$/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("rejects malformed or unsafe __rust-info output", () => {
+  assert.throws(() => parseRustInfo("not json"));
+  assert.throws(() =>
+    parseRustInfo(
+      JSON.stringify({
+        needs_rust: true,
+        rust_version: "1.100.1; rm -rf /",
+        rust_profile: "release",
+        target_dir: "/work/.baml/rust/target",
+      }),
+    ),
+  );
+  assert.throws(() =>
+    parseRustInfo(
+      JSON.stringify({
+        needs_rust: true,
+        rust_version: "1.100.1",
+        rust_profile: "release",
+        target_dir: "/work\nevil=1",
+      }),
+    ),
+  );
 });

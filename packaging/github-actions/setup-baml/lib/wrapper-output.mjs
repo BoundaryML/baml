@@ -1,8 +1,69 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
 const exactVersionPattern = /^[0-9][0-9A-Za-z.+_-]{0,127}$/;
 const selectorPattern = /^(?:canary|nightly|[0-9][0-9A-Za-z.+_-]{0,127})$/;
+const rustVersionPattern = /^[0-9][0-9A-Za-z.+-]{0,63}$/;
+const rustProfilePattern = /^(?:release|dev)$/;
+
+export function validateRustProfile(value) {
+  const profile = value.trim();
+  if (!rustProfilePattern.test(profile)) {
+    throw new Error("rust-profile must be 'release' or 'dev'");
+  }
+  return profile;
+}
+
+function hashFileOrDefault(filePath) {
+  if (!filePath || typeof filePath !== "string") {
+    return "unlocked";
+  }
+  try {
+    const data = fs.readFileSync(filePath);
+    return crypto.createHash("sha256").update(data).digest("hex").slice(0, 16);
+  } catch {
+    return "unlocked";
+  }
+}
+
+function sanitizeOutputLine(value) {
+  if (typeof value !== "string" || /[\r\n]/.test(value)) {
+    throw new Error("baml __rust-info returned an invalid multiline value");
+  }
+  return value;
+}
+
+export function parseRustInfo(output) {
+  const data = JSON.parse(output);
+  if (typeof data !== "object" || data === null || typeof data.needs_rust !== "boolean") {
+    throw new Error("baml __rust-info returned unexpected JSON");
+  }
+  const rustProfile = validateRustProfile(String(data.rust_profile ?? "release"));
+  if (!data.needs_rust) {
+    return {
+      needsRust: false,
+      rustVersion: "",
+      rustProfile,
+      targetDir: "",
+      lockfileHash: "unlocked",
+    };
+  }
+  const rustVersion = String(data.rust_version ?? "").trim();
+  if (!rustVersionPattern.test(rustVersion)) {
+    throw new Error("baml __rust-info returned an invalid rust_version");
+  }
+  const targetDir = sanitizeOutputLine(String(data.target_dir ?? ""));
+  const lockfileHash = hashFileOrDefault(data.lockfile);
+  return {
+    needsRust: true,
+    rustVersion,
+    rustProfile,
+    targetDir,
+    lockfileHash,
+  };
+}
 
 function validateExactVersion(value) {
   const version = value.trim();
@@ -57,14 +118,32 @@ async function main() {
     case "validate-selector":
       process.stdout.write(`${validateSelector(input)}\n`);
       break;
+    case "validate-rust-profile":
+      process.stdout.write(`${validateRustProfile(input)}\n`);
+      break;
     case "selector":
       process.stdout.write(`${resolveSelector(input)}\n`);
       break;
     case "version":
       process.stdout.write(`${resolveVersion(input)}\n`);
       break;
+    case "rust-info": {
+      const info = parseRustInfo(input);
+      process.stdout.write(
+        [
+          `needs-rust=${info.needsRust ? "true" : "false"}`,
+          `rust-version=${info.rustVersion}`,
+          `rust-profile=${info.rustProfile}`,
+          `rust-target-dir=${info.targetDir}`,
+          `rust-lockfile-hash=${info.lockfileHash}`,
+        ].join("\n") + "\n",
+      );
+      break;
+    }
     default:
-      throw new Error("usage: wrapper-output.mjs <validate-selector|selector|version>");
+      throw new Error(
+        "usage: wrapper-output.mjs <validate-selector|validate-rust-profile|selector|version|rust-info>",
+      );
   }
 }
 

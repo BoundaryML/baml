@@ -51,17 +51,20 @@ ensure_commit() {
 
 # Adds to `args` the `baml test` arguments that pick what to compare with.
 # Toolchains with `--all` run only the tests a change can affect, compared with
-# `HEAD` by default. Run the full suite unless the workflow opts in and
-# supplies a usable pull request base or previous push tip.
+# `HEAD` by default.
+# - `auto` (default): `--since <PR_BASE_SHA>` on pull requests, `--all` on pushes/other events.
+# - `true`: `--since <PR_BASE_SHA>` on pull requests and `--since <PUSH_BEFORE>` on pushes.
+# - `false`: always `--all`.
 add_since_args() {
-  local help
+  local help mode
   help="$(cd "$project" && baml test --help 2>/dev/null || true)"
   [[ "$help" == *--all* ]] || return 0
-  if [[ "${INPUT_INCREMENTAL:-false}" != true ]]; then
+  mode="${INPUT_INCREMENTAL:-auto}"
+  if [[ "$mode" == false ]]; then
     args+=(--all)
   elif [[ -n "${PR_BASE_SHA:-}" ]] && ensure_commit "$PR_BASE_SHA"; then
     args+=(--since "$PR_BASE_SHA")
-  elif [[ -n "${PUSH_BEFORE:-}" && ! "$PUSH_BEFORE" =~ ^0+$ ]] && ensure_commit "$PUSH_BEFORE"; then
+  elif [[ "$mode" == true && -n "${PUSH_BEFORE:-}" && ! "$PUSH_BEFORE" =~ ^0+$ ]] && ensure_commit "$PUSH_BEFORE"; then
     args+=(--since "$PUSH_BEFORE")
   else
     args+=(--all)
