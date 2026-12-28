@@ -1251,12 +1251,22 @@ impl<'db> Builder<'db> {
 
         for (&expr, ty) in &inference.type_of_expr {
             if let Some(node) = sink(route.expr(expr)) {
-                self.add_type(ty, &mut edges[node][TYPE], flags.entry(node).or_default());
+                self.add_type(
+                    ty,
+                    &mut edges[node][TYPE],
+                    flags.entry(node).or_default(),
+                    !is_assert_pkg_owner,
+                );
             }
         }
         for (&pat, ty) in &inference.type_of_pat {
             if let Some(node) = sink(route.pat(pat)) {
-                self.add_type(ty, &mut edges[node][TYPE], flags.entry(node).or_default());
+                self.add_type(
+                    ty,
+                    &mut edges[node][TYPE],
+                    flags.entry(node).or_default(),
+                    !is_assert_pkg_owner,
+                );
             }
         }
         for (&expr, resolution) in &inference.member_resolutions {
@@ -1266,6 +1276,7 @@ impl<'db> Builder<'db> {
                     resolution,
                     &mut edges[node][kind],
                     flags.entry(node).or_default(),
+                    !is_assert_pkg_owner,
                 );
                 if kind == EdgeKind::Value as usize {
                     self.record_external_value_resolution(node, resolution);
@@ -1277,9 +1288,19 @@ impl<'db> Builder<'db> {
                 let kind = use_kind(&expr);
                 let node_flags = flags.entry(node).or_default();
                 for segment in &path.segments {
-                    self.add_type(&segment.ty, &mut edges[node][TYPE], node_flags);
+                    self.add_type(
+                        &segment.ty,
+                        &mut edges[node][TYPE],
+                        node_flags,
+                        !is_assert_pkg_owner,
+                    );
                     if let Some(resolution) = &segment.resolution {
-                        self.add_resolution(resolution, &mut edges[node][kind], node_flags);
+                        self.add_resolution(
+                            resolution,
+                            &mut edges[node][kind],
+                            node_flags,
+                            !is_assert_pkg_owner,
+                        );
                         if kind == EdgeKind::Value as usize {
                             self.record_external_value_resolution(node, resolution);
                         }
@@ -1330,6 +1351,7 @@ impl<'db> Builder<'db> {
         resolution: &MemberResolution<'db>,
         edges: &mut FxHashSet<usize>,
         flags: &mut Flags,
+        observe_assertion_failed: bool,
     ) {
         let db = self.db;
         match resolution {
@@ -1349,7 +1371,7 @@ impl<'db> Builder<'db> {
                         interface, view, ..
                     } => {
                         self.add_interface(*interface, edges);
-                        self.add_type(view, edges, flags);
+                        self.add_type(view, edges, flags, observe_assertion_failed);
                     }
                     MethodCallee::Concrete {
                         impl_block,
@@ -1362,7 +1384,7 @@ impl<'db> Builder<'db> {
                         }
                         self.add_function(*func, edges, flags);
                         for ty in frame_type_args {
-                            self.add_type(ty, edges, flags);
+                            self.add_type(ty, edges, flags, observe_assertion_failed);
                         }
                     }
                 }
@@ -1374,7 +1396,7 @@ impl<'db> Builder<'db> {
                 interface, view, ..
             } => {
                 self.add_interface(*interface, edges);
-                self.add_type(view, edges, flags);
+                self.add_type(view, edges, flags, observe_assertion_failed);
             }
         }
     }
@@ -1589,7 +1611,13 @@ impl<'db> Builder<'db> {
         }
     }
 
-    fn add_type(&mut self, ty: &Ty<DeclName>, edges: &mut FxHashSet<usize>, flags: &mut Flags) {
+    fn add_type(
+        &mut self,
+        ty: &Ty<DeclName>,
+        edges: &mut FxHashSet<usize>,
+        flags: &mut Flags,
+        observe_assertion_failed: bool,
+    ) {
         let lang = baml_compiler2_hir::package::lang_roots(self.db);
         let mut external = Vec::new();
         let mut stdlib = Vec::new();
@@ -1623,7 +1651,7 @@ impl<'db> Builder<'db> {
             } else if lang.is(LangPackage::Baml, name.root()) {
                 // A type alone does nothing outside the engine; the calls
                 // that use it do, and are counted where they are.
-                if is_position_type(lang, name) {
+                if is_position_type(lang, name, observe_assertion_failed) {
                     flags.position_sensitive = true;
                 }
             } else {
@@ -1762,16 +1790,26 @@ impl Flags {
     }
 }
 
-/// `baml.errors.Context`, `StackTrace` or `StackFrame`: values that carry
-/// source positions.
-fn is_position_type(lang: baml_base::LangRoots, name: &DeclName) -> bool {
+/// `baml.errors.Context`, `StackTrace`, `StackFrame`, or (outside the `assert`
+/// package itself) `baml.panics.AssertionFailed`: values that carry source
+/// positions. Excluding `assert.*` bodies prevents every caller of `assert.*`
+/// from becoming position-sensitive while still marking any test that catches
+/// or inspects `AssertionFailed`.
+fn is_position_type(
+    lang: baml_base::LangRoots,
+    name: &DeclName,
+    observe_assertion_failed: bool,
+) -> bool {
     lang.is(LangPackage::Baml, name.root())
         && name.namespace().len() == 1
-        && name.namespace()[0].as_str() == "errors"
-        && matches!(
-            name.name().as_str(),
-            "Context" | "StackTrace" | "StackFrame"
-        )
+        && ((name.namespace()[0].as_str() == "errors"
+            && matches!(
+                name.name().as_str(),
+                "Context" | "StackTrace" | "StackFrame"
+            ))
+            || (observe_assertion_failed
+                && name.namespace()[0].as_str() == "panics"
+                && name.name().as_str() == "AssertionFailed"))
 }
 
 fn segment(kind: NodeKind, name: String, span: TextRange) -> Segment {

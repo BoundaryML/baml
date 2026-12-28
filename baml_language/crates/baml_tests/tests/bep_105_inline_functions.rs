@@ -928,3 +928,93 @@ inline function wrap(x: int) -> (int, int) throws never { (_secret(x), __LINE__)
         .expect("O2 lowering against mounted private helper must succeed without panicking");
     bcu.validate(false).expect("O2 BCU validates cleanly");
 }
+
+#[test]
+fn mounted_log_wrapper_does_not_inherit_caller_package_effects() {
+    let mut src_db = ProjectDatabase::new();
+    src_db.ensure_stdlib_sources();
+    let dep_root = src_db
+        .add_source_root(
+            SourceRootSpec::new(
+                Path::new("/bep105-mount-logwrap"),
+                SourceRootKind::Dependency,
+            )
+            .named(Name::new("logwrap")),
+        )
+        .expect("dep");
+    src_db
+        .add_or_update_file_in(
+            dep_root,
+            Path::new("/bep105-mount-logwrap/lib.baml"),
+            "inline function note(msg: string) -> void throws never { log.info(msg) }\n",
+        )
+        .expect("file");
+    let bytes = export_interface(&src_db, dep_root)
+        .encode_artifact()
+        .expect("encode bmeta");
+
+    let mut dst_db = ProjectDatabase::new();
+    dst_db.ensure_stdlib_sources();
+    let mounted = dst_db
+        .add_source_root(
+            SourceRootSpec::new(Path::new("/mounted/logwrap"), SourceRootKind::Dependency)
+                .named(Name::new("logwrap"))
+                .served_from(bytes),
+        )
+        .expect("mount");
+    let app = dst_db
+        .add_source_root(
+            SourceRootSpec::new(Path::new("/bep105-mount-logapp"), SourceRootKind::Workspace)
+                .named(Name::new("app"))
+                .depending_on(vec![baml_base::Dependency {
+                    name: Name::new("logwrap"),
+                    root: mounted,
+                }]),
+        )
+        .expect("app");
+    let file = dst_db
+        .add_or_update_file_in(
+            app,
+            Path::new("/bep105-mount-logapp/main.baml"),
+            r#"
+function disk_reader() -> string throws baml.errors.Io {
+    baml.fs.read("x.txt")
+}
+
+let X: int = {
+    logwrap.note("init");
+    1
+}
+
+function caller() -> void throws never {
+    logwrap.note("hi")
+}
+"#,
+        )
+        .expect("main");
+
+    let caller_loc = baml_compiler2_hir::item_data::file_functions(&dst_db, file)
+        .iter()
+        .copied()
+        .find(|&f| {
+            baml_compiler2_hir::item_data::function_data(&dst_db, f)
+                .name
+                .as_str()
+                == "caller"
+        })
+        .expect("caller");
+    let analysis = baml_compiler2_hir_ty::effects::function_analysis(&dst_db, caller_loc);
+    assert!(
+        analysis
+            .effects
+            .tags
+            .iter()
+            .all(|tag| tag.name() != "FsRead"),
+        "mounted inline wrapper around `log.info` must preserve uses_package=false and not inherit unrelated caller package FsRead effects: {:?}",
+        analysis.effects
+    );
+    assert!(
+        baml_compiler2_hir_ty::effects::source_package_has_pure_init_and_impls(&dst_db, app),
+        "calling mounted `log.info` wrapper from `$init` must not taint `$init` with unrelated caller package effects"
+    );
+}

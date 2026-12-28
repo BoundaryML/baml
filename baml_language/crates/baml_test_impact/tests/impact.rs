@@ -2269,3 +2269,24 @@ test "plain" {
     let head = format!("\n{base}");
     assert_eq!(selected(base, &head), ["line"]);
 }
+
+#[test]
+fn catching_assertion_failed_is_position_sensitive() {
+    let base = r#"function check_assert() -> string throws never {
+    { assert.equal(1, 2); "" } catch_all_panics (e) {
+        baml.panics.AssertionFailed => e.message
+        _ => ""
+    }
+}
+
+test "catches_assert" {
+    assert.is_true(check_assert().includes(":2:"))
+}
+
+test "plain" {
+    assert.equal(1, 1)
+}
+"#;
+    let head = format!("\n{base}");
+    assert_eq!(selected(base, &head), ["catches_assert"]);
+}

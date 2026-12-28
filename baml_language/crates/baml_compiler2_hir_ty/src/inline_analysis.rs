@@ -124,39 +124,10 @@ pub fn function_uses_package_token<'db>(
                 .uses_package
                 .contains(&loc)
         }
-        DeclRef::External(ext) => {
-            let Some(exp_inline) = extern_function_row(db, ext).inline else {
-                return false;
-            };
-            if !exp_inline.uses_call_site {
-                return false;
-            }
-            let meta = crate::package_interface::export_interface_ref(db, pkg_root);
-            meta.inline_mir
-                .bodies
-                .get(exp_inline.body.as_usize())
-                .is_some_and(mir_function_uses_package_site)
-        }
+        DeclRef::External(ext) => extern_function_row(db, ext)
+            .inline
+            .is_some_and(|i| i.uses_package),
     }
-}
-
-fn mir_function_uses_package_site(func: &baml_bcu::mir::MirFunction) -> bool {
-    if let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &func.kind {
-        for block in &body.blocks {
-            for stmt in &block.statements {
-                if matches!(
-                    stmt.kind,
-                    baml_bcu::mir::StatementKind::Assign {
-                        value: baml_bcu::mir::Rvalue::Site(baml_bcu::mir::SiteToken::Package),
-                        ..
-                    }
-                ) {
-                    return true;
-                }
-            }
-        }
-    }
-    func.lambdas.iter().any(mir_function_uses_package_site)
 }
 
 /// Per-package `inline function` analysis result.
