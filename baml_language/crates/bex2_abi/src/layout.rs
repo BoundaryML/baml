@@ -149,6 +149,10 @@ const _: () = assert!(STRING_SLICE_TEXT_OFFSET == 16);
 const _: () = assert!(STRING_SLICE_OFFSET_OFFSET == 24);
 const _: () = assert!(STRING_SLICE_SIZE == 32);
 
+/// The smallest string byte length whose off-heap backing escape analysis
+/// releases early instead of waiting for GC.
+pub const STRING_RELEASE_MIN_BYTES: usize = bex2_heap::LARGE_OBJECT_THRESHOLD;
+
 // ============================================================================
 // ArrayObject & ArrayStorageObject
 // ============================================================================

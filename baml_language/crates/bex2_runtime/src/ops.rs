@@ -18,11 +18,11 @@ use baml_type::{RealizedTy, TyTemplate};
 use bex2_abi::{
     ARRAY_STORAGE_LARGE_MIN_CAPACITY, BigintOp, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON,
     CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING, OSWorker, RtError, RtPanic, RtTrap,
-    TAG_OBJ_GENERIC, TAG_OBJ_TYPE, VirtualCacheEntry, WellKnownClass, array_storage_data_ptr,
-    bigint_limbs_ptr, enum_variant_to_value, fnv1a_32, instance_slots_ptr, lookup_class_hook_ptr,
-    map_entries_hashes_ptr_raw, map_entries_records_ptr, map_index_slots_ptr, small_string_as_str,
-    string_object_as_str, string_slice_as_str, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
-    value_layout, value_raw_payload,
+    STRING_RELEASE_MIN_BYTES, TAG_OBJ_GENERIC, TAG_OBJ_TYPE, VirtualCacheEntry, WellKnownClass,
+    array_storage_data_ptr, bigint_limbs_ptr, enum_variant_to_value, fnv1a_32, instance_slots_ptr,
+    lookup_class_hook_ptr, map_entries_hashes_ptr_raw, map_entries_records_ptr,
+    map_index_slots_ptr, small_string_as_str, string_object_as_str, string_slice_as_str,
+    tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload,
 };
 use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
@@ -1259,6 +1259,103 @@ pub unsafe fn string_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
     combined.push_str(sa);
     combined.push_str(sb);
     w.alloc_string_val(&combined)
+}
+
+/// Concatenates `a` and `b`, then releases the off-heap backing of `a` (when
+/// `release_mask & 1 != 0`) and/or `b` (when `release_mask & 2 != 0`).
+///
+/// # Safety
+/// Every operand selected by `release_mask` must be unreachable by every thread
+/// after this call returns.
+pub unsafe fn string_concat_local(
+    w: &mut OSWorker,
+    a: Value,
+    b: Value,
+    release_mask: i64,
+) -> Value {
+    let mark = w.root_mark();
+    let r_a = (release_mask & 1 != 0).then(|| w.push_root(a));
+    let r_b = (release_mask & 2 != 0).then(|| w.push_root(b));
+    let out = unsafe { string_concat(w, a, b) };
+    if let Some(slot) = r_a {
+        unsafe { string_release_local(w, w.get_root(slot)) };
+    }
+    if let Some(slot) = r_b {
+        unsafe { string_release_local(w, w.get_root(slot)) };
+    }
+    w.pop_roots_to(mark);
+    out
+}
+
+/// Releases the off-heap backing of a large dead string now instead of at the
+/// next collection. Releasing a string twice, or passing a small/static
+/// string, does nothing.
+///
+/// # Safety
+/// No thread may reach `val` after this call.
+pub unsafe fn string_release_local(w: &mut OSWorker, val: Value) {
+    let Some(layout) = (unsafe { value_layout(val) }) else {
+        return;
+    };
+    let raw = value_as_raw_ptr(val);
+    let addr = raw as usize;
+    if !(w.heap().in_nursery(addr) || w.heap().in_old(addr)) {
+        return;
+    }
+    let shared = match layout {
+        ObjectLayout::String => {
+            let obj = raw.cast::<StringObject>();
+            #[allow(clippy::cast_possible_truncation)]
+            if (unsafe { (*obj).byte_len } as usize) < STRING_RELEASE_MIN_BYTES {
+                return;
+            }
+            unsafe {
+                (*obj).byte_len = 0;
+                (*obj).char_len = 0;
+                (*obj).text.take()
+            }
+        }
+        ObjectLayout::StringSlice => {
+            let obj = raw.cast::<StringSliceObject>();
+            if (unsafe { (*obj).byte_len } as usize) < STRING_RELEASE_MIN_BYTES {
+                return;
+            }
+            unsafe {
+                (*obj).byte_len = 0;
+                (*obj).char_len = 0;
+                (*obj).text.take()
+            }
+        }
+        _ => return,
+    };
+    if let Some(shared) = shared {
+        let backing_ptr = shared.as_ptr() as usize;
+        let backing_bytes = shared.byte_len();
+        let was_unique = shared.is_unique();
+        w.heap()
+            .release_external_backing(addr, backing_ptr, backing_bytes, was_unique);
+        drop(shared);
+    }
+}
+
+/// [`string_release_local`] on every string a field of the instance `holder`
+/// holds.
+///
+/// # Safety
+/// No thread may reach `holder` or any string in its fields after this call.
+pub unsafe fn string_release_fields(w: &mut OSWorker, holder: Value) {
+    if unsafe { value_layout(holder) } != Some(ObjectLayout::Instance) {
+        return;
+    }
+    let raw = value_as_raw_ptr(holder);
+    let Some(class) = (unsafe { instance_class_ref(holder) }) else {
+        return;
+    };
+    let first = usize::from(*class.type_args());
+    for field in first..first + usize::from(*class.field_count()) {
+        let value = unsafe { (*instance_slots_ptr(raw).add(field)).get_relaxed() };
+        unsafe { string_release_local(w, value) };
+    }
 }
 
 /// Reads a `SMOL_STRING`, `STRING`, or `STRING_SLICE` value as `(&str, char_count)`,
@@ -6361,6 +6458,60 @@ pub unsafe extern "C" fn baml_rt_string_concat(
     if !out.is_null() {
         unsafe { *out = val };
     }
+}
+
+/// [`string_concat_local`]: concatenates two strings and releases dead large
+/// operands selected by `release_mask` (bit 0 = `a`, bit 1 = `b`).
+///
+/// # Safety
+/// As for [`string_concat_local`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_string_concat_local(
+    worker: *mut OSWorker,
+    a_hdr: u64,
+    a_pay: u64,
+    b_hdr: u64,
+    b_pay: u64,
+    release_mask: i64,
+    out: *mut Value,
+) {
+    let val = unsafe {
+        string_concat_local(
+            &mut *worker,
+            value_from_parts(a_hdr, a_pay),
+            value_from_parts(b_hdr, b_pay),
+            release_mask,
+        )
+    };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+/// [`string_release_local`]: frees the off-heap backing of a dead large string.
+///
+/// # Safety
+/// As for [`string_release_local`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_string_release_local(
+    worker: *mut OSWorker,
+    val_hdr: u64,
+    val_pay: u64,
+) {
+    unsafe { string_release_local(&mut *worker, value_from_parts(val_hdr, val_pay)) }
+}
+
+/// [`string_release_fields`]: frees the large string backings of a dead object.
+///
+/// # Safety
+/// As for [`string_release_fields`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_string_release_fields(
+    worker: *mut OSWorker,
+    holder_hdr: u64,
+    holder_pay: u64,
+) {
+    unsafe { string_release_fields(&mut *worker, value_from_parts(holder_hdr, holder_pay)) }
 }
 
 /// Concatenates `count` string `Value`s from `parts` in a single allocation, writing the result to `out`.

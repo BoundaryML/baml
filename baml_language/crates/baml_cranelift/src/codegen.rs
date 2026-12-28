@@ -300,6 +300,7 @@ pub(crate) fn compile_program_with_isa_overrides(
     )?;
     let sharing = SharingAnalysis {
         escape: ProgramEscape::analyze(program),
+        string_escape: ProgramEscape::analyze_strings(program),
         threads: thread_model(program, &reach, pack.is_some()),
     };
 
@@ -719,6 +720,7 @@ pub(crate) fn compile_dynamic_scion(
     // parallel.
     let sharing = SharingAnalysis {
         escape: ProgramEscape::analyze(program),
+        string_escape: ProgramEscape::analyze_strings(program),
         threads: ThreadModel::Multi,
     };
     let scion_slots = symbols.scion.as_ref().expect("scion slots present");

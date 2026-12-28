@@ -1649,6 +1649,7 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         match effect.effect.returns {
             HeapEscapeReturn::Nothing => None,
             HeapEscapeReturn::Element => contents,
+            HeapEscapeReturn::FreshLeaf => Some(self.fresh()),
             HeapEscapeReturn::Fresh(sources) => {
                 let copy = self.fresh();
                 let copy_contents = Some(self.contents_of(Some(copy)));

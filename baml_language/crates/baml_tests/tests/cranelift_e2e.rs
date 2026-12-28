@@ -4456,6 +4456,69 @@ function main_test() -> int {{
     assert_eq!(releases("Sink.items = xs;", "5000050000"), []);
 }
 
+/// Frame-local strings are released when dead and overwritten loop values are
+/// freed inside `baml_rt_string_concat_local`, unless something else keeps them.
+#[test]
+fn e2e_dead_string_is_released_and_concat_frees_overwritten_strings() {
+    use baml_bcu::mir::MirFunctionKind;
+    use baml_mir_linker::escape::{ProgramEscape, Release};
+
+    let check = |keep: &str, expected: &str| {
+        let src = format!(
+            r#"
+class KeptStr {{ text: string }}
+const StrSink: KeptStr = KeptStr {{ text: "" }};
+function main_test() -> int {{
+    let s = "";
+    let chunk = "0123456789abcdef0123456789abcdef";
+    for (let i = 0; i < 600; i += 1) {{ s = s + chunk; }}
+    {keep}
+    let n = s.byte_length();
+    n + StrSink.text.byte_length()
+}}
+"#
+        );
+        let program = link_single_package(&src, OptLevel::Two);
+        let function = &program.func(find_root_func(&program, "main_test")).1.body;
+        let MirFunctionKind::Bytecode(body) = &function.kind else {
+            panic!("main_test has a body");
+        };
+        let plan = ProgramEscape::analyze_strings(&program)
+            .facts(&program.type_defs, body, function.arity)
+            .string_release_plan(body);
+        let releases: Vec<Release> = plan
+            .on_block_entry
+            .into_iter()
+            .flatten()
+            .chain(plan.after_statement.into_iter().flatten().flatten())
+            .collect();
+        let concat_masks: Vec<u8> = plan
+            .concat_masks
+            .into_iter()
+            .flatten()
+            .filter(|&m| m != 0)
+            .collect();
+        let pack = single(&program, "main_test", "main_test");
+        let exe = Exe::link("main_test", &compile_root(&program, Some(&pack), &O2));
+        assert_eq!(exe.run_ok(&[], &[("BAML_GC_STRESS", "1")]), expected);
+        (releases, concat_masks)
+    };
+    let (released, masks) = check("", "19200");
+    assert!(
+        released
+            .iter()
+            .any(|release| matches!(release, Release::String(_))),
+        "expected Release::String for dead local string, got {released:?}"
+    );
+    assert!(
+        !masks.is_empty(),
+        "expected consuming concat mask for loop string, got {masks:?}"
+    );
+    let (kept_released, kept_masks) = check("StrSink.text = s;", "38400");
+    assert_eq!(kept_released, []);
+    assert!(kept_masks.is_empty());
+}
+
 #[test]
 fn e2e_typed_wildcard_match_patterns() {
     let src = r#"

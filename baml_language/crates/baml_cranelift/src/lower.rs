@@ -50,10 +50,11 @@ use bex2_abi::{
     PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
     PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
     RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET, RUST_INSTANCE_TYPE_ARGS_OFFSET,
-    RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING,
-    TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET,
-    TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE,
-    instance_alloc_size, truncate_class_tag, truncate_enum_tag,
+    RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, STRING_BYTE_LEN_OFFSET, STRING_RELEASE_MIN_BYTES,
+    STRING_SLICE_BYTE_LEN_OFFSET, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE,
+    TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK,
+    VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size,
+    truncate_class_tag, truncate_enum_tag,
 };
 use bex2_heap_types::{
     FUTURE_READY, ObjectLayout, TAG_TRUNC_CLASS, TAG_TRUNC_ENUM, TYPE_CANONICAL_ID_BIGINT,
@@ -161,11 +162,16 @@ rt_vals! {
     Prepared: (ir::Value, ir::StackSlot) = Called::Prepared(p, slot) => (p, slot);
 }
 
-/// Program-wide facts that decide which heap accesses need atomics.
+/// Program-wide facts that decide which heap accesses need atomics and which
+/// large arrays/strings can be released early.
 pub(crate) struct SharingAnalysis {
     pub(crate) escape: ProgramEscape,
+    pub(crate) string_escape: ProgramEscape,
     pub(crate) threads: ThreadModel,
 }
+
+const _: () =
+    assert!(STRING_RELEASE_MIN_BYTES == baml_mir_linker::escape::STRING_RELEASE_MIN_BYTES);
 
 /// Whether a heap access must be ordered against other threads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +189,7 @@ struct AccessSharing {
     /// No other task can run this program's code at the same time.
     single_threaded: bool,
     facts: EscapeFacts,
+    string_facts: EscapeFacts,
 }
 
 impl AccessSharing {
@@ -284,11 +291,11 @@ pub(crate) fn lower_mir_function(
 
     let body = spec.mir_body(program);
     let safepoints = analyze_safepoint_points(body);
+    let arity = spec.key.resolve(program).arity;
     let access = AccessSharing {
         single_threaded: sharing.threads == ThreadModel::Single,
-        facts: sharing
-            .escape
-            .facts(&program.type_defs, body, spec.key.resolve(program).arity),
+        facts: sharing.escape.facts(&program.type_defs, body, arity),
+        string_facts: sharing.string_escape.facts(&program.type_defs, body, arity),
     };
 
     let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
@@ -1942,6 +1949,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let (type_arg_chains, skipped_blocks) =
             self.detect_type_arg_switch_chains(&mut local_mention_counts);
         let releases = self.access.facts.releases(self.body);
+        let string_plan = self.access.string_facts.string_release_plan(self.body);
 
         // 5. Lower every MIR basic block.
         for bb_idx in 0..self.body.blocks.len() {
@@ -1958,6 +1966,7 @@ impl<'a> FuncLowerer<'a, '_> {
             self.emit_sync_handling_ctx(mir_bb.handling);
             let unwind = self.validate_unwind(mir_bb.unwind)?;
             self.emit_releases(&releases[bb_idx]);
+            self.emit_releases(&string_plan.on_block_entry[bb_idx]);
 
             let ta_chain = type_arg_chains.get(&bb_idx);
 
@@ -1993,7 +2002,9 @@ impl<'a> FuncLowerer<'a, '_> {
                     continue;
                 }
                 self.set_mir_srcloc(mir_bb.inline, stmt.span.or(mir_bb.span));
-                self.lower_statement(&stmt.kind, unwind)?;
+                let concat_mask = string_plan.concat_masks[bb_idx][stmt_idx];
+                self.lower_statement(&stmt.kind, concat_mask, unwind)?;
+                self.emit_releases(&string_plan.after_statement[bb_idx][stmt_idx]);
             }
 
             self.set_mir_srcloc(mir_bb.inline, mir_bb.terminator_span.or(mir_bb.span));
@@ -2282,11 +2293,13 @@ impl<'a> FuncLowerer<'a, '_> {
     fn lower_statement(
         &mut self,
         kind: &StatementKind,
+        concat_release_mask: u8,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<(), UnsupportedMir> {
         match kind {
             StatementKind::Assign { destination, value } => {
-                let val = self.lower_rvalue(value, Some(destination), unwind)?;
+                let val =
+                    self.lower_rvalue(value, Some(destination), concat_release_mask, unwind)?;
                 self.write_place_val(destination, val, unwind)?;
             }
             StatementKind::FreshCell { local, carry_value } => {
@@ -2970,9 +2983,9 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(self.builder.block_params(merge_bb)[0])
     }
 
-    /// Releases the large array storage each of `releases` names. A local
-    /// that holds anything else, such as `NULL` or a small array, is skipped
-    /// without a call.
+    /// Releases the large array storage or string backing each of `releases`
+    /// names. A local that holds anything else, such as `NULL`, a small array,
+    /// or a short string, is skipped without a call.
     fn emit_releases(&mut self, releases: &[Release]) {
         for &release in releases {
             let value = self.read_local_boxed(release.local());
@@ -2981,7 +2994,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let release_bb = ns.create_block();
                 let next_bb = ns.create_block();
                 let worth_a_call = match release {
-                    Release::FieldsOf(_) => {
+                    Release::FieldsOf(_) | Release::StringFieldsOf(_) => {
                         ns.emit_is_object_with_layout(hdr, ptr, ObjectLayout::Instance)
                     }
                     Release::Array(_) => {
@@ -3003,6 +3016,60 @@ impl<'a> FuncLowerer<'a, '_> {
                             imm(ARRAY_STORAGE_LARGE_MIN_CAPACITY),
                         )
                     }
+                    Release::String(_) => {
+                        let tid = ns.type_id(hdr);
+                        let is_obj = ns.ins().icmp_imm_s(
+                            IntCC::UnsignedGreaterThan,
+                            tid,
+                            i64::from(TruncatedTypeTag::OMITTED.raw()),
+                        );
+                        let layout_bb = ns.create_block();
+                        let str_bb = ns.create_block();
+                        let slice_check_bb = ns.create_block();
+                        let slice_bb = ns.create_block();
+                        ns.ins().brif(is_obj, layout_bb, &[], next_bb, &[]);
+
+                        ns.switch_to_block(layout_bb);
+                        let mem = MemFlagsData::trusted();
+                        let obj_layout =
+                            ns.ins()
+                                .load(types::I8, mem, ptr, off(OBJECT_HEADER_LAYOUT_OFFSET));
+                        let is_str = ns.ins().icmp_imm_s(
+                            IntCC::Equal,
+                            obj_layout,
+                            i64::from(ObjectLayout::String as u8),
+                        );
+                        ns.ins().brif(is_str, str_bb, &[], slice_check_bb, &[]);
+
+                        ns.switch_to_block(str_bb);
+                        let byte_len =
+                            ns.ins()
+                                .load(types::I64, mem, ptr, off(STRING_BYTE_LEN_OFFSET));
+                        let str_large = ns.ins().icmp_imm_s(
+                            IntCC::UnsignedGreaterThanOrEqual,
+                            byte_len,
+                            imm(STRING_RELEASE_MIN_BYTES),
+                        );
+                        ns.ins().brif(str_large, release_bb, &[], next_bb, &[]);
+
+                        ns.switch_to_block(slice_check_bb);
+                        let is_slice = ns.ins().icmp_imm_s(
+                            IntCC::Equal,
+                            obj_layout,
+                            i64::from(ObjectLayout::StringSlice as u8),
+                        );
+                        ns.ins().brif(is_slice, slice_bb, &[], next_bb, &[]);
+
+                        ns.switch_to_block(slice_bb);
+                        let slice_len =
+                            ns.ins()
+                                .load(types::I32, mem, ptr, off(STRING_SLICE_BYTE_LEN_OFFSET));
+                        ns.ins().icmp_imm_s(
+                            IntCC::UnsignedGreaterThanOrEqual,
+                            slice_len,
+                            imm(STRING_RELEASE_MIN_BYTES),
+                        )
+                    }
                 };
                 ns.ins().brif(worth_a_call, release_bb, &[], next_bb, &[]);
                 (release_bb, next_bb)
@@ -3012,6 +3079,8 @@ impl<'a> FuncLowerer<'a, '_> {
             match release {
                 Release::Array(_) => self.call_rt(|r| &r.array_release_local, &args),
                 Release::FieldsOf(_) => self.call_rt(|r| &r.array_release_fields, &args),
+                Release::String(_) => self.call_rt(|r| &r.string_release_local, &args),
+                Release::StringFieldsOf(_) => self.call_rt(|r| &r.string_release_fields, &args),
             }
             self.builder.ins().jump(next_bb, &[]);
             self.builder.switch_to_block(next_bb);
@@ -3110,6 +3179,7 @@ impl<'a> FuncLowerer<'a, '_> {
         &mut self,
         rvalue: &Rvalue,
         dest_place: Option<&Place>,
+        concat_release_mask: u8,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<LoweredVal, UnsupportedMir> {
         let boxed = match rvalue {
@@ -3136,7 +3206,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 kind,
                 left,
                 right,
-            } => return self.lower_binop(*op, *kind, left, right, unwind),
+            } => return self.lower_binop(*op, *kind, left, right, concat_release_mask, unwind),
             Rvalue::UnaryOp { op, operand } => return self.lower_unary(*op, operand, unwind),
             Rvalue::Convert { from, to, operand } => match (from, to) {
                 (OperandKind::Int, OperandKind::Float) => {
@@ -3220,11 +3290,31 @@ impl<'a> FuncLowerer<'a, '_> {
                         &[RtArg::Mutator, RtArg::Raw(empty), RtArg::Raw(empty)],
                     )));
                 };
-                rest.iter().fold(first, |acc, &rhs| {
-                    self.call_rt(
-                        |r| &r.string_concat,
-                        &[RtArg::Mutator, RtArg::Val(acc), RtArg::Val(rhs)],
-                    )
+                rest.iter().enumerate().fold(first, |acc, (step, &rhs)| {
+                    let step_mask = if step == 0 {
+                        concat_release_mask
+                    } else {
+                        // Intermediate `acc` from the previous step is always a
+                        // fresh temporary that dies immediately after this concat.
+                        1
+                    };
+                    if step_mask != 0 {
+                        let mask = self.builder.ins().iconst(types::I64, i64::from(step_mask));
+                        self.call_rt(
+                            |r| &r.string_concat_local,
+                            &[
+                                RtArg::Mutator,
+                                RtArg::Val(acc),
+                                RtArg::Val(rhs),
+                                RtArg::Raw(mask),
+                            ],
+                        )
+                    } else {
+                        self.call_rt(
+                            |r| &r.string_concat,
+                            &[RtArg::Mutator, RtArg::Val(acc), RtArg::Val(rhs)],
+                        )
+                    }
                 })
             }
             Rvalue::Array(elem_ty, elems) => {
@@ -3894,6 +3984,7 @@ impl<'a> FuncLowerer<'a, '_> {
         kind: OperandKind,
         left: &Operand,
         right: &Operand,
+        concat_release_mask: u8,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<LoweredVal, UnsupportedMir> {
         match kind {
@@ -4058,10 +4149,27 @@ impl<'a> FuncLowerer<'a, '_> {
                 let args = [RtArg::Val(lv), RtArg::Val(rv)];
                 let cmp = match op {
                     BinOp::Add => {
-                        return Ok(LoweredVal::Boxed(self.call_rt(
-                            |r| &r.string_concat,
-                            &[RtArg::Mutator, RtArg::Val(lv), RtArg::Val(rv)],
-                        )));
+                        let res = if concat_release_mask != 0 {
+                            let mask = self
+                                .builder
+                                .ins()
+                                .iconst(types::I64, i64::from(concat_release_mask));
+                            self.call_rt(
+                                |r| &r.string_concat_local,
+                                &[
+                                    RtArg::Mutator,
+                                    RtArg::Val(lv),
+                                    RtArg::Val(rv),
+                                    RtArg::Raw(mask),
+                                ],
+                            )
+                        } else {
+                            self.call_rt(
+                                |r| &r.string_concat,
+                                &[RtArg::Mutator, RtArg::Val(lv), RtArg::Val(rv)],
+                            )
+                        };
+                        return Ok(LoweredVal::Boxed(res));
                     }
                     BinOp::Eq => self.call_rt(|r| &r.string_eq, &args),
                     BinOp::Ne => {

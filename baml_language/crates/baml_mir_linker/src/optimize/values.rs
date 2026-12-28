@@ -453,6 +453,33 @@ impl Liveness {
     pub(crate) fn before_terminator(&self, block: usize, local: usize) -> bool {
         bitset_get(&self.before_terminator[block * self.words..], local)
     }
+
+    /// Walks `block`'s statements in reverse, calling `f(stmt_idx, stmt, live_after)`
+    /// where `live_after(local)` is true if `local` may be read after `stmt`
+    /// completes (including along `block`'s unwind edge).
+    pub(crate) fn visit_block_live_after(
+        &self,
+        block: &BasicBlock,
+        mut f: impl FnMut(usize, &Statement, &dyn Fn(usize) -> bool),
+    ) {
+        if self.words == 0 || block.statements.is_empty() {
+            return;
+        }
+        let mut live = vec![0u64; self.words];
+        let mut exceptional = vec![0u64; self.words];
+        live_out(
+            block,
+            &self.on_entry,
+            self.words,
+            &mut live,
+            &mut exceptional,
+        );
+        for (stmt_idx, statement) in block.statements.iter().enumerate().rev() {
+            let is_live = |local: usize| bitset_get(&live, local);
+            f(stmt_idx, statement, &is_live);
+            transfer(statement, &mut live, &exceptional);
+        }
+    }
 }
 
 /// The locals live on entry to each block, `words` words per block.
