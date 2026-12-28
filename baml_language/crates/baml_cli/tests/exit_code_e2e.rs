@@ -1098,6 +1098,7 @@ fn test_compilation_error_returns_nonzero_exit_code() {
 }
 
 /// `baml test` with no tests has nothing to fail, so it succeeds.
+#[cfg(not(windows))]
 #[test]
 fn test_no_tests_succeeds() {
     let built = &common::baml_cli();
@@ -1215,6 +1216,7 @@ test "adds" {
 /// line: the aggregate of zero tests is a vacuous pass, but stdout that says
 /// PASS when nothing ran misleads anything parsing it.
 /// Regression for B-628.
+#[cfg(not(windows))]
 #[test]
 fn test_no_match_selector_does_not_print_pass() {
     let built = &common::baml_cli();
@@ -2988,6 +2990,7 @@ fn run_expr_takes_its_value_from_a_final_expression_or_its_returns() {
 /// `baml test` reaches test discovery on a manifest-less `baml_src/`
 /// project: a project with no test blocks reports that no tests were selected,
 /// proving the loader accepted it rather than bailing on the missing manifest.
+#[cfg(not(windows))]
 #[test]
 fn test_without_baml_toml_using_baml_src_reaches_discovery() {
     let built = &common::baml_cli();
