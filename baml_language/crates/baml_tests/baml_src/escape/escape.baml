@@ -689,3 +689,181 @@ test "escape_shared_wrapped_global" {
 test "escape_map_key_outlives_loop" {
     assert.is_true(esc_map_key_outlives_loop());
 }
+
+// ============================================================================
+// String escape & early-release tests
+// ============================================================================
+
+class EscStrHolder {
+    text: string,
+}
+
+class EscStrGlobal {
+    text: string,
+}
+
+const EscStrShared: EscStrGlobal = EscStrGlobal { text: "" };
+
+function esc_str_chunk() -> string {
+    "0123456789abcdef0123456789abcdef" // 32 bytes
+}
+
+// Builds a > 16 KiB string by repeated concatenation and returns it.
+function esc_str_make(rounds: int) -> string {
+    let s = "";
+    let ch = esc_str_chunk();
+    for (let i = 0; i < rounds; i += 1) {
+        s = s + ch;
+    }
+    s
+}
+
+function esc_str_ok(s: string, rounds: int) -> bool {
+    s.byte_length() == rounds * 32
+        && s.starts_with("0123456789abcdef")
+        && s.ends_with("0123456789abcdef")
+}
+
+// Frame-local string built and discarded after loop.
+function esc_str_local_concat() -> bool {
+    let s = "";
+    let ch = esc_str_chunk();
+    for (let i = 0; i < 600; i += 1) {
+        s = s + ch;
+    }
+    esc_str_ok(s, 600)
+}
+
+// Returned from callee (overwritten loop values released, final kept), then
+// grown further in caller and released after use.
+function esc_str_returned_then_grown() -> bool {
+    let s = esc_str_make(400);
+    let ch = esc_str_chunk();
+    for (let i = 0; i < 200; i += 1) {
+        s = s + ch;
+    }
+    esc_str_ok(s, 600)
+}
+
+// Alias `saved` must not be freed when `s` is overwritten by `s = s + ch`.
+function esc_str_alias_outlives_concat() -> bool {
+    let s = esc_str_make(350);
+    let saved = s;
+    s = s + esc_str_chunk();
+    esc_str_ok(saved, 350) && esc_str_ok(s, 351)
+}
+
+// A slice of a large frame-local string must survive after the parent dies.
+function esc_str_slice_outlives_parent() -> bool {
+    let sub = "";
+    {
+        let big = esc_str_make(500);
+        sub = big.slice(0, 9000);
+    }
+    let other = esc_str_make(500);
+    sub.byte_length() == 9000
+        && sub.starts_with("0123456789abcdef")
+        && esc_str_ok(other, 500)
+}
+
+function esc_str_wrap(rounds: int) -> EscStrHolder {
+    let s = esc_str_make(rounds);
+    EscStrHolder { text: s }
+}
+
+// String stored in a returned holder escapes and must not be freed early.
+function esc_str_holder_escapes() -> bool {
+    let h = esc_str_wrap(400);
+    let other = esc_str_make(400);
+    esc_str_ok(h.text, 400) && esc_str_ok(other, 400)
+}
+
+// Frame-local holder releases its string field when dead.
+function esc_str_holder_local() -> bool {
+    let ok = true;
+    for (let round = 0; round < 10; round += 1) {
+        let h = EscStrHolder { text: esc_str_make(350) };
+        ok = ok && esc_str_ok(h.text, 350);
+    }
+    ok
+}
+
+// Large string inserted as a map key in a returned map must not be freed early.
+function esc_str_map_with_key() -> map<string, int> {
+    let k = esc_str_make(350);
+    let m: map<string, int> = {};
+    m[k] = 77;
+    m
+}
+
+function esc_str_map_key_escapes() -> bool {
+    let m = esc_str_map_with_key();
+    let probe = esc_str_make(350);
+    m[probe] == 77
+}
+
+// Large string stored in a global survives across subsequent allocations.
+function esc_str_global_escapes() -> bool {
+    let s = esc_str_make(400);
+    EscStrShared.text = s;
+    let other = esc_str_make(400);
+    esc_str_ok(EscStrShared.text, 400) && esc_str_ok(other, 400)
+}
+
+// Large string captured by `spawn` survives concurrent reads.
+function esc_str_shared_spawn() -> bool {
+    let s = esc_str_make(400);
+    let other = spawn { esc_str_ok(s, 400) };
+    let local_ok = esc_str_ok(s, 400);
+    let remote_ok = await other;
+    local_ok && remote_ok
+}
+
+// Exercises `repeat`, `to_upper_case`, `trim`, `replace_all`, and `Array.join`
+// on large frame-local strings.
+function esc_str_methods_and_repeat() -> bool {
+    let ok = true;
+    for (let round = 0; round < 5; round += 1) {
+        let repeated = "  abcd  ".repeat(1500);
+        let trimmed = repeated.trim();
+        let upper = trimmed.to_upper_case();
+        let parts: string[] = [upper, upper];
+        let joined = parts.join("-");
+        ok = ok
+            && joined.byte_length() == upper.byte_length() * 2 + 1
+            && joined.starts_with("ABCD")
+            && joined.ends_with("ABCD");
+    }
+    ok
+}
+
+test "escape_str_local_concat" {
+    assert.is_true(esc_str_local_concat());
+}
+test "escape_str_returned_then_grown" {
+    assert.is_true(esc_str_returned_then_grown());
+}
+test "escape_str_alias_outlives_concat" {
+    assert.is_true(esc_str_alias_outlives_concat());
+}
+test "escape_str_slice_outlives_parent" {
+    assert.is_true(esc_str_slice_outlives_parent());
+}
+test "escape_str_holder_escapes" {
+    assert.is_true(esc_str_holder_escapes());
+}
+test "escape_str_holder_local" {
+    assert.is_true(esc_str_holder_local());
+}
+test "escape_str_map_key_escapes" {
+    assert.is_true(esc_str_map_key_escapes());
+}
+test "escape_str_global_escapes" {
+    assert.is_true(esc_str_global_escapes());
+}
+test "escape_str_shared_spawn" {
+    assert.is_true(esc_str_shared_spawn());
+}
+test "escape_str_methods_and_repeat" {
+    assert.is_true(esc_str_methods_and_repeat());
+}

@@ -64,7 +64,8 @@ use bex2_runtime::{
         baml_rt_bytes_zeroes, baml_rt_string_from_utf8, bigint_to_num, deep_copy, format_float,
         format_value_to_string, hash_value, is_type, map_entry_at, map_get, map_get_or_null,
         map_has, map_keys, map_len, map_remove, map_set, map_values, read_str,
-        resolve_virtual_trampoline, string_concat, string_eq, string_len, string_slice, value_eq,
+        resolve_virtual_trampoline, string_byte_len, string_concat, string_concat_local, string_eq,
+        string_len, string_release_fields, string_release_local, string_slice, value_eq,
         virtual_field_get, virtual_field_set,
     },
     resumable::{
@@ -5325,4 +5326,79 @@ fn local_arrays_release_the_storage_they_outgrow() {
         1,
         "a released array is empty, not broken"
     );
+}
+
+/// Thread-local large strings release their off-heap `SharedStr` backing
+/// immediately during `string_concat_local` and `string_release_local` /
+/// `string_release_fields`, without triggering external-byte pressure GCs or
+/// invalidating live `StringSlice` views sharing the same backing.
+#[test]
+fn local_strings_release_their_backing_early() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 << 20);
+    w.runtime().heap.set_stress_gc(false);
+    let collections = w.runtime().heap.collections();
+
+    // Build a ~100 KiB string in 64-byte chunks: ~80 MiB total intermediate
+    // allocations (> 2x EXTERNAL_BYTES_GC_THRESHOLD), yet zero GCs trigger
+    // because each overwritten string >= 8 KiB is freed immediately.
+    let chunk = w.alloc_string_val(&"a".repeat(64));
+    let r_chunk = w.push_root(chunk);
+    let init = w.alloc_string_val("");
+    let r_str = w.push_root(init);
+    for _ in 0..1600 {
+        let cur = w.get_root(r_str);
+        let ch = w.get_root(r_chunk);
+        let next = unsafe { string_concat_local(&mut w, cur, ch, 1) };
+        w.set_root(r_str, next);
+    }
+    assert_eq!(
+        w.runtime().heap.collections(),
+        collections,
+        "freeing overwritten large strings should prevent external-byte pressure GCs"
+    );
+    let built = w.get_root(r_str);
+    assert_eq!(unsafe { string_byte_len(built) }, 1600 * 64);
+
+    // A StringSlice sharing the parent's `SharedStr` survives releasing the
+    // parent, then releases cleanly itself.
+    let slice = unsafe { string_slice(&mut w, built, 0, 10_000) };
+    let r_slice = w.push_root(slice);
+    let str_val = w.get_root(r_str);
+    unsafe { string_release_local(&mut w, str_val) };
+    assert_eq!(unsafe { string_byte_len(w.get_root(r_str)) }, 0);
+    assert_eq!(
+        unsafe { read_str(w.get_root(r_slice)) }.map(str::len),
+        Some(10_000),
+        "live StringSlice must keep SharedStr alive after parent release"
+    );
+    let slice_val = w.get_root(r_slice);
+    unsafe { string_release_local(&mut w, slice_val) };
+    assert_eq!(unsafe { string_byte_len(w.get_root(r_slice)) }, 0);
+
+    // Release through an instance holding a large string and a small string.
+    let large = w.alloc_string_val(&"b".repeat(12_000));
+    let r_large = w.push_root(large);
+    let small = w.alloc_string_val("short");
+    let r_small = w.push_root(small);
+    let m = meta();
+    let holder = unsafe { w.alloc_instance_val(m.node_class) };
+    let r_holder = w.push_root(holder);
+    let fields = unsafe { instance_slots_ptr(value_as_raw_ptr(w.get_root(r_holder))) };
+    unsafe {
+        let no_gc = w.no_gc();
+        w.heap().store_slot(no_gc, &*fields, w.get_root(r_large));
+        w.heap()
+            .store_slot(no_gc, &*fields.add(1), w.get_root(r_small));
+    }
+    let holder_val = w.get_root(r_holder);
+    unsafe { string_release_fields(&mut w, holder_val) };
+    assert_eq!(unsafe { string_byte_len(w.get_root(r_large)) }, 0);
+    assert_eq!(unsafe { read_str(w.get_root(r_small)) }, Some("short"));
+
+    // Idempotent & safe on non-strings.
+    let large_val = w.get_root(r_large);
+    unsafe { string_release_local(&mut w, large_val) };
+    unsafe { string_release_local(&mut w, Value::int(42)) };
+    unsafe { string_release_fields(&mut w, Value::int(42)) };
+    assert_eq!(w.runtime().heap.collections(), collections);
 }

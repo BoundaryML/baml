@@ -772,6 +772,157 @@ mod tests {
         assert_eq!(flags(false), 0);
     }
 
+    #[test]
+    fn frame_local_strings_emit_consuming_concat_and_early_release() {
+        use baml_bcu::mir::{BinOp, OperandKind, RuntimeTy, Rvalue, Terminator};
+        use baml_mir_linker::testing::{
+            assign, block, body, branch, bytecode, copy, free, goto, linked_program, named, stmt,
+            string, tmp,
+        };
+
+        let make_prog = |publish: bool, returns_str: bool| {
+            let str_add = Rvalue::BinaryOp {
+                op: BinOp::Add,
+                kind: OperandKind::String,
+                left: copy(2),
+                right: string("chunk"),
+            };
+            let ret_ty = if returns_str {
+                RuntimeTy::String
+            } else {
+                RuntimeTy::Int
+            };
+            let mut b3_stmts = Vec::new();
+            if publish {
+                b3_stmts.push(stmt(baml_bcu::mir::StatementKind::StoreGlobal {
+                    global: GlobalId::new(0),
+                    value: copy(2),
+                }));
+            }
+            if returns_str {
+                b3_stmts.push(assign(0, Rvalue::Use(copy(2))));
+            } else {
+                b3_stmts.push(assign(
+                    0,
+                    Rvalue::Heap {
+                        op: baml_bcu::mir::InlineHeapOp::Pure(
+                            baml_bcu::mir::PureHeapOp::StringByteLen,
+                        ),
+                        args: vec![copy(2)],
+                    },
+                ));
+            }
+            let globals = vec![LocalGlobal {
+                namespace: Vec::new(),
+                name: Name::new("G_STR"),
+                ty: RuntimeTy::String,
+                span: None,
+            }];
+            let main = unfiled(
+                free("str_loop"),
+                bytecode(
+                    1,
+                    body(
+                        vec![
+                            tmp(ret_ty),
+                            named("cond", RuntimeTy::Bool),
+                            named("s", RuntimeTy::String),
+                        ],
+                        vec![
+                            block(0, vec![assign(2, Rvalue::Use(string("")))], goto(1)),
+                            block(1, Vec::new(), branch(1, 2, 3)),
+                            block(2, vec![assign(2, str_add)], goto(1)),
+                            block(3, b3_stmts, Terminator::Return),
+                        ],
+                    ),
+                ),
+            );
+            linked_program("str_escape_pkg", Vec::new(), globals, vec![main])
+        };
+
+        let called_symbols = |publish: bool, returns_str: bool| -> Vec<String> {
+            use cranelift_object::object::{
+                self, Object as _, ObjectSection as _, ObjectSymbol as _, RelocationTarget,
+            };
+
+            let program = make_prog(publish, returns_str);
+            let roots = CompileRoots::root_package(&program);
+            let native = compile(
+                &program,
+                &roots,
+                None,
+                &TargetTriple("x86_64-unknown-linux-gnu".to_string()),
+                &o2(false, false),
+            )
+            .expect("compile succeeds");
+            let elf = object::read::elf::ElfFile64::<object::Endianness>::parse(&*native.object)
+                .expect("ELF object");
+            let mut called = Vec::new();
+            for section in elf.sections() {
+                for (_, reloc) in section.relocations() {
+                    if let RelocationTarget::Symbol(sym_idx) = reloc.target()
+                        && let Ok(sym) = elf.symbol_by_index(sym_idx)
+                        && let Ok(name) = sym.name()
+                    {
+                        called.push(name.to_owned());
+                    }
+                }
+            }
+            called
+        };
+
+        // 1. Frame-local string: emits both consuming concat and early release.
+        let local_syms = called_symbols(false, false);
+        assert!(
+            local_syms
+                .iter()
+                .any(|s| s == "__baml_anchor_baml_rt_string_concat_local"),
+            "frame-local string loop should call baml_rt_string_concat_local: {local_syms:?}"
+        );
+        assert!(
+            local_syms
+                .iter()
+                .any(|s| s == "__baml_anchor_baml_rt_string_release_local"),
+            "frame-local string should call baml_rt_string_release_local: {local_syms:?}"
+        );
+
+        // 2. Returned string: releases overwritten loop values, never releases final result.
+        let ret_syms = called_symbols(false, true);
+        assert!(
+            ret_syms
+                .iter()
+                .any(|s| s == "__baml_anchor_baml_rt_string_concat_local"),
+            "returned string loop should still call baml_rt_string_concat_local: {ret_syms:?}"
+        );
+        assert!(
+            !ret_syms
+                .iter()
+                .any(|s| s == "__baml_anchor_baml_rt_string_release_local"),
+            "returned string must not call baml_rt_string_release_local: {ret_syms:?}"
+        );
+
+        // 3. Global-escaped string: uses plain concat and no early release.
+        let global_syms = called_symbols(true, false);
+        assert!(
+            !global_syms
+                .iter()
+                .any(|s| s == "__baml_anchor_baml_rt_string_concat_local"),
+            "escaped string must not call baml_rt_string_concat_local: {global_syms:?}"
+        );
+        assert!(
+            global_syms
+                .iter()
+                .any(|s| s == "__baml_anchor_baml_rt_string_concat"),
+            "escaped string should call plain baml_rt_string_concat: {global_syms:?}"
+        );
+        assert!(
+            !global_syms
+                .iter()
+                .any(|s| s == "__baml_anchor_baml_rt_string_release_local"),
+            "escaped string must not call baml_rt_string_release_local: {global_syms:?}"
+        );
+    }
+
     /// `aarch64-apple-darwin`: >= 4 relaxed `FEAT_LSE2` loads and stores in
     /// both the disassembly and the encoded Mach-O words, no `SeqCst` fence.
     fn darwin_lse2_vcode_and_bytes(native: &NativeObject) {

@@ -77,9 +77,9 @@ macro_rules! heap_op_table {
             ///
             /// May trigger GC (and thus `baml.Cleanup` hooks if the program defines any).
             Alloc(AllocHeapOp) {
-                StringChars = string_chars(s) escape FRESH => [string_chars(M, V(0))];
-                StringSlice = string_slice(s, start, end) escape FRESH => [string_slice(M, V(0), I(1), I(2))];
-                StringToUtf8 = string_to_utf8(s) escape FRESH => [string_to_utf8(M, V(0))];
+                StringChars = string_chars(s) escape FRESH_LEAF => [string_chars(M, V(0))];
+                StringSlice = string_slice(s, start, end) escape FRESH_LEAF => [string_slice(M, V(0), I(1), I(2))];
+                StringToUtf8 = string_to_utf8(s) escape FRESH_LEAF => [string_to_utf8(M, V(0))];
                 ArrayConcat = array_concat(arr, other) escape CONCAT => [array_concat(M, V(0), V(1))];
                 ArrayReverse = array_reverse(arr) escape FRESH => [array_reverse(M, V(0))];
                 ArraySlice = array_slice(arr, start, end) escape FRESH => [array_slice(M, V(0), I(1), I(2))];
@@ -88,7 +88,7 @@ macro_rules! heap_op_table {
                 MapEntryAt = map_entry_at(map, idx) => [map_entry_at(M, V(0), I(1))];
                 BytesConcat = bytes_concat(bytes, other) escape CONCAT => [bytes_concat(M, V(0), V(1))];
                 BytesSlice = bytes_slice(bytes, start, end) escape FRESH => [bytes_slice(M, V(0), I(1), I(2))];
-                BytesToString = bytes_to_string(bytes) escape FRESH => [bytes_to_string_lossy(M, V(0))];
+                BytesToString = bytes_to_string(bytes) escape FRESH_LEAF => [bytes_to_string_lossy(M, V(0))];
                 CancelTokenNew = cancel_token_new() => [cancel_token_new(M, Class(CancelToken))];
                 CancelTokenAny = cancel_token_any(tokens) => [cancel_token_any(M, Class(CancelToken), V(0))];
                 SyncHeld = sync_held(key) => [sync_held(M, V(0))];
@@ -134,10 +134,10 @@ macro_rules! heap_op_table {
             /// Never suspends on the scheduler. Always lives in [`super::Terminator::HeapCall`].
             Fallible(FallibleHeapOp) {
                 ChannelTryRecv = channel_try_recv(ch) => [channel_try_recv];
-                StringFromUtf8 = string_from_utf8(bytes) => [string_from_utf8(M, V(0))];
+                StringFromUtf8 = string_from_utf8(bytes) escape FRESH_LEAF => [string_from_utf8(M, V(0))];
                 ArrayInsert = array_insert(arr, item, idx) escape STORES_ARG1 => [array_insert(M, V(0), V(1), I(2))];
                 ArraySplice = array_splice(arr, start, count, replace) => [array_splice(M, V(0), I(1), I(2), V(3))];
-                ArrayJoin = array_join(arr, sep) escape LEAKS_CONTENTS => [array_join(M, V(0), V(1))];
+                ArrayJoin = array_join(arr, sep) escape LEAKS_CONTENTS_FRESH_LEAF => [array_join(M, V(0), V(1))];
                 ArrayPrimitiveSort = array_primitive_sort(arr) => [array_primitive_sort(M, V(0))];
                 MapHas = map_has(map, key) escape KEY_LOOKUP => [map_has(M, V(0), V(1))];
                 MapGet = map_get(map, key) escape KEY_ELEMENT => [map_get_or_null(M, V(0), V(1))];
@@ -366,6 +366,9 @@ pub enum HeapEscapeReturn {
     Nothing,
     /// Returns an element/entry from `args[0]`'s contents.
     Element,
+    /// Returns a fresh leaf object (such as a string or array of primitives)
+    /// whose contents do not alias any argument.
+    FreshLeaf,
     /// Returns a fresh container holding `args[0]`'s contents plus the contents
     /// of each extra container argument index listed here.
     Fresh(&'static [usize]),
@@ -401,6 +404,8 @@ impl HeapEscapeEffect {
 
     /// Only reads its arguments.
     pub const READS: Self = Self::new(&[], HeapEscapeReturn::Nothing, false, false);
+    /// Returns a fresh leaf object that aliases none of its arguments.
+    pub const FRESH_LEAF: Self = Self::new(&[], HeapEscapeReturn::FreshLeaf, false, false);
     /// Returns a fresh container of the receiver's elements.
     pub const FRESH: Self = Self::new(&[], HeapEscapeReturn::Fresh(&[]), false, false);
     /// Returns a fresh container of the receiver's and `args[1]`'s elements.
@@ -411,6 +416,9 @@ impl HeapEscapeEffect {
     pub const STORES_ARG1: Self = Self::new(&[1], HeapEscapeReturn::Nothing, false, false);
     /// Hands the receiver's elements to user code.
     pub const LEAKS_CONTENTS: Self = Self::new(&[], HeapEscapeReturn::Nothing, false, true);
+    /// Hands the receiver's elements to user code and returns a fresh leaf object.
+    pub const LEAKS_CONTENTS_FRESH_LEAF: Self =
+        Self::new(&[], HeapEscapeReturn::FreshLeaf, false, true);
     /// Looks a key up.
     pub const KEY_LOOKUP: Self = Self::new(&[], HeapEscapeReturn::Nothing, true, false);
     /// Returns the entry of a key.
@@ -436,6 +444,123 @@ const fn builtin(arity: usize, effect: HeapEscapeEffect) -> BuiltinEscapeEffect 
 /// sound.
 const BUILTIN_ESCAPE_EFFECTS: &[(&str, BuiltinEscapeEffect)] = &[
     ("baml.String.length", builtin(1, HeapEscapeEffect::READS)),
+    (
+        "baml.String.byte_length",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.to_lower_case",
+        builtin(1, HeapEscapeEffect::FRESH_LEAF),
+    ),
+    (
+        "baml.String.to_upper_case",
+        builtin(1, HeapEscapeEffect::FRESH_LEAF),
+    ),
+    ("baml.String.trim", builtin(1, HeapEscapeEffect::FRESH_LEAF)),
+    (
+        "baml.String.trim_start",
+        builtin(1, HeapEscapeEffect::FRESH_LEAF),
+    ),
+    (
+        "baml.String.trim_end",
+        builtin(1, HeapEscapeEffect::FRESH_LEAF),
+    ),
+    ("baml.String.includes", builtin(2, HeapEscapeEffect::READS)),
+    (
+        "baml.String.starts_with",
+        builtin(2, HeapEscapeEffect::READS),
+    ),
+    ("baml.String.ends_with", builtin(2, HeapEscapeEffect::READS)),
+    ("baml.String.index_of", builtin(2, HeapEscapeEffect::READS)),
+    (
+        "baml.String.last_index_of",
+        builtin(2, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.code_point_at",
+        builtin(2, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String._replace_literal",
+        builtin(3, HeapEscapeEffect::FRESH_LEAF),
+    ),
+    (
+        "baml.String._replace_all_literal",
+        builtin(3, HeapEscapeEffect::FRESH_LEAF),
+    ),
+    (
+        "baml.String.is_numeric",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_alphabetic",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_alphanumeric",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_uppercase",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_lowercase",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_whitespace",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_control",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_graphic",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    ("baml.String.is_ascii", builtin(1, HeapEscapeEffect::READS)),
+    (
+        "baml.String.is_ascii_numeric",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_ascii_alphabetic",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_ascii_alphanumeric",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_ascii_uppercase",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_ascii_lowercase",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_ascii_whitespace",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_ascii_control",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_ascii_graphic",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.is_ascii_hex",
+        builtin(1, HeapEscapeEffect::READS),
+    ),
+    (
+        "baml.String.from_code_points",
+        builtin(1, HeapEscapeEffect::FRESH_LEAF),
+    ),
     ("baml.Array.length", builtin(1, HeapEscapeEffect::READS)),
     ("baml.Array.at", builtin(2, HeapEscapeEffect::ELEMENT)),
     ("baml.Array.push", builtin(2, HeapEscapeEffect::STORES_ARG1)),
@@ -468,17 +593,29 @@ const BUILTIN_ESCAPE_EFFECTS: &[(&str, BuiltinEscapeEffect)] = &[
         builtin(3, HeapEscapeEffect::KEY_STORE),
     ),
     ("baml.Map.clear", builtin(1, HeapEscapeEffect::READS)),
-    ("baml.String.split", builtin(2, HeapEscapeEffect::FRESH)),
-    ("baml.String.chars", builtin(1, HeapEscapeEffect::FRESH)),
-    ("baml.String.lines", builtin(1, HeapEscapeEffect::FRESH)),
-    ("baml.String.to_utf8", builtin(1, HeapEscapeEffect::FRESH)),
+    (
+        "baml.String.split",
+        builtin(2, HeapEscapeEffect::FRESH_LEAF),
+    ),
+    (
+        "baml.String.chars",
+        builtin(1, HeapEscapeEffect::FRESH_LEAF),
+    ),
+    (
+        "baml.String.lines",
+        builtin(1, HeapEscapeEffect::FRESH_LEAF),
+    ),
+    (
+        "baml.String.to_utf8",
+        builtin(1, HeapEscapeEffect::FRESH_LEAF),
+    ),
     (
         "baml.String.to_code_points",
-        builtin(1, HeapEscapeEffect::FRESH),
+        builtin(1, HeapEscapeEffect::FRESH_LEAF),
     ),
     (
         "baml.Array.join",
-        builtin(2, HeapEscapeEffect::LEAKS_CONTENTS),
+        builtin(2, HeapEscapeEffect::LEAKS_CONTENTS_FRESH_LEAF),
     ),
 ];
 

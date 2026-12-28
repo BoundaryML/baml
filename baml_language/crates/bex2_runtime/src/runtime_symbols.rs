@@ -59,6 +59,9 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::DriverResume => baml_rt_driver_resume as *const (),
 
         RuntimeFunctionId::StringConcat => baml_rt_string_concat as *const (),
+        RuntimeFunctionId::StringConcatLocal => baml_rt_string_concat_local as *const (),
+        RuntimeFunctionId::StringReleaseLocal => baml_rt_string_release_local as *const (),
+        RuntimeFunctionId::StringReleaseFields => baml_rt_string_release_fields as *const (),
         RuntimeFunctionId::StringConcatMany => baml_rt_string_concat_many as *const (),
         RuntimeFunctionId::StringLen => baml_rt_string_len as *const (),
         RuntimeFunctionId::StringByteLen => baml_rt_string_byte_len as *const (),

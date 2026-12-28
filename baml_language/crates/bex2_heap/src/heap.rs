@@ -595,6 +595,47 @@ impl Heap {
             .free_object(addr, &self.va);
     }
 
+    /// Records that a heap string wrapper at `obj_addr` has released its
+    /// off-heap backing (`backing_ptr`, `byte_len`) ahead of GC.
+    ///
+    /// Must be called strictly before the [`SharedStr`] is dropped so
+    /// `tracked_external_backings` cannot observe a reused address.
+    /// When `was_unique` is true, the off-heap buffer is about to be freed, so
+    /// the young external-byte pressure counter is reduced accordingly.
+    pub fn release_external_backing(
+        &self,
+        obj_addr: usize,
+        backing_ptr: usize,
+        byte_len: usize,
+        was_unique: bool,
+    ) {
+        self.untrack_external_backing(backing_ptr);
+        if !was_unique || byte_len == 0 {
+            return;
+        }
+        let sub = |counter: &AtomicUsize, amount: usize| -> usize {
+            let mut freed = 0;
+            let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                freed = cur.min(amount);
+                Some(cur - freed)
+            });
+            freed
+        };
+        if self.in_nursery(obj_addr) {
+            let used = sub(&self.external_bytes_since_gc, byte_len);
+            let rem = byte_len - used;
+            if rem > 0 {
+                sub(&self.young_external_bytes_live, rem);
+            }
+        } else if self.in_old(obj_addr) {
+            let used = sub(&self.old_external_bytes_since_major, byte_len);
+            let rem = byte_len - used;
+            if rem > 0 {
+                sub(&self.external_bytes_live, rem);
+            }
+        }
+    }
+
     /// Returns total committed Old-Gen Immix bytes (for telemetry/tests).
     ///
     /// # Safety
