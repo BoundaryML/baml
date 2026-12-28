@@ -129,6 +129,7 @@ stdlib_packages!(
     "baml",
     "reflect",
     "trace",
+    "sap",
     "testing",
     "assert",
     "log",
@@ -181,10 +182,11 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "media/media.baml"),
     builtin!("baml", "regex/regex.baml"),
     builtin!("baml", "json/json.baml"),
+    builtin!("baml", "json/schema.baml"),
+    builtin!("baml", "json/tags.baml"),
     builtin!("baml", "yaml/yaml.baml"),
     builtin!("baml", "toml/toml.baml"),
     builtin!("baml", "csv/csv.baml"),
-    builtin!("baml", "sap/sap.baml"),
     builtin!("baml", "ws/ws.baml"),
     builtin!("baml", "url/url.baml"),
     builtin!("baml", "iter/iter.baml"),
@@ -213,15 +215,26 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "crypto/rsa.baml"),
     // --- reflect package ---
     builtin!("reflect", "reflect.baml"),
+    builtin!("reflect", "tags.baml"),
     builtin!("reflect", "type.baml"),
     builtin!("reflect", "kinds.baml"),
     builtin!("reflect", "class/class.baml"),
     builtin!("reflect", "enum/enum.baml"),
     builtin!("reflect", "interface/interface.baml"),
     builtin!("reflect", "function/function.baml"),
+    builtin!("reflect", "primitive/primitive.baml"),
     builtin!("reflect", "errors/errors.baml"),
     // --- trace package ---
     builtin!("trace", "trace.baml"),
+    builtin!("trace", "tags.baml"),
+    // --- sap package ---
+    builtin!("sap", "sap.baml"),
+    builtin!("sap", "model.baml"),
+    builtin!("sap", "match_string.baml"),
+    builtin!("sap", "coerce.baml"),
+    builtin!("sap", "tags.baml"),
+    builtin!("sap", "stream/tags.baml"),
+    builtin!("sap", "from_llm_output.baml"),
     // --- testing package ---
     builtin!("testing", "types.baml"),
     builtin!("testing", "registry.baml"),
@@ -262,6 +275,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("ai", "internal/http_errors.baml"),
     // Prompt-rendering plumbing shared by `ai.*` and the `prompt` tag desugar;
     // lives here; the render-context classes sit in ai/context.baml.
+    builtin!("ai", "internal/output_format.baml"),
     builtin!("ai", "internal/prompt.baml"),
     builtin!("ai", "internal/prompt_assemble.baml"),
     // --- provider client packages ---

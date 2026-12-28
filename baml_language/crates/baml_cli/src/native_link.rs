@@ -16,6 +16,7 @@ use anyhow::{Context, Result, anyhow};
 use baml_cranelift::NativeObject;
 
 const RUNTIME_LIB_ENV: &str = "BAML_RUNTIME_LIB";
+pub(crate) const BOUNDARY_LIB_ENV: &str = "BAML_BOUNDARY_LIB";
 const NATIVE_COMPILER_LIB_ENV: &str = "BAML_NATIVE_COMPILER_LIB";
 const STD_LIB_DIR_ENV: &str = "BAML_NATIVE_STD_LIB_DIR";
 const WASM_RUNTIME_LIB_ENV: &str = "BAML_WASM_RUNTIME_LIB";
@@ -58,9 +59,31 @@ pub enum NativeOutputKind {
     SharedLibrary,
 }
 
+/// C functions exported by a `--shared` boundary library (see `bex2_boundary/baml_lib.h`).
+pub const BOUNDARY_EXPORTS: &[&str] = &[
+    "baml_lib_init",
+    "baml_lib_shutdown",
+    "baml_lib_describe",
+    "baml_lib_call",
+    "baml_lib_call_sync",
+    "baml_lib_take",
+    "baml_lib_cancel",
+    "baml_lib_wake_fd",
+    "baml_lib_next_event",
+    "baml_lib_stats",
+    "baml_lib_release",
+    "baml_lib_interface_digest",
+    "baml_lib_host_reply",
+    "baml_lib_reply_sync",
+    "baml_lib_instantiate",
+    "baml_lib_sysop_complete",
+];
+
 /// What the Rust code of a program adds to the link.
 #[derive(Debug, Clone, Default)]
 pub struct ExtraLinkInputs {
+    /// Additional relocatable object files (e.g. boundary manifest `.o`/`.obj`).
+    pub objects: Vec<PathBuf>,
     /// Additional static archives (e.g. `libprogram_<id>.a`).
     pub archives: Vec<PathBuf>,
     /// Native library search directories (`-L <dir>` / `/LIBPATH:<dir>`), from
@@ -668,6 +691,63 @@ const MSVC_SYSTEM_LIBS: &[&str] = &[
 /// Additional Windows MSVC system libraries required when linking async I/O
 /// stdlib crates (`rustls-platform-verifier` / `aws-lc-rs`).
 const MSVC_IO_SYSTEM_LIBS: &[&str] = &["crypt32.lib", "secur32.lib", "ncrypt.lib"];
+
+/// Static library filename for the boundary archive on `target_triple`.
+pub(crate) fn boundary_lib_filename(target_triple: &str) -> &'static str {
+    if is_windows_msvc(target_triple) {
+        "bex2_boundary.lib"
+    } else {
+        "libbex2_boundary.a"
+    }
+}
+
+/// Discover the prebuilt `bex2_boundary` static library (`libbex2_boundary.a` /
+/// `bex2_boundary.lib`, built with `--features library`) for `baml build --shared`.
+pub(crate) fn resolve_boundary_lib(
+    explicit: Option<&Path>,
+    runtime_lib: Option<&Path>,
+    target_triple: &str,
+) -> Result<PathBuf> {
+    if let Some(path) = explicit {
+        return validate_static_lib_file(
+            path,
+            "boundary library",
+            "--boundary-lib",
+            "cargo build -p bex2_boundary --features library",
+        );
+    }
+    if let Some(raw) = non_empty_os_var(BOUNDARY_LIB_ENV) {
+        let path = PathBuf::from(raw);
+        return validate_static_lib_file(
+            &path,
+            "boundary library",
+            BOUNDARY_LIB_ENV,
+            "cargo build -p bex2_boundary --features library",
+        );
+    }
+    let filename = boundary_lib_filename(target_triple);
+    let env = ToolchainEnv::from_process();
+    let fallback_dirs = env.toolchain_lib_dirs(target_triple, env.include_dev_fallback);
+    match env.find_target_lib(
+        filename,
+        target_triple,
+        BOUNDARY_LIB_ENV,
+        runtime_lib.and_then(Path::parent),
+        &fallback_dirs,
+    ) {
+        Ok(path) => Ok(path),
+        Err(searched) => {
+            let searched_list = format_searched(&searched);
+            anyhow::bail!(
+                "boundary library not found: could not locate `{filename}` for target `{target_triple}`.\n\
+                 Searched:\n\
+                 {searched_list}\n\
+                 Build it with `cargo build -p bex2_boundary --features library`, \
+                 or pass its path via `--boundary-lib <PATH>` or `{BOUNDARY_LIB_ENV}=<PATH>`."
+            )
+        }
+    }
+}
 
 /// Static library filename for the runtime archive on `target_triple`.
 pub(crate) fn runtime_lib_filename(target_triple: &str) -> &'static str {
@@ -1481,15 +1561,17 @@ fn resolve_sysroot_in(
     )
 }
 
-/// What [`link_native_artifact`] keeps of the artifact's symbols when it links
-/// with the `cc` driver (Darwin, and Linux host executables).
+/// What [`link_native_artifact`] keeps of the artifact's symbols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkSymbols {
-    /// Drop unreferenced sections, and debug info on Linux (`baml pack --native`).
+    /// Drop unreferenced sections, and debug info on Linux (`baml build`).
     Strip,
     /// Keep every section, and on Linux export every symbol to the dynamic
     /// symbol table (`-rdynamic`).
     Export,
+    /// Export only the listed C symbols (pulling them from static archives and
+    /// hiding everything else, for `baml build --shared` boundary libraries).
+    ExportOnly(&'static [&'static str]),
 }
 
 /// Link an in-memory Cranelift [`NativeObject`] into either a standalone
@@ -1576,6 +1658,7 @@ pub fn link_native_artifact(
         &soname,
         baml_cc.as_deref(),
         linker_override.as_deref(),
+        staging.path(),
         &obj_path,
         runtime_lib,
         std_libs,
@@ -1596,6 +1679,13 @@ pub fn link_native_artifact(
         if !stdout.trim().is_empty() {
             detail.push_str("\nstdout:\n");
             detail.push_str(stdout.trim_end());
+        }
+        if matches!(symbols, LinkSymbols::ExportOnly(_)) && stderr.contains("baml_lib_init") {
+            detail.push_str(&format!(
+                "\n`{}` does not define the `baml_lib_*` functions: build it with \
+                 `cargo build -p bex2_boundary --features library`",
+                runtime_lib.display()
+            ));
         }
         anyhow::bail!(
             "native link failed ({linker_label} exited with {}){detail}",
@@ -2183,12 +2273,14 @@ fn build_lld_linux_args(
     sysroot: &Path,
     soname: &OsStr,
     obj_path: &Path,
+    extra_objects: &[PathBuf],
     extra_archives: &[PathBuf],
     std_libs: &[PathBuf],
     runtime_lib: &Path,
     extras: &ExtraLinkInputs,
     staged_out: &Path,
     release_mode: bool,
+    export_only: Option<(&[&str], &Path)>,
 ) -> Result<Vec<OsString>> {
     let is_musl = is_linux_musl(target_triple);
     let is_shared = output_kind == NativeOutputKind::SharedLibrary;
@@ -2283,6 +2375,14 @@ fn build_lld_linux_args(
     if is_shared {
         args.extend([OsString::from("-soname"), soname.to_os_string()]);
     }
+    if let Some((exports, version_script)) = export_only {
+        for sym in exports {
+            args.push(OsString::from(format!("--require-defined={sym}")));
+        }
+        let mut vs = OsString::from("--version-script=");
+        vs.push(version_script.as_os_str());
+        args.push(vs);
+    }
     args.extend([OsString::from("-o"), staged_out.as_os_str().to_os_string()]);
 
     for dir in extras.lib_dirs.iter().chain(&search_dirs) {
@@ -2291,6 +2391,7 @@ fn build_lld_linux_args(
 
     args.extend(crt_start.into_iter().map(PathBuf::into_os_string));
     args.push(obj_path.as_os_str().to_os_string());
+    args.extend(extra_objects.iter().map(|p| p.as_os_str().to_os_string()));
 
     args.push(OsString::from("--start-group"));
     args.extend(
@@ -2355,6 +2456,7 @@ fn invoke_linker(
     soname: &OsStr,
     baml_cc: Option<&OsStr>,
     linker_override: Option<&OsStr>,
+    staging_dir: &Path,
     obj_path: &Path,
     runtime_lib: &Path,
     std_libs: &[PathBuf],
@@ -2365,6 +2467,11 @@ fn invoke_linker(
 ) -> Result<(String, Output)> {
     let is_msvc = is_windows_msvc(target_triple);
     let safe_obj = safe_linker_path(obj_path, is_msvc);
+    let safe_extra_objects: Vec<PathBuf> = extras
+        .objects
+        .iter()
+        .map(|p| safe_linker_path(p, is_msvc))
+        .collect();
     let safe_runtime = safe_linker_path(runtime_lib, is_msvc);
     let safe_extra_archives: Vec<PathBuf> = extras
         .archives
@@ -2388,7 +2495,13 @@ fn invoke_linker(
             install_name.push(soname);
             cmd.arg(install_name);
         }
+        if let LinkSymbols::ExportOnly(exports) = symbols {
+            for sym in exports {
+                cmd.arg(format!("-Wl,-u,_{sym}"));
+            }
+        }
         cmd.arg(&safe_obj)
+            .args(&safe_extra_objects)
             .args(&safe_extra_archives)
             .args(&safe_std_libs)
             .arg(&safe_runtime);
@@ -2401,8 +2514,19 @@ fn invoke_linker(
         cmd.args(&extras.native_static_libs)
             .arg("-o")
             .arg(&safe_out);
-        if symbols == LinkSymbols::Strip {
-            cmd.arg("-Wl,-dead_strip");
+        match symbols {
+            LinkSymbols::Strip => {
+                cmd.arg("-Wl,-dead_strip");
+            }
+            LinkSymbols::Export => {}
+            LinkSymbols::ExportOnly(exports) => {
+                let exports_path = staging_dir.join("exports.txt");
+                let list: String = exports.iter().map(|s| format!("_{s}\n")).collect();
+                fs::write(&exports_path, list)?;
+                cmd.arg("-Wl,-dead_strip");
+                cmd.args(["-Xlinker", "-exported_symbols_list", "-Xlinker"])
+                    .arg(&exports_path);
+            }
         }
         if needs_io_runtime {
             cmd.args([
@@ -2429,6 +2553,15 @@ fn invoke_linker(
                 && !explicit_lld
                 && resolve_sysroot(target_triple, runtime_lib).is_err());
 
+        let version_script_path = if let LinkSymbols::ExportOnly(exports) = symbols {
+            let script = staging_dir.join("exports.map");
+            let globals: String = exports.iter().map(|s| format!("{s}; ")).collect();
+            fs::write(&script, format!("{{ global: {globals}local: *; }};\n"))?;
+            Some((exports, script))
+        } else {
+            None
+        };
+
         if use_cc_driver {
             let (mut cmd, label) = cc_driver_command(linker_override);
             if output_kind == NativeOutputKind::SharedLibrary {
@@ -2438,7 +2571,12 @@ fn invoke_linker(
                     .arg("-Xlinker")
                     .arg(soname);
             }
-            cmd.arg(&safe_obj);
+            if let Some((exports, _)) = &version_script_path {
+                for sym in *exports {
+                    cmd.arg(format!("-Wl,--require-defined={sym}"));
+                }
+            }
+            cmd.arg(&safe_obj).args(&safe_extra_objects);
             if !safe_extra_archives.is_empty() || !safe_std_libs.is_empty() {
                 cmd.arg("-Wl,--start-group")
                     .args(&safe_extra_archives)
@@ -2460,15 +2598,32 @@ fn invoke_linker(
             };
             cmd.args(system_libs).arg("-o").arg(&safe_out);
             match symbols {
-                LinkSymbols::Strip => cmd.args(["-Wl,--gc-sections", "-Wl,--strip-debug"]),
-                LinkSymbols::Export => cmd.arg("-rdynamic"),
-            };
+                LinkSymbols::Strip => {
+                    cmd.args(["-Wl,--gc-sections", "-Wl,--strip-debug"]);
+                }
+                LinkSymbols::Export => {
+                    cmd.arg("-rdynamic");
+                }
+                LinkSymbols::ExportOnly(_) => {
+                    if let Some((_, script)) = &version_script_path {
+                        cmd.args(["-Xlinker", "--version-script", "-Xlinker"])
+                            .arg(script);
+                    }
+                    cmd.arg("-Wl,--gc-sections");
+                    if release_mode {
+                        cmd.arg("-Wl,--strip-debug");
+                    }
+                }
+            }
             cmd.args(["-lm", "-lpthread", "-ldl"]);
             run_linker_cmd(cmd, label)
         } else {
             // Pure `baml-lld` (`rust-lld`) ELF linking: zero `gcc`, zero `zig`.
             let lld_path = resolve_baml_lld()?;
             let sysroot = resolve_sysroot(target_triple, runtime_lib)?;
+            let export_only = version_script_path
+                .as_ref()
+                .map(|(exports, path)| (*exports, path.as_path()));
             let args = build_lld_linux_args(
                 &lld_path,
                 target_triple,
@@ -2476,12 +2631,14 @@ fn invoke_linker(
                 &sysroot,
                 soname,
                 &safe_obj,
+                &safe_extra_objects,
                 &safe_extra_archives,
                 &safe_std_libs,
                 &safe_runtime,
                 extras,
                 &safe_out,
                 release_mode,
+                export_only,
             )?;
             let label = format!("{} -flavor gnu", lld_path.display());
             let mut cmd = Command::new(&lld_path);
@@ -2503,6 +2660,7 @@ fn invoke_linker(
             .collect();
         let append_msvc_args = |cmd: &mut Command| {
             cmd.arg(&safe_obj)
+                .args(&safe_extra_objects)
                 .args(&safe_extra_archives)
                 .args(&safe_std_libs)
                 .arg(&safe_runtime)
@@ -2513,8 +2671,14 @@ fn invoke_linker(
                     "/DLL"
                 } else {
                     "/SUBSYSTEM:CONSOLE"
-                })
-                .args(MSVC_SYSTEM_LIBS);
+                });
+            if let LinkSymbols::ExportOnly(exports) = symbols {
+                for sym in exports {
+                    cmd.arg(format!("/INCLUDE:{sym}"));
+                    cmd.arg(format!("/EXPORT:{sym}"));
+                }
+            }
+            cmd.args(MSVC_SYSTEM_LIBS);
             if needs_io_runtime {
                 cmd.args(MSVC_IO_SYSTEM_LIBS);
             }
@@ -2657,12 +2821,14 @@ mod tests {
             sysroot,
             OsStr::new("libdemo.so"),
             Path::new("/tmp/module.o"),
+            &extras.objects,
             &extras.archives,
             std_libs,
             Path::new("/tmp/libbex2_runtime.a"),
             extras,
             out,
             release,
+            None,
         )
         .map(|args| {
             args.into_iter()
@@ -3191,6 +3357,7 @@ mod tests {
         ]);
         let lld = Path::new("/opt/bin/baml-lld");
         let extras = ExtraLinkInputs {
+            objects: Vec::new(),
             archives: vec![PathBuf::from("/tmp/libbaml_native_umbrella.a")],
             lib_dirs: vec![PathBuf::from("/tmp/custom_libs")],
             framework_dirs: Vec::new(),
@@ -3258,6 +3425,7 @@ mod tests {
         let (_tmp, sysroot) = make_sysroot(&["libc.so", "libm.so", "libgcc_s.so.1"]);
         let lld = Path::new("/opt/bin/rust-lld");
         let extras = ExtraLinkInputs {
+            objects: Vec::new(),
             archives: vec![PathBuf::from("/tmp/libbaml_native_umbrella.a")],
             lib_dirs: Vec::new(),
             framework_dirs: Vec::new(),
@@ -3391,6 +3559,7 @@ mod tests {
         ]);
         let lld = Path::new("/opt/bin/rust-lld");
         let extras = ExtraLinkInputs {
+            objects: Vec::new(),
             archives: Vec::new(),
             lib_dirs: Vec::new(),
             framework_dirs: Vec::new(),

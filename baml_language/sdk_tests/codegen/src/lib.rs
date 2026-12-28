@@ -188,7 +188,7 @@ pub fn load_fixture(fixtures_root: &Path, fixture: &str) -> LoadedFixture {
         );
     }
 
-    let pool = baml_ide::build_symbol_pool(&db, root);
+    let pool = symbol_pool(&db, root);
     let program = db
         .get_bytecode(root)
         .unwrap_or_else(|e| panic!("fixture `{fixture}`: bytecode compilation failed: {e:?}"));
@@ -549,4 +549,28 @@ pub fn write_if_changed(path: &Path, contents: &[u8]) {
     }
     fs::write(path, contents)
         .unwrap_or_else(|error| panic!("failed to write {}: {error}", path.display()));
+}
+
+/// Build the SDK symbol pool for `root` purely from `.bmeta` package interfaces.
+pub(crate) fn symbol_pool(db: &ProjectDatabase, root: baml_base::SourceRoot) -> SymbolPool {
+    let program = baml_db::program_meta_packages(db, root);
+    let inputs: Vec<baml_sdkpool::PoolPackage<'_>> = program
+        .packages
+        .iter()
+        .map(|package| baml_sdkpool::PoolPackage {
+            meta: package.artifacts,
+            language: match package.kind {
+                baml_mir_linker::PackageKind::Language(lang) => Some(lang),
+                baml_mir_linker::PackageKind::Ordinary => None,
+            },
+            edges: package
+                .edges
+                .iter()
+                .map(|edge| (edge.name.clone(), edge.target.as_usize()))
+                .collect(),
+            label: package.display_name.clone(),
+        })
+        .collect();
+    baml_sdkpool::pool_from_bmeta(&inputs, program.root.as_usize())
+        .unwrap_or_else(|err| panic!("failed to build symbol pool from .bmeta: {err}"))
 }

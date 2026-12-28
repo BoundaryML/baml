@@ -1691,6 +1691,8 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                         self.emit_operand_pull(value);
                         self.emit(Instruction::BindType(*slot as usize));
                     }
+                    // VM frames keep every local slot rooted until function exit.
+                    IntrinsicOp::KeepAlive => {}
                     IntrinsicOp::Log(level) => {
                         // Emit the reserved "$baml_log" event with payload
                         // { level: "<level>", data: <user_arg>, event_name }, where

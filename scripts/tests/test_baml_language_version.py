@@ -113,6 +113,10 @@ class VersionToolTests(unittest.TestCase):
             f'[package]\nversion = "{version}"\n',
         )
         self.write(
+            "baml_language/sdks/rust/bridge_native/Cargo.toml",
+            f'[package]\nversion = "{version}"\n',
+        )
+        self.write(
             "baml_language/sdks/ruby/bridge_ruby/lib/baml/bridge/version.rb",
             f'module Baml\n  module Bridge\n'
             f'    TOOLCHAIN_VERSION = "{version}"\n'

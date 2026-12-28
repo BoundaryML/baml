@@ -1120,7 +1120,7 @@ function _parse_output(output_type: reflect.Type, text: string) -> ai.ParsedOutp
     if (text.trim().is_empty()) {
         return null;
     }
-    let value = baml.sap.parse_type(output_type, text) catch_all (e) {
+    let value = sap.parse_type(output_type, text) catch_all (e) {
         _ => {
             return null;
         },

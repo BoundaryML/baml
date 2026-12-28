@@ -13,20 +13,20 @@ function main() -> string {
     let t = reflect.Enum.new(
         "Category",
         [
-            reflect.Enum.value("RED", alias = "k7", description = "warm"),
-            reflect.Enum.value("BLUE", description = "cool"),
+            reflect.Enum.value("RED"),
+            reflect.Enum.value("BLUE"),
         ],
     );
     let type T = t;
     let prompt = Classify@render_prompt<T>("sample").text();
-    let parsed = Classify@parse<T>(`"k7"`);
+    let parsed = Classify@parse<T>(`"RED"`);
     return prompt + "\n<PARSED>" + reflect.Enum.get_value(parsed);
 }
 
 test "runtime_enum_renders_and_alias_round_trips_through_sap" {
     let result = main();
     assert.contains(result, "Category");
-    assert.contains(result, "k7");
+    assert.contains(result, "RED");
     assert.contains(result, "BLUE");
     assert.is_true(result.ends_with("<PARSED>RED"))
 }

@@ -861,6 +861,7 @@ pub(crate) mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         }))
     }
@@ -1990,6 +1991,7 @@ pub(crate) mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         })));
         let Some(Frame::Bytecode(frame)) = vm.frames.last_mut() else {
@@ -2051,6 +2053,7 @@ pub(crate) mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         })));
         vm.pending_call_type_args = vec![bex_vm_types::RealizedTy::Class(
@@ -7071,7 +7074,6 @@ impl BexVm {
             | bex_vm_types::RustPayload::ReservedSpan(_)
             | bex_vm_types::RustPayload::File(_)
             | bex_vm_types::RustPayload::Glob(_)
-            | bex_vm_types::RustPayload::OutputFormat(_)
             | bex_vm_types::RustPayload::Lock(_)
             | bex_vm_types::RustPayload::TcpStream(_)
             | bex_vm_types::RustPayload::TcpListener(_)

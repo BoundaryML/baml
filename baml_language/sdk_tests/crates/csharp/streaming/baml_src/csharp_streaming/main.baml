@@ -11,10 +11,10 @@ const DeterministicReplayClient = openai.ResponsesClient.new(
 
 class StreamEnvelope {
   required string
-  done_required string @stream.done
+  done_required string @sap.stream.Done
   defaulted string
   state string
-  done string @stream.done
+  done string @sap.stream.Done
 }
 
 function Deterministic(text: string) -> string {

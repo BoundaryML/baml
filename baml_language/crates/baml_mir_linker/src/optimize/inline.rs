@@ -949,6 +949,10 @@ fn body_cost(
         for stmt in &block.statements {
             match &stmt.kind {
                 kind if kind.is_hidden_trace_hook() => {}
+                StatementKind::Intrinsic {
+                    op: IntrinsicOp::KeepAlive,
+                    ..
+                } => {}
                 StatementKind::Intrinsic { .. } | StatementKind::FreshCell { .. } => return None,
                 StatementKind::Assign { value, .. } => {
                     if matches!(
@@ -1017,6 +1021,9 @@ fn body_cost(
                         stmt.kind,
                         StatementKind::Assign {
                             value: Rvalue::Narrow(_) | Rvalue::Widen(_),
+                            ..
+                        } | StatementKind::Intrinsic {
+                            op: IntrinsicOp::KeepAlive,
                             ..
                         }
                     ) || stmt.kind.is_hidden_trace_hook()

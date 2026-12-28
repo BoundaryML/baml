@@ -1,8 +1,7 @@
 // Pure-BAML AWS SigV4 request signing and AWS credential / region resolution.
 //
-// Replaces the Rust `sys_auth::aws` + `forks/aws-sigv4` + `forks/aws-config`
-// stack using `baml.crypto.HmacSha256`, `baml.crypto.Sha256`, `baml.time`,
-// `baml.env`, `baml.fs`, `baml.http`, `baml.sys`, and `baml.json`.
+// Implemented in pure BAML using `baml.crypto.HmacSha256`, `baml.crypto.Sha256`,
+// `baml.time`, `baml.env`, `baml.fs`, `baml.http`, `baml.sys`, and `baml.json`.
 //
 // Every declaration in this file is prefixed with `_` so `ai.internal` stays
 // hidden from public package listings.
@@ -325,8 +324,8 @@ function _aws_percent_encode(s: string, encode_slash: bool) -> string throws nev
     _aws_bytes_from_ints(out).to_string()
 }
 
-/// (internal) Percent-decodes (lossily as UTF-8) then re-encodes with `BASE_SET`,
-/// matching `forks/aws-sigv4`'s `decode_then_encode`.
+/// (internal) Percent-decodes (lossily as UTF-8) then re-encodes with `BASE_SET`
+/// (idempotent single-encode for SigV4 canonicalization).
 function _aws_percent_decode_then_encode(s: string) -> string throws never {
     let raw = s.to_utf8();
     let len = raw.length();
@@ -621,7 +620,7 @@ function _aws_is_double_dot_segment(seg: string) -> bool throws never {
 }
 
 /// (internal) RFC 3986 / WHATWG dot-segment removal (including encoded `%2e`
-/// variants), matching `url::Url` + `normalize_uri_path` in `forks/aws-sigv4`.
+/// variants) for SigV4 canonical URI paths.
 ///
 /// Runs transport dot-segment resolution BEFORE collapsing repeated slashes so
 /// `/a//%2e%2e/b` removes the preceding empty segment (yielding `/a/b`, matching
@@ -746,7 +745,7 @@ function _aws_canonicalize_query(query: string) -> string throws never {
 }
 
 /// (internal) Trims leading/trailing ASCII spaces and collapses internal runs
-/// of ASCII spaces to a single space, matching `trim_all` in `forks/aws-sigv4`.
+/// of ASCII spaces to a single space (SigV4 `trim_all`).
 function _aws_trim_all(value: string) -> string throws never {
     let chars = value.chars();
     let n = chars.length();
@@ -891,7 +890,7 @@ function _aws_sign_headers_at(
 // ---------------------------------------------------------------------------
 
 /// (internal) Strips a `#` or `;` comment when at start-of-line or preceded by
-/// ASCII space or tab, matching `forks/aws-config/src/ini.rs`.
+/// ASCII space or tab, following AWS shared-config INI rules.
 function _aws_strip_ini_comment(line: string) -> string throws never {
     let chars = line.chars();
     let n = chars.length();
@@ -1304,7 +1303,7 @@ function _aws_parse_env_bool(raw: string) -> bool? throws never {
 
 /// (internal) Splits a `credential_process` command line into argv tokens
 /// without invoking a shell, honoring single/double quotes and backslash
-/// escapes (matching `sys_auth/src/io_bridge.rs::split_command`).
+/// escapes.
 function _aws_split_command(command: string) -> string[]? throws never {
     let chars = command.chars();
     let n = chars.length();

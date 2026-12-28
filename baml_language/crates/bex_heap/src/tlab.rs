@@ -900,6 +900,7 @@ mod tests {
                     stream_done: false,
                     must_exist: false,
                     runtime_type: None,
+                    tags: Vec::new(),
                     json_fallback: false,
                     json_flatten: false,
                     json_rename: None,
@@ -918,6 +919,7 @@ mod tests {
                     stream_done: false,
                     must_exist: false,
                     runtime_type: None,
+                    tags: Vec::new(),
                     json_fallback: false,
                     json_flatten: false,
                     json_rename: None,
@@ -939,6 +941,7 @@ mod tests {
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             redact: false,
         })));
 
@@ -972,6 +975,7 @@ mod tests {
                     other: Default::default(),
                     skip: false,
                     json_rename: None,
+                    tags: Vec::new(),
                 },
                 bex_vm_types::EnumVariant {
                     name: "Green".to_string(),
@@ -981,6 +985,7 @@ mod tests {
                     other: Default::default(),
                     skip: false,
                     json_rename: None,
+                    tags: Vec::new(),
                 },
                 bex_vm_types::EnumVariant {
                     name: "Blue".to_string(),
@@ -990,6 +995,7 @@ mod tests {
                     other: Default::default(),
                     skip: false,
                     json_rename: None,
+                    tags: Vec::new(),
                 },
             ],
             description: None,
@@ -998,6 +1004,7 @@ mod tests {
             other: Default::default(),
             owner: bex_vm_types::types::Owner::anonymous(),
             telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            tags: Vec::new(),
             shared_variants: Box::default(),
         })));
 

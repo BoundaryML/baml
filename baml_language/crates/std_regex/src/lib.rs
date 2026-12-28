@@ -32,6 +32,28 @@ pub mod regex {
     use super::Program;
 
     pub struct Regex(pub(crate) Program);
+    impl PartialEq for Regex {
+        fn eq(&self, other: &Self) -> bool {
+            self.0.pattern == other.0.pattern
+                && matches!(
+                    (&self.0.engine, &other.0.engine),
+                    (super::Engine::Safe(_), super::Engine::Safe(_))
+                        | (
+                            super::Engine::Backtracking(_),
+                            super::Engine::Backtracking(_)
+                        )
+                )
+        }
+    }
+
+    impl Eq for Regex {}
+
+    impl std::hash::Hash for Regex {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.0.pattern.hash(state);
+            matches!(self.0.engine, super::Engine::Backtracking(_)).hash(state);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -531,7 +553,7 @@ impl crate::bindings::regex::Rust for Natives {
     > {
         let pat = gc.str(&pattern).to_owned();
         match Program::compile(&pat, backtracking) {
-            Ok(prog) => Ok(crate::bindings::regex::Regex::instance(
+            Ok(prog) => Ok(crate::bindings::regex::Regex::instance_eq(
                 gc,
                 crate::regex::Regex(prog),
             )),

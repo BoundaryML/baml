@@ -1351,6 +1351,7 @@ export interface BamlProgramInfo {
   functions: Array<{
     name: string;
     doc: string;
+    has_throws: boolean;
     params: Array<{ name: string; has_default: boolean }>;
   }>;
 }

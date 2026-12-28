@@ -7,18 +7,18 @@
 /// Primary color enum.
 enum Color {
     /// Crimson shade.
-    Red @alias("r") @description("red color"),
-    Green @skip,
+    Red @sap.Alias(name = "r") @sap.Description(text = "red color"),
+    Green @sap.Skip,
     Blue,
 }
 
 /// A person record.
 class Person {
     /// Full legal name.
-    name: string @alias("full_name") @description("person name"),
+    name: string @sap.Alias(name = "full_name") @sap.Description(text = "person name"),
     note: string?,
     tags: string[],
-    secret: int @skip,
+    secret: int @sap.Skip,
 }
 
 class Box<T> {
@@ -79,12 +79,14 @@ test "class fields carry types and schema metadata" {
     assert.equal(fields.length(), 4)
     assert.equal(fields[0].name, "name")
     assert.is_true(fields[0].type == reflect.Type.of<string>())
-    assert.equal(fields[0].meta.alias, "full_name")
-    assert.equal(fields[0].meta.description, "person name")
-    assert.equal(fields[0].meta.docstring, "Full legal name.")
-    assert.is_true(!fields[0].meta.skip)
-    assert.is_true(fields[3].meta.skip)
-    assert.equal(cls.metadata().docstring, "A person record.")
+    let alias0 = fields[0].tag<sap.Alias>();
+    let desc0 = fields[0].tag<sap.Description>();
+    assert.equal(if (alias0 != null) { alias0.name } else { null }, "full_name")
+    assert.equal(if (desc0 != null) { desc0.text } else { null }, "person name")
+    assert.equal(fields[0].docstring(), "Full legal name.")
+    assert.is_true(!fields[0].has_tag<sap.Skip>())
+    assert.is_true(fields[3].has_tag<sap.Skip>())
+    assert.equal(cls.docstring(), "A person record.")
 }
 
 test "generic class fields are substituted" {
@@ -194,13 +196,15 @@ test "AnyClass narrows class instances and reads their fields" {
 test "enum values carry schema metadata" {
     let en = reflect.Type.of<Color>().as_enum() ?? throw "enum";
     let vals = en.values();
-    assert.equal(en.metadata().docstring, "Primary color enum.")
+    assert.equal(en.docstring(), "Primary color enum.")
     assert.equal(vals.length(), 3)
     assert.equal(vals[0].name, "Red")
-    assert.equal(vals[0].meta.alias, "r")
-    assert.equal(vals[0].meta.description, "red color")
-    assert.equal(vals[0].meta.docstring, "Crimson shade.")
-    assert.is_true(vals[1].meta.skip)
+    let alias0 = vals[0].tag<sap.Alias>();
+    let desc0 = vals[0].tag<sap.Description>();
+    assert.equal(if (alias0 != null) { alias0.name } else { null }, "r")
+    assert.equal(if (desc0 != null) { desc0.text } else { null }, "red color")
+    assert.equal(vals[0].docstring(), "Crimson shade.")
+    assert.is_true(vals[1].has_tag<sap.Skip>())
 }
 
 test "get_value names an enum value and rejects a non-enum" {
@@ -217,7 +221,7 @@ test "get_value names an enum value and rejects a non-enum" {
     assert.is_true(non_enum)
 }
 
-// `@skip` does not hide a variant from `value_of`; an alias is not a name.
+// `@sap.Skip` does not hide a variant from `value_of`; an alias is not a name.
 test "value_of accepts declared names only" {
     let ok = {
         reflect.Enum.value_of<Color>("Red") == Color.Red
@@ -255,8 +259,11 @@ test "Literal.new and literal views hold their value" {
     assert.equal(reflect.Literal.new("hi").value(), "hi")
     assert.equal(reflect.Literal.new(7).value(), 7)
     assert.equal(reflect.Literal.new(true).value(), true)
-    let red = reflect.Type.of<Color.Red>().as_literal() ?? throw "literal";
-    assert.is_true(red.value() == Color.Red)
+    assert.is_true(reflect.Type.of<Color.Red>().as_literal() == null)
+    let red = reflect.Type.of<Color.Red>().as_enum_variant() ?? throw "enum variant";
+    assert.is_true(red.variant_value() == Color.Red)
+    assert.equal(red.name(), "Red")
+    assert.equal(red.enum_type().as_type(), reflect.Type.of<Color>())
 }
 
 test "Map.new and Tuple.new build their types" {

@@ -10,7 +10,7 @@
 //!   its children, and every item of a separated list but the last has its
 //!   separator.
 //!
-//! Tokens inside a `Bogus`, `RemovedItem` head/body or `JinjaArg` body count
+//! Tokens inside a `Bogus` or `RemovedItem` head/body count
 //! as owned by that node (its `Walk` reports them as one range). In a parse
 //! with errors, recovery may skip tokens no node owns, and a node's span then
 //! covers them: the stored span is checked against the children only when

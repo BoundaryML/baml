@@ -105,7 +105,8 @@ test_crate_exceptions = ["baml_tests"]
 embed_crates = ["bex_project"]
 # The Rust SDK runtime crate keeps the `bridge_rust` folder (mirroring
 # `bridge_python`/`bridge_nodejs`) while the published crate is `baml_bridge`.
-name_exceptions = { "bridge_rust" = "baml_bridge" }
+# Its native back-end counterpart, `bridge_native`, is the crate `baml_native`.
+name_exceptions = { "bridge_rust" = "baml_bridge", "bridge_native" = "baml_native" }
 
 # baml-specific dependency rules
 [[namespaces.dependency_rules]]
@@ -291,19 +292,19 @@ reason = "baml_cranelift must not depend on baml_query_*."
 [[namespaces.dependency_rules]]
 pattern = "baml_base"
 allowed_prefixes = ["compiler", "compiler2", "builtins2", "type", "parser"]
-allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_fmt", "baml_ide", "baml_linker", "baml_linker_types", "baml_lsp", "baml_mir_linker", "baml_native_plan", "baml_rust_workspace", "baml_sdkgen_types", "baml_test_impact"]
+allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_fmt", "baml_ide", "baml_linker", "baml_linker_types", "baml_lsp", "baml_mir_linker", "baml_native_plan", "baml_rust_workspace", "baml_sdkgen_types", "baml_sdkpool", "baml_test_impact"]
 reason = "Unlisted crates must not depend on baml_base."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_type"
 allowed_prefixes = ["compiler", "compiler2", "builtins2", "type"]
-allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_exec", "baml_ide", "baml_linker", "baml_linker_types", "baml_mir_linker", "baml_native_plan", "baml_native_rt", "baml_rust_workspace", "baml_sdkgen_types", "baml_test_impact", "baml_wasm"]
+allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_exec", "baml_ide", "baml_linker", "baml_linker_types", "baml_mir_linker", "baml_native_plan", "baml_native_rt", "baml_rust_workspace", "baml_sdkgen_types", "baml_sdkpool", "baml_test_impact", "baml_wasm"]
 reason = "Unlisted crates must not depend on baml_type."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_bcu"
 allowed_prefixes = ["compiler2"]
-allowed_crates = ["baml_cli", "baml_cranelift", "baml_db", "baml_mir_linker", "baml_native_compiler", "baml_native_plan", "baml_rust_workspace", "baml_wasm", "baml_wasm_compiler"]
+allowed_crates = ["baml_cli", "baml_cranelift", "baml_db", "baml_mir_linker", "baml_native_compiler", "baml_native_plan", "baml_rust_workspace", "baml_sdkpool", "baml_wasm", "baml_wasm_compiler"]
 reason = "Unlisted crates must not depend on baml_bcu."
 
 [[namespaces.dependency_rules]]
@@ -317,19 +318,6 @@ reason = "Unlisted crates must not depend on baml_mir_linker."
 name = "tools"
 # Allow tools_stow folder to have package name "cargo-stow" for cargo subcommand convention
 name_exceptions = { "tools_stow" = "cargo-stow", "tools_size_gate" = "cargo-size-gate" }
-
-# forked AWS crates retain the upstream folder names while publishing
-# package names that cannot collide with the real crates.
-[[namespaces]]
-name = "forked_aws"
-approved_prefixes = ["smithy"]
-name_exceptions = { "aws-config" = "forked_aws_config", "aws-sigv4" = "forked_aws_sigv4", "aws-smithy-eventstream" = "forked_aws_smithy_eventstream" }
-
-# forked Google crates follow the same package-name convention.
-[[namespaces]]
-name = "forked_google"
-approved_prefixes = ["cloud"]
-name_exceptions = { "google-cloud-auth" = "forked_google_cloud_auth" }
 
 # bex namespace configuration
 [[namespaces]]
@@ -348,12 +336,12 @@ approved_suffixes = ["heap_types_macros", "io_core", "async_io", "tokio_compat",
 pattern.select = "baml_*"
 pattern.exclude = ["baml_type", "baml_native_rt"]
 allowed_crates = []
-reason = "bex2_* runtime crates must stay independent of baml_* compiler/IR crates (only baml_type, or baml_native_rt for bex2_wasm)."
+reason = "bex2_* runtime crates must stay independent of baml_* compiler/IR crates (only baml_type, or baml_native_rt for bex2_wasm and bex2_embed)."
 
 [[namespaces.dependency_rules]]
 pattern.select = "baml_native_rt"
-allowed_crates = ["bex2_wasm"]
-reason = "Only bex2_wasm may depend on baml_native_rt."
+allowed_crates = ["bex2_wasm", "bex2_embed"]
+reason = "Only bex2_wasm and bex2_embed may depend on baml_native_rt."
 
 [[namespaces.dependency_rules]]
 pattern = "bex_*"

@@ -683,6 +683,27 @@ impl<'db> ResolvedImplFacts<'db> {
             Self::External { block, .. } => baml_compiler2_hir::loc::DeclRef::External(*block),
         }
     }
+
+    /// Look up a method explicitly provided by this impl block (source or mounted).
+    pub fn provided_method(
+        &self,
+        db: &'db dyn baml_compiler2_hir::Db,
+        name: &Name,
+    ) -> Option<crate::extern_loc::FunctionRef<'db>> {
+        match self {
+            Self::Source { facts, .. } => facts
+                .methods
+                .iter()
+                .copied()
+                .find(|&method| {
+                    baml_compiler2_hir::item_data::function_data(db, method).name == *name
+                })
+                .map(baml_compiler2_hir::loc::DeclRef::Source),
+            Self::External { block, .. } => {
+                extern_impl_method(db, *block, name).map(baml_compiler2_hir::loc::DeclRef::External)
+            }
+        }
+    }
 }
 
 impl std::ops::Deref for ResolvedImplFacts<'_> {
@@ -784,19 +805,7 @@ impl<'db> ResolvedImpl<'db> {
         db: &'db dyn baml_compiler2_hir::Db,
         name: &Name,
     ) -> Option<crate::extern_loc::FunctionRef<'db>> {
-        match &self.facts {
-            ResolvedImplFacts::Source { facts, .. } => facts
-                .methods
-                .iter()
-                .copied()
-                .find(|&method| {
-                    baml_compiler2_hir::item_data::function_data(db, method).name == *name
-                })
-                .map(baml_compiler2_hir::loc::DeclRef::Source),
-            ResolvedImplFacts::External { block, .. } => {
-                extern_impl_method(db, *block, name).map(baml_compiler2_hir::loc::DeclRef::External)
-            }
-        }
+        self.facts.provided_method(db, name)
     }
 
     /// The block this impl is, wherever it is declared.
@@ -1685,6 +1694,19 @@ fn merge_sorted_three<'a>(
         }
         Some(min)
     })
+}
+
+/// All resolved impl blocks in `package`, covering both source blocks and
+/// mounted/exported package impl rows.
+pub(crate) fn package_resolved_impls(
+    db: &dyn baml_compiler2_hir::Db,
+    package: baml_base::SourceRoot,
+) -> Vec<ResolvedImplFacts<'_>> {
+    package_impl_index(db, package)
+        .all
+        .iter()
+        .filter_map(|&block| rehydrate_indexed_impl(db, block))
+        .collect()
 }
 
 fn package_impl_candidates_for_head<'db>(

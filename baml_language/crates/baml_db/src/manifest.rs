@@ -219,6 +219,10 @@ pub struct BridgeManifest {
     /// union. Larger unions use `any`. Go-only; defaults to 3.
     pub max_typed_union_arity: Option<Spanned<i64>>,
 
+    /// Runtime backend the generated SDK targets: `"bridge"` (default) or
+    /// `"native"` (`baml build --shared`).
+    pub backend: Option<Spanned<String>>,
+
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,
 }

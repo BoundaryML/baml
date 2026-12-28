@@ -1,7 +1,7 @@
 # Where BAML syntax highlighting has landed
 
 Status of the BAML grammar across syntax-highlighting registries. The grammar
-is maintained in [`typescript2/pkg-grammar`](https://github.com/BoundaryML/baml/tree/canary/typescript2/pkg-grammar)
+is maintained in [`typescript2/pkg-grammar`](https://github.com/BoundaryML/baml/tree/main/typescript2/pkg-grammar)
 (and sibling `pkg-grammar-*` packages) in the BAML monorepo; this file is
 updated there.
 

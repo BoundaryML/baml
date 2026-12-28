@@ -13,13 +13,14 @@ use baml_compiler2_hir_ty::{
     layout::class_cleanup_method,
     package_interface::{COMPILER_VERSION, dependencies_of, export_interface, interface_digest},
 };
-use baml_compiler2_mir::{BcuLookup, BcuModule};
+use baml_compiler2_mir::{BcuLookup, BcuModule, FuncId};
 use baml_linker_types::{
     CompilationUnit, EmittedPackage, ExportTable, InitTail, LocalRef, PackageRecord,
     ProgramImplRuleFrag, ProgramMethodImplFrag,
 };
 use bex_vm_types::{
-    ClassMethodDef, DeclPath, Function, GlobalIndex, Object, ObjectIndex, ObjectPool,
+    ClassMethodDef, DeclPath, Function, GlobalIndex, Object, ObjectIndex, ObjectPool, TagEntry,
+    TypeHead,
     identity::{
         CompilationUnitHasher, PackageInterfaceHash, PackageMetadata, normalize_for_unit_hash,
     },
@@ -51,7 +52,7 @@ pub(super) fn finish<'db>(
         files,
         tables,
         mut classes,
-        enums,
+        mut enums,
         mut interfaces,
         aliases,
         mut exports,
@@ -60,17 +61,28 @@ pub(super) fn finish<'db>(
     let BodyPass {
         code,
         offsets,
+        tag_thunk_offsets,
         refs,
     } = bodies;
     let placed = CodeObjects {
         base: tables.code_base(),
         offsets: &offsets,
+        tag_thunk_offsets: &tag_thunk_offsets,
     };
 
     export_functions(&mut exports, &slotted, &offsets);
     fill_interface_defaults(db, &files, &tables, &mut interfaces, &placed);
     fill_class_methods(db, &files, &tables, &mut classes, &placed);
     let mut refs = refs.attach(db, root, Own::Unit(&tables));
+    fill_tags(
+        resolver,
+        module,
+        &tables,
+        &mut classes,
+        &mut enums,
+        &placed,
+        &mut refs,
+    );
     let impl_rules = bake_rules(resolver, module, &offsets, &mut refs);
     let tail = emit_tail(db, resolver, module, class_fields, root, opt)
         .map(|parts| seal_tail(db, (parts.tail, parts.refs)));
@@ -97,6 +109,7 @@ pub(super) fn finish<'db>(
 struct CodeObjects<'a, 'db> {
     base: u32,
     offsets: &'a HashMap<FunctionLoc<'db>, u32>,
+    tag_thunk_offsets: &'a HashMap<FuncId, u32>,
 }
 
 impl<'db> CodeObjects<'_, 'db> {
@@ -105,6 +118,12 @@ impl<'db> CodeObjects<'_, 'db> {
     fn get(&self, function: FunctionLoc<'db>) -> Option<ObjectIndex> {
         self.offsets
             .get(&function)
+            .map(|&offset| ObjectIndex::from_raw((self.base + offset) as usize))
+    }
+
+    fn tag_thunk(&self, func_id: FuncId) -> Option<ObjectIndex> {
+        self.tag_thunk_offsets
+            .get(&func_id)
             .map(|&offset| ObjectIndex::from_raw((self.base + offset) as usize))
     }
 }
@@ -222,6 +241,74 @@ fn fill_class_methods<'db>(
                     function_ptr: bex_vm_types::HeapPtr::null(),
                 });
             }
+        }
+    }
+}
+
+/// Populate compile-time typed tags on each local class, field, enum, and variant.
+fn fill_tags<'db>(
+    resolver: &dyn BcuLookup<'db>,
+    module: &BcuModule,
+    tables: &LocalTables<'db>,
+    classes: &mut [Object],
+    enums: &mut [Object],
+    placed: &CodeObjects<'_, 'db>,
+    refs: &mut PackageRefs<'_, 'db>,
+) {
+    let build_tags =
+        |bindings: &[baml_bcu::LocalTagEntry], refs: &mut PackageRefs<'_, 'db>| -> Vec<TagEntry> {
+            bindings
+                .iter()
+                .filter_map(|binding| {
+                    let function = placed.tag_thunk(binding.thunk)?;
+                    let tag_class_ref = resolver.resolve_class(binding.tag_class)?;
+                    let tag_class = TypeHead::unresolved_operand(refs.class(tag_class_ref));
+                    Some(TagEntry {
+                        tag_class,
+                        builder: ClassMethodDef {
+                            function,
+                            function_ptr: bex_vm_types::HeapPtr::null(),
+                        },
+                    })
+                })
+                .collect()
+        };
+
+    for (idx, local_td) in module.type_defs.locals().iter().enumerate() {
+        let td_id = baml_bcu::TypeDefId::new(u32::try_from(idx).expect("type defs fit u32"));
+        match &local_td.decl {
+            baml_bcu::LocalTypeDecl::Class(cls) => {
+                let Some(DeclRef::Source(class_loc)) = resolver.resolve_class(td_id) else {
+                    continue;
+                };
+                let k = tables.classes[&class_loc] as usize;
+                let Object::Class(class_obj) = &mut classes[k] else {
+                    unreachable!("the class bucket holds classes")
+                };
+                class_obj.tags = build_tags(&cls.tags, refs);
+                if let bex_vm_types::ClassBody::Fields(fields) = &mut class_obj.body {
+                    for (decl_field, vm_field) in cls.fields.iter().zip(fields.iter_mut()) {
+                        vm_field.tags = build_tags(&decl_field.tags, refs);
+                    }
+                }
+            }
+            baml_bcu::LocalTypeDecl::Enum(enm) => {
+                let Some(DeclRef::Source(enum_loc)) = resolver.resolve_enum(td_id) else {
+                    continue;
+                };
+                let k = tables.enums[&enum_loc] as usize;
+                let Object::Enum(enum_obj) = &mut enums[k] else {
+                    unreachable!("the enum bucket holds enums")
+                };
+                enum_obj.tags = build_tags(&enm.tags, refs);
+                for (decl_variant, vm_variant) in
+                    enm.variants.iter().zip(enum_obj.variants.iter_mut())
+                {
+                    vm_variant.tags = build_tags(&decl_variant.tags, refs);
+                }
+            }
+            baml_bcu::LocalTypeDecl::Interface(_)
+            | baml_bcu::LocalTypeDecl::RecursiveTypeAlias { .. } => {}
         }
     }
 }

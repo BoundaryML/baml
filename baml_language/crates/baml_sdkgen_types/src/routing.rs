@@ -2,6 +2,50 @@ use baml_base::{LangPackage, VENDOR_SEGMENT};
 
 use crate::Name;
 
+/// How a generated file imports the SDK's runtime support module.
+///
+/// Using this directly at emission time lets bridge and native backends emit
+/// clean import specifiers without post-processing / string-rewriting emitted
+/// files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeImport {
+    /// An external package specifier (e.g. `"@boundaryml/baml-bridge"` or
+    /// `"baml_py"`).
+    Package(String),
+    /// A module generated inside the SDK root (e.g. `"_native_runtime"`),
+    /// resolved relative to the emitting file's nesting `depth` (`0` = root).
+    RelativeFromRoot(String),
+}
+
+impl RuntimeImport {
+    /// TypeScript / ESM module specifier from a file at directory `depth`
+    /// (`0` = SDK root, `1` = one directory below root, ...).
+    pub fn ts_specifier(&self, depth: usize) -> String {
+        match self {
+            Self::Package(pkg) => pkg.clone(),
+            Self::RelativeFromRoot(module) => {
+                if depth == 0 {
+                    format!("./{module}.js")
+                } else {
+                    format!("{}{module}.js", "../".repeat(depth))
+                }
+            }
+        }
+    }
+
+    /// Python relative or package import specifier from a file at directory
+    /// `depth` (`0` = SDK root `__init__.py` or sibling module -> `.module`,
+    /// `1` = one subpackage down -> `..module`, ...).
+    pub fn py_specifier(&self, depth: usize) -> String {
+        match self {
+            Self::Package(pkg) => pkg.clone(),
+            Self::RelativeFromRoot(module) => {
+                format!("{}{module}", ".".repeat(depth + 1))
+            }
+        }
+    }
+}
+
 /// Package and namespace segments before target-language identifier escaping.
 /// Core language packages live at the SDK root; other dependencies live under vendor.
 /// The segments name one package each: a local namespace directly in the
@@ -33,6 +77,7 @@ mod tests {
             ("baml", vec!["baml", "nested"]),
             ("ai", vec!["ai", "nested"]),
             ("reflect", vec!["reflect", "nested"]),
+            ("sap", vec!["sap", "nested"]),
             ("trace", vec!["vendor", "trace", "nested"]),
             ("aws", vec!["vendor", "aws", "nested"]),
             ("vendor_pkg", vec!["vendor", "vendor_pkg", "nested"]),

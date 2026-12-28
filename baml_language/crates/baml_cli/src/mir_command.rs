@@ -371,7 +371,7 @@ impl Printer<'_> {
                 FuncKey::PackageInit => {
                     (resolver.func_display_name(func_id), ItemKind::PackageInit)
                 }
-                FuncKey::TestInit => continue,
+                FuncKey::TestInit | FuncKey::TagThunk { .. } => continue,
             };
             let selected = selects(&name)
                 || (matches!(kind, ItemKind::GlobalInit)
@@ -893,6 +893,7 @@ fn intrinsic_name(op: IntrinsicOp) -> &'static str {
         IntrinsicOp::BindType { .. } => "bind_type",
         IntrinsicOp::ApplyTraceHook => "apply_trace_hook",
         IntrinsicOp::BuiltinTraceHook(_) => "builtin_trace_hook",
+        IntrinsicOp::KeepAlive => "keep_alive",
     }
 }
 

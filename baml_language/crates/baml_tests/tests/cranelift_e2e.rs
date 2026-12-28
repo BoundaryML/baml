@@ -725,7 +725,7 @@ class Inner {
     n: int,
     note: string?,
 
-    @@json.omit_nulls
+    @@baml.json.OmitNulls
 }
 
 class Wrapper {
@@ -1965,19 +1965,25 @@ function test_crypto_random_sap() -> string throws never {
     };
 
     let sap_parse = {
-        let _ = baml.sap.parse<int>("42");
-        "missed"
+        let v = sap.parse<int>("42");
+        `${v}`
     } catch (_) {
         baml.errors.ParseError => "sap_parse_err",
     };
     let sap_coerce = {
-        let _ = baml.sap.coerce<int>(42);
-        "missed"
+        let v = sap.coerce<int>(42);
+        `${v}`
     } catch (_) {
         baml.errors.ParseError => "sap_coerce_err",
     };
+    let sap_parse_err = {
+        let _ = sap.parse<int>("not_a_number");
+        "missed"
+    } catch (_) {
+        baml.errors.ParseError => "sap_parse_err",
+    };
 
-    `${digest}|${x_det},${c_det},${sys_len}|${a256_ok},${a128_ok},${cc_ok},${xcc_ok},${tamper}|${sap_parse},${sap_coerce}`
+    `${digest}|${x_det},${c_det},${sys_len}|${a256_ok},${a128_ok},${cc_ok},${xcc_ok},${tamper}|${sap_parse},${sap_coerce},${sap_parse_err}`
 }
 
 function main_test() -> string throws never {
@@ -2027,7 +2033,7 @@ function main_test() -> string throws never {
     );
     assert_eq!(
         lines[4],
-        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824|true,true,16|true,true,true,true,dec_fail|sap_parse_err,sap_coerce_err"
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824|true,true,16|true,true,true,true,dec_fail|42,42,sap_parse_err"
     );
 }
 
@@ -3957,6 +3963,67 @@ emit_cranelift_corpus_suites! {
         cranelift_envs = [];
 }
 
+/// Runs `baml_src/cleanup/cleanup.baml` at both `-O0` and `-O2` (with
+/// `BAML_GC_STRESS=1`) to verify lexical `baml.Cleanup` keep-alive behavior
+/// across optimization and inlining tiers.
+#[test]
+fn e2e_cleanup_keep_alive_o0_and_o2() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src");
+    let src = std::fs::read_to_string(root.join("cleanup/cleanup.baml"))
+        .expect("read cleanup/cleanup.baml");
+    let serialized = {
+        let mut db = ProjectDatabase::new();
+        let app = db.workspace(Path::new("/cranelift-cleanup-o0-o2"));
+        db.file("cleanup/cleanup.baml", &src);
+        let driver = r#"
+function __cleanup_o0_o2_driver() -> string {
+    let excludes: string[] = [];
+    let report = testing.registry().run_filtered([], [], [], excludes, 8, 30000, [], [], "off", 1.0);
+    let summary = "passed=" + report.passed.to_string()
+        + " failed=" + report.failed.to_string()
+        + " total=" + report.total.to_string();
+    if (report.total == 0) {
+        throw ("NO TESTS DISCOVERED: " + summary);
+    }
+    if (report.failed > 0) {
+        let details = "";
+        for (let name in report.failed_names) {
+            details = details + "\nFAILED: " + name;
+        }
+        for (let msg in report.messages) {
+            details = details + "\n" + msg;
+        }
+        throw (summary + details);
+    }
+    summary
+}
+"#;
+        db.file("__cleanup_o0_o2_driver.baml", driver);
+        serialize_world_and_drop_db(db, app)
+    };
+
+    for (label, opts) in [("o0", O0_CHECKED), ("o2", O2)] {
+        let program = decode_and_link(&serialized, opts.opt_level);
+        let obj = compile_root(
+            &program,
+            Some(&single(
+                &program,
+                "__cleanup_o0_o2_driver",
+                "__cleanup_o0_o2_driver",
+            )),
+            &opts,
+        );
+        let exe = Exe::link(&format!("cleanup_keep_alive_{label}"), &obj);
+        let output = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
+        assert!(
+            output.status.success(),
+            "cleanup suite failed at {label}:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+}
+
 // ============================================================================
 // Multi-package `reflect.Package.current()` vs `root()`
 // ============================================================================
@@ -4538,4 +4605,134 @@ function main_test() -> int {{
         "{released:?}"
     );
     assert_eq!(releases("Sink.items = xs;", "5000050000"), []);
+}
+
+#[test]
+fn e2e_typed_wildcard_match_patterns() {
+    let src = r#"
+interface Named {
+    name: string,
+}
+
+class Dog {
+    name: string,
+    bark: int,
+    implements Named {}
+}
+
+class Cat {
+    name: string,
+    lives: int,
+    implements Named {}
+}
+
+class Box {
+    value: int | string,
+}
+
+function classify_prim(v: int | string) -> int {
+    match (v) {
+        let _: int => v + 10,
+        let _: string => v.length(),
+    }
+}
+
+function classify_pet(p: Dog | Cat) -> int {
+    match (p) {
+        let _: Dog => p.bark,
+        let _: Cat => p.lives,
+    }
+}
+
+function classify_iface(x: Named | int) -> int {
+    match (x) {
+        let _: Named => x.name.length(),
+        let _: int => x,
+    }
+}
+
+function classify_nested(xs: (int | string)[], b: Box) -> int {
+    let a = match (xs) {
+        [let _: int, ..] => 100,
+        _ => 0,
+    };
+    let c = match (b) {
+        Box { value: let _: string } => 200,
+        _ => 0,
+    };
+    a + c
+}
+
+function main_test() -> string {
+    let _: int = 999;
+    let p1 = classify_prim(5);
+    let p2 = classify_prim("abc");
+    let pet1 = classify_pet(Dog { name: "Rex", bark: 7 });
+    let pet2 = classify_pet(Cat { name: "Milo", lives: 9 });
+    let if1 = classify_iface(Dog { name: "Spot", bark: 1 });
+    let if2 = classify_iface(2);
+    let n1 = classify_nested([1, "x"], Box { value: "hi" });
+    let n2 = classify_nested(["x", 1], Box { value: 42 });
+    `${p1}|${p2}|${pet1}|${pet2}|${if1}|${if2}|${n1}|${n2}`
+}
+"#;
+    let program = link_single_package(src, OptLevel::Two);
+    let pack = single(&program, "main_test", "typed_wildcard");
+    let obj = compile_root(&program, Some(&pack), &O2);
+    let exe = Exe::link("typed_wildcard", &obj);
+    assert_eq!(exe.run_ok(&[], &[]), "15|3|7|9|4|2|300|0");
+}
+
+/// Built-in pure-BAML `set<T>` (`baml.Set<T>`) and `Array.is_empty()` work
+/// end-to-end through the Cranelift AOT compiler without breaking `map.set` or
+/// `let set = ...`.
+#[test]
+fn e2e_builtin_set_and_array_is_empty() {
+    let src = r#"
+function main_test() -> string {
+    let empty_arr: int[] = [];
+    let full_arr: int[] = [1, 2];
+    let arr_ok = empty_arr.is_empty() && !full_arr.is_empty();
+
+    let a: set<int> = set.new();
+    let init_empty = a.is_empty();
+    let add1 = a.add(1);
+    let add2 = a.add(2);
+    let add1_dup = a.add(1);
+    let add3 = a.add(3);
+    let b = set.from([3, 2, 1]);
+    let eq_ok = a == b;
+
+    let c = set.from([2, 3, 4]);
+    let u = a.union(c);
+    let inter = a.intersection(c);
+    let diff = a.difference(c);
+
+    let sum = 0;
+    for (let x in u) {
+        sum += x;
+    }
+
+    let ts: set<reflect.Type> = set.new();
+    ts.add(reflect.Type.of<int>());
+    ts.add(reflect.Type.of<string>());
+    ts.add(reflect.Type.of<int>());
+
+    let m: map<string, int> = {};
+    m.set("ok", 7);
+    let set = 5;
+
+    `${arr_ok}|${init_empty}|${add1}|${add2}|${add1_dup}|${add3}|${eq_ok}|${sum}|${inter.length()}|${diff.values().join(",")}|${ts.length()}|${m.get("ok") ?? 0}|${set}|${string.from(diff)}`
+}
+"#;
+    let program = link_single_package(src, OptLevel::Two);
+    let pack = single(&program, "main_test", "main_test");
+    let exe = Exe::link(
+        "builtin_set_and_array_is_empty",
+        &compile_root(&program, Some(&pack), &O2),
+    );
+    assert_eq!(
+        exe.run_ok(&[], &[]),
+        "true|true|true|true|false|true|true|10|2|1|2|7|5|set {1}"
+    );
 }

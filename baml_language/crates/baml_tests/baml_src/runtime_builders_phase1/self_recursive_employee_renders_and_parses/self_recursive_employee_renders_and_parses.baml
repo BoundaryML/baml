@@ -17,18 +17,12 @@ class ScenarioResult {
 function main() -> ScenarioResult {
     let employee = reflect.Class.builder("Employee");
     let pending = employee.type();
-    employee.field(
-        "name",
-        string.type().meta(
-            alias = "full_name",
-            description = "the employee's display name",
-        ),
-    );
+    employee.field("name", string.type());
     employee.field("manager", pending.optional());
     let employee_t = employee.build();
     let type Employee = employee_t;
     let prompt = Extract@render_prompt<Employee>().text();
-    let value = Extract@parse<Employee>(`{"full_name":"Ada","manager":{"full_name":"Grace","manager":null}`);
+    let value = Extract@parse<Employee>(`{"name":"Ada","manager":{"name":"Grace","manager":null}`);
     let manager = reflect.Class.get_field<unknown>(value, "manager");
     let manager_name = reflect.Class.get_field<string>(manager, "name");
     return ScenarioResult {

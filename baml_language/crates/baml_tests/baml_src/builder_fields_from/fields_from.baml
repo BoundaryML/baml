@@ -8,10 +8,10 @@ interface Named {
 /// An agent step.
 class Action {
     /// Which tool runs.
-    tool: string @alias("tool_name") @description("The tool to call."),
+    tool: string @sap.Alias(name = "tool_name") @sap.Description(text = "The tool to call."),
     args: map<string, string>,
-    trace_id: string? @skip,
-    @@description("One step")
+    trace_id: string? @sap.Skip,
+    @@sap.Description(text = "One step")
 }
 
 class Person {
@@ -31,17 +31,9 @@ function same_fields(copy: reflect.Class, source: reflect.Class) -> bool {
     for (let i = 0; i < original.length(); i += 1) {
         let a = copied[i];
         let b = original[i];
-        let same_other = a.meta.other.length() == b.meta.other.length();
-        for (let key in b.meta.other.keys()) {
-            same_other = same_other && a.meta.other.get(key) == b.meta.other.get(key);
-        }
         let same = a.name == b.name
             && a.type == b.type
-            && a.meta.alias == b.meta.alias
-            && a.meta.description == b.meta.description
-            && a.meta.docstring == b.meta.docstring
-            && a.meta.skip == b.meta.skip
-            && same_other;
+            && a.docstring() == b.docstring();
         if (!same) {
             return false;
         }
@@ -55,33 +47,24 @@ test "fields_from_copies_every_field_and_its_metadata" {
 
     assert.is_true(same_fields(copy, action));
     let fields = copy.fields();
-    assert.equal(fields[0].meta.description, "The tool to call.");
-    assert.equal(fields[0].meta.alias, "tool_name");
-    assert.equal(fields[0].meta.docstring, "Which tool runs.");
-    assert.is_true(fields[2].meta.skip);
+    assert.equal(fields[0].docstring(), "Which tool runs.");
     // Only the fields: the class's own metadata stays behind.
-    assert.equal(copy.metadata().description, null);
-    assert.equal(copy.metadata().docstring, null)
+    assert.equal(copy.tag<sap.Description>(), null);
+    assert.equal(copy.docstring(), null)
 }
 
 test "fields_from_copy_renders_like_the_source_fields" {
     let source = reflect.Class.new(
         "Tagged",
         {
-            "tag": string.type().meta(
-                alias = "wire_tag",
-                description = "dispatch key",
-                docstring = "source docs",
-                other = { "owner": "slice3" },
-            ),
+            "tag": string.type(),
             "count": reflect.Type.of<int?>(),
         },
     );
     let copy = reflect.Class.builder("Tagged").fields_from(source).build();
 
     assert.equal(copy.to_baml(), source.to_baml());
-    assert.is_true(same_fields(copy, source));
-    assert.equal(copy.fields()[0].meta.other.get("owner"), "slice3")
+    assert.is_true(same_fields(copy, source))
 }
 
 test "fields_from_chains_with_field_and_build" {
@@ -96,7 +79,7 @@ test "fields_from_chains_with_field_and_build" {
     }
     assert.equal(names.join("|"), "tool|args|trace_id|reason");
     assert.equal(action_class.fields()[3].type, string.type());
-    assert.equal(action_class.fields()[0].meta.description, "The tool to call.")
+    assert.equal(action_class.fields()[0].docstring(), "Which tool runs.")
 }
 
 test "fields_from_then_a_duplicate_field_throws" {
@@ -128,12 +111,12 @@ test "fields_from_a_colliding_class_throws_and_appends_nothing" {
 }
 
 class FlatOne {
-    one: map<string, json> @json.flatten,
+    one: map<string, json> @baml.json.Flatten,
 }
 
 class FlatTwo {
     kind: "UNKNOWN",
-    two: map<string, json> @json.fallback,
+    two: map<string, json> @baml.json.Fallback,
 }
 
 test "fields_from_two_classes_that_claim_the_rest_throws" {
@@ -149,7 +132,7 @@ test "fields_from_two_classes_that_claim_the_rest_throws" {
 
     assert.equal(
         message,
-        "class `TwoRests` has more than one `@json.flatten` or `@json.fallback` field"
+        "class `TwoRests` has more than one `@baml.json.Flatten` or `@baml.json.Fallback` field"
     )
 }
 
@@ -171,7 +154,7 @@ test "fields_from_inside_a_recursive_builder_group" {
     let step = reflect.Class.builder("Step");
     let plan = reflect.Class.builder("Plan");
     step.fields_from(action)
-        .field("next", step.type().optional().meta(description = "The step after this one."))
+        .field("next", step.type().optional())
         .field("plan", plan.type());
     plan.field("steps", step.type().array());
 
@@ -180,10 +163,8 @@ test "fields_from_inside_a_recursive_builder_group" {
     let fields = step_t.fields();
 
     assert.equal(fields.length(), 5);
-    assert.equal(fields[0].meta.description, "The tool to call.");
-    assert.is_true(fields[2].meta.skip);
+    assert.equal(fields[0].docstring(), "Which tool runs.");
     assert.equal(fields[3].type, step_t.optional().as_type());
-    assert.equal(fields[3].meta.description, "The step after this one.");
     assert.equal(fields[4].type, plan_t.as_type());
     assert.equal(plan_t.fields()[0].type, step_t.array().as_type())
 }

@@ -41,7 +41,7 @@ def build_parser():
     open_p.add_argument("--results-dir", default=None)
 
     rep_p = sub.add_parser("report", help="Re-render a saved run's kpis.json and kpis.html")
-    rep_p.add_argument("run", help="Run directory, or a baseline like canary/latest")
+    rep_p.add_argument("run", help="Run directory, or a baseline like main/latest")
     rep_p.add_argument("--results-dir", default=None)
 
     sub.add_parser("list", help="List workloads")

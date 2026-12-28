@@ -15,7 +15,7 @@ class ScenarioResult {
 }
 
 function main() -> ScenarioResult {
-    let read_args_t = reflect.Class.new("Tool0Args", { "path": string.type().meta(alias = "file_path") });
+    let read_args_t = reflect.Class.new("Tool0Args", { "path": string.type() });
     let read_t = reflect.Class.new(
         "Tool0Action",
         {
@@ -36,7 +36,7 @@ function main() -> ScenarioResult {
     let type Read = read_t;
     let type Search = search_t;
     let prompt = PickAction@render_prompt<Action>("read the file").text();
-    let action = PickAction@parse<Action>(`{"tool": "filesystem/read_file", "args": {"file_path": "/tmp/a.txt"}`);
+    let action = PickAction@parse<Action>(`{"tool": "filesystem/read_file", "args": {"path": "/tmp/a.txt"}`);
 
     let branch = "none";
     if (action is Read) {

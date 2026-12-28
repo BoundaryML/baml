@@ -44,7 +44,7 @@ struct World {
 /// Every package a test may spell. The world is built once and never
 /// mutated afterwards, so viewpoints can borrow its database for `'static`;
 /// a test naming a package outside this list is told to add it here.
-const PACKAGES: [&str; 23] = [
+const PACKAGES: [&str; 24] = [
     "ai",
     "anthropic",
     "app",
@@ -63,6 +63,7 @@ const PACKAGES: [&str; 23] = [
     "other",
     "pinpkg",
     "reflect",
+    "sap",
     "testing",
     "trace",
     "typesafeai",

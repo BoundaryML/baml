@@ -1,4 +1,4 @@
-// A generic class the runtime keeps to itself (`baml.sap._ParseCache<T>`): an
+// A generic class the runtime keeps to itself (`sap._ParseCache<T>`): an
 // instance crosses as a reference that carries its type arguments, so its
 // methods bind `T` from the receiver, and two references to one engine
 // instance are equal.
@@ -8,8 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import baml_bridge.BamlType;
 import baml_bridge.BamlTypes;
-import baml_sdk.baml.sap.Fns;
-import baml_sdk.baml.sap._ParseCache;
+import baml_sdk.sap.Fns;
+import baml_sdk.sap._ParseCache;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 

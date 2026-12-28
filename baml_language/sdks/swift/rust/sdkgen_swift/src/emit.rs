@@ -34,6 +34,7 @@ pub(crate) fn sort_key(symbol: &Symbol, bare: &str) -> String {
         Symbol::Enum(_) => '1',
         Symbol::Class(_) => '2',
         Symbol::Function(_) => '3',
+        Symbol::Interface(_) => '4',
     };
     format!("{group}:{bare}")
 }

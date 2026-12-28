@@ -90,11 +90,14 @@ pub enum Rule {
     /// No local's declared type is a union with an `unknown` member: such a
     /// union is `unknown`.
     UnknownMember,
+    /// Every `IntrinsicOp::KeepAlive` operand reads a definitely-initialized
+    /// local on every path from entry.
+    CleanupKeepAlive,
 }
 
 impl Rule {
     /// Every rule, in the order a report lists them.
-    pub const ALL: [Rule; 23] = [
+    pub const ALL: [Rule; 24] = [
         Rule::DispatchOperand,
         Rule::OmittedOutsideCallArgument,
         Rule::OmittedCompare,
@@ -118,6 +121,7 @@ impl Rule {
         Rule::TypeArguments,
         Rule::GroundProjection,
         Rule::UnknownMember,
+        Rule::CleanupKeepAlive,
     ];
 
     /// Whether the verifier asserts this rule. A rule is asserted once MIR
@@ -157,7 +161,8 @@ impl Rule {
             | Rule::UnknownMember
             | Rule::OperandKind
             | Rule::NullCompare
-            | Rule::UntestedNarrow => true,
+            | Rule::UntestedNarrow
+            | Rule::CleanupKeepAlive => true,
         }
     }
 
@@ -187,6 +192,7 @@ impl Rule {
             Rule::TypeArguments => "type-arguments",
             Rule::GroundProjection => "ground-projection",
             Rule::UnknownMember => "unknown-member",
+            Rule::CleanupKeepAlive => "cleanup-keep-alive",
         }
     }
 
@@ -258,6 +264,9 @@ impl Rule {
                 "a local declared with a projection whose base has no type variable"
             }
             Rule::UnknownMember => "a local declared with a union that has an `unknown` member",
+            Rule::CleanupKeepAlive => {
+                "a `keep_alive` intrinsic reading a local not definitely assigned on every path"
+            }
         }
     }
 }
@@ -997,6 +1006,9 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                 }
             }
         }
+        if self.wants(Rule::CleanupKeepAlive) {
+            self.check_cleanup_keep_alives(body, arity);
+        }
         if self.wants(Rule::UntestedNarrow) {
             let unproven = super::narrowing::unproven(
                 self.lookup,
@@ -1032,6 +1044,171 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             }
             if let Some(terminator) = &block.terminator {
                 self.terminator(body, Site::Terminator(block.id), terminator);
+            }
+        }
+    }
+
+    fn check_cleanup_keep_alives(&mut self, body: &MirFunctionBody, arity: usize) {
+        let has_keep_alive = body.blocks.iter().any(|block| {
+            block.statements.iter().any(|stmt| {
+                matches!(
+                    stmt.kind,
+                    StatementKind::Intrinsic {
+                        op: crate::IntrinsicOp::KeepAlive,
+                        ..
+                    }
+                )
+            })
+        });
+        if !has_keep_alive {
+            return;
+        }
+
+        let n_blocks = body.blocks.len();
+        let n_locals = body.locals.len();
+        let mut entry_assigned = vec![false; n_locals];
+        for slot in entry_assigned.iter_mut().skip(1).take(arity) {
+            *slot = true;
+        }
+
+        let mut in_state: Vec<Option<Vec<bool>>> = vec![None; n_blocks];
+        let mut worklist = std::collections::VecDeque::new();
+        in_state[body.entry.0] = Some(entry_assigned);
+        worklist.push_back(body.entry);
+
+        let transfer = |block: &crate::BasicBlock, assigned: &mut [bool]| {
+            if let Some(landing) = block.landing {
+                assigned[landing.error_local.0] = true;
+                assigned[landing.context_local.0] = true;
+            }
+            for stmt in &block.statements {
+                if let StatementKind::Assign { destination, .. } = &stmt.kind
+                    && let Some(local) = destination.base_local()
+                {
+                    assigned[local.0] = true;
+                }
+            }
+            if let Some(term) = &block.terminator {
+                match term {
+                    Terminator::Call { destination, .. }
+                    | Terminator::CallValue { destination, .. }
+                    | Terminator::VirtualCall { destination, .. }
+                    | Terminator::HeapCall { destination, .. }
+                    | Terminator::Await { destination, .. }
+                    | Terminator::Spawn {
+                        future: destination,
+                        ..
+                    } => {
+                        if let Some(local) = destination.base_local() {
+                            assigned[local.0] = true;
+                        }
+                    }
+                    Terminator::NarrowBind { destination, .. } => {
+                        assigned[destination.0] = true;
+                    }
+                    _ => {}
+                }
+            }
+        };
+
+        while let Some(block_id) = worklist.pop_front() {
+            let Some(mut state) = in_state[block_id.0].clone() else {
+                continue;
+            };
+            let block = &body.blocks[block_id.0];
+            if let Some(handler) = block.unwind {
+                let mut unwind_state = state.clone();
+                if let Some(landing) = block.landing {
+                    unwind_state[landing.error_local.0] = true;
+                    unwind_state[landing.context_local.0] = true;
+                }
+                let updated = match &mut in_state[handler.0] {
+                    None => {
+                        in_state[handler.0] = Some(unwind_state);
+                        true
+                    }
+                    Some(existing) => {
+                        let mut changed = false;
+                        for (a, b) in existing.iter_mut().zip(&unwind_state) {
+                            let next = *a && *b;
+                            if next != *a {
+                                *a = next;
+                                changed = true;
+                            }
+                        }
+                        changed
+                    }
+                };
+                if updated {
+                    worklist.push_back(handler);
+                }
+            }
+            transfer(block, &mut state);
+            if let Some(term) = &block.terminator {
+                for succ in term.successors() {
+                    let updated = match &mut in_state[succ.0] {
+                        None => {
+                            in_state[succ.0] = Some(state.clone());
+                            true
+                        }
+                        Some(existing) => {
+                            let mut changed = false;
+                            for (a, b) in existing.iter_mut().zip(&state) {
+                                let next = *a && *b;
+                                if next != *a {
+                                    *a = next;
+                                    changed = true;
+                                }
+                            }
+                            changed
+                        }
+                    };
+                    if updated {
+                        worklist.push_back(succ);
+                    }
+                }
+            }
+        }
+
+        for (idx, block) in body.blocks.iter().enumerate() {
+            let Some(mut assigned) = in_state[idx].clone() else {
+                continue;
+            };
+            if let Some(landing) = block.landing {
+                assigned[landing.error_local.0] = true;
+                assigned[landing.context_local.0] = true;
+            }
+            for (stmt_idx, stmt) in block.statements.iter().enumerate() {
+                match &stmt.kind {
+                    StatementKind::Intrinsic {
+                        op: crate::IntrinsicOp::KeepAlive,
+                        args,
+                    } => {
+                        for arg in args {
+                            if let Operand::Copy(place) | Operand::Move(place) = arg
+                                && let Some(local) = place.base_local()
+                                && !assigned[local.0]
+                            {
+                                self.report(
+                                    Rule::CleanupKeepAlive,
+                                    Site::Statement {
+                                        block: BlockId(idx),
+                                        index: stmt_idx,
+                                    },
+                                    format!(
+                                        "`keep_alive` reads {local} before it is definitely assigned"
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    StatementKind::Assign { destination, .. } => {
+                        if let Some(local) = destination.base_local() {
+                            assigned[local.0] = true;
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -1078,7 +1255,10 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                         format!("intrinsic {op:?} has an `<omitted>` operand"),
                     );
                 }
-                if inlined && self.wants(Rule::InlinedIntrinsic) {
+                if inlined
+                    && self.wants(Rule::InlinedIntrinsic)
+                    && !matches!(op, crate::IntrinsicOp::KeepAlive)
+                {
                     self.report(
                         Rule::InlinedIntrinsic,
                         site,
@@ -3554,5 +3734,98 @@ mod intrinsic_tests {
             judge(&lookup, &as_function(&body), Rule::GroundProjection),
             (0, false)
         );
+    }
+
+    #[test]
+    fn keep_alive_of_conditionally_uninitialized_local_is_rejected() {
+        let db = TestDb::default();
+        let root = test_root(&db);
+        let lookup = TestLookup::new(&db, root);
+        let cond = Local(1);
+        let temp = Local(2);
+        let s = |kind| crate::Statement { kind, span: None };
+        let decl = |ty| LocalDecl {
+            name: None,
+            ty,
+            span: None,
+            scope_span: None,
+            is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
+        };
+        let make_block = |id, statements, terminator| BasicBlock {
+            id: BlockId(id),
+            statements,
+            terminator: Some(terminator),
+            span: None,
+            terminator_span: None,
+            unwind: None,
+            handling: None,
+            landing: None,
+            shielded: false,
+            inline: None,
+        };
+        let make_body = |init_else: bool| MirFunctionBody {
+            blocks: vec![
+                make_block(
+                    0,
+                    Vec::new(),
+                    Terminator::Branch {
+                        condition: Operand::Copy(Place::Local(cond)),
+                        then_block: BlockId(1),
+                        else_block: BlockId(2),
+                    },
+                ),
+                make_block(
+                    1,
+                    vec![s(StatementKind::Assign {
+                        destination: Place::Local(temp),
+                        value: Rvalue::Use(Operand::Constant(Constant::Int(1))),
+                    })],
+                    Terminator::Goto { target: BlockId(3) },
+                ),
+                make_block(
+                    2,
+                    if init_else {
+                        vec![s(StatementKind::Assign {
+                            destination: Place::Local(temp),
+                            value: Rvalue::Use(Operand::Constant(Constant::Int(2))),
+                        })]
+                    } else {
+                        Vec::new()
+                    },
+                    Terminator::Goto { target: BlockId(3) },
+                ),
+                make_block(
+                    3,
+                    vec![
+                        s(StatementKind::Intrinsic {
+                            op: crate::IntrinsicOp::KeepAlive,
+                            args: vec![Operand::Copy(Place::Local(temp))],
+                        }),
+                        s(StatementKind::Assign {
+                            destination: Place::Local(Local(0)),
+                            value: Rvalue::Use(Operand::Constant(Constant::Null)),
+                        }),
+                    ],
+                    Terminator::Return,
+                ),
+            ],
+            entry: BlockId(0),
+            captures: Vec::new(),
+            locals: vec![
+                decl(RuntimeTy::Null),
+                decl(RuntimeTy::Bool),
+                decl(RuntimeTy::Int),
+            ],
+        };
+
+        let mut bad_fn = as_function(&make_body(false));
+        bad_fn.arity = 1;
+        assert_eq!(judge(&lookup, &bad_fn, Rule::CleanupKeepAlive), (1, true));
+
+        let mut good_fn = as_function(&make_body(true));
+        good_fn.arity = 1;
+        assert_eq!(judge(&lookup, &good_fn, Rule::CleanupKeepAlive), (0, false));
     }
 }

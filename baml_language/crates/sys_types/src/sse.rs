@@ -180,6 +180,247 @@ impl Default for SseParser {
 /// The content type of a binary AWS event stream (Bedrock `ConverseStream`).
 pub const AWS_EVENTSTREAM_CONTENT_TYPE: &str = "application/vnd.amazon.eventstream";
 
+const EVENTSTREAM_PRELUDE_LEN: usize = 12;
+const EVENTSTREAM_MESSAGE_CRC_LEN: usize = 4;
+const EVENTSTREAM_MIN_FRAME_LEN: usize = EVENTSTREAM_PRELUDE_LEN + EVENTSTREAM_MESSAGE_CRC_LEN;
+const MAX_EVENTSTREAM_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0u32;
+    while i < 256 {
+        let mut crc = i;
+        let mut j = 0;
+        while j < 8 {
+            crc = if (crc & 1) != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+            j += 1;
+        }
+        table[i as usize] = crc;
+        i += 1;
+    }
+    table
+};
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        let idx = usize::from(crc.to_le_bytes()[0] ^ b);
+        crc = (crc >> 8) ^ CRC32_TABLE[idx];
+    }
+    !crc
+}
+
+fn read_be_u32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn skip_header_bytes(headers: &[u8], pos: &mut usize, n: usize) -> Result<(), StreamDecodeError> {
+    if headers.len() - *pos < n {
+        return Err(StreamDecodeError("invalid header value".to_string()));
+    }
+    *pos += n;
+    Ok(())
+}
+
+fn parse_eventstream_prelude(bytes: &[u8]) -> Result<(usize, usize), StreamDecodeError> {
+    let total_len = read_be_u32(bytes, 0);
+    let headers_len = read_be_u32(bytes, 4);
+    let actual_crc = read_be_u32(bytes, 8);
+    let expected_crc = crc32_ieee(&bytes[..8]);
+    if expected_crc != actual_crc {
+        return Err(StreamDecodeError(format!(
+            "prelude checksum 0x{actual_crc:X} didn't match expected checksum 0x{expected_crc:X}"
+        )));
+    }
+    let total_len = usize::try_from(total_len)
+        .map_err(|_| StreamDecodeError("invalid message length".to_string()))?;
+    let headers_len = usize::try_from(headers_len)
+        .map_err(|_| StreamDecodeError("invalid headers length".to_string()))?;
+    if !(EVENTSTREAM_MIN_FRAME_LEN..=MAX_EVENTSTREAM_FRAME_BYTES).contains(&total_len) {
+        return Err(StreamDecodeError(format!(
+            "invalid message length: {total_len}"
+        )));
+    }
+    let max_headers_len = total_len - EVENTSTREAM_MIN_FRAME_LEN;
+    if headers_len == 1 || headers_len > max_headers_len {
+        return Err(StreamDecodeError(format!(
+            "invalid headers length: {headers_len}"
+        )));
+    }
+    Ok((total_len, headers_len))
+}
+
+fn decode_eventstream_frame(
+    frame: &[u8],
+    headers_len: usize,
+) -> Result<SseEvent, StreamDecodeError> {
+    let crc_offset = frame.len() - EVENTSTREAM_MESSAGE_CRC_LEN;
+    let actual_crc = read_be_u32(frame, crc_offset);
+    let expected_crc = crc32_ieee(&frame[..crc_offset]);
+    if expected_crc != actual_crc {
+        return Err(StreamDecodeError(format!(
+            "message checksum 0x{actual_crc:X} didn't match expected checksum 0x{expected_crc:X}"
+        )));
+    }
+
+    let headers = &frame[EVENTSTREAM_PRELUDE_LEN..EVENTSTREAM_PRELUDE_LEN + headers_len];
+    let payload = &frame[EVENTSTREAM_PRELUDE_LEN + headers_len..crc_offset];
+
+    let mut message_type: Option<&str> = None;
+    let mut event_type: Option<&str> = None;
+    let mut exception_type: Option<&str> = None;
+    let mut error_code: Option<&str> = None;
+    let mut error_message: Option<&str> = None;
+
+    let mut pos = 0usize;
+    while pos < headers.len() {
+        let name_len = usize::from(headers[pos]);
+        pos += 1;
+        if headers.len() - pos < name_len + 1 {
+            return Err(StreamDecodeError("invalid header name length".to_string()));
+        }
+        let name = std::str::from_utf8(&headers[pos..pos + name_len])
+            .map_err(|_| StreamDecodeError("encountered invalid UTF-8 string".to_string()))?;
+        pos += name_len;
+
+        let value_type = headers[pos];
+        pos += 1;
+        match value_type {
+            0 | 1 => {}
+            2 => skip_header_bytes(headers, &mut pos, 1)?,
+            3 => skip_header_bytes(headers, &mut pos, 2)?,
+            4 => skip_header_bytes(headers, &mut pos, 4)?,
+            5 | 8 => skip_header_bytes(headers, &mut pos, 8)?,
+            9 => skip_header_bytes(headers, &mut pos, 16)?,
+            6 | 7 => {
+                if headers.len() - pos < 2 {
+                    return Err(StreamDecodeError("invalid header value".to_string()));
+                }
+                let len = usize::from(u16::from_be_bytes([headers[pos], headers[pos + 1]]));
+                pos += 2;
+                if headers.len() - pos < len {
+                    return Err(StreamDecodeError("invalid header value".to_string()));
+                }
+                let val_bytes = &headers[pos..pos + len];
+                pos += len;
+                if value_type == 7 {
+                    let val = std::str::from_utf8(val_bytes).map_err(|_| {
+                        StreamDecodeError("encountered invalid UTF-8 string".to_string())
+                    })?;
+                    match name {
+                        ":message-type" if message_type.is_none() => message_type = Some(val),
+                        ":event-type" if event_type.is_none() => event_type = Some(val),
+                        ":exception-type" if exception_type.is_none() => {
+                            exception_type = Some(val);
+                        }
+                        ":error-code" if error_code.is_none() => error_code = Some(val),
+                        ":error-message" if error_message.is_none() => error_message = Some(val),
+                        _ => {}
+                    }
+                }
+            }
+            other => {
+                return Err(StreamDecodeError(format!(
+                    "invalid header value type: {other}"
+                )));
+            }
+        }
+    }
+
+    let payload_str = || String::from_utf8_lossy(payload).into_owned();
+    let (event, data) = match message_type.unwrap_or("event") {
+        "event" => (event_type.unwrap_or_default().to_owned(), payload_str()),
+        "exception" => (
+            format!("exception:{}", exception_type.unwrap_or_default()),
+            payload_str(),
+        ),
+        "error" => (
+            format!("error:{}", error_code.unwrap_or_default()),
+            error_message.unwrap_or_default().to_owned(),
+        ),
+        other => {
+            return Err(StreamDecodeError(format!(
+                "unrecognized :message-type {other:?}"
+            )));
+        }
+    };
+    Ok(SseEvent {
+        event,
+        data,
+        id: None,
+    })
+}
+
+/// Incremental decoder for binary AWS `EventStream` frames
+/// (`application/vnd.amazon.eventstream`).
+#[derive(Debug, Default)]
+pub struct AwsEventStreamDecoder {
+    buffer: Vec<u8>,
+}
+
+impl AwsEventStreamDecoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed raw bytes and return any complete events.
+    ///
+    /// If any frame in the chunk fails prelude or message validation, the
+    /// entire `feed` call returns `Err` without emitting events from the
+    /// corrupted chunk — preventing a terminal event (e.g. Bedrock `metadata`)
+    /// from committing turn completion before the framing error is observed.
+    pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, StreamDecodeError> {
+        self.buffer.extend_from_slice(chunk);
+        let mut events = Vec::new();
+        let mut offset = 0usize;
+        loop {
+            let available = &self.buffer[offset..];
+            if available.len() < EVENTSTREAM_PRELUDE_LEN {
+                break;
+            }
+            let (total_len, headers_len) = match parse_eventstream_prelude(available) {
+                Ok(lens) => lens,
+                Err(err) => {
+                    self.buffer.clear();
+                    return Err(err);
+                }
+            };
+            if available.len() < total_len {
+                break;
+            }
+            let event = match decode_eventstream_frame(&available[..total_len], headers_len) {
+                Ok(event) => event,
+                Err(err) => {
+                    self.buffer.clear();
+                    return Err(err);
+                }
+            };
+            events.push(event);
+            offset += total_len;
+        }
+        if offset > 0 {
+            self.buffer.drain(..offset);
+        }
+        Ok(events)
+    }
+
+    pub fn finish(&mut self) -> Result<Vec<SseEvent>, StreamDecodeError> {
+        if self.buffer.is_empty() {
+            Ok(Vec::new())
+        } else {
+            let leftover = self.buffer.len();
+            self.buffer.clear();
+            Err(StreamDecodeError(format!(
+                "event stream ended inside a frame ({leftover} trailing bytes)"
+            )))
+        }
+    }
+}
+
 /// A streaming body that could not be decoded. Only an AWS event stream can
 /// be malformed: text SSE has no invalid input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,8 +435,8 @@ impl std::fmt::Display for StreamDecodeError {
 impl std::error::Error for StreamDecodeError {}
 
 /// Decodes a streaming response body into events, chosen by the response's
-/// `content-type`: an AWS event stream is decoded frame by frame (the
-/// `aws-smithy-eventstream` fork), anything else as text SSE.
+/// `content-type`: an AWS event stream is decoded frame by frame, anything else
+/// as text SSE.
 ///
 /// An event-stream message becomes one [`SseEvent`], so it flows through the
 /// same buffer, handle and `SseStream.next()` batches as text SSE:
@@ -209,7 +450,7 @@ impl std::error::Error for StreamDecodeError {}
 ///   header, `data` the `:error-message` header.
 pub enum StreamDecoder {
     Sse(SseParser),
-    AwsEventStream(aws_smithy_eventstream::frame::MessageFrameDecoder),
+    AwsEventStream(AwsEventStreamDecoder),
 }
 
 impl StreamDecoder {
@@ -221,7 +462,7 @@ impl StreamDecoder {
             })
         });
         if is_eventstream {
-            Self::AwsEventStream(aws_smithy_eventstream::frame::MessageFrameDecoder::new())
+            Self::AwsEventStream(AwsEventStreamDecoder::new())
         } else {
             Self::Sse(SseParser::new())
         }
@@ -231,12 +472,7 @@ impl StreamDecoder {
     pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, StreamDecodeError> {
         match self {
             Self::Sse(parser) => Ok(parser.feed(chunk)),
-            Self::AwsEventStream(decoder) => decoder
-                .feed(chunk)
-                .map_err(|e| StreamDecodeError(e.to_string()))?
-                .iter()
-                .map(eventstream_message_to_sse)
-                .collect(),
+            Self::AwsEventStream(decoder) => decoder.feed(chunk),
         }
     }
 
@@ -244,40 +480,9 @@ impl StreamDecoder {
     pub fn finish(&mut self) -> Result<Vec<SseEvent>, StreamDecodeError> {
         match self {
             Self::Sse(parser) => Ok(parser.finish()),
-            Self::AwsEventStream(decoder) => decoder
-                .finish()
-                .map(|()| Vec::new())
-                .map_err(|e| StreamDecodeError(e.to_string())),
+            Self::AwsEventStream(decoder) => decoder.finish(),
         }
     }
-}
-
-fn eventstream_message_to_sse(
-    message: &aws_smithy_eventstream::frame::Message,
-) -> Result<SseEvent, StreamDecodeError> {
-    let header = |name: &str| message.string_header(name).unwrap_or_default().to_owned();
-    let payload = || String::from_utf8_lossy(&message.payload).into_owned();
-    let (event, data) = match message.string_header(":message-type").unwrap_or("event") {
-        "event" => (header(":event-type"), payload()),
-        "exception" => (
-            format!("exception:{}", header(":exception-type")),
-            payload(),
-        ),
-        "error" => (
-            format!("error:{}", header(":error-code")),
-            header(":error-message"),
-        ),
-        other => {
-            return Err(StreamDecodeError(format!(
-                "unrecognized :message-type {other:?}"
-            )));
-        }
-    };
-    Ok(SseEvent {
-        event,
-        data,
-        id: None,
-    })
 }
 
 #[cfg(test)]
@@ -658,15 +863,26 @@ mod tests {
     }
 
     fn eventstream_frame(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
-        use aws_smithy_eventstream::frame::{Header, HeaderValue, Message, write_message};
-        write_message(&Message {
-            headers: headers
-                .iter()
-                .map(|(name, value)| Header::new(*name, HeaderValue::String((*value).into())))
-                .collect(),
-            payload: payload.to_vec(),
-        })
-        .unwrap()
+        let mut hdr_bytes = Vec::new();
+        for &(name, value) in headers {
+            hdr_bytes.push(u8::try_from(name.len()).expect("header name fits u8"));
+            hdr_bytes.extend_from_slice(name.as_bytes());
+            hdr_bytes.push(7); // String
+            let val_len = u16::try_from(value.len()).expect("header value fits u16");
+            hdr_bytes.extend_from_slice(&val_len.to_be_bytes());
+            hdr_bytes.extend_from_slice(value.as_bytes());
+        }
+        let total_len =
+            u32::try_from(EVENTSTREAM_MIN_FRAME_LEN + hdr_bytes.len() + payload.len()).unwrap();
+        let headers_len = u32::try_from(hdr_bytes.len()).unwrap();
+        let mut out = Vec::with_capacity(total_len as usize);
+        out.extend_from_slice(&total_len.to_be_bytes());
+        out.extend_from_slice(&headers_len.to_be_bytes());
+        out.extend_from_slice(&crc32_ieee(&out).to_be_bytes());
+        out.extend_from_slice(&hdr_bytes);
+        out.extend_from_slice(payload);
+        out.extend_from_slice(&crc32_ieee(&out).to_be_bytes());
+        out
     }
 
     #[test]
@@ -730,5 +946,20 @@ mod tests {
         let odd = eventstream_frame(&[(":message-type", "weird")], b"");
         let mut decoder = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
         assert!(decoder.feed(&odd).is_err());
+
+        // Valid frame followed by malformed prelude or malformed message in the
+        // same chunk fails the feed immediately rather than committing a
+        // terminal event from a corrupted chunk.
+        let mut combined = frame.clone();
+        combined.extend_from_slice(b"data: {\"a\":1}\n\n");
+        let mut decoder = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
+        let err = decoder.feed(&combined).unwrap_err();
+        assert!(err.0.contains("prelude checksum"), "{err}");
+
+        let mut combined = frame;
+        combined.extend_from_slice(&odd);
+        let mut decoder = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
+        let err = decoder.feed(&combined).unwrap_err();
+        assert!(err.0.contains("unrecognized :message-type"), "{err}");
     }
 }

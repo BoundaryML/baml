@@ -218,6 +218,8 @@ pub enum ReturnContext {
     GlobalInitializer { name: Name },
     /// A parameter default, evaluated when the argument is omitted.
     ParameterDefault,
+    /// A tag argument expression.
+    TagArgument,
     /// A tagged template's interpolation, which runs when the template is
     /// rendered.
     TemplateInterpolation,
@@ -1551,6 +1553,35 @@ pub enum TirTypeError {
         name: Name,
         interface: String,
     },
+    /// `@Path` / `@@Path` does not resolve to any type in scope.
+    UnknownTag {
+        path: String,
+    },
+    /// `@Path` / `@@Path` resolved to a non-class declaration.
+    TagNotAClass {
+        path: String,
+    },
+    /// `@Path` / `@@Path` resolved to a generic class, which cannot be used as a tag.
+    TagGenericClassNotAllowed {
+        tag: DeclName,
+    },
+    /// Tag class does not implement the required position interface (`reflect.*Tag`).
+    TagWrongPosition {
+        tag: DeclName,
+        required: &'static str,
+        implemented: Vec<&'static str>,
+    },
+    /// Same tag class attached twice to one declaration or member.
+    DuplicateTag {
+        tag: DeclName,
+        member: Option<Name>,
+    },
+    /// Tag class's `build_tag` performs IO effects.
+    TagBuildNotPure {
+        tag: DeclName,
+    },
+    /// Tag argument expression is not a compile-time constant.
+    TagArgNotConstant,
     /// `@json.flatten` or `@json.fallback` on a field that is not
     /// `map<string, json>`.
     JsonRestFieldType {
@@ -3322,21 +3353,66 @@ impl TirTypeError {
                 }
                 TirTypeError::LlmOutputFieldAlwaysNull { field } => write!(
                     f,
-                    "the model can never fill `{field}`, so it is always null. Mark it @skip if \
+                    "the model can never fill `{field}`, so it is always null. Mark it `@sap.Skip` if \
                      that is intended"
                 ),
                 TirTypeError::JsonAttributesWithOverride { name, interface } => write!(
                     f,
-                    "`{name}` implements `{interface}`, so its `@json` attributes would be \
-                     ignored. Remove the attributes or the override"
+                    "`{name}` implements `{interface}`, so its `@baml.json` tags would be \
+                     ignored. Remove the tags or the override"
                 ),
+                TirTypeError::UnknownTag { path } => {
+                    write!(f, "unknown tag `{path}`")
+                }
+                TirTypeError::TagNotAClass { path } => {
+                    write!(f, "`{path}` is not a class and cannot be used as a tag")
+                }
+                TirTypeError::TagGenericClassNotAllowed { tag } => {
+                    write!(
+                        f,
+                        "generic class `{}` cannot be used as a tag",
+                        tag.spell(vp)
+                    )
+                }
+                TirTypeError::TagWrongPosition {
+                    tag,
+                    required,
+                    implemented,
+                } => {
+                    if implemented.is_empty() {
+                        write!(f, "`{}` does not implement `{required}`", tag.spell(vp))
+                    } else {
+                        let list = implemented
+                            .iter()
+                            .map(|name| format!("`{name}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        write!(f, "`{}` implements {list}, not `{required}`", tag.spell(vp))
+                    }
+                }
+                TirTypeError::DuplicateTag { tag, member } => match member {
+                    Some(member) => {
+                        write!(f, "duplicate tag `{}` on `{member}`", tag.spell(vp))
+                    }
+                    None => write!(f, "duplicate tag `{}`", tag.spell(vp)),
+                },
+                TirTypeError::TagBuildNotPure { tag } => {
+                    write!(
+                        f,
+                        "`{}.build_tag` must be pure (no IO effects)",
+                        tag.spell(vp)
+                    )
+                }
+                TirTypeError::TagArgNotConstant => {
+                    write!(f, "tag arguments must be compile-time constants")
+                }
                 TirTypeError::JsonAttributeSkipped { field } => write!(
                     f,
-                    "`@skip` leaves `{field}` out of JSON, which its `@json` role needs"
+                    "`@sap.Skip` leaves `{field}` out of JSON, which its `@baml.json` role needs"
                 ),
                 TirTypeError::JsonFallbackNoTag { class } => write!(
                     f,
-                    "`{class}` has a `@json.fallback` field, so it needs a literal field to \
+                    "`{class}` has a `@baml.json.Fallback` field, so it needs a literal field to \
                      name the union's tag, such as `type: \"UNKNOWN\"`"
                 ),
                 TirTypeError::JsonFallbackOverlap { first, second } => write!(
@@ -3353,22 +3429,22 @@ impl TirTypeError {
                 TirTypeError::JsonRestRenamed { attribute, field } => write!(
                     f,
                     "`{field}` holds keys of the object through `{attribute}`, so it has no key \
-                     for `@json.rename` to set"
+                     for `@baml.json.Rename` to set"
                 ),
                 TirTypeError::JsonRestRepeated { class } => write!(
                     f,
-                    "`{class}` can have only one `@json.flatten` or `@json.fallback` field"
+                    "`{class}` can have only one `@baml.json.Flatten` or `@baml.json.Fallback` field"
                 ),
                 TirTypeError::JsonFallbackFieldNotLiteral { class, field } => write!(
                     f,
-                    "`{class}` has a `@json.fallback` field, so its other fields must be \
+                    "`{class}` has a `@baml.json.Fallback` field, so its other fields must be \
                      literals, and `{field}` is not one"
                 ),
                 TirTypeError::JsonFallbackUntaggedMember { fallback, member } => write!(
                     f,
-                    "`{fallback}` is this union's `@json.fallback` member, but `{}` has no \
+                    "`{fallback}` is this union's `@baml.json.Fallback` member, but `{}` has no \
                      literal field for its tag, so the union can't tell when an object is one. \
-                     Add a literal field such as `type: \"name\"`, or remove `@json.fallback`",
+                     Add a literal field such as `type: \"name\"`, or remove `@baml.json.Fallback`",
                     member.spell(vp)
                 ),
                 TirTypeError::InitThrowNotHandled {
@@ -3405,6 +3481,11 @@ impl TirTypeError {
                         "`return` is not allowed in a parameter default — a default is an \
                          expression evaluated when the argument is omitted, not part of the \
                          function body; its value is its last expression"
+                    ),
+                    ReturnContext::TagArgument => write!(
+                        f,
+                        "`return` is not allowed in a tag argument — tag arguments must be \
+                         compile-time constant expressions"
                     ),
                     ReturnContext::TemplateInterpolation => write!(
                         f,

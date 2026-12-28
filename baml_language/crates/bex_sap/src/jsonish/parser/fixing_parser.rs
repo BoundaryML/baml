@@ -5,9 +5,13 @@ use self::json_parse_state::JsonParseState;
 use super::ParseOptions;
 use crate::jsonish::{CompletionState, JsonishError, Value, value::Fixes};
 
+/// Maximum nested collection/paren depth accepted by the repair and multi-JSON
+/// parsers before returning [`JsonishError::DepthLimitReached`].
+pub(super) const MAX_COLLECTION_DEPTH: usize = 128;
+
 /// Distinguish positional data from grouping and function signatures in prose.
 /// Complete nonempty tuples need a comma; incomplete data can still stream.
-pub(super) fn is_tuple_start(mut chars: impl Iterator<Item = char>) -> bool {
+pub(super) fn is_tuple_start(mut chars: impl Iterator<Item = char>) -> Result<bool, JsonishError> {
     let mut stack = Vec::new();
     let mut quote = None;
     let mut escaped = false;
@@ -25,35 +29,50 @@ pub(super) fn is_tuple_start(mut chars: impl Iterator<Item = char>) -> bool {
             continue;
         }
         if c == ')' && stack.is_empty() {
-            return (comma || first.is_none())
-                && !matches!(chars.find(|c| !c.is_whitespace()), Some('=' | '-'));
+            return Ok((comma || first.is_none())
+                && !matches!(chars.find(|c| !c.is_whitespace()), Some('=' | '-')));
         }
         if !c.is_whitespace() && first.is_none() {
             first = Some(c);
         }
         match c {
             '"' | '\'' | '`' => quote = Some(c),
-            '(' => stack.push(')'),
-            '[' => stack.push(']'),
-            '{' => stack.push('}'),
+            '(' => {
+                if stack.len() >= MAX_COLLECTION_DEPTH {
+                    return Err(JsonishError::DepthLimitReached);
+                }
+                stack.push(')');
+            }
+            '[' => {
+                if stack.len() >= MAX_COLLECTION_DEPTH {
+                    return Err(JsonishError::DepthLimitReached);
+                }
+                stack.push(']');
+            }
+            '{' => {
+                if stack.len() >= MAX_COLLECTION_DEPTH {
+                    return Err(JsonishError::DepthLimitReached);
+                }
+                stack.push('}');
+            }
             ')' | ']' | '}' => {
                 if stack.pop() != Some(c) {
-                    return false;
+                    return Ok(false);
                 }
             }
             ',' if stack.is_empty() => comma = true,
-            ':' if stack.is_empty() => return false,
+            ':' if stack.is_empty() => return Ok(false),
             _ => {}
         }
     }
-    comma
+    Ok(comma
         || first.is_none_or(|c| {
             c.is_ascii_digit()
                 || matches!(
                     c,
                     '"' | '\'' | '`' | '-' | '[' | '{' | '(' | 't' | 'f' | 'n'
                 )
-        })
+        }))
 }
 
 pub(super) fn parse<'s>(
@@ -116,7 +135,7 @@ pub(super) fn parse<'s>(
             .map(|(_name, value, fixes)| Ok(vec![(value, fixes)]))
             .unwrap_or_else(|| unreachable!("We just checked the length")),
         _ => {
-            if state.completed_values.iter().all(|f| f.0 == "string") {
+            if state.completed_values.iter().all(|f| f.0 == "String") {
                 // If all the values are strings, return them as an array of strings
                 Ok(vec![(
                     Value::Array(
@@ -159,7 +178,7 @@ mod tests {
     #[test]
     fn tuple_openers_distinguish_data_from_function_text() {
         for tail in ["1, true)", "\"a\",)", ")", "1", "1,", "(1,), true)"] {
-            assert!(is_tuple_start(tail.chars()), "({tail}");
+            assert!(is_tuple_start(tail.chars()).unwrap(), "({tail}");
         }
         for tail in [
             "1)",
@@ -168,8 +187,13 @@ mod tests {
             "filters: object) => void",
             "a, b) -> int",
         ] {
-            assert!(!is_tuple_start(tail.chars()), "({tail}");
+            assert!(!is_tuple_start(tail.chars()).unwrap(), "({tail}");
         }
+        let deep = "(".repeat(MAX_COLLECTION_DEPTH + 10);
+        assert!(matches!(
+            is_tuple_start(deep.chars()),
+            Err(JsonishError::DepthLimitReached)
+        ));
     }
 
     #[test]

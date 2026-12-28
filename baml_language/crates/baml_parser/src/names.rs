@@ -203,7 +203,7 @@ mod tests {
             "2v _ ai anthropic assert await aws baml break catch catch_all catch_all_panics \
              class claude_code codex continue defer else enum env extends false for function \
              generator google if implement implements in instanceof interface is let log match \
-             my-auth null openai reflect requires retry_policy return root self spawn \
+             my-auth null openai reflect requires retry_policy return root sap self spawn \
              template_string test testing testset throw throws trace true typesafeai user \
              vercel while"
         );
@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(
             refused(Position::Dependency),
             "ai anthropic assert aws baml claude_code codex env google log openai \
-             reflect root testing trace typesafeai user vercel"
+             reflect root sap testing trace typesafeai user vercel"
         );
         assert_eq!(refused(Position::StdlibDependency), "env root");
     }

@@ -1,7 +1,6 @@
 [workspace]
 members = [
   "crates/*",
-  "forks/*",
   "sdks/cpp/sdkgen_cpp",
   "sdks/csharp/sdkgen_csharp",
   "sdks/go/sdkgen_go",
@@ -43,12 +42,6 @@ exclude = [
   "vendor/quanta",
   "vendor/cranelift-codegen",
   "vendor/cranelift-codegen-meta",
-  # Live system-test harnesses are intentionally outside the workspace. They
-  # enable native-only tokio/reqwest features such as `fs` and `rt-multi-thread`;
-  # keeping them out prevents workspace wasm builds from inheriting those
-  # unsupported features through resolver feature unification.
-  "forks/aws-config-systest",
-  "forks/google-cloud-auth-systest",
   # Rust SDK release-verification fixtures (a `baml.toml` BAML project + a
   # consumer smoke, not a crate); the `sdks/rust/*` members glob would
   # otherwise try to load it as a workspace member.
@@ -114,6 +107,7 @@ sdkgen_swift = { path = "sdks/swift/rust/sdkgen_swift" }
 sdkgen_go = { path = "sdks/go/sdkgen_go" }
 sdkgen_rust = { path = "sdks/rust/sdkgen_rust" }
 baml_sdkgen_types = { path = "crates/baml_sdkgen_types" }
+baml_sdkpool = { path = "crates/baml_sdkpool" }
 bridge_encode = { path = "crates/bridge_encode" }
 baml_compiler2_ast = { path = "crates/baml_compiler2_ast" }
 baml_compiler2_hir = { path = "crates/baml_compiler2_hir" }
@@ -126,7 +120,6 @@ baml_compiler2_visualization = { path = "crates/baml_compiler2_visualization" }
 baml_compiler_diagnostics = { path = "crates/baml_compiler_diagnostics" }
 bex_project = { path = "crates/bex_project", default-features = false }
 bex_engine = { path = "crates/bex_engine", default-features = false }
-sys_auth = { path = "crates/sys_auth" }
 sys_glob = { path = "crates/sys_glob" }
 sys_regex = { path = "crates/sys_regex" }
 sys_ops = { path = "crates/sys_ops", default-features = false }
@@ -144,6 +137,8 @@ baml_release = { path = "crates/baml_release" }
 bex2_abi = { path = "crates/bex2_abi" }
 bex2_async_io = { path = "crates/bex2_async_io" }
 bex2_blocking = { path = "crates/bex2_blocking" }
+bex2_boundary = { path = "crates/bex2_boundary" }
+bex2_embed = { path = "crates/bex2_embed" }
 bex2_heap = { path = "crates/bex2_heap" }
 bex2_heap_types = { path = "crates/bex2_heap_types" }
 bex2_heap_types_macros = { path = "crates/bex2_heap_types_macros" }
@@ -207,17 +202,6 @@ darwin-kperf-events = "0.1.0"
 anyhow = { version = "1" }
 async-trait = "0.1"
 askama = { version = "0.14.0" }
-# Slim, reqwest/serde-based replacements for the AWS SDK + Google Cloud auth
-# crates, living in `forks/`. They cover only what BAML needs (Bedrock Converse
-# and ConverseStream, AWS credential sources, and Google Cloud OAuth2 tokens
-# for Vertex AI) without
-# the Smithy runtime or the google-cloud-rust client stack. See
-# `forks/*/Cargo.toml`. The dependency keys keep the upstream crate names so
-# call sites import them unchanged; the `package` is the `forked_*` crate.
-aws-config = { path = "forks/aws-config", package = "forked_aws_config" }
-aws-sigv4 = { path = "forks/aws-sigv4", package = "forked_aws_sigv4" }
-aws-smithy-eventstream = { path = "forks/aws-smithy-eventstream", package = "forked_aws_smithy_eventstream" }
-google-cloud-auth = { path = "forks/google-cloud-auth", package = "forked_google_cloud_auth" }
 axum = { version = "0.8.4", default-features = false, features = [ "http1", "matched-path", "original-uri", "query", "tokio", "ws" ] }
 bitflags = "2"
 # Native `borsh` derives on the entire Program type graph (bex_vm_types +
@@ -312,7 +296,6 @@ fancy-regex = { version = "0.19" }
 # gitignore-aware directory walking (workspace project discovery in the LSP)
 ignore = { version = "0.4" }
 base64 = "0.22"
-crc32fast = "1.5"
 # LZ4 frames compress the bytecode that generated SDKs embed.
 lz4_flex = { version = "0.13" }
 bytecount = "0.6"
@@ -353,7 +336,6 @@ semver = { version = "1" }
 # The maintained fork of the archived serde_yaml, published by the YAML org;
 # package-renamed so `use serde_yaml::` imports stay unchanged.
 serde_yaml = { package = "yaml_serde", version = "0.10" }
-sha1 = "0.10"
 smallvec = { version = "1.15", features = [ "const_generics" ] }
 sqlparser = "0.62.0"
 # An 8-byte vector (length in the allocation): keeps `Object` within 64 bytes.

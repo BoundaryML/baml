@@ -827,7 +827,7 @@ where
     type Value = BamlStreamState<'s, 'v, 't, N>;
 }
 
-/// A class or enum that implements `baml.FromLlmOutput`: a model writes its
+/// A class or enum that implements `sap.FromLlmOutput`: a model writes its
 /// `Shape` in its place.
 ///
 /// The parser reads the input as `shape`, with its usual leniency, and keeps

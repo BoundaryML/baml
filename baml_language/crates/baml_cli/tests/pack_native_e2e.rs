@@ -981,14 +981,14 @@ fn pack_native_excludes_tests_and_panics_on_unimplemented_builtin() {
         r#"
 function main(call_unimplemented: bool = false) -> int {
     if (call_unimplemented) {
-        let _ = trace.current_span_id();
+        let _ = reflect.Class.builder("Probe");
     }
     42
 }
 
 test "unreachable test using unimplemented builtin" {
-    let s = trace.current_span_id();
-    assert.is_true(s == null);
+    let b = reflect.Class.builder("Unreachable");
+    assert.is_true(b.type().resolved() == null);
 }
 "#,
     );

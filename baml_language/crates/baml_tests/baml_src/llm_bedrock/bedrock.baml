@@ -1832,11 +1832,9 @@ test "bedrock_stream_http_errors" {
 // registers nothing and the run stays green; `llm_live_smoke` keeps the
 // overall `--profile live` selection non-empty.
 //
-// `amazon.nova-micro-v1:0` is the cheapest on-demand Bedrock model and is what
-// the signer's own systest harness targets
-// (`forks/aws-config-systest/src/main.rs:12-15`), so it is known-enabled on
-// this account. There is no `bedrock/` client shorthand yet, so the client is
-// constructed and handed to the agent explicitly.
+// `amazon.nova-micro-v1:0` is the cheapest on-demand Bedrock model and is
+// known-enabled on this account. There is no `bedrock/` client shorthand yet,
+// so the client is constructed and handed to the agent explicitly.
 
 function LiveBedrockEcho(question: string) -> string {
     client: "openai/gpt-4o-mini"

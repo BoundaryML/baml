@@ -114,6 +114,12 @@ pub struct RustPayloadVTable {
     pub type_id: fn() -> TypeId,
     pub drop_fn: unsafe extern "C" fn(*mut c_void),
     pub clone_fn: Option<unsafe extern "C" fn(*const c_void) -> *mut c_void>,
+    /// Optional value-equality comparison for immutable value-backed `rust class`es
+    /// (`baml.regex.Regex`, `baml.csv.Record`). `None` compares by pointer identity.
+    pub eq_fn: Option<unsafe extern "C" fn(*const c_void, *const c_void) -> bool>,
+    /// Optional deterministic 64-bit hash consistent with `eq_fn`
+    /// (`eq_fn(a, b) => hash_fn(a) == hash_fn(b)`). `None` hashes by object identity.
+    pub hash_fn: Option<unsafe extern "C" fn(*const c_void) -> u64>,
     /// Adds an owner to the payload, which then needs one more `drop_fn`.
     /// `None` if only the BAML object may own it.
     pub share_fn: Option<unsafe extern "C" fn(*const c_void)>,
@@ -198,6 +204,8 @@ impl<T: Send + Sync + 'static> ArcPayloadVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: Self::drop_arc,
         clone_fn: None,
+        eq_fn: None,
+        hash_fn: None,
         share_fn: Some(Self::share_arc),
         traced: None,
         drops_user_code: false,
@@ -237,6 +245,47 @@ impl<T: Clone + Send + Sync + 'static> ArcPayloadCloneableVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: ArcPayloadVTableStorage::<T>::drop_arc,
         clone_fn: Some(Self::clone_arc),
+        eq_fn: None,
+        hash_fn: None,
+        share_fn: Some(ArcPayloadVTableStorage::<T>::share_arc),
+        traced: None,
+        drops_user_code: false,
+    };
+}
+
+struct ArcPayloadEqVTableStorage<T>(PhantomData<T>);
+
+impl<T: PartialEq + core::hash::Hash + Send + Sync + 'static> ArcPayloadEqVTableStorage<T> {
+    #[expect(unsafe_code)]
+    unsafe extern "C" fn eq_arc(a: *const c_void, b: *const c_void) -> bool {
+        if a == b {
+            return true;
+        }
+        if a.is_null() || b.is_null() {
+            return false;
+        }
+        // SAFETY: `a` and `b` point to live `T` produced by `Arc::<T>::into_raw`.
+        unsafe { *a.cast::<T>() == *b.cast::<T>() }
+    }
+
+    #[expect(unsafe_code)]
+    unsafe extern "C" fn hash_arc(ptr: *const c_void) -> u64 {
+        use core::hash::Hasher as _;
+        if ptr.is_null() {
+            return 0;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        // SAFETY: `ptr` points to a live `T` produced by `Arc::<T>::into_raw`.
+        unsafe { (*ptr.cast::<T>()).hash(&mut hasher) };
+        hasher.finish()
+    }
+
+    const VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: TypeId::of::<T>,
+        drop_fn: ArcPayloadVTableStorage::<T>::drop_arc,
+        clone_fn: None,
+        eq_fn: Some(Self::eq_arc),
+        hash_fn: Some(Self::hash_arc),
         share_fn: Some(ArcPayloadVTableStorage::<T>::share_arc),
         traced: None,
         drops_user_code: false,
@@ -316,6 +365,8 @@ impl<T: TraceRustPayload> ArcPayloadTracedVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: ArcPayloadVTableStorage::<T>::drop_arc,
         clone_fn: None,
+        eq_fn: None,
+        hash_fn: None,
         // An owner outside the BAML heap could not keep its values alive.
         share_fn: None,
         traced: Some(&Self::TRACED_OPS),
@@ -343,6 +394,15 @@ pub const fn user_payload_vtable<T: Send + Sync + 'static>() -> &'static RustPay
 pub const fn arc_payload_vtable_cloneable<T: Clone + Send + Sync + 'static>()
 -> &'static RustPayloadVTable {
     &ArcPayloadCloneableVTableStorage::<T>::VTABLE
+}
+
+/// Returns a `'static` [`RustPayloadVTable`] for an immutable `PartialEq + Hash`
+/// payload stored as `Arc::into_raw(arc).cast_mut().cast::<c_void>()`, supporting
+/// value equality under `==` and consistent payload hashing.
+#[inline]
+pub const fn arc_payload_vtable_eq<T: PartialEq + core::hash::Hash + Send + Sync + 'static>()
+-> &'static RustPayloadVTable {
+    &ArcPayloadEqVTableStorage::<T>::VTABLE
 }
 
 /// Returns a `'static` [`RustPayloadVTable`] for a GC-traced payload stored as
@@ -480,5 +540,37 @@ mod tests {
         assert_eq!(drops.load(Ordering::Relaxed), 1);
         drop(forked);
         assert_eq!(drops.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    #[expect(unsafe_code)]
+    fn rust_payload_vtable_eq_and_hash_are_consistent() {
+        use std::{ffi::c_void, sync::Arc};
+
+        use super::{RustInstanceData, arc_payload_vtable_eq};
+
+        #[derive(PartialEq, Eq, Hash)]
+        struct Key(&'static str, i64);
+
+        let vt = arc_payload_vtable_eq::<Key>();
+        let mk = |k: Key| {
+            let raw = Arc::into_raw(Arc::new(k)).cast_mut().cast::<c_void>();
+            // SAFETY: `raw` was produced by `Arc::<Key>::into_raw`, matching `vt`.
+            unsafe { RustInstanceData::new(raw, Some(vt)) }
+        };
+        let a = mk(Key("alpha", 7));
+        let b = mk(Key("alpha", 7));
+        let c = mk(Key("beta", 7));
+        let eq_fn = vt.eq_fn.expect("eq vtable must set eq_fn");
+        let hash_fn = vt.hash_fn.expect("eq vtable must set hash_fn");
+        // SAFETY: all payloads are live `Key` instances produced by `Arc::into_raw`.
+        unsafe {
+            assert!(eq_fn(a.data().cast_const(), b.data().cast_const()));
+            assert!(!eq_fn(a.data().cast_const(), c.data().cast_const()));
+            assert_eq!(
+                hash_fn(a.data().cast_const()),
+                hash_fn(b.data().cast_const())
+            );
+        }
     }
 }

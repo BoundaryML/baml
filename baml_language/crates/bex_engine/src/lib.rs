@@ -284,7 +284,7 @@ struct RuntimeTypeOverlay {
     enum_definitions: indexmap::IndexMap<::sys_types::DefKey, sys_types::EnumDefinition>,
     enum_handles: indexmap::IndexMap<::sys_types::DefKey, bex_external_types::Handle>,
     /// What a model writes in place of each class instantiation or enum the
-    /// type arguments reach that implements `baml.FromLlmOutput`
+    /// type arguments reach that implements `sap.FromLlmOutput`
     /// ([`sys_types::SysOpContext::llm_shapes`]). Filled only for the ops that
     /// describe a model's answer.
     llm_shapes: indexmap::IndexMap<::sys_types::SapTy, ::sys_types::SapTy>,
@@ -2800,17 +2800,8 @@ impl BexEngine {
     /// to a sys-op. Type arguments are lowered as ordinary `Object::Type`
     /// arguments, so this is the last synchronous chokepoint before the permit
     /// is released for async work.
-    fn runtime_type_overlay(&self, vm: &BexVm, op: SysOp, args: &[Value]) -> RuntimeTypeOverlay {
+    fn runtime_type_overlay(&self, vm: &BexVm, _op: SysOp, args: &[Value]) -> RuntimeTypeOverlay {
         let mut overlay = RuntimeTypeOverlay::default();
-        // The ops that describe a model's answer describe a type that
-        // implements `baml.FromLlmOutput` by its shape.
-        let describes_answer = matches!(
-            op,
-            SysOp::BamlJsonSchema
-                | SysOp::AiInternalBuildOutputFormat
-                | SysOp::AiInternalRenderOutputFormat
-                | SysOp::AiInternalReachesMedia
-        );
         for value in args {
             let Some(type_ptr) = value.as_object_ptr() else {
                 continue;
@@ -2818,23 +2809,7 @@ impl BexEngine {
             let Object::Type(type_value) = vm.get_object(type_ptr) else {
                 continue;
             };
-            let mut reached = vec![type_value.ty.clone()];
-            if describes_answer {
-                for (ty, shape) in bex_vm::llm_shape::llm_shapes(vm, &type_value.ty) {
-                    let (Ok(ty), Ok(lane_shape)) = (
-                        ty.try_map_heads(&mut bex_vm_types::TypeHead::to_tagged_name),
-                        shape.try_map_heads(&mut bex_vm_types::TypeHead::to_tagged_name),
-                    ) else {
-                        continue;
-                    };
-                    overlay.llm_shapes.insert(ty.into(), lane_shape.into());
-                    // A shape can name declarations the type itself does not.
-                    reached.push(shape);
-                }
-            }
-            for ty in reached {
-                self.add_runtime_nominals(vm, &ty, &mut overlay);
-            }
+            self.add_runtime_nominals(vm, &type_value.ty, &mut overlay);
         }
         overlay
     }
@@ -7983,6 +7958,7 @@ impl BexEngine {
                                 baml_type::Name::new(&variant.name),
                                 bex_vm_types::RuntimeMountedVariantAttrs {
                                     docstring: variant.docstring.clone(),
+                                    json_rename: variant.json_rename.clone(),
                                 },
                             )
                         })
@@ -8910,6 +8886,7 @@ mod type_identity_tests {
                 owner: bex_vm_types::types::Owner::anonymous(),
                 telemetry_definition: bex_vm_types::DefinitionCell::default(),
                 redact: false,
+                tags: Vec::new(),
             })));
         let head = bex_vm_types::TypeHead::new(class, tag);
         let original = thread.vm.alloc_type(bex_vm_types::types::TypeValue::new(
@@ -9098,6 +9075,7 @@ mod type_identity_tests {
                     owner: bex_vm_types::types::Owner::anonymous(),
                     telemetry_definition: bex_vm_types::DefinitionCell::default(),
                     redact: false,
+                    tags: Vec::new(),
                 })));
         let original = source_thread
             .vm

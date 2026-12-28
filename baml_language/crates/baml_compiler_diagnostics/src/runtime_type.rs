@@ -277,7 +277,7 @@ pub fn unfillable_skip_field_at_render(field: &str, ty: &str) -> Diagnostic {
     Diagnostic::error(
         DiagnosticId::NonDataTypeAtRender,
         format!(
-            "the `@skip` field `{field}` has type `{ty}`, which has no empty value for it to hold, so its class cannot be rendered as an LLM output schema"
+            "the `@sap.Skip` field `{field}` has type `{ty}`, which has no empty value for it to hold, so its class cannot be rendered as an LLM output schema"
         ),
     )
 }
@@ -399,7 +399,7 @@ mod tests {
             (
                 unfillable_skip_field_at_render("Envelope.raw", "reflect.Type"),
                 "E0164",
-                "the `@skip` field `Envelope.raw` has type `reflect.Type`, which has no empty value for it to hold, so its class cannot be rendered as an LLM output schema",
+                "the `@sap.Skip` field `Envelope.raw` has type `reflect.Type`, which has no empty value for it to hold, so its class cannot be rendered as an LLM output schema",
             ),
             (
                 cyclic_type_at_render("Loop"),

@@ -6,7 +6,10 @@
 //! import below proves the symbol exists.
 
 use baml_sdk::forward_refs::round_trip_node_sync as _; // uninhabitable (required self-ref); import-only
-use baml_sdk::forward_refs::{Other, round_trip_other_sync};
+use baml_sdk::forward_refs::{
+    Other, RecList, RecListWithOther, round_trip_other_sync, round_trip_rec_list_sync,
+    round_trip_rec_list_with_other_sync,
+};
 
 #[test]
 fn test_forward_refs_round_trip_other() {
@@ -16,36 +19,27 @@ fn test_forward_refs_round_trip_other() {
 
 #[test]
 fn test_forward_refs_round_trip_rec_list() {
-    // DIVERGENCE(rust): `RecList = int | RecList[]` is a *recursive* alias —
-    // not representable as a plain Rust `type`, so codegen skips it (fail
-    // closed) and this round trip is inexpressible. Intended body if a
-    // dedicated recursive-alias representation ever lands (`RecList` as the
-    // generated recursive union):
-    //
-    //     let r = RecList::List(vec![
-    //         RecList::Int(1),
-    //         RecList::List(vec![RecList::Int(2), RecList::Int(3)]),
-    //     ]);
-    //     assert_eq!(round_trip_rec_list(r.clone()).unwrap(), r);
+    // `RecList = int | RecList[]`: the alias names its union's enum.
+    let r = RecList::RecListList(vec![
+        RecList::Int(1),
+        RecList::RecListList(vec![RecList::Int(2), RecList::Int(3)]),
+    ]);
+    assert_eq!(round_trip_rec_list_sync(r.clone()).unwrap(), r);
 }
 
 #[test]
 fn test_forward_refs_round_trip_rec_list_with_other() {
     // RecListWithOther = int | Other | RecListWithOther[]
-    //
-    // DIVERGENCE(rust): a recursive alias — same story as
-    // `test_round_trip_rec_list` above. Intended body should a recursive
-    // -alias representation land:
-    //
-    //     assert_eq!(
-    //         round_trip_rec_list_with_other(RecListWithOther::Int(1)).unwrap(),
-    //         RecListWithOther::Int(1)
-    //     );
-    //     let r = RecListWithOther::List(vec![
-    //         RecListWithOther::Int(1),
-    //         RecListWithOther::Int(2),
-    //     ]);
-    //     assert_eq!(round_trip_rec_list_with_other(r.clone()).unwrap(), r);
+    assert_eq!(
+        round_trip_rec_list_with_other_sync(RecListWithOther::Int(1)).unwrap(),
+        RecListWithOther::Int(1)
+    );
+    let r = RecListWithOther::RecListWithOtherList(vec![
+        RecListWithOther::Int(1),
+        RecListWithOther::Other(Other { v: 2 }),
+        RecListWithOther::RecListWithOtherList(vec![RecListWithOther::Int(3)]),
+    ]);
+    assert_eq!(round_trip_rec_list_with_other_sync(r.clone()).unwrap(), r);
 }
 
 #[test]

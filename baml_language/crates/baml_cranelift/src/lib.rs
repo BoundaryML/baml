@@ -153,6 +153,18 @@ pub fn compile_dynamic_scion(
     codegen::compile_dynamic_scion(plan, surface_bytes, target, *options)
 }
 
+/// Emits a standalone relocatable `.o` / `.obj` containing an exported
+/// read-only NUL-terminated byte blob (`data_symbol`) and its 64-bit
+/// little-endian length (`len_symbol`).
+pub fn emit_rodata_blob_object(
+    target: &TargetTriple,
+    data_symbol: &str,
+    len_symbol: &str,
+    bytes: &[u8],
+) -> Result<Vec<u8>, CompileError> {
+    codegen::emit_rodata_blob_object(target, data_symbol, len_symbol, bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
@@ -2471,6 +2483,107 @@ mod tests {
                 f.contains("iconst.i64 42"),
                 "normal branch for {triple} should keep returning 42:\nfunction {f}"
             );
+        }
+    }
+
+    #[test]
+    fn keep_alive_roots_local_in_user_stack_map_at_o0_and_o2() {
+        use baml_bcu::mir::IntrinsicOp;
+        use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol};
+
+        let make_program = |emit_keep_alive: bool| {
+            let class_id = TypeDefId::new(0);
+            let helper_id = FuncId::new(1);
+            let mut bb1_stmts = Vec::new();
+            if emit_keep_alive {
+                bb1_stmts.push(stmt(StatementKind::Intrinsic {
+                    op: IntrinsicOp::KeepAlive,
+                    args: vec![copy(1)],
+                }));
+            }
+            bb1_stmts.push(assign(0, Rvalue::Use(int(0))));
+
+            let answer_mir = body(
+                vec![
+                    tmp(RuntimeTy::Int),
+                    named("guard", class_rt(class_id)),
+                    tmp(RuntimeTy::Int),
+                ],
+                vec![
+                    block(
+                        0,
+                        vec![assign(1, new_class(class_id, Vec::new()))],
+                        call(helper_id, Vec::new(), 2, 1),
+                    ),
+                    block(1, bb1_stmts, Terminator::Return),
+                ],
+            );
+            let helper_mir = returns(vec![tmp(RuntimeTy::Int)], Rvalue::Use(int(0)));
+
+            linked_program(
+                "test_pkg",
+                vec![type_def("Guard", LocalTypeDecl::Class(class_decl(vec![])))],
+                Vec::new(),
+                vec![
+                    unfiled(free("answer"), bytecode(0, answer_mir)),
+                    unfiled(free("helper"), bytecode(0, helper_mir)),
+                ],
+            )
+        };
+
+        let stack_map_func_count = |object_bytes: &[u8]| -> u64 {
+            let file = object::File::parse(object_bytes).expect("parse object");
+            let sym = file
+                .symbols()
+                .find(|s| {
+                    s.name()
+                        .is_ok_and(|n| n == "baml_stack_maps" || n == "_baml_stack_maps")
+                })
+                .expect("baml_stack_maps symbol present");
+            let section = file
+                .section_by_index(sym.section_index().expect("section"))
+                .expect("section");
+            let data = section.data().expect("section data");
+            let off = usize::try_from(sym.address() - section.address())
+                .expect("section offset fits usize");
+            u64::from_le_bytes(data[off..off + 8].try_into().expect("u64 word"))
+        };
+
+        let with_ka = make_program(true);
+        let without_ka = make_program(false);
+
+        for triple in SHIPPED_TARGETS {
+            for opt_level in [OptLevel::Zero, OptLevel::Two] {
+                let opts = CompileOptions {
+                    opt_level,
+                    profile: RuntimeProfile::Release,
+                    emit_clif: true,
+                    emit_disassembly: false,
+                };
+
+                let obj_without = compile_for(&without_ka, triple, opts).unwrap_or_else(|e| {
+                    panic!("compile without keep_alive ({triple}, {opt_level:?}): {e:?}")
+                });
+                assert_eq!(
+                    stack_map_func_count(&obj_without.object),
+                    0,
+                    "without KeepAlive, dead class local should not appear in baml_stack_maps ({triple}, {opt_level:?})"
+                );
+
+                let obj_with = compile_for(&with_ka, triple, opts).unwrap_or_else(|e| {
+                    panic!("compile with keep_alive ({triple}, {opt_level:?}): {e:?}")
+                });
+                let clif = obj_with.clif.as_deref().expect("CLIF emitted");
+                let answer_clif = tail_fn(clif);
+                assert!(
+                    answer_clif.contains("stack_map=[") && answer_clif.contains("i128 @ ss"),
+                    "KeepAlive must keep class local in call stack_map at ({triple}, {opt_level:?}):\nfunction {answer_clif}"
+                );
+                assert!(
+                    stack_map_func_count(&obj_with.object) >= 1,
+                    "KeepAlive must survive codegen into compiled.buffer.user_stack_maps() / baml_stack_maps at ({triple}, {opt_level:?})"
+                );
+            }
         }
     }
 }

@@ -1760,3 +1760,270 @@ function f() -> int {
         "no error sentinel in a clean program; got:\n{tir}"
     );
 }
+
+#[test]
+fn typed_wildcard_match_exhaustiveness_narrowing_and_nested_patterns() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+interface Named {
+    name: string,
+}
+
+class Dog {
+    name: string,
+    bark: int,
+    implements Named {}
+}
+
+class Cat {
+    name: string,
+    lives: int,
+    implements Named {}
+}
+
+class Box {
+    value: int | string,
+}
+
+function union_exhaustive_and_narrowed(v: int | string) -> int {
+    match (v) {
+        let _: int => v + 1,
+        let _: string => v.length(),
+    }
+}
+
+function class_union_exhaustive(p: Dog | Cat) -> int {
+    match (p) {
+        let _: Dog => p.bark,
+        let _: Cat => p.lives,
+    }
+}
+
+function interface_narrowing(x: Named | int) -> int {
+    match (x) {
+        let _: Named => x.name.length(),
+        let _: int => x,
+    }
+}
+
+function nested_typed_wildcards(xs: (int | string)[], b: Box, pair: (int | string, string)) -> int {
+    let _: int[] = [];
+    let a = match (xs) {
+        [let _: int, ..] => 1,
+        _ => 2,
+    };
+    let c = match (b) {
+        Box { value: let _: string } => 3,
+        _ => 4,
+    };
+    let d = match (pair) {
+        (let _: int, let s: string) => s.length(),
+        _ => 0,
+    };
+    let _: (int[] | null) | bool = [];
+    a + c + d
+}
+"#,
+    );
+    let tir = render_tir(&db, file);
+    assert!(
+        !tir.contains("  !! ") && !tir.contains("!error"),
+        "typed wildcard patterns should typecheck cleanly and exhaustively, got:\n{tir}"
+    );
+}
+
+#[test]
+fn typed_wildcard_non_exhaustive_and_does_not_bind_underscore() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+function missing_bool(v: int | string | bool) -> int {
+    match (v) {
+        let _: int => 1,
+        let _: string => 2,
+    }
+}
+
+function unreachable_duplicate(v: int | string) -> int {
+    match (v) {
+        let _: int => 1,
+        let _: int => 2,
+        let _: string => 3,
+    }
+}
+"#,
+    );
+    let tir = render_tir(&db, file);
+    assert!(
+        tir.contains("non-exhaustive match"),
+        "missing bool branch must report non-exhaustive match, got:\n{tir}"
+    );
+    assert!(
+        tir.contains("unreachable arm"),
+        "duplicate `let _: int` arm must report unreachable arm, got:\n{tir}"
+    );
+
+    // Check initializer type mismatch on `let _: T = e` in isolation so another
+    // function's error cannot satisfy the assertion.
+    let mut db_mismatch = make_db();
+    let f_mismatch = db_mismatch.file(
+        "mismatch.baml",
+        r#"
+function stmt_type_mismatch() -> int {
+    let _: int = "nope";
+    0
+}
+"#,
+    );
+    let tir_mismatch = render_tir(&db_mismatch, f_mismatch);
+    assert!(
+        tir_mismatch.contains("  !! ") && tir_mismatch.contains("int"),
+        "mismatched `let _: int = \"nope\"` must report an int type-mismatch diagnostic, got:\n{tir_mismatch}"
+    );
+
+    // Ensure `let _: int` does not introduce a binding named `_` into scope.
+    let mut db2 = make_db();
+    let f2 = db2.file(
+        "no_bind.baml",
+        r#"
+function tries_to_use_wildcard(v: int | string) -> int {
+    match (v) {
+        let _: int => _ + 1,
+        let _: string => 0,
+    }
+}
+"#,
+    );
+    let errors = baml_parser::typed_parse_errors(&db2, f2);
+    let tir2 = render_tir(&db2, f2);
+    assert!(
+        !errors.is_empty() || tir2.contains("  !! ") || tir2.contains("!error"),
+        "`let _: int` must not introduce a usable `_` variable in scope, got:\n{tir2}"
+    );
+}
+
+#[test]
+fn global_set_variable_method_call_is_not_hijacked_by_set_alias() {
+    let mut db = make_db();
+    let file = db.file(
+        "global_set.baml",
+        r#"
+const set: int[] = [1, 2];
+
+function main() -> int {
+    set.length()
+}
+"#,
+    );
+    let parse_errors = baml_parser::typed_parse_errors(&db, file);
+    let ast = baml_compiler2_hir::file_ast(&db, file);
+    let idx = baml_compiler2_hir::file_semantic_index(&db, file);
+    assert!(
+        parse_errors.is_empty() && ast.diagnostics.is_empty() && idx.diagnostics().is_empty(),
+        "global `const set: int[]` should have zero parse/AST/HIR diagnostics, got: {:?} {:?} {:?}",
+        parse_errors,
+        ast.diagnostics,
+        idx.diagnostics()
+    );
+    let tir = render_tir(&db, file);
+    assert!(
+        !tir.contains("  !! ") && !tir.contains("!error"),
+        "top-level `const set: int[] = [1, 2]; set.length()` should resolve to Array.length, got:\n{tir}"
+    );
+
+    // Static constructors on the `set` alias still work when a global is named `set`.
+    let mut db2 = make_db();
+    let f2 = db2.file(
+        "global_set_ctor.baml",
+        r#"
+const set: set<int> = set.from([1, 2]);
+
+function main() -> int {
+    set.length()
+}
+"#,
+    );
+    let parse_errors2 = baml_parser::typed_parse_errors(&db2, f2);
+    let ast2 = baml_compiler2_hir::file_ast(&db2, f2);
+    let idx2 = baml_compiler2_hir::file_semantic_index(&db2, f2);
+    assert!(
+        parse_errors2.is_empty() && ast2.diagnostics.is_empty() && idx2.diagnostics().is_empty(),
+        "global `const set: set<int> = set.from([1, 2])` should have zero parse/AST/HIR diagnostics, got: {:?} {:?} {:?}",
+        parse_errors2,
+        ast2.diagnostics,
+        idx2.diagnostics()
+    );
+    let mut checked_lets = 0usize;
+    for &scope_id in &idx2.scope_ids {
+        let Some(owner @ baml_compiler2_hir::body::BodyOwnerId::Let(_)) =
+            baml_compiler2_hir_ty::ide::owner_for_scope(&db2, scope_id)
+        else {
+            continue;
+        };
+        checked_lets += 1;
+        let let_inf = baml_compiler2_hir_ty::infer::infer_body(&db2, owner);
+        assert!(
+            let_inf.diagnostics.is_empty(),
+            "global `const set: set<int> = set.from([1, 2])` initializer should typecheck with zero diagnostics, got: {:?}",
+            let_inf.diagnostics
+        );
+    }
+    assert!(
+        checked_lets >= 1,
+        "expected at least one top-level `const set` binding scope"
+    );
+    let tir2 = render_tir(&db2, f2);
+    assert!(
+        !tir2.contains("  !! ") && !tir2.contains("!error"),
+        "top-level `const set: set<int> = set.from([1, 2]); set.length()` should typecheck cleanly, got:\n{tir2}"
+    );
+}
+
+#[test]
+fn captured_local_is_not_narrowed_by_typed_wildcard_match() {
+    // A local captured by a closure/task could be mutated concurrently, so
+    // `let _: int => ...` must NOT narrow `v` (it requires an explicit rebind).
+    let mut db = make_db();
+    let f = db.file(
+        "captured_wildcard_narrow.baml",
+        r#"
+function classify(v: int | string) -> string {
+    let mutate = () -> { v = 10; };
+    mutate();
+    match (v) {
+        let _: int => `int:${v + 1}`,
+        let _: string => `str:${v.length()}`,
+    }
+}
+"#,
+    );
+    let tir = render_tir(&db, f);
+    assert!(
+        tir.contains("  !! "),
+        "captured local `v` must not narrow under `let _: T` match arm, got:\n{tir}"
+    );
+
+    // Explicit rebinding on the same captured `v` is sound and compiles cleanly.
+    let mut db2 = make_db();
+    let f2 = db2.file(
+        "captured_rebind_match.baml",
+        r#"
+function classify(v: int | string) -> string {
+    let mutate = () -> { v = 10; };
+    mutate();
+    match (v) {
+        let n: int => `int:${n + 1}`,
+        let s: string => `str:${s.length()}`,
+    }
+}
+"#,
+    );
+    let tir2 = render_tir(&db2, f2);
+    assert!(
+        !tir2.contains("  !! ") && !tir2.contains("!error"),
+        "explicit rebind on captured `v` should typecheck cleanly, got:\n{tir2}"
+    );
+}

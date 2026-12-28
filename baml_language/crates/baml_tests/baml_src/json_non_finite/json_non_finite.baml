@@ -100,8 +100,14 @@ function decode_message<T>(text: string) -> string {
 }
 
 test "a number past float does not parse (B-1818)" {
-    assert.equal(parse_message("1e400"), "number out of range at line 1 column 5");
-    assert.equal(parse_message("[1, -2.5e999]"), "number out of range at line 1 column 12");
+    assert.equal(
+        parse_message("1e400"),
+        "number out of range at line 1 column 5",
+    );
+    assert.equal(
+        parse_message("[1, -2.5e999]"),
+        "number out of range at line 1 column 12",
+    );
     assert.equal(
         decode_message<float>("1e400"),
         "ParseError: number out of range at line 1 column 5",
@@ -147,29 +153,24 @@ test "each value with no JSON form names its reason" {
     assert.equal(from_reason(bytes), "uint8array");
     assert.equal(stringify_reason([bytes]).split(" ").at(0), "uint8array");
     assert.equal(from_reason(returns_one), "function");
-    assert.equal(
-        from_reason((x: int) -> int {
-            x + 1
-        }),
-        "function",
-    );
+    assert.equal(from_reason((x: int) -> int { x + 1 }), "function");
     assert.equal(from_reason({ "f": returns_one }), "function");
     let task = spawn { 1 };
     assert.equal(from_reason(task), "future");
     let _ = await task;
-    let keyed: map<int, string> = {};
-    keyed[1] = "one";
+    let keyed: map<float, string> = {};
+    keyed[1.5] = "one";
     assert.equal(from_reason(keyed), "map_key")
 }
 
-// A `json` value `baml.sap.coerce` reads, or a prompt carries in a cache
+// A `json` value `sap.coerce` reads, or a prompt carries in a cache
 // delimiter or a role's metadata, becomes JSON for the parser or the model,
 // which has no NaN and no value that contains itself either. `coerce` raises
 // its `ParseError`; a prompt panics, since its functions declare no error.
 
 function coerce_message(value: json) -> string {
     {
-        let _ = baml.sap.coerce<float[]>(value);
+        let _ = sap.coerce<float[]>(value);
         "coerced"
     } catch (e) {
         baml.errors.ParseError => e.message,

@@ -13,7 +13,10 @@ use baml_bcu::{
     mangle_rust_free_fn, mangle_rust_method,
     mir::{MirFunctionKind, RuntimeSignature},
 };
-use baml_type::{Literal, RealizedTy, TyTemplate, WireName, wire::Digest};
+use baml_type::{
+    Literal, RealizedTy, TyTemplate, WireName,
+    wire::{Digest, Locator},
+};
 
 use crate::ident::to_pascal_case;
 
@@ -21,6 +24,7 @@ use crate::ident::to_pascal_case;
 const RUNTIME_CRATE: &str = "baml_runtime";
 
 const REFLECT_MODULE: &str = "reflect";
+const SAP_MODULE: &str = "sap";
 
 /// Where a type of the standard library is in `std_common_bindings`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -41,6 +45,21 @@ impl TypePath {
         let mut modules = vec![REFLECT_MODULE.to_owned()];
         modules.extend(strings(namespace));
         Self::new(modules, name)
+    }
+
+    fn in_sap(namespace: &[Name], name: &Name) -> Self {
+        let mut modules = vec![SAP_MODULE.to_owned()];
+        modules.extend(strings(namespace));
+        Self::new(modules, name)
+    }
+
+    fn in_package(lang: LangPackage, namespace: &[Name], name: &Name) -> Self {
+        match lang {
+            LangPackage::Baml => Self::new(strings(namespace), name),
+            LangPackage::Reflect => Self::in_reflect(namespace, name),
+            LangPackage::Sap => Self::in_sap(namespace, name),
+            other => panic!("unsupported stdlib package in std_crates: {other:?}"),
+        }
     }
 }
 
@@ -216,22 +235,30 @@ pub(super) struct Plan {
     pub(super) crates: BTreeMap<String, StdCrate>,
 }
 
-pub(super) fn plan(baml: &BcuModule, reflect: &BcuMeta) -> Plan {
+pub(super) fn plan(baml: &BcuModule, sap: &BcuModule, reflect: &BcuMeta) -> Plan {
     let mut declared = BTreeMap::new();
-    let own_types = declare_own_types(baml, &mut declared);
-    declare_reflect_types(reflect, &mut declared);
+    let mut type_deps = BTreeMap::new();
+    let baml_types = declare_module_types(LangPackage::Baml, baml, &mut declared, &mut type_deps);
+    let sap_types = declare_module_types(LangPackage::Sap, sap, &mut declared, &mut type_deps);
+    declare_reflect_types(reflect, &mut declared, &mut type_deps);
+
+    let reachable = collect_reachable_types(
+        &declared,
+        &type_deps,
+        &[(baml, &baml_types), (sap, &sap_types)],
+    );
 
     let mut planner = Planner {
         declared: &declared,
-        own_types,
-        package: package_symbol(LangPackage::Baml),
         types: BTreeMap::new(),
         literals: HashMap::new(),
         owned_classes: HashMap::new(),
     };
-    planner.define_types();
-    planner.find_owned_classes();
-    let crates = planner.plan_crates(baml);
+    planner.define_types(&reachable);
+    planner.find_owned_classes(&reachable);
+    let mut crates = BTreeMap::new();
+    planner.plan_crates_for(LangPackage::Baml, baml, &baml_types, &mut crates);
+    planner.plan_crates_for(LangPackage::Sap, sap, &sap_types, &mut crates);
     Plan {
         types: planner.types,
         crates,
@@ -258,90 +285,243 @@ enum Declared {
 }
 
 /// Returns the path of each [`TypeDefId`].
-fn declare_own_types(
-    baml: &BcuModule,
+fn declare_module_types(
+    lang: LangPackage,
+    module: &BcuModule,
     declared: &mut BTreeMap<TypePath, Declared>,
+    type_deps: &mut BTreeMap<TypePath, Vec<TypePath>>,
 ) -> Vec<TypePath> {
-    let package = package_symbol(LangPackage::Baml);
-    let own = baml
+    let package = package_symbol(lang);
+    let own = module
         .type_defs
         .locals()
         .iter()
-        .map(|def| TypePath::new(strings(&def.namespace), &def.name));
-    let imported = baml
-        .type_defs
-        .imports()
-        .iter()
-        .map(|def| TypePath::in_reflect(def.0.namespace(), def.0.name()));
+        .map(|def| TypePath::in_package(lang, &def.namespace, &def.name));
+    let imported = module.type_defs.imports().iter().map(|def| {
+        let dep_idx = def
+            .0
+            .slot()
+            .dependency_index()
+            .expect("imported type must name a dependency slot");
+        let Locator::Prelude(dep_lang) = module.dependencies.entries[dep_idx] else {
+            panic!("stdlib module depends on non-prelude package");
+        };
+        TypePath::in_package(dep_lang, def.0.namespace(), def.0.name())
+    });
     let paths: Vec<TypePath> = own.chain(imported).collect();
 
-    for (def, path) in baml.type_defs.locals().iter().zip(&paths) {
+    for (def, path) in module.type_defs.locals().iter().zip(&paths) {
+        let baml_namespace = strings(&def.namespace);
         let declaration = match &def.decl {
-            LocalTypeDecl::Class(class) => Declared::Class {
-                symbol: mangle_class_symbol(&package, &path.modules, &path.name),
-                is_rust: class.rust.is_some(),
-                crate_name: class
-                    .rust
-                    .as_ref()
-                    .and_then(|rust| rust.crate_name.as_ref())
-                    .map(ToString::to_string),
-                is_panic: class.is_panic,
-                fields: (class.rust.is_none() && class.generic_param_count == 0).then(|| {
-                    class
-                        .fields
-                        .iter()
-                        .map(|field| (field.name.to_string(), with_paths(&field.template, &paths)))
-                        .collect()
-                }),
-            },
+            LocalTypeDecl::Class(class) => {
+                let mut deps = Vec::new();
+                for field in &class.fields {
+                    field
+                        .template
+                        .visit_heads(&mut |id| deps.push(paths[id.as_usize()].clone()));
+                }
+                if !deps.is_empty() {
+                    type_deps.insert(path.clone(), deps);
+                }
+                Declared::Class {
+                    symbol: mangle_class_symbol(&package, &baml_namespace, &path.name),
+                    is_rust: class.rust.is_some(),
+                    crate_name: class
+                        .rust
+                        .as_ref()
+                        .and_then(|rust| {
+                            rust.crate_name
+                                .as_deref()
+                                .or_else(|| lang.default_rust_crate())
+                        })
+                        .map(ToOwned::to_owned),
+                    is_panic: class.is_panic,
+                    fields: (class.rust.is_none() && class.generic_param_count == 0).then(|| {
+                        class
+                            .fields
+                            .iter()
+                            .map(|field| {
+                                (field.name.to_string(), with_paths(&field.template, &paths))
+                            })
+                            .collect()
+                    }),
+                }
+            }
             LocalTypeDecl::Enum(def) => Declared::Enum {
-                symbol: mangle_enum_symbol(&package, &path.modules, &path.name),
+                symbol: mangle_enum_symbol(&package, &baml_namespace, &path.name),
                 name: path.to_string(),
                 variants: def.variants.iter().map(|v| v.name.to_string()).collect(),
             },
-            LocalTypeDecl::RecursiveTypeAlias { .. } | LocalTypeDecl::Interface(_) => continue,
+            LocalTypeDecl::RecursiveTypeAlias { definition } => {
+                let mut deps = Vec::new();
+                definition.visit_heads(&mut |id| deps.push(paths[id.as_usize()].clone()));
+                if !deps.is_empty() {
+                    type_deps.insert(path.clone(), deps);
+                }
+                continue;
+            }
+            LocalTypeDecl::Interface(_) => continue,
         };
         declared.insert(path.clone(), declaration);
     }
     paths
 }
 
-fn declare_reflect_types(reflect: &BcuMeta, declared: &mut BTreeMap<TypePath, Declared>) {
+fn declare_reflect_types(
+    reflect: &BcuMeta,
+    declared: &mut BTreeMap<TypePath, Declared>,
+    type_deps: &mut BTreeMap<TypePath, Vec<TypePath>>,
+) {
     let package = package_symbol(LangPackage::Reflect);
     for (namespace, types) in &reflect.rows.types {
         let modules = strings(namespace);
         for (name, exported) in types {
+            let path = TypePath::in_reflect(namespace, name);
             let declaration = match exported {
                 ExportedType::Class {
                     body,
                     generic_params,
                     is_panic,
                     ..
-                } => Declared::Class {
-                    symbol: mangle_class_symbol(&package, &modules, name.as_str()),
-                    is_rust: body.is_rust_type(),
-                    crate_name: None,
-                    is_panic: *is_panic,
-                    fields: match body {
-                        ExportedClassBody::Fields(fields) if generic_params.is_empty() => Some(
-                            fields
-                                .iter()
-                                .map(|(field, ty, _)| (field.to_string(), reflect_template(ty)))
-                                .collect(),
-                        ),
-                        _ => None,
-                    },
-                },
+                } => {
+                    if let ExportedClassBody::Fields(fields) = body {
+                        let mut deps = Vec::new();
+                        for (_, ty, _) in fields {
+                            ty.visit_heads(&mut |wire| {
+                                deps.push(TypePath::in_reflect(wire.namespace(), wire.name()));
+                            });
+                        }
+                        if !deps.is_empty() {
+                            type_deps.insert(path.clone(), deps);
+                        }
+                    }
+                    Declared::Class {
+                        symbol: mangle_class_symbol(&package, &modules, name.as_str()),
+                        is_rust: body.is_rust_type(),
+                        crate_name: None,
+                        is_panic: *is_panic,
+                        fields: match body {
+                            ExportedClassBody::Fields(fields) if generic_params.is_empty() => Some(
+                                fields
+                                    .iter()
+                                    .map(|(field, ty, _)| (field.to_string(), reflect_template(ty)))
+                                    .collect(),
+                            ),
+                            _ => None,
+                        },
+                    }
+                }
                 ExportedType::Enum { variants, .. } => Declared::Enum {
                     symbol: mangle_enum_symbol(&package, &modules, name.as_str()),
                     name: TypePath::new(modules.clone(), name).to_string(),
                     variants: strings(variants),
                 },
-                ExportedType::TypeAlias { .. } | ExportedType::Interface { .. } => continue,
+                ExportedType::TypeAlias { resolved, .. } => {
+                    let mut deps = Vec::new();
+                    resolved.visit_heads(&mut |wire| {
+                        deps.push(TypePath::in_reflect(wire.namespace(), wire.name()));
+                    });
+                    if !deps.is_empty() {
+                        type_deps.insert(path, deps);
+                    }
+                    continue;
+                }
+                ExportedType::Interface { .. } => continue,
             };
-            declared.insert(TypePath::in_reflect(namespace, name), declaration);
+            declared.insert(path, declaration);
         }
     }
+}
+
+/// Returns every stdlib type reachable from `std_*` crate `rust class`es,
+/// `rust function` signatures (owner class, params, return type, throws type),
+/// and panic classes (which populate `Panic`, `AsyncPanic`, and `OwnedPanic`),
+/// transitively through class fields, recursive type aliases, unions, generic
+/// arguments, and function types.
+fn collect_reachable_types(
+    declared: &BTreeMap<TypePath, Declared>,
+    type_deps: &BTreeMap<TypePath, Vec<TypePath>>,
+    modules: &[(&BcuModule, &[TypePath])],
+) -> BTreeSet<TypePath> {
+    let mut reachable = BTreeSet::new();
+    let mut worklist = Vec::new();
+    let mut enqueue = |path: TypePath| {
+        if reachable.insert(path.clone()) {
+            worklist.push(path);
+        }
+    };
+
+    // Panic classes are always needed for `Panic`, `AsyncPanic`, and `OwnedPanic`,
+    // which any `std_*` crate may construct at runtime without listing them in `throws`.
+    for (path, decl) in declared {
+        if matches!(decl, Declared::Class { is_panic: true, .. }) {
+            enqueue(path.clone());
+        }
+    }
+
+    for &(module, own_types) in modules {
+        for path in own_types.iter().take(module.type_defs.local_len()) {
+            if let Some(Declared::Class {
+                crate_name: Some(crate_name),
+                ..
+            }) = declared.get(path)
+                && crate_name != RUNTIME_CRATE
+            {
+                enqueue(path.clone());
+            }
+        }
+
+        for function in module.funcs.locals() {
+            let MirFunctionKind::Builtin {
+                rust: Some(rust), ..
+            } = &function.body.kind
+            else {
+                continue;
+            };
+            let (owner_class, class_crate) = match &function.key {
+                FuncKey::Free(_) => (None, None),
+                FuncKey::Method { class, .. } => {
+                    let path = &own_types[class.as_usize()];
+                    let class_crate = match declared.get(path) {
+                        Some(Declared::Class { crate_name, .. }) => crate_name.as_deref(),
+                        _ => None,
+                    };
+                    (Some(path), class_crate)
+                }
+                _ => continue,
+            };
+            let crate_name = rust.crate_name.as_ref().map(Name::as_str).or(class_crate);
+            if crate_name == Some(RUNTIME_CRATE) {
+                continue;
+            }
+            if let Some(owner_path) = owner_class {
+                enqueue(owner_path.clone());
+            }
+            if let Some(signature) = &function.body.signature {
+                for ty in &signature.param_types {
+                    ty.visit_heads(&mut |id| enqueue(own_types[id.as_usize()].clone()));
+                }
+                signature
+                    .return_type
+                    .visit_heads(&mut |id| enqueue(own_types[id.as_usize()].clone()));
+                signature
+                    .throws_type
+                    .visit_heads(&mut |id| enqueue(own_types[id.as_usize()].clone()));
+            }
+        }
+    }
+
+    while let Some(path) = worklist.pop() {
+        if let Some(deps) = type_deps.get(&path) {
+            for dep in deps {
+                if reachable.insert(dep.clone()) {
+                    worklist.push(dep.clone());
+                }
+            }
+        }
+    }
+
+    reachable
 }
 
 fn package_symbol(package: LangPackage) -> String {
@@ -366,8 +546,6 @@ fn reflect_template(ty: &baml_type::Ty<WireName>) -> Template {
 
 struct Planner<'a> {
     declared: &'a BTreeMap<TypePath, Declared>,
-    own_types: Vec<TypePath>,
-    package: String,
     types: BTreeMap<TypePath, TypeDef>,
     /// The enum of each set of string literals in a module.
     literals: HashMap<(Vec<String>, BTreeSet<String>), TypePath>,
@@ -375,8 +553,11 @@ struct Planner<'a> {
 }
 
 impl Planner<'_> {
-    fn define_types(&mut self) {
-        for (path, declaration) in self.declared {
+    fn define_types(&mut self, reachable: &BTreeSet<TypePath>) {
+        for path in reachable {
+            let Some(declaration) = self.declared.get(path) else {
+                continue;
+            };
             let def = match declaration {
                 Declared::Class {
                     symbol,
@@ -410,9 +591,11 @@ impl Planner<'_> {
         }
     }
 
-    fn find_owned_classes(&mut self) {
-        for path in self.declared.keys() {
-            class_is_owned(path, &self.types, &mut self.owned_classes);
+    fn find_owned_classes(&mut self, reachable: &BTreeSet<TypePath>) {
+        for path in reachable {
+            if self.types.contains_key(path) {
+                class_is_owned(path, &self.types, &mut self.owned_classes);
+            }
         }
         for (path, def) in &mut self.types {
             if let TypeDef::Class { is_owned, .. } = def {
@@ -530,10 +713,21 @@ impl Planner<'_> {
         StdTy::Enum(path)
     }
 
-    fn plan_crates(&mut self, baml: &BcuModule) -> BTreeMap<String, StdCrate> {
-        let mut crates: BTreeMap<String, StdCrate> = BTreeMap::new();
+    fn plan_crates_for(
+        &mut self,
+        lang: LangPackage,
+        module: &BcuModule,
+        own_types: &[TypePath],
+        crates: &mut BTreeMap<String, StdCrate>,
+    ) {
+        let package = package_symbol(lang);
+        let module_prefix: &[&str] = match lang {
+            LangPackage::Baml => &[],
+            LangPackage::Sap => &[SAP_MODULE],
+            other => panic!("unsupported stdlib package in std_crates: {other:?}"),
+        };
         // In the order of the source, unlike `declared`.
-        for path in &self.own_types {
+        for path in own_types.iter().take(module.type_defs.local_len()) {
             if let Some(Declared::Class {
                 crate_name: Some(crate_name),
                 ..
@@ -545,35 +739,45 @@ impl Planner<'_> {
             }
         }
 
-        for function in baml.funcs.locals() {
+        for function in module.funcs.locals() {
             let MirFunctionKind::Builtin {
                 rust: Some(rust), ..
             } = &function.body.kind
             else {
                 continue;
             };
-            if let Some((crate_name, owner, function)) = self.plan_function(function, rust) {
+            if let Some((crate_name, owner, function)) =
+                self.plan_function(lang, &package, module_prefix, own_types, function, rust)
+            {
                 let traits = &mut crates.entry(crate_name).or_default().traits;
                 traits.entry(owner).or_default().push(function);
             }
         }
-        crates
     }
 
     /// Returns the crate and the trait of the function too, or `None` if it is
     /// part of the runtime.
     fn plan_function(
         &mut self,
+        lang: LangPackage,
+        package: &str,
+        module_prefix: &[&str],
+        own_types: &[TypePath],
         function: &LocalFunc,
         rust: &RustFnMeta,
     ) -> Option<(String, TraitOwner, RustFn)> {
-        let (owner, name, class_crate) = match &function.key {
+        let (owner, baml_namespace, name, class_crate) = match &function.key {
             FuncKey::Free(wire) => {
-                let owner = TraitOwner::Namespace(strings(wire.namespace()));
-                (owner, wire.name().to_string(), None)
+                let baml_namespace = strings(wire.namespace());
+                let mut modules: Vec<String> =
+                    module_prefix.iter().map(|s| (*s).to_owned()).collect();
+                modules.extend(baml_namespace.iter().cloned());
+                let owner = TraitOwner::Namespace(modules);
+                (owner, baml_namespace, wire.name().to_string(), None)
             }
             FuncKey::Method { class, name } => {
-                let path = &self.own_types[class.as_usize()];
+                let path = &own_types[class.as_usize()];
+                let baml_namespace = path.modules[module_prefix.len()..].to_vec();
                 let Declared::Class {
                     is_rust,
                     crate_name,
@@ -586,7 +790,7 @@ impl Planner<'_> {
                     path: path.clone(),
                     is_rust: *is_rust,
                 };
-                (owner, name.to_string(), crate_name.clone())
+                (owner, baml_namespace, name.to_string(), crate_name.clone())
             }
             other => panic!("{other:?} cannot be a `rust function`"),
         };
@@ -595,6 +799,7 @@ impl Planner<'_> {
             .as_ref()
             .map(ToString::to_string)
             .or(class_crate)
+            .or_else(|| lang.default_rust_crate().map(ToOwned::to_owned))
             .unwrap_or_else(|| panic!("`rust function {name}` does not say which crate it is in"));
         if crate_name == RUNTIME_CRATE {
             return None;
@@ -604,12 +809,25 @@ impl Planner<'_> {
             .signature
             .as_ref()
             .unwrap_or_else(|| panic!("`rust function {name}` has no signature"));
-        let function = self.plan_signature(&crate_name, &owner, name, rust, signature);
+        let function = self.plan_signature(
+            package,
+            &baml_namespace,
+            own_types,
+            &crate_name,
+            &owner,
+            name,
+            rust,
+            signature,
+        );
         Some((crate_name, owner, function))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn plan_signature(
         &mut self,
+        package: &str,
+        baml_namespace: &[String],
+        own_types: &[TypePath],
         crate_name: &str,
         owner: &TraitOwner,
         name: String,
@@ -618,9 +836,9 @@ impl Planner<'_> {
     ) -> RustFn {
         let module = owner.modules();
         let (symbol, rust_class) = match owner {
-            TraitOwner::Namespace(_) => (mangle_rust_free_fn(&self.package, module, &name), None),
+            TraitOwner::Namespace(_) => (mangle_rust_free_fn(package, baml_namespace, &name), None),
             TraitOwner::Class { path, is_rust } => (
-                mangle_rust_method(&self.package, module, &path.name, &name),
+                mangle_rust_method(package, baml_namespace, &path.name, &name),
                 is_rust.then_some(path),
             ),
         };
@@ -633,11 +851,19 @@ impl Planner<'_> {
             .skip(usize::from(takes_self))
             .map(|(param, ty)| {
                 let param = if param == "self" { "this" } else { param };
-                (param.to_owned(), self.lower_own(ty, module, param))
+                (
+                    param.to_owned(),
+                    self.lower_own(own_types, ty, module, param),
+                )
             })
             .collect();
-        let return_ty = self.lower_own(&signature.return_type, module, &format!("{name}_return"));
-        let throws = self.plan_throws(&name, module, &signature.throws_type);
+        let return_ty = self.lower_own(
+            own_types,
+            &signature.return_type,
+            module,
+            &format!("{name}_return"),
+        );
+        let throws = self.plan_throws(own_types, &name, module, &signature.throws_type);
 
         let is_owned = |ty: &StdTy| ty.is_owned(&mut |path| self.owned_classes[path]);
         // A `rust class` is a plain Rust value in its own crate.
@@ -690,21 +916,23 @@ impl Planner<'_> {
 
     fn lower_own(
         &mut self,
+        own_types: &[TypePath],
         template: &TyTemplate<TypeDefId>,
         module: &[String],
         hint: &str,
     ) -> StdTy {
-        let template = with_paths(template, &self.own_types);
+        let template = with_paths(template, own_types);
         self.lower(&template, module, hint)
     }
 
     fn plan_throws(
         &mut self,
+        own_types: &[TypePath],
         function: &str,
         module: &[String],
         throws: &TyTemplate<TypeDefId>,
     ) -> Throws {
-        let throws = with_paths(throws, &self.own_types);
+        let throws = with_paths(throws, own_types);
         let mut members = Vec::new();
         union_members(&throws, &mut members);
         let mut types: Vec<StdTy> = Vec::new();

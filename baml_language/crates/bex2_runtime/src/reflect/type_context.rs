@@ -266,6 +266,45 @@ impl<'a> RuntimeTypeContext<'a> {
         None
     }
 
+    /// Resolves the realized associated type `member_name` on `concrete_ty`'s
+    /// implementation of `iface<iface_args>`, ignoring any associated-type pins
+    /// on the interface request. Returns `None` if `concrete_ty` does not
+    /// implement `iface<iface_args>` or `iface` has no such associated type.
+    pub(crate) fn associated_type(
+        self,
+        concrete_ty: &RealizedTy<TypeHead>,
+        iface: TypeHead,
+        iface_args: &[RealizedTy<TypeHead>],
+        member_name: &str,
+    ) -> Option<RealizedTy<TypeHead>> {
+        if matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown) {
+            return None;
+        }
+        if self
+            .well_known(WellKnownHead::AnyFunction)
+            .is_some_and(|head| head == iface)
+        {
+            if !iface_args.is_empty() {
+                return None;
+            }
+            let RealizedTy::Function { ret, throws, .. } = concrete_ty else {
+                return None;
+            };
+            return match member_name {
+                "Returns" => Some((**ret).clone()),
+                "Throws" => Some((**throws).clone()),
+                _ => None,
+            };
+        }
+        let iface_ptr = as_interface_ptr(iface)?;
+        let name = Name::new(member_name);
+        let member_idx = self.assoc_index(iface_ptr, &name)?;
+        let (rule, bound_args) = self.resolve_implements_rule(concrete_ty, iface, iface_args)?;
+        let rule_assoc = unsafe { rule.interface_assoc.as_slice_unchecked() };
+        let binding = rule_assoc.iter().find(|b| b.member.raw() == member_idx)?;
+        binding.ty.substitute(&bound_args, &self).ok()
+    }
+
     pub(crate) fn resolve_implements_rule(
         &self,
         concrete_ty: &RealizedTy<TypeHead>,
@@ -380,9 +419,15 @@ impl<'a> RuntimeTypeContext<'a> {
         if rule_iface_args.len() != requested_args.len() {
             return None;
         }
-        for (pat, arg) in rule_iface_args.iter().zip(requested_args.iter()) {
-            if !self.match_template(pat, arg, &mut bindings) {
-                return None;
+        // Only unify `rule.interface_args` when `for_ty_pattern` left type parameters
+        // unbound (`implements<T, E> Modifier<T, E> for Limit`). When every slot is
+        // already bound, `interface_request_matches` checks semantic equivalence after
+        // substituting (handling collapsed unions like `never | never == never`).
+        if bindings.slots.iter().any(Option::is_none) && !requested_args.is_empty() {
+            for (pat, arg) in rule_iface_args.iter().zip(requested_args.iter()) {
+                if !self.match_template(pat, arg, &mut bindings) {
+                    return None;
+                }
             }
         }
 

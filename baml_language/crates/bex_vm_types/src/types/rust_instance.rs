@@ -131,8 +131,6 @@ pub mod payload {
     pub type HostValue = Arc<bex_resource_types::HostValueArc>;
     /// An `ai.Prompt`'s rendered prompt, immutable and shared.
     pub type Prompt = Arc<crate::PromptAst>;
-    /// An `ai.OutputFormat`: the platform's schema of an output type.
-    pub type OutputFormat = Arc<dyn crate::resource::OutputFormatResource>;
     /// A `baml.fs.Lock`: the platform's held lock.
     pub type Lock = Arc<dyn crate::resource::LockResource>;
     /// A `baml.sync.Permit`'s slot, held or queued for. Shared with the
@@ -190,7 +188,6 @@ pub enum RustPayload {
     TlsKeys(payload::TlsKeys),
     HostValue(payload::HostValue),
     Prompt(payload::Prompt),
-    OutputFormat(payload::OutputFormat),
     Lock(payload::Lock),
     Permit(payload::Permit),
     Ticket(payload::Ticket),
@@ -236,7 +233,6 @@ impl RustPayload {
             Self::TlsKeys(_) => RustPayloadKind::TlsKeys,
             Self::HostValue(_) => RustPayloadKind::HostValue,
             Self::Prompt(_) => RustPayloadKind::Prompt,
-            Self::OutputFormat(_) => RustPayloadKind::OutputFormat,
             Self::Lock(_) => RustPayloadKind::Lock,
             Self::Permit(_) => RustPayloadKind::Permit,
             Self::Ticket(_) => RustPayloadKind::Ticket,
@@ -258,7 +254,6 @@ impl RustPayload {
             Self::WebSocket(resource) => resource.network(),
             Self::HttpBody(resource) => resource.network(),
             Self::SseStream(resource) => resource.network(),
-            Self::OutputFormat(resource) => resource.network(),
             Self::Lock(resource) => resource.network(),
             Self::Foreign(_)
             | Self::DefaultHasher(_)
@@ -332,7 +327,6 @@ impl RustPayload {
             Self::TlsKeys(_) => TypeId::of::<payload::TlsKeys>(),
             Self::HostValue(_) => TypeId::of::<payload::HostValue>(),
             Self::Prompt(_) => TypeId::of::<payload::Prompt>(),
-            Self::OutputFormat(_) => TypeId::of::<payload::OutputFormat>(),
             Self::Lock(_) => TypeId::of::<payload::Lock>(),
             Self::Permit(_) => TypeId::of::<payload::Permit>(),
             Self::Ticket(_) => TypeId::of::<payload::Ticket>(),

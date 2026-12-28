@@ -270,10 +270,10 @@ pub(crate) fn emit_all_rodata<M: Module>(
 
 /// Link-time ABI guard symbol defined by `bex2_runtime/src/native_abi.rs` (`NB-76`).
 ///
-/// Emits a read-only pointer anchor referencing `baml_abi_v7_91d3f05e` so linking
+/// Emits a read-only pointer anchor referencing `baml_abi_v8_3e9b4a1c` so linking
 /// a `program.o` produced by `baml_cranelift` against an ABI-mismatched
 /// `libbex2_runtime.a` fails at link time.
-const NATIVE_ABI_GUARD_SYMBOL: &str = "baml_abi_v7_91d3f05e";
+const NATIVE_ABI_GUARD_SYMBOL: &str = "baml_abi_v8_3e9b4a1c";
 
 fn emit_abi_guard_ref<M: Module>(module: &mut M) -> EmitResult<()> {
     let guard_sym = module.declare_data(NATIVE_ABI_GUARD_SYMBOL, Linkage::Import, false, false)?;
@@ -674,6 +674,16 @@ fn emit_export_table<M: Module>(
                 funcs_did,
                 at!(F, i, return_ty),
                 ret_idx,
+            ));
+
+            let throws_key = sig.map_or(TypeKey::Unknown, |sig| {
+                template_to_type_key(&sig.throws_type)
+            });
+            let throws_idx = type_idx(reach, &throws_key);
+            patches.push(PendingExportPatch::new(
+                funcs_did,
+                at!(F, i, throws_ty),
+                throws_idx,
             ));
         }
 

@@ -183,6 +183,16 @@ pub fn prime_inference_parallel(db: &ProjectDatabase) {
                             baml_compiler2_hir::item_data::file_lets(&db, file)
                                 .iter()
                                 .map(|&binding| BodyOwnerId::Let(binding)),
+                        )
+                        .chain(
+                            baml_compiler2_hir::item_data::file_classes(&db, file)
+                                .iter()
+                                .map(|&class| BodyOwnerId::ClassTags(class)),
+                        )
+                        .chain(
+                            baml_compiler2_hir::item_data::file_enums(&db, file)
+                                .iter()
+                                .map(|&enm| BodyOwnerId::EnumTags(enm)),
                         );
                     for owner in owners {
                         if baml_compiler2_hir::body::body(&db, owner)
@@ -555,18 +565,30 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 owners.push(BodyOwnerId::ParameterDefaults(function));
             }
         }
+        for &class in baml_compiler2_hir::item_data::file_classes(db, file) {
+            owners.push(BodyOwnerId::ClassTags(class));
+        }
+        for &enm in baml_compiler2_hir::item_data::file_enums(db, file) {
+            owners.push(BodyOwnerId::EnumTags(enm));
+        }
         for owner in owners {
             // A scopeless owner (a builtin declaration's parameter
             // defaults) has no parse-taint surface; it still infers.
             let owner_tainted = match baml_compiler2_hir::body::body_scope(db, owner) {
                 Some(scope) => {
                     let idx = scope.file_scope_id(db).index() as usize;
-                    idx < index.scopes.len() && {
-                        let descendants = &index.scopes[idx].descendants;
-                        tainted.contains(&idx)
-                            || (descendants.start.index()..descendants.end.index())
-                                .any(|i| tainted.contains(&(i as usize)))
-                    }
+                    idx < index.scopes.len()
+                        && if matches!(owner, BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_))
+                        {
+                            // Class/enum tags live on the declaration header/fields,
+                            // not inside descendant method bodies.
+                            tainted.contains(&idx)
+                        } else {
+                            let descendants = &index.scopes[idx].descendants;
+                            tainted.contains(&idx)
+                                || (descendants.start.index()..descendants.end.index())
+                                    .any(|i| tainted.contains(&(i as usize)))
+                        }
                 }
                 None if matches!(owner, BodyOwnerId::ParameterDefaults(_)) => false,
                 None => continue,
@@ -774,25 +796,34 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             errors.extend(baml_compiler2_hir_ty::json_attrs::class_errors(
                 db, class_loc, &head, overrides,
             ));
+            errors.extend(
+                baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc)
+                    .diagnostics
+                    .iter()
+                    .cloned(),
+            );
             let source_map = baml_compiler2_hir::item_data::class_source_map(db, class_loc);
             let fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
-            for (field, (_, ty, _)) in data.fields.iter().zip(fields.iter()) {
+            for (field, (_, ty)) in data.fields.iter().zip(fields.iter()) {
                 if let Some(error) = baml_compiler2_hir_ty::json_attrs::union_error(db, ty) {
                     errors.push((source_map.type_refs.span(field.type_ref), error));
                 }
             }
         }
         for &enum_loc in baml_compiler2_hir::item_data::file_enums(db, file) {
+            let checked_enum = baml_compiler2_hir_ty::tags::checked_enum_tags(db, enum_loc);
+            errors.extend(checked_enum.diagnostics.iter().cloned());
             let data = baml_compiler2_hir::item_data::enum_data(db, enum_loc);
             let head = baml_compiler2_hir_ty::lower::qualify_def(
                 db,
                 baml_compiler2_hir::contributions::Definition::Enum(enum_loc),
                 &data.name,
             );
-            let renames = data
-                .variants
-                .iter()
-                .any(|variant| variant.attrs.json_rename.is_some());
+            let renames = checked_enum.variant_tags.iter().any(|tags| {
+                baml_compiler2_hir_ty::tags::stdlib_variant_tags(db, tags)
+                    .json_rename
+                    .is_some()
+            });
             if renames
                 && let Some(interface) =
                     baml_compiler2_hir_ty::json_attrs::override_of(overrides, &head)
@@ -2420,6 +2451,14 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::JsonFallbackNoTag { .. }
         | TirTypeError::JsonFallbackUntaggedMember { .. }
         | TirTypeError::JsonFallbackOverlap { .. } => DiagnosticId::InvalidJsonAttribute,
+        TirTypeError::UnknownTag { .. } => DiagnosticId::UnknownAttribute,
+        TirTypeError::TagNotAClass { .. }
+        | TirTypeError::TagGenericClassNotAllowed { .. }
+        | TirTypeError::TagWrongPosition { .. } => DiagnosticId::InvalidAttributeContext,
+        TirTypeError::DuplicateTag { .. } => DiagnosticId::DuplicateAttribute,
+        TirTypeError::TagBuildNotPure { .. } | TirTypeError::TagArgNotConstant => {
+            DiagnosticId::InvalidAttributeArg
+        }
         // Global variables.
         TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
         TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,

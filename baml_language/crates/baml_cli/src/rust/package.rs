@@ -113,7 +113,10 @@ fn rust_functions(bcu: &BcuModule) -> Vec<RustFunction<'_>> {
                 (ty.namespace.clone(), Some(ty.name.clone()), name.clone())
             }
             FuncKey::ImplMethod { name, .. } => (Vec::new(), None, name.clone()),
-            FuncKey::GlobalInit(_) | FuncKey::PackageInit | FuncKey::TestInit => continue,
+            FuncKey::GlobalInit(_)
+            | FuncKey::PackageInit
+            | FuncKey::TestInit
+            | FuncKey::TagThunk { .. } => continue,
         };
         functions.push(RustFunction {
             namespace,

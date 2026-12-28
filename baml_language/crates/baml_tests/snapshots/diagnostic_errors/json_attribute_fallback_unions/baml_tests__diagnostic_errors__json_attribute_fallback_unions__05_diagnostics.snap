@@ -4,8 +4,8 @@ source: crates/baml_tests/src/generated_tests.rs
 === COMPILER2 DIAGNOSTICS ===
   [type] E0186
 
-  × `Other` is this union's `@json.fallback` member, but `PlainInAlias` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type: "name"`,
-  │ or remove `@json.fallback`
+  × `Other` is this union's `@baml.json.Fallback` member, but `PlainInAlias` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
+  │ "name"`, or remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:10:6]
  10 │ type ThingWithPlain = Known | PlainInAlias | Other
     ·      ──────────────
@@ -13,8 +13,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `Other` is this union's `@json.fallback` member, but `PlainInField` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type: "name"`,
-  │ or remove `@json.fallback`
+  × `Other` is this union's `@baml.json.Fallback` member, but `PlainInField` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
+  │ "name"`, or remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:14:32]
  14 │ class HolderWithPlain { value: PlainInField | Other }
     ·                                ────────────────────
@@ -22,8 +22,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `Other` is this union's `@json.fallback` member, but `map<string, baml.json.json>` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as
-  │ `type: "name"`, or remove `@json.fallback`
+  × `Other` is this union's `@baml.json.Fallback` member, but `map<string, baml.json.json>` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such
+  │ as `type: "name"`, or remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:17:6]
  17 │ type ThingWithMap = Known | map<string, json> | Other
     ·      ────────────
@@ -31,8 +31,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `Other` is this union's `@json.fallback` member, but `unknown` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type: "name"`, or
-  │ remove `@json.fallback`
+  × `Other` is this union's `@baml.json.Fallback` member, but `unknown` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type: "name"`,
+  │ or remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:20:34]
  20 │ class HolderWithUnknown { value: Known | unknown | Other }
     ·                                  ───────────────────────
@@ -40,8 +40,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `Other` is this union's `@json.fallback` member, but `T` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type: "name"`, or remove
-  │ `@json.fallback`
+  × `Other` is this union's `@baml.json.Fallback` member, but `T` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type: "name"`, or
+  │ remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:23:32]
  23 │ class TypeParamBox<T> { value: T | Other }
     ·                                ─────────
@@ -49,8 +49,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `Other` is this union's `@json.fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type: "name"`,
-  │ or remove `@json.fallback`
+  × `Other` is this union's `@baml.json.Fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
+  │ "name"`, or remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:29:10]
  29 │ function UnionInParameter(p: Known | Other | PlainSpelled) -> int { 1 }
     ·          ────────────────
@@ -58,8 +58,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `Other` is this union's `@json.fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type: "name"`,
-  │ or remove `@json.fallback`
+  × `Other` is this union's `@baml.json.Fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
+  │ "name"`, or remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:30:10]
  30 │ function UnionInReturn() -> Known | Other | PlainSpelled { throw 1 }
     ·          ─────────────
@@ -67,8 +67,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `Other` is this union's `@json.fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type: "name"`,
-  │ or remove `@json.fallback`
+  × `Other` is this union's `@baml.json.Fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
+  │ "name"`, or remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:31:32]
  31 │ class UnionInTypeArgument { b: SpellingBox<Other | PlainSpelled> }
     ·                                ─────────────────────────────────
@@ -76,8 +76,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `Other` is this union's `@json.fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type: "name"`,
-  │ or remove `@json.fallback`
+  × `Other` is this union's `@baml.json.Fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
+  │ "name"`, or remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:32:32]
  32 │ class UnionInOptionalList { b: (Other | PlainSpelled)[]? }
     ·                                ─────────────────────────
@@ -85,8 +85,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `Other` is this union's `@json.fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type: "name"`,
-  │ or remove `@json.fallback`
+  × `Other` is this union's `@baml.json.Fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
+  │ "name"`, or remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:33:36]
  33 │ class UnionInListBesideString { b: (Other | PlainSpelled)[] | string }
     ·                                    ─────────────────────────────────
@@ -94,8 +94,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `Other` is this union's `@json.fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type: "name"`,
-  │ or remove `@json.fallback`
+  × `Other` is this union's `@baml.json.Fallback` member, but `PlainSpelled` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
+  │ "name"`, or remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:34:6]
  34 │ type UnionInMapValue = map<string, (Other | PlainSpelled)[]> | null
     ·      ───────────────
@@ -111,8 +111,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `AliasedTagFallback` is this union's `@json.fallback` member, but `AliasedTag` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
-  │ "name"`, or remove `@json.fallback`
+  × `AliasedTagFallback` is this union's `@baml.json.Fallback` member, but `AliasedTag` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as
+  │ `type: "name"`, or remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:46:6]
  46 │ type AliasedTagUnion = AliasedTag | AliasedTagFallback
     ·      ───────────────
@@ -120,8 +120,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0186
 
-  × `Other` is this union's `@json.fallback` member, but `AnotherFallback` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
-  │ "name"`, or remove `@json.fallback`
+  × `Other` is this union's `@baml.json.Fallback` member, but `AnotherFallback` has no literal field for its tag, so the union can't tell when an object is one. Add a literal field such as `type:
+  │ "name"`, or remove `@baml.json.Fallback`
     ╭─[json_attribute_fallback_unions.baml:50:6]
  50 │ type TwoFallbacks = Other | AnotherFallback
     ·      ────────────

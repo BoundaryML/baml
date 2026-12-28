@@ -169,6 +169,7 @@ mod tests {
             properties: Vec::new(),
             static_methods: Vec::new(),
             instance_methods: Vec::new(),
+            views: Vec::new(),
         })
     }
 

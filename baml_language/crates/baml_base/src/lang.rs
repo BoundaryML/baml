@@ -76,11 +76,13 @@ pub enum LangPackage {
     ClaudeCode,
     /// See [`Self::Openai`].
     Codex,
+    /// Schema-aligned parsing (`sap.parse`, `sap.coerce`, `sap.FromLlmOutput`).
+    Sap,
 }
 
 impl LangPackage {
     /// Every stdlib package, in declaration order: `ALL[i] as usize == i`.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Baml,
         Self::Reflect,
         Self::Ai,
@@ -96,6 +98,7 @@ impl LangPackage {
         Self::Vercel,
         Self::ClaudeCode,
         Self::Codex,
+        Self::Sap,
     ];
 
     /// The package's `[package].name` in the stdlib manifests — the ONE
@@ -118,6 +121,7 @@ impl LangPackage {
             Self::Vercel => "vercel",
             Self::ClaudeCode => "claude_code",
             Self::Codex => "codex",
+            Self::Sap => "sap",
         }
     }
 
@@ -151,7 +155,7 @@ impl LangPackage {
     /// every other dependency under `vendor`.
     pub const fn is_at_sdk_root(self) -> bool {
         match self {
-            Self::Baml | Self::Reflect | Self::Ai => true,
+            Self::Baml | Self::Reflect | Self::Ai | Self::Sap => true,
             Self::Log
             | Self::Trace
             | Self::Testing
@@ -164,6 +168,38 @@ impl LangPackage {
             | Self::Vercel
             | Self::ClaudeCode
             | Self::Codex => false,
+        }
+    }
+
+    /// Default BEP-092 Rust crate name for a bare `rust function` or
+    /// `rust class` in this language package when no explicit `"..."` crate
+    /// string is written.
+    ///
+    /// - `baml` is split across many `std_*` crates, so every `rust` item
+    ///   there names its crate explicitly (`None`).
+    /// - `reflect`, `ai`, and `trace` declare bare runtime intrinsics and
+    ///   untagged builtins (`None`).
+    /// - Single-crate language packages backed by a `std_<pkg>` crate
+    ///   (currently `sap` -> `"std_sap"`) default to their own crate so their
+    ///   sources can write plain `rust function` / `rust class`.
+    pub const fn default_rust_crate(self) -> Option<&'static str> {
+        match self {
+            Self::Sap => Some("std_sap"),
+            Self::Baml
+            | Self::Reflect
+            | Self::Ai
+            | Self::Log
+            | Self::Trace
+            | Self::Testing
+            | Self::Assert
+            | Self::Openai
+            | Self::Anthropic
+            | Self::Typesafeai
+            | Self::Google
+            | Self::Aws
+            | Self::Vercel
+            | Self::ClaudeCode
+            | Self::Codex => None,
         }
     }
 }
@@ -452,5 +488,19 @@ mod tests {
             );
         }
         assert_eq!(LangPackage::from_manifest_name("user"), None);
+    }
+
+    #[test]
+    fn default_rust_crate_only_applies_to_single_crate_lang_packages() {
+        assert_eq!(LangPackage::Sap.default_rust_crate(), Some("std_sap"));
+        for package in [
+            LangPackage::Baml,
+            LangPackage::Reflect,
+            LangPackage::Ai,
+            LangPackage::Trace,
+            LangPackage::Log,
+        ] {
+            assert_eq!(package.default_rust_crate(), None, "{package:?}");
+        }
     }
 }

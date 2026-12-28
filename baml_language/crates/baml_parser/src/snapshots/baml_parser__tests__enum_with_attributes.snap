@@ -1,9 +1,9 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"enum E {\\n  @@alias(\\\"e\\\")\\n  A @alias(\\\"a\\\") @description({{ this }}),\\n  B;\\n}\")"
+expression: "tree(\"enum E {\\n  @@alias(\\\"e\\\")\\n  A @alias(\\\"a\\\") @proto.Field(number = 1, packed = true),\\n  B @baml.json.Flatten(),\\n  C @baml.json.Rename(key = \\\"c\\\");\\n}\")"
 ---
-SourceFile@0..72
-  items: EnumDef@0..72
+SourceFile@0..142
+  items: EnumDef@0..142
     kw: Enum "enum" @0..4
     name: Name@5..6
       token: Word "E" @5..6
@@ -13,12 +13,13 @@ SourceFile@0..72
       path: DottedName@13..18
         head: Name@13..18
           token: Word "alias" @13..18
-      args: AttrArgs@18..23
+      args: ArgList@18..23
         l: LParen "(" @18..19
-        args: StringLit@19..22
-          token: String "\"e\"" @19..22
+        args: Arg@19..22
+          value: StringLit@19..22
+            token: String "\"e\"" @19..22
         r: RParen ")" @22..23
-    members: EnumVariant@26..65
+    members: EnumVariant@26..80
       name: Name@26..27
         token: Word "A" @26..27
       attrs: Attribute@28..39
@@ -26,28 +27,77 @@ SourceFile@0..72
         path: DottedName@29..34
           head: Name@29..34
             token: Word "alias" @29..34
-        args: AttrArgs@34..39
+        args: ArgList@34..39
           l: LParen "(" @34..35
-          args: StringLit@35..38
-            token: String "\"a\"" @35..38
+          args: Arg@35..38
+            value: StringLit@35..38
+              token: String "\"a\"" @35..38
           r: RParen ")" @38..39
-      attrs: Attribute@40..64
+      attrs: Attribute@40..79
         at: At "@" @40..41
         path: DottedName@41..52
-          head: Name@41..52
-            token: Word "description" @41..52
-        args: AttrArgs@52..64
+          head: Name@41..46
+            token: Word "proto" @41..46
+          dot: Dot "." @46..47
+          name: Name@47..52
+            token: Word "Field" @47..52
+        args: ArgList@52..79
           l: LParen "(" @52..53
-          args: JinjaArg@53..63
-            l1: LBrace "{" @53..54
-            l2: LBrace "{" @54..55
-            tokens: Word "this" @56..60
-            r1: RBrace "}" @61..62
-            r2: RBrace "}" @62..63
-          r: RParen ")" @63..64
-      sep: Comma "," @64..65
-    members: EnumVariant@68..70
-      name: Name@68..69
-        token: Word "B" @68..69
-      sep: Semicolon ";" @69..70
-    r: RBrace "}" @71..72
+          args: Arg@53..63
+            name: Name@53..59
+              token: Word "number" @53..59
+            eq: Equals "=" @60..61
+            value: LiteralExpr@62..63
+              token: Integer "1" @62..63
+          args: Comma "," @63..64
+          args: Arg@65..78
+            name: Name@65..71
+              token: Word "packed" @65..71
+            eq: Equals "=" @72..73
+            value: LiteralExpr@74..78
+              token: True "true" @74..78
+          r: RParen ")" @78..79
+      sep: Comma "," @79..80
+    members: EnumVariant@83..106
+      name: Name@83..84
+        token: Word "B" @83..84
+      attrs: Attribute@85..105
+        at: At "@" @85..86
+        path: DottedName@86..103
+          head: Name@86..90
+            token: Word "baml" @86..90
+          dot: Dot "." @90..91
+          name: Name@91..95
+            token: Word "json" @91..95
+          dot: Dot "." @95..96
+          name: Name@96..103
+            token: Word "Flatten" @96..103
+        args: ArgList@103..105
+          l: LParen "(" @103..104
+          r: RParen ")" @104..105
+      sep: Comma "," @105..106
+    members: EnumVariant@109..140
+      name: Name@109..110
+        token: Word "C" @109..110
+      attrs: Attribute@111..139
+        at: At "@" @111..112
+        path: DottedName@112..128
+          head: Name@112..116
+            token: Word "baml" @112..116
+          dot: Dot "." @116..117
+          name: Name@117..121
+            token: Word "json" @117..121
+          dot: Dot "." @121..122
+          name: Name@122..128
+            token: Word "Rename" @122..128
+        args: ArgList@128..139
+          l: LParen "(" @128..129
+          args: Arg@129..138
+            name: Name@129..132
+              token: Word "key" @129..132
+            eq: Equals "=" @133..134
+            value: StringLit@135..138
+              token: String "\"c\"" @135..138
+          r: RParen ")" @138..139
+      sep: Semicolon ";" @139..140
+    r: RBrace "}" @141..142
