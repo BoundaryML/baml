@@ -81,6 +81,32 @@ def run(command, **kwargs):
 
 
 if not args.no_build:
+    native_lib_pkgs = [
+        "-p", "bex2_runtime",
+        "-p", "bex2_boundary",
+        "-p", "baml_native_compiler",
+        "-p", "std_core",
+        "-p", "std_env",
+        "-p", "std_io",
+        "-p", "std_sys",
+        "-p", "std_process",
+        "-p", "std_fs",
+        "-p", "std_net",
+        "-p", "std_http",
+        "-p", "std_ws",
+        "-p", "std_json",
+        "-p", "std_time",
+        "-p", "std_random",
+        "-p", "std_regex",
+        "-p", "std_crypto",
+        "-p", "std_csv",
+        "-p", "std_toml",
+        "-p", "std_url",
+        "-p", "std_yaml",
+        "-p", "std_glob",
+        "-p", "std_archive",
+        "-p", "std_sap",
+    ]
     run(
         [
             "cargo",
@@ -93,10 +119,17 @@ if not args.no_build:
             "baml-cli",
             "--example",
             "wrapper-stub",
-            "-p",
-            "baml_pack_host",
-            "--bin",
-            "baml-pack-host",
+        ]
+    )
+    run(
+        [
+            "cargo",
+            "build",
+            "--manifest-path",
+            workspace / "Cargo.toml",
+            *native_lib_pkgs,
+            "--features",
+            "bex2_runtime/entry,bex2_runtime/checks,bex2_boundary/library",
         ]
     )
     if cross_target and not args.release_artifacts:
@@ -104,10 +137,11 @@ if not args.no_build:
             [
                 "cargo",
                 "build",
-                "-p",
-                "baml_pack_host",
-                "--bin",
-                "baml-pack-host",
+                "--manifest-path",
+                workspace / "Cargo.toml",
+                *native_lib_pkgs,
+                "--features",
+                "bex2_runtime/entry,bex2_runtime/checks,bex2_boundary/library",
                 "--target",
                 cross_target,
             ]
@@ -140,14 +174,7 @@ with tempfile.TemporaryDirectory(prefix="wrapper-suite-") as directory:
                 packed,
             ]
             if args.target:
-                command.extend(
-                    [
-                        "--target",
-                        args.target,
-                        "--pack-host",
-                        wrapper_target / ("baml-pack-host" + target_suffix),
-                    ]
-                )
+                command.extend(["--target", args.target])
             if not enabled:
                 command.append("--no-self-update")
             run(command)

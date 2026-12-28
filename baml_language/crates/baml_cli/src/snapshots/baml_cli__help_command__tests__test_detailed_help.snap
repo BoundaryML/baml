@@ -117,13 +117,10 @@ Execution options:
           Can also be disabled via `BAML_NO_CACHE=1`.
 
 Build options:
-      --native
-          Compile and run tests natively via Cranelift (AOT) instead of the VM
-
       --opt <LEVEL>
           Optimization level for MIR and native codegen (`0`, `1`, or `2`).
 
-          Defaults to `0` for `--native` (fastest compile/test loop) and `2` otherwise.
+          Defaults to `0` (fastest compile/test loop).
 
           [possible values: 0, 1, 2]
 
@@ -140,15 +137,6 @@ Rust options:
 
       --offline
           Compile without the network, with the Rust libraries that are already here
-
-Shutdown options:
-      --shutdown-timeout <DURATION>
-          Wait at most this long at exit for in-flight calls and background futures.
-
-          Accepts durations such as `500ms`, `15s` or `2m`; `none` waits forever. Ctrl+C still
-          cancels immediately.
-
-          [default: 15s]
 
 Global options:
       --project-dir <PATH>

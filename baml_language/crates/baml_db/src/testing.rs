@@ -1,4 +1,4 @@
-//! Test helpers for compiling BAML source into bytecode.
+//! Test helpers for compiling and type-checking BAML source in tests.
 //!
 //! These utilities panic on compile errors, so they are appropriate for test
 //! code only. Production callers check through [`crate::CheckedWorld`] and
@@ -7,8 +7,8 @@
 //! # These are for white-box tests, not behavior tests
 //!
 //! Reach for these only when the *subject* of the test is something Rust can
-//! see but BAML cannot: emitted bytecode, VM/heap state, salsa invalidation,
-//! diagnostics, or a host-boundary value.
+//! see but BAML cannot: HIR/TIR/MIR output, salsa invalidation, diagnostics,
+//! or a host-boundary value.
 //!
 //! If the test just compiles some BAML, runs a function, and asserts the
 //! returned value or a catchable throw, it does not belong in Rust at all —
@@ -16,31 +16,13 @@
 //! corpus compiles once instead of once per test. See
 //! `baml_language/TEST_INSTRUCTIONS.md` ("Where does a new test go?").
 //!
-//! # Two flavors: honest and prefix-accelerated
+//! # Prefix acceleration
 //!
 //! The stdlib is the same ~50 files on every compile, so re-deriving it per
 //! test is pure waste — and under `cargo nextest`, which runs each test in its
-//! own process, no in-process cache can amortize it. The fix is a
-//! [`StdlibPrefix`]: the stdlib's typed interfaces plus each of its packages'
-//! compiled output, built once per toolchain by a build script (see
-//! `baml_tests::stdlib_prefix`) and handed to the compile helpers.
-//!
-//! - [`compile_source`] and friends derive everything honestly. They are the
-//!   reference implementation, and the control arm the equivalence oracle in
-//!   `baml_tests` compares the fast path against. They are not deprecated.
-//! - [`compile_source_with_prefix`] and friends link the prefix's stdlib
-//!   packages in. The output is **byte-identical** to the honest path (pinned
-//!   by that oracle) because the stdlib *sources* stay in the database — only
-//!   its interface derivation and its packages' emit are skipped.
-//!
-//! Keeping the sources is load-bearing, not incidental. A database that mounts
-//! the stdlib as a source-less precompiled package (what
-//! [`ProjectDatabase::ensure_precompiled_stdlib`] builds, and what
-//! runtime `reflect.Package.compile` uses) is much faster still, but it is
-//! not a faithful substitute: with no stdlib bodies to look through, a direct
-//! sysop call is emitted as `Call` instead of `SysOp`, and checks that
-//! walk stdlib bodies or declaration sites go quiet. Emit helpers therefore
-//! never use that mode.
+//! own process, no in-process cache can amortize it. A [`StdlibPrefix`] holds
+//! the stdlib's typed interfaces built once per toolchain so test databases
+//! can skip re-deriving them while keeping stdlib sources available.
 
 use std::path::Path;
 
