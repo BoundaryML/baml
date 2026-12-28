@@ -135,7 +135,10 @@ class WrapperReleasePackingTests(unittest.TestCase):
                     self.assertEqual(payload["environment"], "Test")
                     self.assertEqual(payload["key_variable"], "BAML_WRAPPER_BOUNDARY_API_KEY")
                     self.assertEqual(payload["version"], VERSION)
-                    self.assertNotIn("wrapper_version", payload["source"])
+                    self.assertIn(
+                        f'function wrapper_version() -> string {{\n    "{VERSION}"\n}}',
+                        payload["source"],
+                    )
                     enabled = "true" if variant == "self-update" else "false"
                     self.assertIn(f"function self_update_enabled() -> bool {{\n    {enabled}\n}}", payload["source"])
                     self.assertEqual(license_text, (ROOT / "LICENSE").read_bytes())
