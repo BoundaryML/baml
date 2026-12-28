@@ -528,10 +528,10 @@ fn print_fix_hint(rows: &[ReportRow]) {
 
     if ctx.has_delta_violations {
         eprintln!("hint: size grew vs the committed baseline. If this is intentional, adopt the");
-        eprintln!("      exact sizes the latest canary CI run measured (no local rebuild; all");
+        eprintln!("      exact sizes the latest main CI run measured (no local rebuild; all");
         eprintln!("      platforms at once) and commit the result:");
         eprintln!();
-        eprintln!("    cargo run -p cargo-size-gate -- size-gate bake --branch canary");
+        eprintln!("    cargo run -p cargo-size-gate -- size-gate bake --branch main");
         eprintln!();
         eprintln!("  (use --branch <name> to adopt from a different branch's latest CI run.)");
     }
@@ -577,11 +577,11 @@ fn print_fix_hint_md(rows: &[ReportRow]) {
     if ctx.has_delta_violations {
         println!(
             "**Size grew vs the committed baseline.** If this is intentional, adopt the exact \
-             sizes the latest canary CI run measured (no local rebuild; all platforms at once) \
+             sizes the latest main CI run measured (no local rebuild; all platforms at once) \
              and commit the result:\n"
         );
         println!("```");
-        println!("cargo run -p cargo-size-gate -- size-gate bake --branch canary");
+        println!("cargo run -p cargo-size-gate -- size-gate bake --branch main");
         println!("```\n");
         println!(
             "_Use `--branch <name>` to adopt from a different branch's latest CI run. \

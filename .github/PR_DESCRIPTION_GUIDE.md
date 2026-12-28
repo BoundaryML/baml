@@ -32,7 +32,7 @@ is secondary. Keep it short and put it after the outcomes, or leave it out.
 2. <Outcome 2.>
 
 Every program and result below is copied from a real run: before is `<sha>`, the
-tip of `canary`, and after is this branch.
+tip of `main`, and after is this branch.
 
 ## 1. <Outcome 1 short title>
 
@@ -209,7 +209,7 @@ After (local, same load): 0 failures in 100 runs.
 ```
 | build (x86-64, 200 runs) | pass | SIGSEGV |
 |---|---|---|
-| canary | 0 | 200 |
+| main | 0 | 200 |
 | this PR | 200 | 0 |
 ```
 

@@ -145,7 +145,7 @@ def notification_source_url(repository: str) -> str:
         .removeprefix(f"{repository}/")
         .rsplit("@", 1)[0]
     )
-    # GitHub code search follows the repository's default branch (canary).
+    # GitHub code search follows the repository's default branch (main).
     query = f'repo:{repository} path:"{workflow_path}" "{Path(__file__).name}"'
     return f"https://github.com/search?{urlencode({'q': query, 'type': 'code'})}"
 
