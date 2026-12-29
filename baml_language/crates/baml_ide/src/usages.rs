@@ -47,7 +47,7 @@ use baml_compiler2_hir::{
         BindingId, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex, PathResolution,
     },
 };
-use baml_compiler2_hir_ty::extern_loc::DefinitionRef;
+use baml_compiler2_hir_ty::{extern_loc::DefinitionRef, infer::PathBase};
 use baml_syntax::token::{Ident, TokenSet as _};
 use text_size::{TextRange, TextSize};
 
@@ -420,10 +420,10 @@ fn find_member_usages(
                     continue;
                 }
                 let range = if let Expr::Path(segments) = &expr_body.exprs[*expr_id] {
-                    let ladder_resolved =
-                        inference.path_resolutions.get(expr_id).is_some_and(|path| {
-                            path.segments.iter().any(|step| step.resolution.is_some())
-                        });
+                    let ladder_resolved = inference
+                        .path_resolutions
+                        .get(expr_id)
+                        .is_some_and(|path| path.resolutions().next().is_some());
                     if ladder_resolved {
                         continue;
                     }
@@ -445,18 +445,29 @@ fn find_member_usages(
                 }
             }
 
-            // Non-root segments of multi-segment `Path`s.
+            // The segments of multi-segment `Path`s. The base has a resolution
+            // only when it is an enum variant.
             for (expr_id, resolved_path) in &inference.path_resolutions {
-                // Ladder entry `i` is written segment `i + qualifiers`: a
-                // qualified global's qualifiers have no entry of their own.
-                let written_offset = inference.path_root_qualifiers(*expr_id);
-                for (seg_idx, step) in resolved_path.segments.iter().enumerate().skip(1) {
+                // The members follow the written segments that name the base.
+                let first_member = resolved_path.base.written_segments();
+                match &resolved_path.base {
+                    PathBase::Variant {
+                        enum_loc, variant, ..
+                    } if crate::resolve::variant_target(db, *enum_loc, variant) == Some(target) => {
+                        let range = source_map.path_segment_span(*expr_id, first_member - 1);
+                        if !range.is_empty() {
+                            results.push(Location { file: sf, range });
+                        }
+                    }
+                    PathBase::Variant { .. } | PathBase::Local | PathBase::Global { .. } => {}
+                }
+                for (member_idx, step) in resolved_path.members.iter().enumerate() {
                     let Some(resolution) = step.resolution.as_ref() else {
                         continue;
                     };
                     if member_resolution_target(db, resolution) == Some(target) {
                         let range =
-                            source_map.path_segment_span(*expr_id, seg_idx + written_offset);
+                            source_map.path_segment_span(*expr_id, first_member + member_idx);
                         if !range.is_empty() {
                             results.push(Location { file: sf, range });
                         }
