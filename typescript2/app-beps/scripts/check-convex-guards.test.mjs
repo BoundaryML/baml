@@ -30,10 +30,23 @@ export const ${name} = ${builder}{
 });
 `;
 
+const http = (refusal) => `
+export const hook = httpAction(async (ctx, request) => {
+  try {
+    requireServerSecret(request.headers.get("X-Secret") ?? "");
+  } catch {
+    ${refusal}
+  }
+  await ctx.runMutation(internal.beps.write);
+});
+`;
+
 const accepted = {
   "a guarded mutation": fn(GUARD),
   "a comment before the guard": fn(`// Server only.\n    ${GUARD}`),
   "a guarded mutation with a space before its parenthesis": fn(GUARD, "mutation ("),
+  "a guarded HTTP action": http("return new Response(null, { status: 401 });"),
+  "other uses of the word query": fn(GUARD) + 'const rows = ctx.db.query("beps");',
 };
 const refused = {
   "no guard": fn(""),
@@ -43,6 +56,17 @@ const refused = {
   "an unguarded public query that is not listed": fn("", "query("),
   "an unguarded action": fn("", "action("),
   "an unguarded HTTP action": "export const hook = httpAction(async (ctx, request) => {});",
+  "an HTTP action that goes on after a refusal": http("// Continue."),
+  "an HTTP action that writes in its refusal": http("return ctx.runMutation(internal.beps.write);"),
+  "a guarded handler in a comment": fn("").replace(
+    "  handler",
+    `  /* handler: async (ctx, args) => {\n    ${GUARD}\n  }, */\n  handler`
+  ),
+  "a guarded handler in a string": fn("").replace("  handler", `  note: "handler: ${GUARD}",\n  handler`),
+  "a handler a spread can replace": fn(GUARD).replace("\n});", "\n  ...other,\n});"),
+  "a guard that is only defined locally": `function requireServerSecret() {}\n${fn(GUARD)}`,
+  "a guard on something other than the secret": fn("requireServerSecret(SECRET);"),
+  "a guard that may not run": fn(`if (args.check) ${GUARD}`),
   "a guard only in the next function": fn("") + fn(GUARD, "internalMutation(", "next"),
 };
 // Beside a guarded function, so that missing one is not caught as finding none.
@@ -50,6 +74,13 @@ const hidden = {
   "a space before the parenthesis": fn("", "mutation ("),
   "a newline before the parenthesis": fn("", "mutation\n  ("),
   "type arguments": fn("", "mutation<Args>("),
+  "a comment before the parenthesis": fn("", "mutation /* write */ ("),
+  "parentheses around the builder": fn("", "(mutation)("),
+  "a renamed builder without spaces": "const write=mutation;",
+  "a namespace import in single quotes": "import * as server from './_generated/server';",
+  "a dynamic import": 'const server = await import("./_generated/server");',
+  "a re-export": 'export { mutation as write } from "./_generated/server";',
+  "a generic builder": 'import { mutationGeneric } from "convex/server";',
   "a renamed import": 'import { mutation as write } from "./_generated/server";',
   "a renamed builder": "const write = mutation;",
   "a namespace import": 'import * as server from "./_generated/server";',

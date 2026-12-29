@@ -4,10 +4,14 @@
 // JavaScript. So every public mutation and action must check the secret before anything else, and
 // so must every public query except those listed here, whose results anyone may read.
 //
+// It reads the code's syntax tree and refuses whatever it does not recognise: a public function
+// must be written as `export const name = mutation({ ..., handler: async (ctx, args) => {...} })`.
+//
 // Usage: node scripts/check-convex-guards.mjs [convex directory]
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const PUBLIC_QUERIES = new Set([
   "analysisJobs:getByBep",
@@ -40,53 +44,198 @@ const PUBLIC_QUERIES = new Set([
   "users:list",
 ]);
 
-const GUARD = String.raw`(?:requireServerSecret|guard)\(args\.secret\);`;
-const GUARDED = new RegExp(String.raw`\bhandler: async \(ctx, args\) => \{\s*(?://[^\n]*\n\s*)*${GUARD}`);
-const HTTP_GUARDED =
-  /^httpAction\s*\(async \(ctx, request\) => \{\s*try \{\s*requireServerSecret\(request\.headers/;
+const BUILDERS = new Set(["query", "mutation", "action", "httpAction"]);
+const GUARD = "requireServerSecret";
+/** What may be imported from convex/server, which also has builders for public functions. */
+const CONVEX_SERVER = new Set(["httpRouter", "defineSchema", "defineTable"]);
 
 const directory = process.argv[2] ?? fileURLToPath(new URL("../convex", import.meta.url));
 const problems = [];
 let checked = 0;
 
+/** Whether `statement` is `requireServerSecret(...)`, with an argument `accepts` allows. */
+function isGuard(statement, accepts) {
+  if (!statement || !ts.isExpressionStatement(statement)) return false;
+  const call = statement.expression;
+  return (
+    ts.isCallExpression(call) &&
+    !call.questionDotToken &&
+    ts.isIdentifier(call.expression) &&
+    call.expression.text === GUARD &&
+    call.arguments.length === 1 &&
+    accepts(call.arguments[0])
+  );
+}
+
+/** The names of a function's two parameters, or null when they are written any other way. */
+function parameters(node) {
+  if (!node || !(ts.isArrowFunction(node) || ts.isFunctionExpression(node))) return null;
+  if (node.asteriskToken || !ts.isBlock(node.body) || node.parameters.length !== 2) return null;
+  const plain = node.parameters.every(
+    (each) => ts.isIdentifier(each.name) && !each.initializer && !each.dotDotDotToken
+  );
+  return plain ? node.parameters.map((each) => each.name.text) : null;
+}
+
+/** `mutation({ ..., handler: async (ctx, args) => { requireServerSecret(args.secret); ... } })` */
+function functionIsGuarded(call) {
+  const [config] = call.arguments;
+  if (call.arguments.length !== 1 || !ts.isObjectLiteralExpression(config)) return false;
+  // A spread or a computed name could replace the handler.
+  const plain = config.properties.every(
+    (each) => ts.isPropertyAssignment(each) && ts.isIdentifier(each.name)
+  );
+  const handlers = config.properties.filter((each) => each.name?.text === "handler");
+  if (!plain || handlers.length !== 1) return false;
+  const handler = handlers[0].initializer;
+  const names = parameters(handler);
+  if (!names) return false;
+  return isGuard(
+    handler.body.statements[0],
+    (given) =>
+      ts.isPropertyAccessExpression(given) &&
+      ts.isIdentifier(given.expression) &&
+      given.expression.text === names[1] &&
+      given.name.text === "secret"
+  );
+}
+
+/** An HTTP action that starts by checking the secret in a `try` whose `catch` answers and stops. */
+function httpActionIsGuarded(call) {
+  const [handler] = call.arguments;
+  const names = parameters(handler);
+  if (call.arguments.length !== 1 || !names) return false;
+  const first = handler.body.statements[0];
+  if (!first || !ts.isTryStatement(first) || !first.catchClause || first.finallyBlock) return false;
+  const fromRequest = (given) => mentions(given, names[1]) && !mentions(given, names[0]);
+  if (first.tryBlock.statements.length !== 1) return false;
+  if (!isGuard(first.tryBlock.statements[0], fromRequest)) return false;
+  const refusal = first.catchClause.block.statements;
+  return (
+    refusal.length === 1 &&
+    (ts.isReturnStatement(refusal[0]) || ts.isThrowStatement(refusal[0])) &&
+    !mentions(refusal[0], names[0])
+  );
+}
+
+function mentions(node, name) {
+  if (ts.isIdentifier(node) && node.text === name) return true;
+  return ts.forEachChild(node, (child) => mentions(child, name)) ?? false;
+}
+
+/** Whether an identifier only names a property (`ctx.db.query`, `{ query: 1 }`), not a value. */
+function isPropertyName(node) {
+  const { parent } = node;
+  return (
+    (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+    ((ts.isPropertyAssignment(parent) ||
+      ts.isPropertySignature(parent) ||
+      ts.isMethodDeclaration(parent)) &&
+      parent.name === node)
+  );
+}
+
+function checkFile(file) {
+  const path = join(directory, file);
+  const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+  const module = file.replace(/\.[cm]?[jt]sx?$/, "");
+  const report = (node, message) => {
+    const { line } = source.getLineAndCharacterOfPosition(node.getStart());
+    problems.push(`${file}:${line + 1} ${message}`);
+  };
+
+  function checkImport(node) {
+    const from = node.moduleSpecifier.text;
+    const clause = node.importClause;
+    if (!clause || clause.isTypeOnly) return;
+    const generated = /(^|\/)_generated\/server(\.js)?$/.test(from);
+    const server = from === "convex/server";
+    if (!generated && !server) return;
+    const named = clause.namedBindings;
+    if (clause.name || !named || !ts.isNamedImports(named)) {
+      return report(node, `imports all of "${from}"; import the names it uses`);
+    }
+    for (const each of named.elements) {
+      if (each.isTypeOnly) continue;
+      if (each.propertyName) report(each, `renames "${each.propertyName.text}"; use its own name`);
+      else if (server && !CONVEX_SERVER.has(each.name.text)) {
+        report(each, `imports "${each.name.text}" from convex/server; use ./_generated/server`);
+      }
+    }
+  }
+
+  function checkBuilder(node) {
+    const kind = node.text;
+    const call = node.parent;
+    if (!ts.isCallExpression(call) || call.expression !== node) {
+      return report(node, `uses "${kind}" other than by calling it`);
+    }
+    checked++;
+    if (kind === "httpAction") {
+      if (!httpActionIsGuarded(call)) {
+        report(node, "httpAction does not check the server secret first");
+      }
+      return;
+    }
+    const variable = call.parent;
+    const statement = variable.parent?.parent;
+    const exported =
+      ts.isVariableDeclaration(variable) &&
+      variable.initializer === call &&
+      ts.isIdentifier(variable.name) &&
+      ts.isVariableStatement(statement) &&
+      statement.modifiers?.some((each) => each.kind === ts.SyntaxKind.ExportKeyword);
+    if (!exported) return report(node, `${kind} is not a plain "export const"`);
+    const name = variable.name.text;
+    if (functionIsGuarded(call)) return;
+    if (kind === "query" && PUBLIC_QUERIES.has(`${module}:${name}`)) return;
+    report(node, `${kind} ${name} does not check the server secret first`);
+  }
+
+  function visit(node) {
+    if (ts.isImportDeclaration(node)) {
+      checkImport(node);
+      // The names it imports are not uses of them, but the guard must be the real one.
+      const named = node.importClause?.namedBindings;
+      if (named && ts.isNamedImports(named)) {
+        for (const each of named.elements) {
+          const real = /(^|\/)serverSecret$/.test(node.moduleSpecifier.text) && !each.propertyName;
+          if (each.name.text === GUARD && !real) report(each, `"${GUARD}" is not from ./serverSecret`);
+        }
+      }
+      return;
+    }
+    const specifier =
+      (ts.isExportDeclaration(node) && node.moduleSpecifier) ||
+      (ts.isCallExpression(node) &&
+        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+          node.expression.getText() === "require") &&
+        node.arguments[0]);
+    if (specifier && /_generated\/server|convex\/server/.test(specifier.getText())) {
+      report(node, "loads Convex's builders without a plain import");
+    }
+    if (ts.isIdentifier(node) && !isPropertyName(node)) {
+      if (BUILDERS.has(node.text)) checkBuilder(node);
+      const isCall = ts.isCallExpression(node.parent) && node.parent.expression === node;
+      if (node.text === GUARD && !isCall && module !== "serverSecret") {
+        report(node, `uses "${GUARD}" other than by calling it`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+}
+
 const files = readdirSync(directory, { recursive: true })
   .map(String)
-  .filter((file) => /\.[jt]sx?$/.test(file) && !file.startsWith("_generated"));
-
-for (const file of files) {
-  const source = readFileSync(join(directory, file), "utf8");
-  const lineAt = (index) => source.slice(0, index).split("\n").length;
-  const module = file.replace(/\.[jt]sx?$/, "");
-
-  // Another name for a builder would hide its functions from the search below.
-  const alias = source.match(/\b(?:query|mutation|action|httpAction) as \w+|\b(?:query|mutation|action|httpAction)Generic\b|= (?:query|mutation|action|httpAction);|import \* as \w+ from "[^"]*_generated\/server"/);
-  if (alias) problems.push(`${file}:${lineAt(alias.index)} uses "${alias[0]}"; use the plain builder`);
-
-  const calls = [...source.matchAll(/(?<![\w.])(query|mutation|action|httpAction)\s*(?:<[^()]*>\s*)?\(/g)];
-  for (const [index, call] of calls.entries()) {
-    checked++;
-    const [, kind] = call;
-    const body = source.slice(call.index, calls[index + 1]?.index);
-    const name = source.slice(0, call.index).match(/export const (\w+) = $/)?.[1];
-    const label = `${file}:${lineAt(call.index)} ${kind} ${name ?? "(not a plain export)"}`;
-
-    if (kind === "httpAction") {
-      if (!HTTP_GUARDED.test(body)) problems.push(`${label} does not check the server secret first`);
-      continue;
-    }
-    // Only this function: an unguarded one must not pass on a later internal function's guard.
-    const own = body.split(/\nexport /)[0];
-    if (GUARDED.test(own)) continue;
-    if (kind === "query" && PUBLIC_QUERIES.has(`${module}:${name}`)) continue;
-    problems.push(`${label} does not check the server secret first`);
-  }
-}
+  .filter((file) => /\.[cm]?[jt]sx?$/.test(file) && !file.startsWith("_generated"));
+for (const file of files) checkFile(file);
 
 if (checked === 0) problems.push(`No public Convex functions found in ${directory}`);
 if (problems.length > 0) {
   console.error("Public Convex functions anyone can call:\n" + problems.map((each) => `  ${each}`).join("\n"));
   console.error(
-    "\nStart the handler with requireServerSecret(args.secret), or make the function internal."
+    `\nStart the handler with ${GUARD}(args.secret), or make the function internal.`
   );
   process.exit(1);
 }
