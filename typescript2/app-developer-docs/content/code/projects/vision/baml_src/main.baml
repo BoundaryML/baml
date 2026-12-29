@@ -1,43 +1,18 @@
 // docs:start ask-image
-const Vision = openai.ResponsesClient.new(model = "gpt-4.1-mini", api_key = env.OPENAI_API_KEY);
+const Vision = openai.ResponsesClient.new(
+    model = "gpt-4.1-mini",
+    api_key = env.OPENAI_API_KEY,
+);
 
-/// Fills `ai.FunctionSpec.prompt_template` from a `prompt` template.
-function from_prompt(
-    render: (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError,
-) -> (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError {
-    (output_format: ai.OutputFormat) -> {
-        render(ai.Context {
-            client: ai.ContextClient {
-                name: "",
-                provider: "",
-                default_role: "user",
-                allowed_roles: ["system", "user", "assistant"],
-            },
-            tags: {},
-            _output_format: output_format,
-        })
-    }
-}
-
-function ask_image_spec(photo: image, question: string) -> ai.FunctionSpec<string> {
-    ai.FunctionSpec<string> {
-        spec_name: "ask_image",
-        target_function: ask_image,
-        args: { "photo": photo, "question": question },
-        default_client: Vision,
-        toolbox: ai.tools.Toolbox.new([]),
-        prompt_template: from_prompt(prompt`
-            ${role("system")}
-            Answer the user's question about the image.
-            ${role("user")}
-            ${question}
-            ${photo}
-        `),
-    }
-}
-
-function ask_image(photo: image, question: string, client: ai.Client? = null) -> string {
-    ask_image_spec(photo = photo, question = question).call(client = client)
+function ask_image(photo: image, question: string) -> string {
+    client: Vision
+    prompt: `
+        ${role("system")}
+        Answer the user's question about the image.
+        ${role("user")}
+        ${question}
+        ${photo}
+    `
 }
 
 // docs:end ask-image
@@ -51,36 +26,16 @@ function ask_receipt() -> string {
 // docs:end ask-receipt
 
 // docs:start context
-function ask_with_context_spec(
-    photo: image,
-    context: string,
-    question: string,
-) -> ai.FunctionSpec<string> {
-    ai.FunctionSpec<string> {
-        spec_name: "ask_with_context",
-        target_function: ask_with_context,
-        args: { "photo": photo, "context": context, "question": question },
-        default_client: Vision,
-        toolbox: ai.tools.Toolbox.new([]),
-        prompt_template: from_prompt(prompt`
-            ${role("system")}
-            Answer the user's question using the image and supplied context.
-            ${role("user")}
-            Context: ${context}
-            Image: ${photo}
-            Question: ${question}
-        `),
-    }
-}
-
-function ask_with_context(
-    photo: image,
-    context: string,
-    question: string,
-    client: ai.Client? = null,
-) -> string {
-    ask_with_context_spec(photo = photo, context = context, question = question)
-        .call(client = client)
+function ask_with_context(photo: image, context: string, question: string) -> string {
+    client: Vision
+    prompt: `
+        ${role("system")}
+        Answer the user's question using the image and supplied context.
+        ${role("user")}
+        Context: ${context}
+        Image: ${photo}
+        Question: ${question}
+    `
 }
 
 function ask_receipt_with_context() -> string {
@@ -94,25 +49,15 @@ function ask_receipt_with_context() -> string {
 // docs:end context
 
 // docs:start compare-images
-function compare_images_spec(before: image, after: image) -> ai.FunctionSpec<string> {
-    ai.FunctionSpec<string> {
-        spec_name: "compare_images",
-        target_function: compare_images,
-        args: { "before": before, "after": after },
-        default_client: Vision,
-        toolbox: ai.tools.Toolbox.new([]),
-        prompt_template: from_prompt(prompt`
-            ${role("system")}
-            Compare the receipts. Identify items that were added or removed.
-            ${role("user")}
-            Before: ${before}
-            After: ${after}
-        `),
-    }
-}
-
-function compare_images(before: image, after: image, client: ai.Client? = null) -> string {
-    compare_images_spec(before = before, after = after).call(client = client)
+function compare_images(before: image, after: image) -> string {
+    client: Vision
+    prompt: `
+        ${role("system")}
+        Compare the receipts. Identify items that were added or removed.
+        ${role("user")}
+        Before: ${before}
+        After: ${after}
+    `
 }
 
 function compare_receipts() -> string {
@@ -130,39 +75,23 @@ class LabeledImage {
     photo: image,
 }
 
-function ask_images_spec(photos: LabeledImage[], question: string) -> ai.FunctionSpec<string> {
-    ai.FunctionSpec<string> {
-        spec_name: "ask_images",
-        target_function: ask_images,
-        args: { "photos": photos, "question": question },
-        default_client: Vision,
-        toolbox: ai.tools.Toolbox.new([]),
-        prompt_template: from_prompt(prompt`
-            ${role("system")}
-            Answer the user's question using the labeled images.
-            ${role("user")}
-            ${question}
-            ${photos}
-        `),
-    }
-}
-
-function ask_images(photos: LabeledImage[], question: string, client: ai.Client? = null) -> string {
-    ask_images_spec(photos = photos, question = question).call(client = client)
+function ask_images(photos: LabeledImage[], question: string) -> string {
+    client: Vision
+    prompt: `
+        ${role("system")}
+        Answer the user's question using the labeled images.
+        ${role("user")}
+        ${question}
+        ${photos}
+    `
 }
 
 // docs:end image-list
 
 // docs:start image-list-loop
-function ask_images_loop_spec(photos: LabeledImage[], question: string) -> ai.FunctionSpec<string> {
-    ai.FunctionSpec<string> {
-        spec_name: "ask_images_loop",
-        target_function: ask_images_loop,
-        args: { "photos": photos, "question": question },
-        default_client: Vision,
-        toolbox: ai.tools.Toolbox.new([]),
-        prompt_template: from_prompt(
-            prompt`
+function ask_images_loop(photos: LabeledImage[], question: string) -> string {
+    client: Vision
+    prompt: `
         ${role("system")}
         Answer the user's question using the labeled images.
         ${role("user")}
@@ -171,17 +100,7 @@ function ask_images_loop_spec(photos: LabeledImage[], question: string) -> ai.Fu
         ${item.label}:
         ${item.photo}
         ${endfor}
-    `,
-        ),
-    }
-}
-
-function ask_images_loop(
-    photos: LabeledImage[],
-    question: string,
-    client: ai.Client? = null,
-) -> string {
-    ask_images_loop_spec(photos = photos, question = question).call(client = client)
+    `
 }
 
 // docs:end image-list-loop
@@ -222,26 +141,16 @@ class Receipt {
 // docs:end receipt-type
 
 // docs:start extract
-function read_receipt_spec(photo: image) -> ai.FunctionSpec<Receipt> {
-    ai.FunctionSpec<Receipt> {
-        spec_name: "read_receipt",
-        target_function: read_receipt,
-        args: { "photo": photo },
-        default_client: Vision,
-        toolbox: ai.tools.Toolbox.new([]),
-        prompt_template: from_prompt(prompt`
-            ${role("system")}
-            Extract the merchant, items, total, and currency from the receipt.
-            Use null for missing or unreadable fields. Do not guess.
-            ${ctx.output_format()}
-            ${role("user")}
-            ${photo}
-        `),
-    }
-}
-
-function read_receipt(photo: image, client: ai.Client? = null) -> Receipt {
-    read_receipt_spec(photo = photo).call(client = client)
+function read_receipt(photo: image) -> Receipt {
+    client: Vision
+    prompt: `
+        ${role("system")}
+        Extract the merchant, items, total, and currency from the receipt.
+        Use null for missing or unreadable fields. Do not guess.
+        ${ctx.output_format()}
+        ${role("user")}
+        ${photo}
+    `
 }
 
 // docs:end extract
@@ -249,7 +158,11 @@ function read_receipt(photo: image, client: ai.Client? = null) -> Receipt {
 // docs:start use-result
 function receipt_summary() -> string {
     let receipt = read_receipt(image.from_file("receipt.png", "image/png"));
-    let names = receipt.items.map((item) -> { item.name }).join(", ");
+    let names = receipt.items
+        .map((item) -> {
+            item.name
+        })
+        .join(", ");
     let total = receipt.total?.to_string() ?? "unreadable";
     `Items: ${names}. Total: ${total}.`
 }
@@ -315,10 +228,7 @@ function compare_models() -> ModelReceipt[] {
         google.GeminiClient.new(model = "gemini-2.5-flash"),
     ];
     models.map((model) -> {
-        ModelReceipt {
-            model: model.requested_model(),
-            receipt: read_receipt(photo, client = model),
-        }
+        ModelReceipt { model: model.requested_model(), receipt: read_receipt(photo, client = model) }
     })
 }
 
@@ -332,10 +242,7 @@ const CustomVision = openai.GenericClient.new(
 );
 
 function read_with_custom_provider() -> Receipt {
-    read_receipt(
-        image.from_file("receipt.png", "image/png"),
-        client = CustomVision,
-    )
+    read_receipt(image.from_file("receipt.png", "image/png"), client = CustomVision)
 }
 
 // docs:end custom-provider
@@ -407,12 +314,7 @@ class CloudflareVisionClient {
     }
 
     function invalid_request(self, detail: string) -> ai.errors.InvalidRequest {
-        ai.errors.InvalidRequest {
-            provider: "cloudflare",
-            status_code: null,
-            detail,
-            raw_body: null,
-        }
+        ai.errors.InvalidRequest { provider: "cloudflare", status_code: null, detail, raw_body: null }
     }
 
     function build_request(self, input: ai.ModelTurnInput, preview: bool) -> baml.http.Request {
@@ -440,8 +342,7 @@ class CloudflareVisionClient {
                     },
                     let photo: image => {
                         if (message.role != "user" || image_data != null) {
-                            throw self
-                                .invalid_request("Provide exactly one image, in a user message.");
+                            throw self.invalid_request("Provide exactly one image, in a user message.");
                         }
                         let media = if (preview) {
                             ai.wire.resolve_media_preview(photo)
@@ -450,22 +351,17 @@ class CloudflareVisionClient {
                         };
                         let data = media.base64
                             ?? throw ai.errors.PreviewUnsupported {
-                                provider: "cloudflare",
-                                detail: "Use a base64 image to preview this request.",
-                            };
+                            provider: "cloudflare",
+                            detail: "Use a base64 image to preview this request.",
+                        };
                         image_data = `data:${media.mime_type};base64,${data}`;
                     },
                     _ => {
-                        throw self.invalid_request(
-                            "This example accepts images, not audio, video, or PDFs.",
-                        );
+                        throw self.invalid_request("This example accepts images, not audio, video, or PDFs.")
                     },
                 };
             }
-            messages.push(CloudflareMessage {
-                role: message.role,
-                content: text.join(""),
-            });
+            messages.push(CloudflareMessage { role: message.role, content: text.join("") });
         }
         let photo = image_data ?? throw self.invalid_request("Provide one image.");
         let token = if (preview) {
@@ -477,16 +373,10 @@ class CloudflareVisionClient {
         baml.http.Request {
             method: "POST",
             url: `https://api.cloudflare.com/client/v4/accounts/${self.account_id}/ai/run/@cf/meta/llama-3.2-11b-vision-instruct`,
-            headers: {
-                "Authorization": `Bearer ${token}`,
-                "Content-Type": "application/json",
-            },
-            body: baml.json.stringify(CloudflareVisionInput {
-                messages,
-                image: photo,
-                stream: false,
-                max_tokens: 2048,
-            }),
+            headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" },
+            body: baml.json.stringify(
+                CloudflareVisionInput { messages, image: photo, stream: false, max_tokens: 2048 },
+            ),
         }
     }
 
@@ -496,16 +386,11 @@ class CloudflareVisionClient {
         }
         let result = response.result
             ?? throw ai.errors.ParseFailed {
-                provider: "cloudflare",
-                raw_output: baml.json.stringify(response),
-            };
+            provider: "cloudflare", raw_output: baml.json.stringify(response),
+        };
         ai.ModelTurn {
             child_turns: [],
-            content: [
-                ai.content.Text {
-                    text: result.response,
-                },
-            ],
+            content: [ai.content.Text { text: result.response }],
             stop_reason: ai.content.StopReason.Complete,
             calls: [],
         }
@@ -516,10 +401,7 @@ class CloudflareVisionClient {
 
 // docs:start cloudflare-use
 function read_with_cloudflare(account_id: string) -> Receipt {
-    let model = CloudflareVisionClient {
-        account_id,
-        api_token: env.CLOUDFLARE_API_TOKEN,
-    };
+    let model = CloudflareVisionClient { account_id, api_token: env.CLOUDFLARE_API_TOKEN };
     let photo = image.from_file("receipt.png", "image/png");
     read_receipt(photo, client = model)
 }

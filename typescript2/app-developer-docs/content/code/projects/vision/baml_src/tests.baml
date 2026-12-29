@@ -1,16 +1,20 @@
 // These tests construct requests and parse fixtures. They do not call a model.
 function preview_receipt(provider: ai.Client, photo: image) -> string {
-    let spec = read_receipt_spec(photo);
-    provider.render(ai.ModelTurnInput {
-        prompt: spec.prompt_template,
-        journal: ai.Journal { log: [] },
-        toolbox: spec.tools(),
-        output_type: spec.output_type(),
-    }).body
+    let spec = read_receipt@spec(photo);
+    provider
+        .render(
+            ai.ModelTurnInput {
+                prompt: spec.prompt_template,
+                journal: ai.Journal { log: [] },
+                toolbox: spec.tools(),
+                output_type: spec.output_type(),
+            },
+        )
+        .body
 }
 
 test "receipt fields preserve missing values" {
-    let receipt = sap.parse<Receipt>(
+    let receipt = read_receipt@parse(
         `{"merchant":"PAPER CUP CAFE","items":[{"name":"Latte","quantity":1,"price":4.5}],"total":null,"currency":null}`,
     );
     assert.equal(receipt.items[0].price, 4.5);
@@ -36,7 +40,7 @@ test "each provider receives image content and the receipt schema" {
 }
 
 test "labeled image arrays preserve both images and labels" {
-    let spec = ask_images_spec(
+    let spec = ask_images@spec(
         [
             LabeledImage {
                 label: "Before",
@@ -50,12 +54,16 @@ test "labeled image arrays preserve both images and labels" {
         "What changed?",
     );
     let provider = openai.ResponsesClient.new(model = "gpt-4.1-mini", api_key = "test-only");
-    let body = provider.render(ai.ModelTurnInput {
-        prompt: spec.prompt_template,
-        journal: ai.Journal { log: [] },
-        toolbox: spec.tools(),
-        output_type: spec.output_type(),
-    }).body;
+    let body = provider
+        .render(
+            ai.ModelTurnInput {
+                prompt: spec.prompt_template,
+                journal: ai.Journal { log: [] },
+                toolbox: spec.tools(),
+                output_type: spec.output_type(),
+            },
+        )
+        .body;
     assert.contains(body, "Before");
     assert.contains(body, "After");
     assert.contains(body, "https://example.com/before.png");
@@ -64,17 +72,16 @@ test "labeled image arrays preserve both images and labels" {
 }
 
 test "Cloudflare separates the image and preserves system instructions" {
-    let provider = CloudflareVisionClient {
-        account_id: "test-account",
-        api_token: "test-secret",
-    };
-    let spec = read_receipt_spec(image.from_base64("aW1hZ2U=", "image/png"));
-    let request = provider.render(ai.ModelTurnInput {
-        prompt: spec.prompt_template,
-        journal: ai.Journal.new(spec),
-        toolbox: spec.tools(),
-        output_type: spec.output_type(),
-    });
+    let provider = CloudflareVisionClient { account_id: "test-account", api_token: "test-secret" };
+    let spec = read_receipt@spec(image.from_base64("aW1hZ2U=", "image/png"));
+    let request = provider.render(
+        ai.ModelTurnInput {
+            prompt: spec.prompt_template,
+            journal: ai.Journal.new(spec),
+            toolbox: spec.tools(),
+            output_type: spec.output_type(),
+        },
+    );
     let body = baml.json.decode<CloudflareVisionInput>(request.body);
     assert.equal(request.method, "POST");
     assert.contains(
@@ -90,93 +97,65 @@ test "Cloudflare separates the image and preserves system instructions" {
 }
 
 test "Cloudflare rejects a second image instead of dropping it" {
-    let provider = CloudflareVisionClient {
-        account_id: "test-account",
-        api_token: "test-secret",
-    };
+    let provider = CloudflareVisionClient { account_id: "test-account", api_token: "test-secret" };
     let photo = image.from_base64("aW1hZ2U=", "image/png");
-    let spec = compare_images_spec(photo, photo);
-    let outcome = provider.render(ai.ModelTurnInput {
-        prompt: spec.prompt_template,
-        journal: ai.Journal { log: [] },
-        toolbox: spec.tools(),
-        output_type: spec.output_type(),
-    }) catch (error) {
+    let spec = compare_images@spec(photo, photo);
+    let outcome = provider.render(
+        ai.ModelTurnInput {
+            prompt: spec.prompt_template,
+            journal: ai.Journal { log: [] },
+            toolbox: spec.tools(),
+            output_type: spec.output_type(),
+        },
+    ) catch (error) {
         let invalid: ai.errors.InvalidRequest => invalid.detail,
     };
     assert.equal(outcome, "Provide exactly one image, in a user message.")
 }
 
 test "Cloudflare preview does not fetch an image URL" {
-    let provider = CloudflareVisionClient {
-        account_id: "test-account",
-        api_token: "test-secret",
-    };
-    let outcome = preview_receipt(
-        provider,
-        image.from_url("https://example.invalid/receipt.png", "image/png"),
-    ) catch (error) {
+    let provider = CloudflareVisionClient { account_id: "test-account", api_token: "test-secret" };
+    let outcome = preview_receipt(provider, image.from_url("https://example.invalid/receipt.png", "image/png")) catch (error) {
         let unsupported: ai.errors.PreviewUnsupported => unsupported.detail,
     };
     assert.equal(outcome, "Use a base64 image to preview this request.")
 }
 
 test "Cloudflare response becomes a typed receipt" {
-    let provider = CloudflareVisionClient {
-        account_id: "test-account",
-        api_token: "test-secret",
-    };
+    let provider = CloudflareVisionClient { account_id: "test-account", api_token: "test-secret" };
     let response = baml.json.decode<CloudflareResponse>(
         `{"success":true,"result":{"response":"{\\\"merchant\\\":\\\"PAPER CUP CAFE\\\",\\\"items\\\":[],\\\"total\\\":16.74,\\\"currency\\\":\\\"USD\\\"}"},"errors":[]}`,
     );
     let turn = provider.to_turn(response);
-    let receipt = sap.parse<Receipt>(turn.terminal_text() ?? "");
+    let receipt = read_receipt@parse(turn.terminal_text() ?? "");
     assert.equal(receipt.total, 16.74);
     assert.equal(receipt.currency, "USD")
 }
 
 test "Cloudflare rejects unsuccessful and missing results" {
-    let provider = CloudflareVisionClient {
-        account_id: "test-account",
-        api_token: "test-secret",
-    };
-    let failed = provider.to_turn(CloudflareResponse {
-        success: false,
-        result: null,
-        errors: ["model unavailable"],
-    }) catch (error) {
+    let provider = CloudflareVisionClient { account_id: "test-account", api_token: "test-secret" };
+    let failed = provider.to_turn(
+        CloudflareResponse { success: false, result: null, errors: ["model unavailable"] },
+    ) catch (error) {
         let invalid: ai.errors.InvalidRequest => invalid.detail,
     };
     assert.is_type<string>(failed);
-    let missing = provider.to_turn(CloudflareResponse {
-        success: true,
-        result: null,
-        errors: [],
-    }) catch (error) {
+    let missing = provider.to_turn(CloudflareResponse { success: true, result: null, errors: [] }) catch (error) {
         let parse: ai.errors.ParseFailed => "missing result",
     };
     assert.equal(missing, "missing result")
 }
 
 test "array interpolation and prompt loops preserve label-image pairs" {
-    let urls = [
-        "https://example.com/original.png",
-        "https://example.com/updated.png",
-    ];
+    let urls = ["https://example.com/original.png", "https://example.com/updated.png"];
     let labels = ["Original receipt", "Updated receipt"];
     let photos = [
-        LabeledImage {
-            label: labels[0],
-            photo: image.from_url(urls[0], "image/png"),
-        },
-        LabeledImage {
-            label: labels[1],
-            photo: image.from_url(urls[1], "image/png"),
-        },
+        LabeledImage { label: labels[0], photo: image.from_url(urls[0], "image/png") },
+        LabeledImage { label: labels[1], photo: image.from_url(urls[1], "image/png") },
     ];
     let specs = [
-        ask_images_spec(photos, "Which items changed?"),
-        ask_images_loop_spec(photos, "Which items changed?"),
+        ask_images@spec(photos, "Which items changed?"),
+        ask_images_loop@spec(photos, "Which items changed?"),
     ];
     for (let spec in specs) {
         let messages = spec.prompt().messages();

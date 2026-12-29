@@ -29,7 +29,7 @@ This example uses a receipt. The same pattern works for screenshots, diagrams, a
 
 <BamlProject id="vision" file="baml_src/main.baml" regions={["ask-image"]} annotation="vision-ask" />
 
-- `Vision` configures an OpenAI Responses client. The examples below reuse it as their `default_client`.
+- `Vision` configures an OpenAI Responses client. The examples below reuse it with `client: Vision`.
 - `role("system")` starts a system message. Everything after a role marker belongs to that role until the next marker or the end of the prompt.
 - `question` supplies the user’s question.
 - `${photo}` inserts the image value. BAML serializes it as image content in the provider’s request.
@@ -159,7 +159,7 @@ Use that class as the function's return type. Put `ctx.output_format()` in the s
 
 <BamlProject id="vision" file="baml_src/main.baml" regions={["extract"]} annotation="vision-extract" />
 
-- `ctx` is the prompt context BAML supplies to the `prompt` template.
+- `ctx` is the prompt context BAML supplies to the function.
 - `ctx.output_format()` generates output instructions from `Receipt`, including its fields, types, and descriptions. Interpolating it here adds those instructions to the system message.
 - Update `Receipt` when the output shape changes. BAML generates the corresponding instructions; you don't need to repeat the schema in your prompt.
 

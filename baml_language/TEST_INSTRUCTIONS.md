@@ -313,9 +313,9 @@ $BAML test -i "<testset>::<case>"    # run a single test by id
   `assert.contains(haystack, needle)`. A test passes iff its body runs without an uncaught throw.
 - A failing assert surfaces as `UnhandledThrow { value: Instance { class_name:
   "baml.panics.UserPanic", … } }` with a stack trace pointing into `testing/registry.baml`.
-- Running an `ai.FunctionSpec` hits the network — **do not** rely on live LLM calls in
-  e2e tests. Test the deterministic logic, and for parsing use `spec.parse(raw)` or
-  `sap.parse<T>(raw)` against a canned string (or `baml.json.decode<T>(...)`).
+- LLM functions (`client:` + `prompt:`) hit the network — **do not** rely on live LLM calls in
+  e2e tests. Test the deterministic logic, and for parsing use the generated `Fn$parse(raw)`
+  companion against a canned string (or `baml.json.decode<T>(...)`).
 
 ## A known-good reference program
 

@@ -1,26 +1,16 @@
 # OpenAI Decisions
 
-Use `openai.DecisionsClient.new()` or `ai.clients.resolve("openai-decisions/gpt-6-luna")` to call `POST /v1/decisions`. The client resolves `OPENAI_API_KEY` at invocation time; `api_key`, `base_url`, `timeout`, and `capture_wire` can be overridden in the constructor.
+Use `client: "openai-decisions/gpt-6-luna"` or `openai.DecisionsClient.new()` to call `POST /v1/decisions`. The client resolves `OPENAI_API_KEY` at invocation time; `api_key`, `base_url`, `timeout`, and `capture_wire` can be overridden in the constructor.
 
 ```baml
-function urgent_spec(ticket: string) -> ai.FunctionSpec<bool> {
-    ai.FunctionSpec<bool> {
-        spec_name: "urgent",
-        target_function: urgent,
-        args: { "ticket": ticket },
-        default_client: openai.DecisionsClient.new(model = "gpt-6-luna"),
-        toolbox: ai.tools.Toolbox.new([]),
-        prompt_template: root.spec_support.prompt_template`
-            ${role("instructions")}
-            Does this ticket require immediate attention?
-            ${role("user")}
-            ${ticket}
-        `,
-    }
-}
-
-function urgent(ticket: string) -> bool {
-    urgent_spec(ticket).call()
+function Urgent(ticket: string) -> bool {
+    client: "openai-decisions/gpt-6-luna"
+    prompt: `
+        ${role("instructions")}
+        Does this ticket require immediate attention?
+        ${role("user")}
+        ${ticket}
+    `
 }
 ```
 

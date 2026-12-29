@@ -21,6 +21,7 @@ not   - [AST (Abstract Syntax Tree)](#ast-abstract-syntax-tree)
 5. [Packages and Name Resolution](#packages-and-name-resolution)
 6. [Scopes](#scopes)
 7. [Syntax-to-AST Desugaring: Detailed Examples](#syntax-to-ast-desugaring-detailed-examples)
+   - [Companion Functions](#companion-functions)
    - [Lambda Expression Bodies](#lambda-expression-bodies)
 8. [Global Let Bindings and Initialization Order](#global-let-bindings-and-initialization-order)
 9. [The Type System: Key Concepts](#the-type-system-key-concepts)
@@ -110,7 +111,7 @@ When deciding where to implement a feature, always ask: **what is the earliest l
 **What lives here:**
 - The token table: one `TokenKind` enum that is both the Logos lexer and the vocabulary every other layer names tokens by
 - Node definitions: one Rust struct per construct (`FunctionDef`, `BinaryExpr`, …) and one `Any*` enum per choice point (`AnyExpr`, `AnyItem`, …); a node's fields are its children, in source order
-- Grammar rules for all syntactic constructs, including the structure of backtick templates
+- Grammar rules for all syntactic constructs, including the structure of backtick templates and the distinction between LLM function bodies and expression bodies
 - Error-tolerant parsing: a required child that is absent is `Err(Missing)`, text the grammar cannot place is a `Bogus` variant of the enclosing `Any*` union, and both always come with a diagnostic
 - Late syntax checks that need no names or types (string escapes, directive placement, `test` outside a `testset`)
 
@@ -132,7 +133,9 @@ The parser produces a **typed syntax tree** (`baml_syntax::FileTree`): the canon
 **Responsibility:** Desugaring. The AST takes the syntax tree and produces a well-formed, semantically-oriented tree. This is where most features live.
 
 **What lives here:**
+- **Companion function expansion** — LLM functions are expanded into the base function plus generated companions (`@spec`, `@render_prompt`, `@build_request`, `@parse`, `@stream`).
 - **Lambda expression bodies** — A lambda's body is lowered into the enclosing function's arena and referenced by `ExprId`; the lambda gets its own scope, not its own arena.
+- **LLM function normalization** — There is no concept of "LLM function" downstream. LLM functions become regular functions with declarative metadata attached.
 - **Type expression lowering** — Source-level type syntax is converted to `TypeExpr` nodes.
 - **Config item lowering** — The parser preserves removed configuration items so lowering can report migration diagnostics.
 
@@ -141,7 +144,7 @@ The parser produces a **typed syntax tree** (`baml_syntax::FileTree`): the canon
 - Anything that requires knowing the *type* of something (that's TIR).
 - Anything that requires knowing whether something is a class, enum, or alias (that's TIR).
 
-The AST is the final syntactic form of the program.
+A single LLM function can lower to the function and its generated companions. The AST is the final syntactic form of the program.
 
 **The AST is a pure structural lowering.** It uses no Salsa queries. It does not validate names or detect duplicates. It simply converts syntax-tree shapes into AST shapes, matching exhaustively over the `Any*` unions so a new node kind is a compile error until it is lowered.
 
@@ -273,7 +276,7 @@ salsa::Database
 
 The design goal: **before the AST, produce the AST. After the AST, answer questions about the AST.** The only layers that do production (create new data structures) are:
 1. Parser → syntax tree
-2. Syntax tree → AST
+2. Syntax tree → AST (including companion synthesis)
 3. AST → MIR
 4. MIR → bytecode
 
@@ -356,6 +359,26 @@ Shadowing rules are scope-kind-dependent. For example, a match arm can shadow a 
 
 ## Syntax-to-AST Desugaring: Detailed Examples
 
+### Companion Functions
+
+When the AST layer encounters an LLM function, it expands it into the original function plus up to five **companion functions**:
+
+| Companion | Name Pattern | Parameters | Return Type | Purpose |
+|---|---|---|---|---|
+| `spec` | `FuncName@spec` | Same as parent | `ai.FunctionSpec<Out>` | The bound, unrun spec |
+| `render_prompt` | `FuncName@render_prompt` | Same as parent | `ai.Prompt` | Renders the prompt |
+| `build_request` | `FuncName@build_request` | Parent's, plus its `client` override | `baml.http.Request` | Builds the provider request without sending it |
+| `parse` | `FuncName@parse` | `json: string` | Same as parent | Parses an existing reply |
+| `stream` | `FuncName@stream` | Parent's, with `client` narrowed to `ai.stream.StreamingClient?` | `ai.stream.Stream<Out>` | One-turn streaming; not generated for functions that can hold tools |
+
+**Implementation** (`baml_compiler2_ast/src/companions.rs`):
+
+Companion expanders are pure functions that return `Option<FunctionDef>`, run by `expand_companions`. Each expander inspects the function's `declarative_meta` — if it's an LLM function, it produces a companion; otherwise, it returns `None`.
+
+Companion functions are **complete, self-contained AST items**. They flow through HIR → TIR → MIR → emit with zero special-casing. Downstream layers have no idea they were generated.
+
+**Implication for duplicate name detection:** If you have two LLM functions `Foo` and `Foo` (a duplicate), each produces six AST items (itself + five companions). All twelve items will trigger duplicate-name errors in the HIR. To prevent cascading duplicate errors, the HIR must be aware that companion-derived errors should not produce additional diagnostics beyond the root duplicate.
+
 ### Lambda Expression Bodies
 
 A lambda's body is lowered into the **enclosing function's** `ExprBody`, and the
@@ -386,7 +409,7 @@ A top-level `const` is a **global variable**: `const NAME = value;` or
 (`TopLevelLetIntroducer`): `let` declares a reassignable binding, which only a
 body has. It still lowers as the global it names, so its readers resolve
 instead of cascading errors. A client value can be initialized in a `const` and
-used by any function.
+used by an LLM function’s `client:` field.
 
 ### Semantics
 

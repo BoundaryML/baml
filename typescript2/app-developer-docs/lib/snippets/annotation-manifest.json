@@ -84,15 +84,15 @@
     "width": 870
   },
   "vision-ask": {
-    "description": "System: everything until the next role: ${role(\"system\")}\n            Answer the user's question about the image.. User: text and image until the prompt ends: ${role(\"user\")}\n            ${question}\n            ${photo}. BAML inserts the image here: ${photo}",
-    "height": 1501,
-    "sourceHash": "1e20e6d2567020e37a5b4e605927910da01b76efe81f4fd8ad32d10a19597267",
-    "width": 1238
+    "description": "System: everything until the next role: ${role(\"system\")}\n        Answer the user's question about the image.. User: text and image until the prompt ends: ${role(\"user\")}\n        ${question}\n        ${photo}. BAML inserts the image here: ${photo}",
+    "height": 701,
+    "sourceHash": "221e20af63424d34925ad19cf581c3febf6f70dbc324945d8e8656c7a76dd58b",
+    "width": 830
   },
   "vision-extract": {
-    "description": "Defines the output schema: ai.FunctionSpec<Receipt>. Inserts that schema into the system message: ${ctx.output_format()}",
-    "height": 826,
-    "sourceHash": "bf8261b22033b1f1709d27e0cd15899639d2a6800719239e81828af3d94f4f88",
-    "width": 1033
+    "description": "Defines the output schema: Receipt. Inserts that schema into the system message: ${ctx.output_format()}",
+    "height": 506,
+    "sourceHash": "d3ae86640e4facb558497094b92a10836a405392212b647470e658d8dfe0cedd",
+    "width": 974
   }
 }

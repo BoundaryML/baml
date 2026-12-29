@@ -12,13 +12,12 @@ The script uses installed nightly `0.22.3-nightly.20261013.b`, local-only
 recording, and the same telemetry setting for both (`medium` by default;
 use `--telemetry high` to include additional execution detail). It creates separate
 temporary projects and saves both BTEL recordings and JSON query results.
-[observed.json](observed.json) contains the October 15 comparison at `high`,
-recorded when `Extract` was still an AI function (since removed), so it names
-the generated `Extract@stream` and `Extract@spec` companions.
+[observed.json](observed.json) contains the October 15 comparison at `high`.
 Override the installed version with `--nightly VERSION`.
 
 The three scenarios never call `final()`. Nightly records no retained `Extract`
-operation spans. The local build records:
+operation spans; at `high`, its spec/stream companion rows remain visible. The
+local build replaces those wrappers with:
 
 | Input | Status | Captured result |
 | --- | --- | --- |
@@ -34,7 +33,7 @@ closure is excluded from completed-request latency and population aggregates.
 `run()` temporarily switches tracing ancestry and context on
 the current execution. It keeps that execution's thread ID and clock and emits
 no synthetic future records. Actual spawned tasks retain their own futures.
-Designated stdlib runners are pass-through functions:
+Generated companions and designated stdlib runners are pass-through functions:
 they produce no wrapper spans, including at high telemetry. They forward the
 effective `$trace` settings and any reservation already claimed at entry to
 the operation creator, which uses that identity without claiming it again.
@@ -83,7 +82,8 @@ fallback does not infer cancellation.
 
 ## Stream behavior
 
-The spec carries the function reference and bound arguments.
+The generated spec carries the original function reference and bound arguments.
+The streaming companion forwards the held configuration through `$trace`.
 The returned `Stream<T>` owns the span. Construction, pulls, and final parsing run
 under its context. EOF performs final parsing once: `next()` still returns
 `Done` on a final parse failure, while `final()` rethrows the cached error.
@@ -119,5 +119,5 @@ is deferred.
 
 Operation creation follows effective client/callback resolution. A failure before
 creation has no operation row; it propagates to the caller. Declaration hooks run
-on direct function calls, not spec/Agent/stream execution.
+on direct AI calls (including function pointers), not spec/Agent/stream execution.
 Use the target's function policies for recording rules that must apply across paths.

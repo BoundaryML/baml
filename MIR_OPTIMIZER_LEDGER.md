@@ -38,7 +38,7 @@ skip functions that are too small to be worth capturing. Without this, inlining
 is impossible, because the span is produced by the VM's call path.
 
 **Guard rails:** a function is never inlined if it carries trace configuration,
-or if the call site passes `$trace`.
+if the call site passes `$trace`, or if it is an LLM function.
 
 **Undo:** set the inliner's size budget to zero, or disable the pass in
 `optimize.rs`. No other pass depends on spans being absent.
@@ -197,7 +197,7 @@ can be lifted later.
   is no `baml_env::hotswap_enabled()` and no `--hot`. When hot swapping
   lands, add one check to `eligible_call`.
 - **Tracing (D1).** Refused when the call passes `$trace`, or when the callee
-  has a declared hook, is `trace_passthrough`, or is a
+  has a declared hook, is `trace_passthrough`, is an LLM function, or is a
   model `invoke`/`_settle`. The same test is applied to the caller: nothing
   is inlined into such a function. That second half was found the hard way.
   A hook is called from its target's entry code, and inlining the hook there

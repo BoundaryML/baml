@@ -15,7 +15,7 @@ const testHelp = await runBamlProcess(binary, ['test', '--help']);
 assert.equal(testHelp.exitCode, 0, testHelp.output);
 // Every example must run even when the checkout has no source changes.
 const fullSuiteArgs = /^\s+--all\b/m.test(testHelp.output) ? ['--all'] : [];
-// Projects whose tests invoke `std_sap` (`FunctionSpec.parse`) or
+// Projects whose tests invoke `std_sap` (`@parse`) or
 // `ai.internal.build_output_format`, which are not yet implemented in the
 // native Cranelift runtime (still type-checked by `docs:snippets:validate`).
 const pendingNativeRuntimeProjects = new Set(['listing-03-06', 'vision']);
