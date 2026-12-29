@@ -13,7 +13,7 @@ sectionKeys:
   strings: strings
   functions: functions
   returns: return-values
-  ai: ai-functions
+  ai: calling-a-model
   comments: comments
   branching: choose-a-value-with-if
   loops: repeat-work-with-loops
@@ -202,28 +202,32 @@ A function that performs work without returning a value declares `-> void`. A ba
 
 `report_budget` logs only when `tokens` exceeds `window`. The next sections explain `if` in more detail.
 
-## AI functions
+## Calling a model
 
-An AI function has typed parameters and a return type too. Its body specifies a client and a prompt:
+A function that calls a model has typed parameters and a return type too. It builds an `ai.FunctionSpec`, which holds the client and the prompt, and runs it:
 
 <BamlProject id="listing-03-06" file="baml_src/main.baml" regions={["client", "summarize"]} />
 
 `Fast` configures an OpenAI client. `role("system")` starts the message containing the instructions; `role("user")` starts the message containing the transcript. Everything after a role marker belongs to that message until the next marker.
 
+`from_prompt` adapts a `prompt` template to the spec. Declare it once in your project:
+
+<BamlProject id="listing-03-06" file="baml_src/main.baml" regions={["prompt-helper"]} />
+
 Calling `summarize(transcript)` asks the model for a string. That call requires provider credentials and network access. You can check this declaration with `baml check` without making a model request.
 
 ### Parse a sample response without a model
 
-BAML also generates operations for the function. `@parse` converts supplied response text to its declared return type:
+`summarize_spec` returns the spec without running it. Its `parse` method converts supplied response text to the declared type:
 
 ```sh
-baml run -e 'summarize@parse("The order shipped Tuesday.")'
+baml run -e 'summarize_spec("").parse("The order shipped Tuesday.")'
 ```
 
 This returns `"The order shipped Tuesday."` without calling the provider. To inspect the prompt with a transcript inserted, run:
 
 ```sh
-baml run -e 'summarize@render_prompt("Where is my order?")'
+baml run -e 'summarize_spec("Where is my order?").prompt()'
 ```
 
 These operations let you inspect the prompt and test response parsing separately from making a live call. [Images and vision models](/examples/vision) shows model calls and structured return values in a complete example.

@@ -269,7 +269,7 @@ Effect's logomark comes from the official Effect website repository:
 
 Use concrete client values, such as `openai.ResponsesClient.new(...)`, instead of provider/model string shorthand. Declare a named client when examples share the same configuration.
 
-Use `snake_case` for BAML function names, including LLM functions. To override the provider for one LLM call, pass `client = model` directly to the function.
+Use `snake_case` for BAML function names, including functions that call a model. To override the provider for one LLM call, give the function a `client: ai.Client? = null` parameter and pass it to `spec.call`.
 
 Put task instructions and `${ctx.output_format()}` in the system message. Keep user-supplied text, questions, and images in user messages.
 
@@ -340,12 +340,12 @@ terms and focuses on changed behavior. Semantic section keys connect their headi
 
 Both versions share the canonical `listing-03-*` projects and their behavior tests.
 The `no-listing-03-*` projects check intentional compiler failures. Run the examples
-on Canary; they need no model credentials. The AI example tests `@parse` offline.
+on Canary; they need no model credentials. The model-call example tests `spec.parse` offline.
 The token estimator and prices are teaching examples, not exact usage or billing.
 
 The starting material was the `ch03-*` human drafts and listings in `baml-book`.
-The integrated prose removes browser-runtime claims, updates generated operations
-to `@parse`/`@render_prompt`, uses snake_case and explicit prompt roles, and keeps
+The integrated prose removes browser-runtime claims, builds each model call as an
+`ai.FunctionSpec`, uses snake_case and explicit prompt roles, and keeps
 implementation caveats out of beginner explanations. New function and conditional
 annotations use the same renderer and stale-image checks as the other chapters.
 

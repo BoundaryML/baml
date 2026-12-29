@@ -1,6 +1,6 @@
 ---
 title: Functions
-description: Declare named, typed operations with expression or model-backed bodies.
+description: Declare named, typed operations with typed inputs and results.
 breadcrumbs:
   - href: /baml
     label: BAML
@@ -18,7 +18,7 @@ breadcrumbs:
 | Function name | Yes | Names the operation that callers invoke. |
 | Parameters | Yes | Declares the named, typed inputs; the list may be empty. |
 | Return type | Yes | Defines the result expected by BAML and generated clients. |
-| Body | Yes | Computes the result or declares a client and prompt. |
+| Body | Yes | Computes the result. |
 
 ## Parameters
 
@@ -28,12 +28,9 @@ Parameters are named and typed. Separate multiple parameters with commas. In BAM
 
 ## Function bodies
 
-Expression functions evaluate ordinary BAML expressions. Model-backed functions declare a client and prompt. Both forms must satisfy the declared return type.
+A function body evaluates ordinary BAML expressions, and its result must satisfy the declared return type.
 
-| Body kind | Use it for |
-| --- | --- |
-| Expression | Deterministic transforms, branching, and composition. |
-| Client + prompt | Typed operations whose result is produced by a model. |
+To produce the result with a model, build an `ai.FunctionSpec` from a client and a prompt, then run it with `.call()`.
 
 ## Examples
 
