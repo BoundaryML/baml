@@ -1,4 +1,3 @@
-import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 
 /**
@@ -272,88 +271,5 @@ export const migrateCommentsToVersions = internalMutation({
       ...results,
       message: `Migration complete. Migrated ${results.commentsMigrated} comments, skipped ${results.commentsSkipped} (already had versionId).`,
     };
-  },
-});
-
-/** The BEPs posted without signing in on 2026-12-26, before writes needed a collaborator. */
-const SPAM_BEPS: ReadonlyArray<{ number: number; titlePrefix: string }> = [
-  { number: 9999, titlePrefix: "unauth-write-test" },
-  { number: 10001, titlePrefix: "probe-slack-test" },
-  { number: 10002, titlePrefix: "OOB-Slack-Probe " },
-  { number: 10003, titlePrefix: "judge-unauth-poc" },
-  { number: 10004, titlePrefix: "judge-timing-0" },
-  { number: 10005, titlePrefix: "judge-timing-1" },
-  { number: 10006, titlePrefix: "judge-timing-2" },
-];
-
-/** Every table whose rows belong to one BEP. */
-const BEP_CHILD_TABLES = [
-  "bepVersions",
-  "bepPages",
-  "comments",
-  "decisions",
-  "openIssues",
-  "presence",
-  "versionAnalysisJobs",
-  "userStances",
-  "summaries",
-] as const;
-
-/**
- * Migration: Remove the Spam BEPs and Renumber the Real Ones After Them
- *
- * New BEPs take the highest number plus one, so spam numbered 9999 and up pushed real BEPs past
- * 10000. This deletes the spam with everything attached to it, then gives each real BEP numbered
- * above 9999 the next free number, in order.
- *
- * It only reports what it would do unless `apply` is true. Take a backup first:
- *   npx convex export --prod --path <file>.zip
- *   npx convex run --prod migrations:removeSpamBepsAndRenumber
- *   npx convex run --prod migrations:removeSpamBepsAndRenumber '{"apply": true}'
- */
-export const removeSpamBepsAndRenumber = internalMutation({
-  args: { apply: v.optional(v.boolean()) },
-  handler: async (ctx, args) => {
-    const apply = args.apply ?? false;
-    const beps = await ctx.db.query("beps").withIndex("by_number").collect();
-
-    // A number alone is not enough to delete by: after a run, real BEPs could reach it again.
-    const spam = beps.filter((bep) =>
-      SPAM_BEPS.some((each) => each.number === bep.number && bep.title.startsWith(each.titlePrefix))
-    );
-    const spamIds = new Set(spam.map((bep) => bep._id));
-    const real = beps.filter((bep) => !spamIds.has(bep._id));
-
-    const pointingAtSpam = real.filter((bep) => bep.supersededBy && spamIds.has(bep.supersededBy));
-    if (pointingAtSpam.length > 0) {
-      throw new Error(
-        `Superseded by a spam BEP: ${pointingAtSpam.map((bep) => bep.number).join(", ")}`
-      );
-    }
-
-    const deleted = [];
-    for (const bep of spam) {
-      const attached: Record<string, number> = {};
-      for (const table of BEP_CHILD_TABLES) {
-        const rows = await ctx.db
-          .query(table)
-          .withIndex("by_bep", (q) => q.eq("bepId", bep._id))
-          .collect();
-        if (rows.length > 0) attached[table] = rows.length;
-        if (apply) for (const row of rows) await ctx.db.delete(row._id);
-      }
-      if (apply) await ctx.db.delete(bep._id);
-      deleted.push({ number: bep.number, title: bep.title, attached });
-    }
-
-    let next = Math.max(0, ...real.filter((bep) => bep.number < 9999).map((bep) => bep.number)) + 1;
-    const renumbered = [];
-    for (const bep of real.filter((each) => each.number >= 9999)) {
-      if (apply) await ctx.db.patch(bep._id, { number: next });
-      renumbered.push({ from: bep.number, to: next, title: bep.title });
-      next += 1;
-    }
-
-    return { applied: apply, deleted, renumbered, nextNumber: next };
   },
 });
