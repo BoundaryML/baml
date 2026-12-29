@@ -30,10 +30,11 @@ export const ${name} = ${builder}{
 });
 `;
 
-const http = (refusal) => `
+const HEADER = 'request.headers.get("X-Secret") ?? ""';
+const http = (refusal, given = HEADER) => `
 export const hook = httpAction(async (ctx, request) => {
   try {
-    requireServerSecret(request.headers.get("X-Secret") ?? "");
+    requireServerSecret(${given});
   } catch {
     ${refusal}
   }
@@ -46,6 +47,7 @@ const accepted = {
   "a comment before the guard": fn(`// Server only.\n    ${GUARD}`),
   "a guarded mutation with a space before its parenthesis": fn(GUARD, "mutation ("),
   "a guarded HTTP action": http("return new Response(null, { status: 401 });"),
+  "a dynamic import of the BAML client": `${fn(GUARD)}const baml = await import("../baml_sdk");`,
   "other uses of the word query": fn(GUARD) + 'const rows = ctx.db.query("beps");',
 };
 const refused = {
@@ -58,6 +60,13 @@ const refused = {
   "an unguarded HTTP action": "export const hook = httpAction(async (ctx, request) => {});",
   "an HTTP action that goes on after a refusal": http("// Continue."),
   "an HTTP action that writes in its refusal": http("return ctx.runMutation(internal.beps.write);"),
+  "an HTTP action that supplies the secret itself": http(
+    "return new Response(null, { status: 401 });",
+    'request.headers.get("X-Secret") ?? process.env.BCS_CONVEX_SECRET!'
+  ),
+  "a guard that is a default import": `import requireServerSecret from "./fake";\n${fn(GUARD)}`,
+  "a guard that is a named import from elsewhere": `import { requireServerSecret } from "./fake";\n${fn(GUARD)}`,
+  "a file that does not parse": `${fn(GUARD)}const broken = ;`,
   "a guarded handler in a comment": fn("").replace(
     "  handler",
     `  /* handler: async (ctx, args) => {\n    ${GUARD}\n  }, */\n  handler`
@@ -79,6 +88,9 @@ const hidden = {
   "a renamed builder without spaces": "const write=mutation;",
   "a namespace import in single quotes": "import * as server from './_generated/server';",
   "a dynamic import": 'const server = await import("./_generated/server");',
+  "a roundabout path": 'import { mutation as write } from "./_generated/./server.js";',
+  "an import-equals": 'import server = require("./_generated/server");',
+  "a dynamic import of a computed path": "const server = await import(path);",
   "a re-export": 'export { mutation as write } from "./_generated/server";',
   "a generic builder": 'import { mutationGeneric } from "convex/server";',
   "a renamed import": 'import { mutation as write } from "./_generated/server";',

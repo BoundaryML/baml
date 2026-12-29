@@ -9,7 +9,7 @@
 //
 // Usage: node scripts/check-convex-guards.mjs [convex directory]
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
@@ -48,6 +48,9 @@ const BUILDERS = new Set(["query", "mutation", "action", "httpAction"]);
 const GUARD = "requireServerSecret";
 /** What may be imported from convex/server, which also has builders for public functions. */
 const CONVEX_SERVER = new Set(["httpRouter", "defineSchema", "defineTable"]);
+
+/** The one module loaded with a dynamic import: it exists only once it has been generated. */
+const BAML_CLIENT = '"../baml_sdk"';
 
 const directory = process.argv[2] ?? fileURLToPath(new URL("../convex", import.meta.url));
 const problems = [];
@@ -107,7 +110,9 @@ function httpActionIsGuarded(call) {
   if (call.arguments.length !== 1 || !names) return false;
   const first = handler.body.statements[0];
   if (!first || !ts.isTryStatement(first) || !first.catchClause || first.finallyBlock) return false;
-  const fromRequest = (given) => mentions(given, names[1]) && !mentions(given, names[0]);
+  // Exactly `request.headers.get("...") ?? ""`: any other fallback could supply the secret itself.
+  const header = /^(\w+)\.headers\.get\("[\w-]+"\) \?\? ""$/;
+  const fromRequest = (given) => header.exec(given.getText())?.[1] === names[1];
   if (first.tryBlock.statements.length !== 1) return false;
   if (!isGuard(first.tryBlock.statements[0], fromRequest)) return false;
   const refusal = first.catchClause.block.statements;
@@ -144,11 +149,24 @@ function checkFile(file) {
     problems.push(`${file}:${line + 1} ${message}`);
   };
 
+  // The build refuses these files too, but what they contain cannot be judged here.
+  for (const each of source.parseDiagnostics) {
+    const { line } = source.getLineAndCharacterOfPosition(each.start);
+    const message = ts.flattenDiagnosticMessageText(each.messageText, " ");
+    problems.push(`${file}:${line + 1} does not parse: ${message}`);
+  }
+
   function checkImport(node) {
     const from = node.moduleSpecifier.text;
     const clause = node.importClause;
     if (!clause || clause.isTypeOnly) return;
-    const generated = /(^|\/)_generated\/server(\.js)?$/.test(from);
+    // `./_generated/./server` is the same module under a name the rules below do not know.
+    const plain = posix.normalize(from);
+    if (from !== plain && from !== `./${plain}`) return report(node, `"${from}" is not a plain path`);
+    if (clause.name?.text === GUARD || clause.namedBindings?.name?.text === GUARD) {
+      report(node, `"${GUARD}" is not from ./serverSecret`);
+    }
+    const generated = /(^|\/)_generated\/server(\.\w+)?$/.test(from);
     const server = from === "convex/server";
     if (!generated && !server) return;
     const named = clause.namedBindings;
@@ -205,15 +223,14 @@ function checkFile(file) {
       }
       return;
     }
-    const specifier =
-      (ts.isExportDeclaration(node) && node.moduleSpecifier) ||
+    const loads =
+      ts.isImportEqualsDeclaration(node) ||
+      (ts.isExportDeclaration(node) && node.moduleSpecifier && !node.isTypeOnly) ||
       (ts.isCallExpression(node) &&
-        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-          node.expression.getText() === "require") &&
-        node.arguments[0]);
-    if (specifier && /_generated\/server|convex\/server/.test(specifier.getText())) {
-      report(node, "loads Convex's builders without a plain import");
-    }
+        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        node.arguments[0]?.getText() !== BAML_CLIENT) ||
+      (ts.isIdentifier(node) && node.text === "require" && !isPropertyName(node));
+    if (loads) report(node, "loads a module other than with a plain import");
     if (ts.isIdentifier(node) && !isPropertyName(node)) {
       if (BUILDERS.has(node.text)) checkBuilder(node);
       const isCall = ts.isCallExpression(node.parent) && node.parent.expression === node;
