@@ -80,7 +80,7 @@ impl Expansion {
 /// the strings of a program, which are shown with the marks taken out too.
 pub const VARIABLE_MARK: &str = "$__macro";
 
-/// What a variable that a macro declares is called in the new text: `total$m3`,
+/// What a variable that a macro declares is called in the new text: `total$__macro3`,
 /// where the number is that of the `#[...]`.
 pub fn marked_variable(name: &str, run: usize) -> String {
     format!("{name}{VARIABLE_MARK}{run}")

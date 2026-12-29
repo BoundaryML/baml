@@ -143,7 +143,7 @@ pub fn with_underscores(name: &str) -> String {
 
 /// Whether the parser takes `name` after a `.` in a path.
 fn is_path_segment(name: &str) -> bool {
-    is_one_of(name, PATH_SEGMENT)
+    is_one_of(name, PATH_SEGMENT) && !name.contains('$')
 }
 
 /// Whether `name.Item` reads as a path wherever a path can be written.
@@ -185,7 +185,9 @@ mod tests {
             .map(|kind| kind.describe().trim_matches('`'))
             .filter(|text| text.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
             .chain(LangPackage::ALL.map(LangPackage::manifest_name))
-            .chain(["root", "env", "user", "vendor", "auth", "2v", "my-auth"])
+            .chain([
+                "root", "env", "user", "vendor", "auth", "2v", "my-auth", "my$auth",
+            ])
     }
 
     fn refused(position: Position) -> String {
@@ -204,7 +206,7 @@ mod tests {
             "2v _ ai anthropic assert await aws baml break catch catch_all catch_all_panics \
              class claude_code codex continue defer else enum env extends false for function \
              google if implement in interface is let log match \
-             my-auth null openai reflect requires return root sap self spawn \
+             my$auth my-auth null openai reflect requires return root sap self spawn \
              test testing testset throw throws trace true typesafeai user \
              vercel while"
         );
@@ -256,7 +258,7 @@ mod tests {
         assert_eq!(
             nested,
             "2v break catch catch_all continue defer else extends for if \
-             implement in is let match my-auth requires \
+             implement in is let match my$auth my-auth requires \
              return root test testset throw while"
         );
         for name in names() {

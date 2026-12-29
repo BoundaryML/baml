@@ -1223,7 +1223,7 @@ rust class BareClass {}
         assert_eq!(parsed.errors.len(), 1, "{:?}", parsed.errors);
         assert_eq!(
             parsed.errors[0].to_string(),
-            "`$rust_function` is not a valid name: a name cannot start with `$`"
+            "`$rust_function` is not a valid name: a name cannot contain `$`"
         );
     }
 

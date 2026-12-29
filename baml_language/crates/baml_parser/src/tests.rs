@@ -3,9 +3,11 @@
 
 use std::fmt::Write as _;
 
+use baml_base::expansion::{Expansion, ExpansionPart, PartOrigin, marked_variable};
 use baml_syntax::token::TokenIdx;
+use text_size::{TextRange, TextSize};
 
-use crate::parse;
+use crate::{parse, parse_expanded};
 
 fn tree(text: &str) -> String {
     let parse = parse(text);
@@ -972,7 +974,7 @@ fn an_implements_head_ends_an_unclosed_body() {
 
 #[test]
 fn dollar_names_are_errors() {
-    for text in [
+    let texts = [
         "function f() -> int { let $x = 1; 2 }",
         "function f($x: int) -> int { 1 }",
         "function f() -> int { $x }",
@@ -984,15 +986,16 @@ fn dollar_names_are_errors() {
         "enum E { $x }",
         "type T = $x",
         "const $x = 1",
-    ] {
-        let errors = errors(text);
-        assert_eq!(
-            errors
-                .matches("`$x` is not a valid name: a name cannot start with `$`")
-                .count(),
-            1,
-            "{text}\n{errors}"
-        );
+        "function f(a: a.$x) -> int { 1 }",
+        "@$x\nclass C { }",
+    ];
+    for name in ["$x", "x$y", "x$y$z"] {
+        for text in texts {
+            let text = text.replace("$x", name);
+            let errors = errors(&text);
+            let expected = format!("`{name}` is not a valid name: a name cannot contain `$`");
+            assert_eq!(errors.matches(&expected).count(), 1, "{text}\n{errors}");
+        }
     }
     assert_eq!(errors("function f() -> int { g(1, $trace = t()) }"), "");
     assert!(errors("function f() -> int { let $trace = 1; 2 }").contains("not a valid name"));
@@ -1035,4 +1038,30 @@ fn quoted_code_has_splices() {
     // A splice ends with the quote.
     assert!(errors("function f() -> int { g(quote { $x }, $y) }").contains("`$y` is not a valid"));
     assert!(errors("function f() -> int { quote { quote { 1 } } }").contains("inside another"));
+}
+
+/// The names that macros give to their variables are only for macros.
+#[test]
+fn a_marked_name_is_an_error_where_no_macro_made_it() {
+    let name = marked_variable("total", 1);
+    let text = format!("function f() -> int {{ {name} }}\nfunction g() -> int {{ {name} }}\n");
+    let made = text.find("function g").unwrap();
+    let expansion = Expansion {
+        written: String::new(),
+        parts: vec![
+            ExpansionPart {
+                start: TextSize::from(0),
+                origin: PartOrigin::Written(TextSize::from(0)),
+            },
+            ExpansionPart {
+                start: TextSize::try_from(made).unwrap(),
+                origin: PartOrigin::Macro(TextRange::default()),
+            },
+        ],
+        failures: Vec::new(),
+    };
+    let errors = parse_expanded(&text, Some(&expansion)).errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].to_string().contains("a name cannot contain `$`"));
+    assert_eq!(parse(&text).errors.len(), 2);
 }
