@@ -44,9 +44,28 @@ function _grouped(pieces: _Piece[]) -> _Piece[] throws never {
     out
 }
 
+/// (internal) `block` in the braces it was written in, or null when it was
+/// changed. With them, an error about the whole block is shown at the block.
+function _as_written(block: Block) -> _Piece[]? throws never {
+    match (block._pieces) {
+        [let code: _Piece] if !code.quoted && code.at > 0 => [
+            _Piece { ...code, text: "{", at: code.at - 1 },
+            code,
+            _Piece { ...code, text: "}", at: code.at + code.text.byte_length() },
+        ],
+        _ => null,
+    }
+}
+
 /// (internal) `{ code }`. An empty block has a `;`, since `{ }` can be a map.
 function _braced(block: Block) -> _Piece[] throws never {
-    let out = [root._made_up(if (root._text(block._pieces) == "") { "{ ;" } else { "{" })];
+    if (root._text(block._pieces) == "") {
+        return [root._made_up("{ ; }")];
+    }
+    if let pieces: _Piece[] = root._as_written(block) {
+        return pieces;
+    }
+    let out = [root._made_up("{")];
     root._add(out, block._pieces);
     // On a line of its own, since the code can end with a comment.
     out.push(root._made_up("\n}"));
@@ -226,9 +245,8 @@ function _print_function(out: _Piece[], f: Function) -> void throws never {
     out.push(root._made_up(")"));
     root._print_type(out, " -> ", f.returns);
     root._print_type(out, " throws ", f.throws);
-    out.push(root._made_up(" {"));
-    root._add(out, f.body._pieces);
-    out.push(root._made_up("\n}"));
+    out.push(root._made_up(" "));
+    root._add(out, root._braced(f.body));
 }
 
 /// (internal)

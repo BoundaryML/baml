@@ -21,7 +21,18 @@ const TIME_LIMIT: Duration = Duration::from_secs(10);
 const MARKER: &str = "@@baml-macro-answer@@";
 
 pub(crate) const DRIVER_FILE: &str = "__baml_macro_driver.baml";
-pub(crate) const DRIVER_ENTRY: &str = "_baml_macro_main";
+const DRIVER_ENTRY: &str = "_baml_macro_main";
+
+pub(crate) fn entry(calls: &[Call]) -> Entry {
+    Entry {
+        main: DRIVER_ENTRY.to_string(),
+        calls: (0..calls.len()).map(call_name).collect(),
+    }
+}
+
+fn call_name(index: usize) -> String {
+    format!("_baml_macro_call_{index}")
+}
 
 /// Makes executables: the part of running a macro that needs a native toolchain.
 pub trait Builder {
@@ -35,12 +46,28 @@ pub trait Builder {
         &self,
         db: &ProjectDatabase,
         root: SourceRoot,
-        entry: &str,
+        entry: &Entry,
         output: &Path,
-    ) -> Result<(), String>;
+    ) -> Result<(), BuildError>;
 
     /// The folder that executables are kept in, or `None` to keep none.
     fn cache(&self) -> Option<PathBuf>;
+}
+
+/// The functions of a program that runs macros.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub main: String,
+    /// The functions that `main` calls, one for each way a macro is called.
+    pub calls: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum BuildError {
+    /// These calls, by their index, do what a macro may not do, and each has a
+    /// message that says what. Without them the program can be built.
+    Calls(Vec<(usize, String)>),
+    Other(String),
 }
 
 /// One way a macro is called: its path from the root of its package, the class
@@ -92,13 +119,19 @@ pub(crate) fn driver(calls: &[Call]) -> String {
         };
         writeln!(
             out,
-            "function _baml_macro_call_{i}(item: string) -> ast._Output[] {{ \
-             ast._print([...root.{path}(baml.json.decode<ast.{kind}>(item){args})]) }}"
+            "function {}(item: string) -> ast._Output[] {{ \
+             ast._print([...root.{path}(baml.json.decode<ast.{kind}>(item){args})]) }}",
+            call_name(i)
         )
         .unwrap_or_else(|_| unreachable!("a string takes any text"));
     }
     let arms: String = (0..calls.len())
-        .map(|i| format!("                {i} => root._baml_macro_call_{i}(request.item),\n"))
+        .map(|i| {
+            format!(
+                "                {i} => root.{}(request.item),\n",
+                call_name(i)
+            )
+        })
         .collect();
     write!(
         out,
@@ -112,7 +145,8 @@ function {DRIVER_ENTRY}() -> string {{
 {arms}                _ => [],
             }};
             _BamlMacroAnswer {{ output: output, error: null }}
-        }} catch_all (e) {{
+        }} catch_all_panics (e) {{
+            let panic: baml.panics.UserPanic => _BamlMacroAnswer {{ output: null, error: panic.message }},
             _ => _BamlMacroAnswer {{ output: null, error: `${{e}}` }},
         }}
     }});

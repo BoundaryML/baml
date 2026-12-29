@@ -1055,6 +1055,15 @@ fn arg_forms<'a>(f: &Formatter<'a>, arg: Id<Arg>, sole: bool) -> ArgForms<'a> {
             let (flat, broken) = f.block_forms(id);
             (flat, Some(broken))
         }
+        AnyExpr::Quote(id) => {
+            let node = f.tree.get(id);
+            let kw = d.concat([f.keyword(node.kw), Doc::SPACE]);
+            let (flat, broken) = f.block_forms(node.body);
+            (
+                f.with_comments(id, d.concat([kw, flat])),
+                Some(f.with_comments(id, d.concat([kw, broken]))),
+            )
+        }
         other => (f.alt(other), None),
     };
     let nested_call = hugged.is_some() && matches!(value, AnyExpr::Call(_));

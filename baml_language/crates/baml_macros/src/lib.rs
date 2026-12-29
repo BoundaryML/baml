@@ -18,7 +18,7 @@ mod slice;
 mod text;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -35,10 +35,10 @@ use salsa::Setter as _;
 use sha2::{Digest as _, Sha256};
 use text_size::TextRange;
 
-pub use crate::run::Builder;
+pub use crate::run::{BuildError, Builder, Entry};
 use crate::{
     read::{Reader, Target},
-    run::{Answer, Call, DRIVER_ENTRY, DRIVER_FILE, Output, Request},
+    run::{Answer, Call, DRIVER_FILE, Output, Request},
     slice::{ItemPath, Macros},
     text::{FileText, Fragment, Quoted},
 };
@@ -64,7 +64,7 @@ pub fn expand(db: &mut ProjectDatabase, builder: &dyn Builder) {
         builder,
         macros: HashMap::new(),
         texts: HashMap::new(),
-        broken: HashMap::new(),
+        broken: HashSet::new(),
         used: BTreeSet::new(),
         runs: 0,
     };
@@ -78,9 +78,7 @@ pub fn expand(db: &mut ProjectDatabase, builder: &dyn Builder) {
             expander.text(*file).fail(*range, message.clone());
         }
         if !macros.errors.is_empty() {
-            expander
-                .broken
-                .insert(*root, "its package has a macro with an error".to_string());
+            expander.broken.insert(*root);
         }
         expander.macros.insert(*root, macros);
         expander.expand_package(db, *root);
@@ -115,8 +113,8 @@ struct Expander<'a> {
     builder: &'a dyn Builder,
     macros: HashMap<SourceRoot, Macros>,
     texts: HashMap<SourceFile, FileText>,
-    /// The packages whose macros cannot run, and why.
-    broken: HashMap<SourceRoot, String>,
+    /// The packages whose macros cannot run. Why is reported once.
+    broken: HashSet<SourceRoot>,
     /// The packages whose macros did run.
     used: BTreeSet<SourceRoot>,
     /// How many `#[...]` have been run.
@@ -172,10 +170,15 @@ impl Expander<'_> {
                     }
                 }
             }
-            self.write(db, &files);
             if uses.is_empty() {
+                // What is left is not on a declaration.
+                for file in &files {
+                    self.blank_attributes(*file, Some("a macro cannot go here"));
+                }
+                self.write(db, &files);
                 return;
             }
+            self.write(db, &files);
             self.run(db, &uses, &files);
         }
     }
@@ -218,10 +221,6 @@ impl Expander<'_> {
         let tree = baml_parser::parse(self.text(file).text()).tree;
         let reader = Reader::new(&tree);
         let targets = reader.annotated();
-        if targets.is_empty() {
-            self.blank_attributes(file, Some("a macro cannot go here"));
-            return vec![];
-        }
         let mut uses = Vec::new();
         let mut blanks = Vec::new();
         for target in targets {
@@ -230,7 +229,9 @@ impl Expander<'_> {
                 Ok(one) => uses.push(one),
                 Err(message) => {
                     let range = reader.range(AnyNodeId::of(attribute));
-                    self.text(file).fail(range, message);
+                    if let Some(message) = message {
+                        self.text(file).fail(range, message);
+                    }
                     blanks.push((range, vec![Fragment::Blank(range)]));
                 }
             }
@@ -247,7 +248,7 @@ impl Expander<'_> {
         tree: &FileTree,
         target: Target,
         attribute: Id<MacroAttribute>,
-    ) -> Result<Use, String> {
+    ) -> Result<Use, Option<String>> {
         let reader = Reader::new(tree);
         let node = tree.get(attribute);
         let syntax_error = || "this macro has a syntax error".to_string();
@@ -263,13 +264,14 @@ impl Expander<'_> {
                 .iter()
                 .map(|kind| format!("`ast.{kind}`"))
                 .collect();
-            return Err(format!(
+            let message = format!(
                 "`{name}` takes {}, and this is `ast.{kind}`",
                 takes.join(" or ")
-            ));
+            );
+            return Err(Some(message));
         }
-        if let Some(why) = self.broken.get(&package) {
-            return Err(format!("`{name}` was not run: {why}"));
+        if self.broken.contains(&package) {
+            return Err(None);
         }
         let args = match node.args {
             None => String::new(),
@@ -281,10 +283,11 @@ impl Expander<'_> {
                 inner.trim().trim_end_matches(',').replace('\n', " ")
             }
             Some(_) => {
-                return Err(format!(
+                let message = format!(
                     "the arguments of `{name}` must be constants: strings, numbers, booleans, \
                      null, or lists and maps of them"
-                ));
+                );
+                return Err(Some(message));
             }
         };
         let (namespace, item) = path;
@@ -307,13 +310,14 @@ impl Expander<'_> {
     }
 
     /// The macro that `segments` names in `file`: `logged` in its namespace,
-    /// `root.debug.logged`, or `tools.logged` in a dependency.
+    /// `root.debug.logged`, or `tools.logged` in a dependency. The error is a
+    /// message, or `None` when what is wrong is reported at the macro.
     fn find_macro(
         &self,
         db: &ProjectDatabase,
         file: SourceFile,
         segments: &[Name],
-    ) -> Result<(SourceRoot, ItemPath), String> {
+    ) -> Result<(SourceRoot, ItemPath), Option<String>> {
         let here = file_package(db, file);
         let spelling = || {
             segments
@@ -327,11 +331,11 @@ impl Expander<'_> {
             [first, namespace @ .., name] => {
                 let package = baml_compiler2_hir::package::path_package(db, here.root, first)
                     .ok_or_else(|| {
-                        format!(
+                        Some(format!(
                             "there is no package `{first}` here. A macro in another namespace of \
                              this package is `root.{}`",
                             spelling()
-                        )
+                        ))
                     })?;
                 (package, (namespace.to_vec(), name.clone()))
             }
@@ -346,21 +350,23 @@ impl Expander<'_> {
         }
         let items = baml_compiler2_hir::package::package_items(db, package);
         let is_function = items.lookup_value(&path.0, &path.1).is_some();
-        Err(if self.broken.contains_key(&package) && is_function {
-            format!("`{}` was not run: it has an error", spelling())
-        } else if is_function {
+        if self.broken.contains(&package) && is_function {
+            return Err(None);
+        }
+        Err(Some(if is_function {
             format!(
                 "`{}` is not a macro: declare it as `macro function`",
                 spelling()
             )
         } else {
             format!("there is no macro `{}`", spelling())
-        })
+        }))
     }
 
     /// Runs `uses`, which are in `files`, and puts the results in their place.
     fn run(&mut self, db: &mut ProjectDatabase, uses: &[Use], files: &[SourceFile]) {
-        let mut results: Vec<Option<Result<Answer, String>>> = uses.iter().map(|_| None).collect();
+        let mut results: Vec<Option<Result<Answer, Option<String>>>> =
+            uses.iter().map(|_| None).collect();
         let packages: BTreeSet<SourceRoot> = uses.iter().map(|one| one.package).collect();
         for package in packages {
             let indexes: Vec<usize> = (0..uses.len())
@@ -379,16 +385,16 @@ impl Expander<'_> {
                 Answer {
                     output: Some(output),
                     ..
-                } => self.fragments(db, one, output),
-                Answer { error, .. } => {
-                    Err(error.unwrap_or_else(|| "the macro failed".to_string()))
-                }
+                } => self.fragments(db, one, output).map_err(Some),
+                Answer { error, .. } => Err(error),
             });
             let edit = match result {
                 Ok(fragments) => (one.target, fragments),
                 Err(message) => {
-                    let message = format!("`{}` failed: {message}", one.name);
-                    self.text(one.file).fail(one.attribute, message);
+                    if let Some(message) = message {
+                        let message = format!("`{}` failed: {message}", one.name);
+                        self.text(one.file).fail(one.attribute, message);
+                    }
                     (one.attribute, vec![Fragment::Blank(one.attribute)])
                 }
             };
@@ -475,7 +481,7 @@ impl Expander<'_> {
         db: &mut ProjectDatabase,
         package: SourceRoot,
         uses: &[&Use],
-    ) -> Vec<Result<Answer, String>> {
+    ) -> Vec<Result<Answer, Option<String>>> {
         let mut calls: Vec<Call> = Vec::new();
         for one in uses {
             if !calls.contains(&one.call) {
@@ -496,9 +502,12 @@ impl Expander<'_> {
                 // A call with an error of its own is left out next time.
                 let own = |one: &Use| errors.calls.get(&index_of(one)).cloned();
                 if errors.calls.is_empty() {
-                    let error = errors.all;
-                    self.broken.insert(package, error.clone());
-                    return uses.iter().map(|_| Err(error.clone())).collect();
+                    self.broken.insert(package);
+                    return uses
+                        .iter()
+                        .enumerate()
+                        .map(|(index, _)| Err((index == 0).then(|| errors.all.clone())))
+                        .collect();
                 }
                 let rest: Vec<&Use> = uses
                     .iter()
@@ -514,7 +523,7 @@ impl Expander<'_> {
                 return uses
                     .iter()
                     .map(|one| match own(one) {
-                        Some(error) => Err(error),
+                        Some(error) => Err(Some(error)),
                         None => rest
                             .next()
                             .unwrap_or_else(|| unreachable!("each has a result")),
@@ -528,7 +537,7 @@ impl Expander<'_> {
             item: one.item.clone(),
         };
         let requests: Vec<Request> = uses.iter().map(request).collect();
-        match run::run(program.path(), &requests) {
+        let results: Vec<Result<Answer, String>> = match run::run(program.path(), &requests) {
             Ok(answers) if answers.len() == uses.len() => answers.into_iter().map(Ok).collect(),
             Ok(_) => uses
                 .iter()
@@ -547,7 +556,11 @@ impl Expander<'_> {
                     })
                 })
                 .collect(),
-        }
+        };
+        results
+            .into_iter()
+            .map(|result| result.map_err(Some))
+            .collect()
     }
 
     /// The executable for `calls` of macros of `package`.
@@ -557,7 +570,6 @@ impl Expander<'_> {
         package: SourceRoot,
         calls: &[Call],
     ) -> Result<Program, BuildErrors> {
-        let driver = run::driver(calls);
         let texts = &self.macros[&package].texts;
         let restore: Vec<_> = texts
             .iter()
@@ -570,7 +582,7 @@ impl Expander<'_> {
             }
         }
         let driver_path = db.root_directory(package).join(DRIVER_FILE);
-        let result = self.build_from(db, package, &driver_path, &driver);
+        let result = self.build_from(db, package, &driver_path, calls);
         db.remove_file(&driver_path);
         for (file, text, expansion) in restore {
             set_text(db, file, &text);
@@ -586,10 +598,11 @@ impl Expander<'_> {
         db: &mut ProjectDatabase,
         package: SourceRoot,
         driver_path: &Path,
-        driver: &str,
+        calls: &[Call],
     ) -> Result<Program, BuildErrors> {
+        let driver = run::driver(calls);
         let driver_file = db
-            .add_or_update_file_in(package, driver_path, driver)
+            .add_or_update_file_in(package, driver_path, &driver)
             .map_err(|error| BuildErrors::all(error.to_string()))?;
         let world: Vec<SourceFile> = world_files(db, package)
             .iter()
@@ -640,8 +653,14 @@ impl Expander<'_> {
             .path
             .join(format!("macros{}", std::env::consts::EXE_SUFFIX));
         self.builder
-            .build(db, package, DRIVER_ENTRY, &output)
-            .map_err(BuildErrors::all)?;
+            .build(db, package, &run::entry(calls), &output)
+            .map_err(|error| match error {
+                BuildError::Calls(calls) => BuildErrors {
+                    all: String::new(),
+                    calls: calls.into_iter().collect(),
+                },
+                BuildError::Other(message) => BuildErrors::all(message),
+            })?;
         // The move is one step, so no other process sees half a program.
         if let Some(path) = cache
             && std::fs::rename(&output, &path).is_ok()
@@ -658,7 +677,7 @@ impl Expander<'_> {
     /// the program. Those that did not stay, so that they are checked.
     fn remove_macros(&mut self, db: &ProjectDatabase) {
         for package in self.used.clone() {
-            if self.broken.contains_key(&package) {
+            if self.broken.contains(&package) {
                 continue;
             }
             for file in package.files(db) {

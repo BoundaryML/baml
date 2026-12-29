@@ -1,0 +1,183 @@
+// Declarations changed by macros of this package and of `tools`.
+
+/// A class with every field optional.
+macro function patch(c: ast.Class) -> ast.Item[] {
+    let fields = c.fields.map((f) -> { f.with_type(ast.optional(f.type)) });
+    [c, ast.Class.new(`${c.name}Patch`, fields)]
+}
+
+/// Declares variables with the names of what the functions below use.
+macro function busy(f: ast.Function) -> ast.Item[] {
+    let body = f.body;
+    [
+        f.with_body(quote {
+            let start = 100;
+            let twice = (n: int) -> { n * 2 };
+            let pair = Pair { start, end: start };
+            let sum = match (pair) {
+                Pair { start, end } => start + end,
+            };
+            let result = $body;
+            helper(result) + twice(start) - sum
+        }),
+    ]
+}
+
+class Pair {
+    start: int,
+    end: int,
+}
+
+function helper(n: int) -> int {
+    n + 1000
+}
+
+macro function between(f: ast.Function, before: string, after: string) -> ast.Item[] {
+    let body = f.body;
+    [f.with_body(quote { $before + $body + $after })]
+}
+
+/// Works on any declaration.
+macro function described(item: ast.Item, text: string) -> ast.Item[] {
+    match (item) {
+        let f: ast.Function => [f.with_docs(text)],
+        let c: ast.Class => [c.with_docs(text)],
+        let e: ast.Enum => [e.with_docs(text)],
+        let i: ast.Interface => [i.with_docs(text)],
+        let i: ast.Implements => [i.with_docs(text)],
+        let t: ast.TypeAlias => [t.with_docs(text)],
+        let l: ast.Let => [l.with_docs(text)],
+        let t: ast.Test => [t.with_docs(text)],
+        _ => [item],
+    }
+}
+
+macro function also_as(f: ast.Function, name: string) -> ast.Item[] {
+    [f, f.with_name(name)]
+}
+
+/// An order.
+#[patch]
+#[tools.listed]
+class Order {
+    /// The number of the order.
+    id: int,
+    note: string?,
+    price: int | float,
+}
+
+/// `start`, `twice` and `helper` are not those of the macro.
+#[busy]
+function add(start: int, twice: int) -> int {
+    // A comment before the last line.
+    let helper = 1;
+    start + twice + helper // A comment after it.
+}
+
+#[between("<", ">")]
+#[between("(", after = ")")]
+function brackets(text: string) -> string {
+    text
+}
+
+#[tools.counted(times = 2)]
+function count(n: int, calls: string[]) -> int {
+    n + calls.length()
+}
+
+class Counter {
+    value: int,
+
+    #[also_as("plus")]
+    #[busy]
+    function add(self, n: int) -> int {
+        self.value + n
+    }
+
+    implements baml.ToString {
+        #[between("Counter ", "!")]
+        function to_string(self) -> string throws never {
+            baml.String.from(self.value)
+        }
+    }
+}
+
+#[described("An enum.")]
+enum Color {
+    Red,
+    /// Not red.
+    Blue,
+}
+
+#[described("An interface.")]
+interface Named {
+    function name(self) -> string throws never;
+}
+
+#[described("An implementation.")]
+implement Named for Order {
+    function name(self) -> string throws never {
+        "order"
+    }
+}
+
+#[described("Generic.")]
+type Pairs<T> = T[][];
+
+#[described("A constant.")]
+const LIMIT: int = 10;
+
+#[described("Generic too.")]
+function first<T>(values: T[]) -> T? throws never {
+    values.at(0)
+}
+
+function line_after_macros() -> int {
+    __LINE__
+}
+
+test "a macro adds classes" {
+    let patch = OrderPatch {
+        id: null,
+        note: null,
+        price: 1.5,
+    };
+    let orders = Orders {
+        items: [
+            Order {
+                id: 1,
+                note: null,
+                price: 2,
+            },
+        ],
+    };
+    assert.equal(patch.id, null);
+    assert.equal(orders.items[0].name(), "order");
+}
+
+test "variables of a macro and of the function are apart" {
+    assert.equal(add(1, 2), 1004);
+    assert.equal(Counter { value: 1 }.add(2), 1003);
+    assert.equal(Counter { value: 1 }.plus(2), 1003);
+}
+
+test "the first macro runs first" {
+    assert.equal(brackets("a"), "(<a>)");
+    assert.equal(`${Counter { value: 3 }}`, "Counter 3!");
+}
+
+test "quoted code uses the package of its macro" {
+    let calls: string[] = [];
+    assert.equal(count(1, calls), 4);
+    assert.equal(calls, ["count", "count", "nested"]);
+}
+
+test "every kind of declaration" {
+    let pairs: Pairs<int> = [[LIMIT]];
+    assert.equal(first(pairs), [10]);
+    assert.equal(`${Color.Blue}`, "Blue");
+}
+
+test "lines are those of the file" {
+    assert.equal(line_after_macros(), 136);
+}

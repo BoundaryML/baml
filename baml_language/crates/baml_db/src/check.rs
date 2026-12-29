@@ -473,6 +473,18 @@ fn to_written_places(db: &dyn baml_compiler2_hir::Db, diagnostics: &mut Vec<Diag
     }
     let mut kept: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
     for mut diagnostic in diagnostics.drain(..) {
+        let is_made = diagnostic.primary_span().is_some_and(|span| {
+            expanded
+                .get(&span.file_id)
+                .and_then(|file| file.expansion(db).as_ref())
+                .is_some_and(|expansion| expansion.is_made(span.range.start()))
+        });
+        if is_made {
+            // The place shown is only the `#[...]`.
+            diagnostic
+                .message
+                .push_str(" in the code that this macro made");
+        }
         let spans = diagnostic
             .annotations
             .iter_mut()
