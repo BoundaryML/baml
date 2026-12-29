@@ -220,12 +220,15 @@ fn expect_name(p: &mut Parser<'_, '_>, expected: &str) -> Result<Id<Name>, Missi
     p.expect_name(Ident::KINDS, expected)
 }
 
-pub(crate) fn reject_reserved_trace_parameter(p: &mut Parser<'_, '_>) {
+/// The name of a parameter. `$trace` gets a report of its own.
+pub(crate) fn eat_parameter_name(p: &mut Parser<'_, '_>) -> Option<Id<Name>> {
     if p.cur.text_at(0) == Some("$trace") {
         p.error_here(
             "`$trace` is reserved for invocation tracing and cannot be declared as a parameter",
         );
+        return p.eat_dollar_name();
     }
+    p.eat_name(EXPR_NAME)
 }
 
 /// Where a string token is read: what is reported for it, and how.
@@ -795,9 +798,8 @@ pub(crate) fn param_list(
 /// without it the type must share the name's line.
 fn param(p: &mut Parser<'_, '_>, annotation: Annotation) -> Option<Id<Param>> {
     let mark = p.cur.mark();
-    reject_reserved_trace_parameter(p);
     let is_self = p.cur.at(TokenKind::SelfValue);
-    let name = if let Some(name) = p.eat_name(EXPR_NAME) {
+    let name = if let Some(name) = eat_parameter_name(p) {
         Ok(name)
     } else if annotation == Annotation::Required && is_at_type_start(p.cur) {
         // A bare type: the name is missing, the type is kept.

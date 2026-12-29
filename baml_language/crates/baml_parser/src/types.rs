@@ -515,8 +515,7 @@ fn function_type_param_name(p: &mut Parser<'_, '_>) -> Option<FunctionTypeParamN
     if !named {
         return None;
     }
-    crate::items::reject_reserved_trace_parameter(p);
-    let name = p.eat_name(crate::expr::EXPR_NAME)?;
+    let name = crate::items::eat_parameter_name(p)?;
     let question = p.cur.eat::<punct::Question>();
     let Some(colon) = p.cur.eat::<punct::Colon>() else {
         unreachable!("the shape was checked: a colon follows")

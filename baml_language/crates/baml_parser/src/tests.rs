@@ -888,3 +888,38 @@ function f(v: int | string, xs: (int | string)[], b: Box, pair: (int | string, s
         "expected parse error for bare `_: int` without `let`"
     );
 }
+
+#[test]
+fn dollar_names_are_errors() {
+    let texts = [
+        "function f() -> int { let $x = 1; 2 }",
+        "function f($x: int) -> int { 1 }",
+        "function f() -> int { $x }",
+        "function f() -> int { g($x = 1) }",
+        "function f(c: C) -> int { c.$x }",
+        "function $x() -> int { 1 }",
+        "class $x { }",
+        "class C { $x: int }",
+        "enum E { $x }",
+        "type T = $x",
+        "const $x = 1",
+        "function f(a: a.$x) -> int { 1 }",
+        "@$x\nclass C { }",
+    ];
+    for name in ["$x", "x$y", "x$y$z"] {
+        for text in texts {
+            let text = text.replace("$x", name);
+            let errors = errors(&text);
+            let expected = format!("`{name}` is not a valid name: a name cannot contain `$`");
+            assert_eq!(errors.matches(&expected).count(), 1, "{text}\n{errors}");
+        }
+    }
+    assert_eq!(errors("function f() -> int { g(1, $trace = t()) }"), "");
+    assert!(errors("function f() -> int { let $trace = 1; 2 }").contains("not a valid name"));
+    let parameter = errors("function f($trace: int) -> int { 1 }");
+    assert!(
+        parameter.contains("reserved for invocation tracing")
+            && !parameter.contains("not a valid name"),
+        "{parameter}"
+    );
+}

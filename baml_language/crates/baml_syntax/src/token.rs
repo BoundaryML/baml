@@ -393,7 +393,8 @@ pub enum TokenKind {
     Backslash,
 
     // ----- literals and other variable-text kinds ---------------------------
-    /// `name`, `$name`, `Foo$bar`; never ends in `$`. A `-` is never part
+    /// `name`, `$name`, `Foo$bar`; never ends in `$`. The parser refuses a
+    /// name with a `$` other than `$trace`. A `-` is never part
     /// of a name: `a-b` is a subtraction.
     #[group(literal)]
     #[describe = "identifier"]
