@@ -140,7 +140,7 @@ pub fn search_ranked(
     }
 
     let mut hits: Vec<SearchHit> = Vec::new();
-    for candidate in ranked_candidates(db, viewer, packages, &internals) {
+    for candidate in ranked_candidates(db, viewer, packages, internals) {
         if internals.hides(db, &candidate.leaf, candidate.declared_in) {
             continue;
         }
@@ -330,7 +330,7 @@ fn ranked_candidates(
     db: &dyn baml_compiler2_hir::Db,
     viewer: SourceRoot,
     packages: &[SourceRoot],
-    internals: &Internals,
+    internals: Internals,
 ) -> Vec<Candidate> {
     let viewpoint = Viewpoint::user_facing(db, viewer);
     let mut out = Vec::new();
