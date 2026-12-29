@@ -42,79 +42,28 @@ pub enum Panic<'s> {
     Unreachable(::baml_native_rt::Root<'s, crate::panics::Unreachable::Instance>),
     UserPanic(::baml_native_rt::Root<'s, crate::panics::UserPanic::Instance>),
 }
-unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-    ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Panic<'_>
-{
-    unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-        let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-        match self {
-            Self::AllocFailure(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::AssertionFailed(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::Cancelled(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::DivisionByZero(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::Exit(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::HostContractViolation(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::HostUnavailable(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::IndexOutOfBounds(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::InvalidFieldAccess(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::MapKeyNotFound(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::NegativeBitShift(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::SdkPanic(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::StackOverflow(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::Todo(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::Unreachable(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::UserPanic(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-        }
-    }
-}
+::baml_native_rt::__std_throws!(
+    Panic<'_>,
+    true,
+    [
+        AllocFailure,
+        AssertionFailed,
+        Cancelled,
+        DivisionByZero,
+        Exit,
+        HostContractViolation,
+        HostUnavailable,
+        IndexOutOfBounds,
+        InvalidFieldAccess,
+        MapKeyNotFound,
+        NegativeBitShift,
+        SdkPanic,
+        StackOverflow,
+        Todo,
+        Unreachable,
+        UserPanic
+    ]
+);
 #[derive(Debug)]
 pub enum AsyncPanic<'s> {
     AllocFailure(::baml_native_rt::AsyncRoot<'s, crate::panics::AllocFailure::Instance>),
@@ -138,80 +87,12 @@ pub enum AsyncPanic<'s> {
     Unreachable(::baml_native_rt::AsyncRoot<'s, crate::panics::Unreachable::Instance>),
     UserPanic(::baml_native_rt::AsyncRoot<'s, crate::panics::UserPanic::Instance>),
 }
-unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for AsyncPanic<'_> {
-    unsafe fn async_into_thrown_raw(
-        self,
-        ctx: *mut ::baml_native_rt::BamlCtx,
-        op_ptr: *mut ::core::ffi::c_void,
-    ) -> (::baml_native_rt::__glue::RawVal, bool) {
-        match self {
-            Self::AllocFailure(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::AssertionFailed(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::Cancelled(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::DivisionByZero(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::Exit(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::HostContractViolation(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::HostUnavailable(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::IndexOutOfBounds(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::InvalidFieldAccess(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::MapKeyNotFound(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::NegativeBitShift(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::SdkPanic(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::StackOverflow(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::Todo(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::Unreachable(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-            Self::UserPanic(v) => (
-                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
-                true,
-            ),
-        }
-    }
-}
+::baml_native_rt::__std_throws!(
+    async AsyncPanic < '_ >, true, [AllocFailure, AssertionFailed, Cancelled,
+    DivisionByZero, Exit, HostContractViolation, HostUnavailable, IndexOutOfBounds,
+    InvalidFieldAccess, MapKeyNotFound, NegativeBitShift, SdkPanic, StackOverflow, Todo,
+    Unreachable, UserPanic]
+);
 #[derive(Debug)]
 pub enum OwnedPanic {
     AllocFailure(crate::panics::AllocFailure::Owned),
@@ -230,2942 +111,115 @@ pub enum OwnedPanic {
     Unreachable(crate::panics::Unreachable::Owned),
     UserPanic(crate::panics::UserPanic::Owned),
 }
-unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-    ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for OwnedPanic
-{
-    unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-        let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-        match self {
-            Self::AllocFailure(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::AssertionFailed(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::Cancelled(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::Exit(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::HostContractViolation(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::HostUnavailable(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::IndexOutOfBounds(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::InvalidFieldAccess(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::MapKeyNotFound(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::NegativeBitShift(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::SdkPanic(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::StackOverflow(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::Todo(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::Unreachable(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-            Self::UserPanic(v) => (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
-                true,
-            ),
-        }
-    }
-}
+::baml_native_rt::__std_throws!(
+    OwnedPanic,
+    true,
+    [
+        AllocFailure,
+        AssertionFailed,
+        Cancelled,
+        Exit,
+        HostContractViolation,
+        HostUnavailable,
+        IndexOutOfBounds,
+        InvalidFieldAccess,
+        MapKeyNotFound,
+        NegativeBitShift,
+        SdkPanic,
+        StackOverflow,
+        Todo,
+        Unreachable,
+        UserPanic
+    ]
+);
 #[derive(Debug)]
 pub enum OwnedThrow<E> {
     Error(E),
     Panic(OwnedPanic),
 }
-impl<E> ::core::convert::From<OwnedPanic> for OwnedThrow<E> {
-    fn from(panic: OwnedPanic) -> Self {
-        Self::Panic(panic)
-    }
-}
-unsafe impl<E: ::baml_native_rt::__glue::__IntoThrownRawVal>
-    ::baml_native_rt::__glue::__IntoThrownRawVal for OwnedThrow<E>
-{
-    unsafe fn into_thrown_raw(
-        self,
-        ctx: *mut ::baml_native_rt::BamlCtx,
-    ) -> (::baml_native_rt::__glue::RawVal, bool) {
-        match self {
-            Self::Error(err) => unsafe { err.into_thrown_raw(ctx) },
-            Self::Panic(panic) => unsafe { panic.into_thrown_raw(ctx) },
-        }
-    }
-}
+::baml_native_rt::__std_throw_enum!(
+    [] OwnedThrow, OwnedPanic, __IntoThrownRawVal::into_thrown_raw
+);
 #[derive(Debug)]
 pub enum GcThrow<'s, E> {
     Error(E),
     Panic(Panic<'s>),
 }
-impl<'s, E> ::core::convert::From<Panic<'s>> for GcThrow<'s, E> {
-    fn from(panic: Panic<'s>) -> Self {
-        Self::Panic(panic)
-    }
-}
-unsafe impl<'s, E: ::baml_native_rt::__glue::__IntoThrownRawVal>
-    ::baml_native_rt::__glue::__IntoThrownRawVal for GcThrow<'s, E>
-{
-    unsafe fn into_thrown_raw(
-        self,
-        ctx: *mut ::baml_native_rt::BamlCtx,
-    ) -> (::baml_native_rt::__glue::RawVal, bool) {
-        match self {
-            Self::Error(err) => unsafe { err.into_thrown_raw(ctx) },
-            Self::Panic(panic) => unsafe { panic.into_thrown_raw(ctx) },
-        }
-    }
-}
+::baml_native_rt::__std_throw_enum!(
+    ['s] GcThrow, Panic < 's >, __IntoThrownRawVal::into_thrown_raw
+);
 #[derive(Debug)]
 pub enum AsyncGcThrow<'s, E> {
     Error(E),
     Panic(AsyncPanic<'s>),
 }
-impl<'s, E> ::core::convert::From<AsyncPanic<'s>> for AsyncGcThrow<'s, E> {
-    fn from(panic: AsyncPanic<'s>) -> Self {
-        Self::Panic(panic)
-    }
-}
-unsafe impl<'s, E: ::baml_native_rt::__glue::__AsyncIntoThrownRawVal>
-    ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for AsyncGcThrow<'s, E>
-{
-    unsafe fn async_into_thrown_raw(
-        self,
-        ctx: *mut ::baml_native_rt::BamlCtx,
-        op_ptr: *mut ::core::ffi::c_void,
-    ) -> (::baml_native_rt::__glue::RawVal, bool) {
-        match self {
-            Self::Error(err) => unsafe { err.async_into_thrown_raw(ctx, op_ptr) },
-            Self::Panic(panic) => unsafe { panic.async_into_thrown_raw(ctx, op_ptr) },
-        }
-    }
-}
-impl ::core::convert::From<i64> for OwnedThrow<i64> {
-    fn from(err: i64) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<f64> for OwnedThrow<f64> {
-    fn from(err: f64) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<bool> for OwnedThrow<bool> {
-    fn from(err: bool) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<()> for OwnedThrow<()> {
-    fn from(err: ()) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<::std::string::String> for OwnedThrow<::std::string::String> {
-    fn from(err: ::std::string::String) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<::std::vec::Vec<u8>> for OwnedThrow<::std::vec::Vec<u8>> {
-    fn from(err: ::std::vec::Vec<u8>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<::baml_native_rt::BigInt> for OwnedThrow<::baml_native_rt::BigInt> {
-    fn from(err: ::baml_native_rt::BigInt) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<i64> for GcThrow<'s, i64> {
-    fn from(err: i64) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<f64> for GcThrow<'s, f64> {
-    fn from(err: f64) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<bool> for GcThrow<'s, bool> {
-    fn from(err: bool) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<()> for GcThrow<'s, ()> {
-    fn from(err: ()) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, ::baml_native_rt::Str>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, ::baml_native_rt::Str>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, ::baml_native_rt::Str>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, ::baml_native_rt::Bytes>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, ::baml_native_rt::Bytes>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, ::baml_native_rt::Bytes>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, ::baml_native_rt::Bigint>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, ::baml_native_rt::Bigint>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, ::baml_native_rt::Bigint>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<i64> for AsyncGcThrow<'s, i64> {
-    fn from(err: i64) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<f64> for AsyncGcThrow<'s, f64> {
-    fn from(err: f64) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<bool> for AsyncGcThrow<'s, bool> {
-    fn from(err: bool) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<()> for AsyncGcThrow<'s, ()> {
-    fn from(err: ()) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, ::baml_native_rt::Str>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, ::baml_native_rt::Str>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, ::baml_native_rt::Str>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, ::baml_native_rt::Bytes>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, ::baml_native_rt::Bytes>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, ::baml_native_rt::Bytes>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, ::baml_native_rt::Bigint>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, ::baml_native_rt::Bigint>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, ::baml_native_rt::Bigint>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::Bigint::Owned> for OwnedThrow<crate::Bigint::Owned> {
-    fn from(err: crate::Bigint::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::Bigint::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::Bigint::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::Bigint::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::Bigint::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::Bigint::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::Bigint::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::Float::Owned> for OwnedThrow<crate::Float::Owned> {
-    fn from(err: crate::Float::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::Float::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::Float::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::Float::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::Float::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::Float::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::Float::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::Int::Owned> for OwnedThrow<crate::Int::Owned> {
-    fn from(err: crate::Int::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::Int::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::Int::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::Int::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::Int::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::Int::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::Int::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::String::Owned> for OwnedThrow<crate::String::Owned> {
-    fn from(err: crate::String::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::String::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::String::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::String::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::String::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::String::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::String::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::Uint8Array::Owned> for OwnedThrow<crate::Uint8Array::Owned> {
-    fn from(err: crate::Uint8Array::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::Uint8Array::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::Uint8Array::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::Uint8Array::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::Uint8Array::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::Uint8Array::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::Uint8Array::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::archive::Format> for OwnedThrow<crate::archive::Format> {
-    fn from(err: crate::archive::Format) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::archive::Format> for GcThrow<'s, crate::archive::Format> {
-    fn from(err: crate::archive::Format) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::archive::Format>
-    for AsyncGcThrow<'s, crate::archive::Format>
-{
-    fn from(err: crate::archive::Format) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::Aes128GcmSiv::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::Aes128GcmSiv::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::Aes128GcmSiv::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::crypto::Aes128GcmSiv::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::Aes128GcmSiv::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::Aes128GcmSiv::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::Aes256GcmSiv::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::Aes256GcmSiv::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::Aes256GcmSiv::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::crypto::Aes256GcmSiv::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::Aes256GcmSiv::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::Aes256GcmSiv::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::ChaCha20Poly1305::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::ChaCha20Poly1305::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::ChaCha20Poly1305::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<
-        ::baml_native_rt::AsyncRoot<'s, crate::crypto::ChaCha20Poly1305::Instance>,
-    >
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::ChaCha20Poly1305::Instance>>
-{
-    fn from(
-        err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::ChaCha20Poly1305::Instance>,
-    ) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::crypto::DecryptionFailure::Owned>
-    for OwnedThrow<crate::crypto::DecryptionFailure::Owned>
-{
-    fn from(err: crate::crypto::DecryptionFailure::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::DecryptionFailure::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::DecryptionFailure::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::DecryptionFailure::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<
-        ::baml_native_rt::AsyncRoot<'s, crate::crypto::DecryptionFailure::Instance>,
-    >
-    for AsyncGcThrow<
-        's,
-        ::baml_native_rt::AsyncRoot<'s, crate::crypto::DecryptionFailure::Instance>,
-    >
-{
-    fn from(
-        err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::DecryptionFailure::Instance>,
-    ) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::HmacSha256::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::HmacSha256::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::HmacSha256::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::crypto::HmacSha256::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::HmacSha256::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::HmacSha256::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::crypto::InvalidKey::Owned>
-    for OwnedThrow<crate::crypto::InvalidKey::Owned>
-{
-    fn from(err: crate::crypto::InvalidKey::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::InvalidKey::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::InvalidKey::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::InvalidKey::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::crypto::InvalidKey::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::InvalidKey::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::InvalidKey::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::RsaSha256::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::RsaSha256::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::RsaSha256::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::crypto::RsaSha256::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::RsaSha256::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::RsaSha256::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::Sha256::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::Sha256::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::Sha256::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::crypto::Sha256::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::Sha256::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::Sha256::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::XChaCha20Poly1305::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::XChaCha20Poly1305::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::XChaCha20Poly1305::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<
-        ::baml_native_rt::AsyncRoot<'s, crate::crypto::XChaCha20Poly1305::Instance>,
-    >
-    for AsyncGcThrow<
-        's,
-        ::baml_native_rt::AsyncRoot<'s, crate::crypto::XChaCha20Poly1305::Instance>,
-    >
-{
-    fn from(
-        err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::XChaCha20Poly1305::Instance>,
-    ) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::Bom> for OwnedThrow<crate::csv::Bom> {
-    fn from(err: crate::csv::Bom) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::Bom> for GcThrow<'s, crate::csv::Bom> {
-    fn from(err: crate::csv::Bom) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::Bom> for AsyncGcThrow<'s, crate::csv::Bom> {
-    fn from(err: crate::csv::Bom) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::Encoding> for OwnedThrow<crate::csv::Encoding> {
-    fn from(err: crate::csv::Encoding) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::Encoding> for GcThrow<'s, crate::csv::Encoding> {
-    fn from(err: crate::csv::Encoding) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::Encoding> for AsyncGcThrow<'s, crate::csv::Encoding> {
-    fn from(err: crate::csv::Encoding) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::Error::Owned> for OwnedThrow<crate::csv::Error::Owned> {
-    fn from(err: crate::csv::Error::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::csv::Error::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::csv::Error::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::csv::Error::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::csv::Error::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::csv::Error::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::csv::Error::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::ErrorKind> for OwnedThrow<crate::csv::ErrorKind> {
-    fn from(err: crate::csv::ErrorKind) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::ErrorKind> for GcThrow<'s, crate::csv::ErrorKind> {
-    fn from(err: crate::csv::ErrorKind) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::ErrorKind> for AsyncGcThrow<'s, crate::csv::ErrorKind> {
-    fn from(err: crate::csv::ErrorKind) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::OnError> for OwnedThrow<crate::csv::OnError> {
-    fn from(err: crate::csv::OnError) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::OnError> for GcThrow<'s, crate::csv::OnError> {
-    fn from(err: crate::csv::OnError) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::OnError> for AsyncGcThrow<'s, crate::csv::OnError> {
-    fn from(err: crate::csv::OnError) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::Position::Owned>
-    for OwnedThrow<crate::csv::Position::Owned>
-{
-    fn from(err: crate::csv::Position::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::csv::Position::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::csv::Position::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::csv::Position::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::csv::Position::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::csv::Position::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::csv::Position::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::QuoteStyle> for OwnedThrow<crate::csv::QuoteStyle> {
-    fn from(err: crate::csv::QuoteStyle) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::QuoteStyle> for GcThrow<'s, crate::csv::QuoteStyle> {
-    fn from(err: crate::csv::QuoteStyle) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::QuoteStyle>
-    for AsyncGcThrow<'s, crate::csv::QuoteStyle>
-{
-    fn from(err: crate::csv::QuoteStyle) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::Ragged> for OwnedThrow<crate::csv::Ragged> {
-    fn from(err: crate::csv::Ragged) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::Ragged> for GcThrow<'s, crate::csv::Ragged> {
-    fn from(err: crate::csv::Ragged) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::Ragged> for AsyncGcThrow<'s, crate::csv::Ragged> {
-    fn from(err: crate::csv::Ragged) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::csv::Reader::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::csv::Reader::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::csv::Reader::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::csv::Reader::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::csv::Reader::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::csv::Reader::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::csv::ReaderOptions::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::csv::ReaderOptions::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::csv::ReaderOptions::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::csv::ReaderOptions::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::csv::ReaderOptions::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::csv::ReaderOptions::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::csv::Record::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::csv::Record::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::csv::Record::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::csv::Record::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::csv::Record::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::csv::Record::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::Terminator> for OwnedThrow<crate::csv::Terminator> {
-    fn from(err: crate::csv::Terminator) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::Terminator> for GcThrow<'s, crate::csv::Terminator> {
-    fn from(err: crate::csv::Terminator) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::Terminator>
-    for AsyncGcThrow<'s, crate::csv::Terminator>
-{
-    fn from(err: crate::csv::Terminator) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::Trim> for OwnedThrow<crate::csv::Trim> {
-    fn from(err: crate::csv::Trim) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::Trim> for GcThrow<'s, crate::csv::Trim> {
-    fn from(err: crate::csv::Trim) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::csv::Trim> for AsyncGcThrow<'s, crate::csv::Trim> {
-    fn from(err: crate::csv::Trim) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::csv::Writer::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::csv::Writer::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::csv::Writer::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::csv::Writer::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::csv::Writer::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::csv::Writer::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::WriterOptions::Owned>
-    for OwnedThrow<crate::csv::WriterOptions::Owned>
-{
-    fn from(err: crate::csv::WriterOptions::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::csv::WriterOptions::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::csv::WriterOptions::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::csv::WriterOptions::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::csv::WriterOptions::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::csv::WriterOptions::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::csv::WriterOptions::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::_Headers::Owned>
-    for OwnedThrow<crate::csv::_Headers::Owned>
-{
-    fn from(err: crate::csv::_Headers::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::csv::_Headers::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::csv::_Headers::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::csv::_Headers::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::csv::_Headers::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::csv::_Headers::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::csv::_Headers::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::_NeedData::Owned>
-    for OwnedThrow<crate::csv::_NeedData::Owned>
-{
-    fn from(err: crate::csv::_NeedData::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::csv::_NeedData::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::csv::_NeedData::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::csv::_NeedData::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::csv::_NeedData::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::csv::_NeedData::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::csv::_NeedData::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::csv::_ReaderState::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::csv::_ReaderState::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::csv::_ReaderState::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::csv::_ReaderState::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::csv::_ReaderState::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::csv::_ReaderState::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::csv::_Skip::Owned> for OwnedThrow<crate::csv::_Skip::Owned> {
-    fn from(err: crate::csv::_Skip::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::csv::_Skip::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::csv::_Skip::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::csv::_Skip::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::csv::_Skip::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::csv::_Skip::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::csv::_Skip::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::csv::_WriterState::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::csv::_WriterState::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::csv::_WriterState::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::csv::_WriterState::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::csv::_WriterState::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::csv::_WriterState::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::errors::InvalidArgument::Owned>
-    for OwnedThrow<crate::errors::InvalidArgument::Owned>
-{
-    fn from(err: crate::errors::InvalidArgument::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::errors::InvalidArgument::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::errors::InvalidArgument::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::errors::InvalidArgument::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::errors::InvalidArgument::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::errors::InvalidArgument::Instance>>
-{
-    fn from(
-        err: ::baml_native_rt::AsyncRoot<'s, crate::errors::InvalidArgument::Instance>,
-    ) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::errors::Io::Owned> for OwnedThrow<crate::errors::Io::Owned> {
-    fn from(err: crate::errors::Io::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::errors::Io::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::errors::Io::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::errors::Io::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::errors::Io::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::errors::Io::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::errors::Io::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::errors::ParseError::Owned>
-    for OwnedThrow<crate::errors::ParseError::Owned>
-{
-    fn from(err: crate::errors::ParseError::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::errors::ParseError::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::errors::ParseError::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::errors::ParseError::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::errors::ParseError::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::errors::ParseError::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::errors::ParseError::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::errors::Timeout::Owned>
-    for OwnedThrow<crate::errors::Timeout::Owned>
-{
-    fn from(err: crate::errors::Timeout::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::errors::Timeout::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::errors::Timeout::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::errors::Timeout::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::errors::Timeout::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::errors::Timeout::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::errors::Timeout::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::fs::DirEntry::Owned> for OwnedThrow<crate::fs::DirEntry::Owned> {
-    fn from(err: crate::fs::DirEntry::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::fs::DirEntry::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::fs::DirEntry::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::fs::DirEntry::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::fs::DirEntry::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::fs::DirEntry::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::fs::DirEntry::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::fs::File::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::fs::File::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::fs::File::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::fs::File::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::fs::File::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::fs::File::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::fs::Lock::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::fs::Lock::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::fs::Lock::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::fs::Lock::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::fs::Lock::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::fs::Lock::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::fs::Metadata::Owned> for OwnedThrow<crate::fs::Metadata::Owned> {
-    fn from(err: crate::fs::Metadata::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::fs::Metadata::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::fs::Metadata::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::fs::Metadata::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::fs::Metadata::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::fs::Metadata::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::fs::Metadata::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::fs::MkdirOptions::Owned>
-    for OwnedThrow<crate::fs::MkdirOptions::Owned>
-{
-    fn from(err: crate::fs::MkdirOptions::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::fs::MkdirOptions::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::fs::MkdirOptions::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::fs::MkdirOptions::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::fs::MkdirOptions::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::fs::MkdirOptions::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::fs::MkdirOptions::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::fs::Mode> for OwnedThrow<crate::fs::Mode> {
-    fn from(err: crate::fs::Mode) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::fs::Mode> for GcThrow<'s, crate::fs::Mode> {
-    fn from(err: crate::fs::Mode) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::fs::Mode> for AsyncGcThrow<'s, crate::fs::Mode> {
-    fn from(err: crate::fs::Mode) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::fs::Whence> for OwnedThrow<crate::fs::Whence> {
-    fn from(err: crate::fs::Whence) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::fs::Whence> for GcThrow<'s, crate::fs::Whence> {
-    fn from(err: crate::fs::Whence) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::fs::Whence> for AsyncGcThrow<'s, crate::fs::Whence> {
-    fn from(err: crate::fs::Whence) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::glob::Glob::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::glob::Glob::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::glob::Glob::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::glob::Glob::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::glob::Glob::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::glob::Glob::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::glob::ScanOptions::Owned>
-    for OwnedThrow<crate::glob::ScanOptions::Owned>
-{
-    fn from(err: crate::glob::ScanOptions::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::glob::ScanOptions::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::glob::ScanOptions::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::glob::ScanOptions::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::glob::ScanOptions::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::glob::ScanOptions::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::glob::ScanOptions::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::hash::DefaultHasher::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::hash::DefaultHasher::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::hash::DefaultHasher::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::hash::DefaultHasher::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::hash::DefaultHasher::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::hash::DefaultHasher::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::http::Request::Owned>
-    for OwnedThrow<crate::http::Request::Owned>
-{
-    fn from(err: crate::http::Request::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::Request::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::Request::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::http::Request::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::Request::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::Request::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::Request::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::Response::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::Response::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::http::Response::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::Response::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::Response::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::Response::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::Server::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::Server::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::http::Server::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::Server::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::Server::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::Server::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::http::ServerRequest::Owned>
-    for OwnedThrow<crate::http::ServerRequest::Owned>
-{
-    fn from(err: crate::http::ServerRequest::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::ServerRequest::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::ServerRequest::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::http::ServerRequest::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::ServerRequest::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::ServerRequest::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::ServerRequest::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::SseStream::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::SseStream::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::http::SseStream::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::SseStream::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::SseStream::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::SseStream::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::TlsConfig::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::TlsConfig::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::http::TlsConfig::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::TlsConfig::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::TlsConfig::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::TlsConfig::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::_ResponseBody::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::_ResponseBody::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::http::_ResponseBody::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::_ResponseBody::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::_ResponseBody::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::_ResponseBody::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::_ServerState::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::_ServerState::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::http::_ServerState::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::_ServerState::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::_ServerState::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::_ServerState::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::_SseState::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::_SseState::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::http::_SseState::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::_SseState::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::_SseState::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::_SseState::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::_TlsKeys::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::_TlsKeys::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::http::_TlsKeys::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::_TlsKeys::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::_TlsKeys::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::_TlsKeys::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::_Upgraded::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::_Upgraded::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::http::_Upgraded::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::_Upgraded::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::_Upgraded::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::_Upgraded::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::iter::Done::Owned> for OwnedThrow<crate::iter::Done::Owned> {
-    fn from(err: crate::iter::Done::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::iter::Done::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::iter::Done::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::iter::Done::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::iter::Done::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::iter::Done::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::iter::Done::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::json::ParseError::Owned>
-    for OwnedThrow<crate::json::ParseError::Owned>
-{
-    fn from(err: crate::json::ParseError::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::json::ParseError::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::json::ParseError::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::json::ParseError::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::json::ParseError::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::json::ParseError::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::json::ParseError::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::net::Datagram::Owned>
-    for OwnedThrow<crate::net::Datagram::Owned>
-{
-    fn from(err: crate::net::Datagram::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::net::Datagram::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::net::Datagram::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::net::Datagram::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::net::Datagram::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::net::Datagram::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::net::Datagram::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::net::TcpListener::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::net::TcpListener::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::net::TcpListener::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::net::TcpListener::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::net::TcpListener::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::net::TcpListener::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::net::TcpStream::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::net::TcpStream::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::net::TcpStream::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::net::TcpStream::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::net::TcpStream::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::net::TcpStream::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::net::UdpSocket::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::net::UdpSocket::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::net::UdpSocket::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::net::UdpSocket::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::net::UdpSocket::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::net::UdpSocket::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::AllocFailure::Owned>
-    for OwnedThrow<crate::panics::AllocFailure::Owned>
-{
-    fn from(err: crate::panics::AllocFailure::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::AllocFailure::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::AllocFailure::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::AllocFailure::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::AllocFailure::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::AllocFailure::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::AllocFailure::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::AssertionFailed::Owned>
-    for OwnedThrow<crate::panics::AssertionFailed::Owned>
-{
-    fn from(err: crate::panics::AssertionFailed::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::AssertionFailed::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::AssertionFailed::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::AssertionFailed::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::AssertionFailed::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::AssertionFailed::Instance>>
-{
-    fn from(
-        err: ::baml_native_rt::AsyncRoot<'s, crate::panics::AssertionFailed::Instance>,
-    ) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::Cancelled::Owned>
-    for OwnedThrow<crate::panics::Cancelled::Owned>
-{
-    fn from(err: crate::panics::Cancelled::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::Cancelled::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::Cancelled::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::Cancelled::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::Cancelled::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::Cancelled::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::Cancelled::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::DivisionByZero::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::DivisionByZero::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::DivisionByZero::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::DivisionByZero::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::DivisionByZero::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::DivisionByZero::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::Exit::Owned> for OwnedThrow<crate::panics::Exit::Owned> {
-    fn from(err: crate::panics::Exit::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::Exit::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::Exit::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::Exit::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::Exit::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::Exit::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::Exit::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::HostContractViolation::Owned>
-    for OwnedThrow<crate::panics::HostContractViolation::Owned>
-{
-    fn from(err: crate::panics::HostContractViolation::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<
-        ::baml_native_rt::Root<'s, crate::panics::HostContractViolation::Instance>,
-    > for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::HostContractViolation::Instance>>
-{
-    fn from(
-        err: ::baml_native_rt::Root<'s, crate::panics::HostContractViolation::Instance>,
-    ) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<
-        ::baml_native_rt::AsyncRoot<'s, crate::panics::HostContractViolation::Instance>,
-    >
-    for AsyncGcThrow<
-        's,
-        ::baml_native_rt::AsyncRoot<'s, crate::panics::HostContractViolation::Instance>,
-    >
-{
-    fn from(
-        err: ::baml_native_rt::AsyncRoot<'s, crate::panics::HostContractViolation::Instance>,
-    ) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::HostUnavailable::Owned>
-    for OwnedThrow<crate::panics::HostUnavailable::Owned>
-{
-    fn from(err: crate::panics::HostUnavailable::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::HostUnavailable::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::HostUnavailable::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::HostUnavailable::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::HostUnavailable::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::HostUnavailable::Instance>>
-{
-    fn from(
-        err: ::baml_native_rt::AsyncRoot<'s, crate::panics::HostUnavailable::Instance>,
-    ) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::IndexOutOfBounds::Owned>
-    for OwnedThrow<crate::panics::IndexOutOfBounds::Owned>
-{
-    fn from(err: crate::panics::IndexOutOfBounds::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::IndexOutOfBounds::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::IndexOutOfBounds::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::IndexOutOfBounds::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<
-        ::baml_native_rt::AsyncRoot<'s, crate::panics::IndexOutOfBounds::Instance>,
-    >
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::IndexOutOfBounds::Instance>>
-{
-    fn from(
-        err: ::baml_native_rt::AsyncRoot<'s, crate::panics::IndexOutOfBounds::Instance>,
-    ) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::InvalidFieldAccess::Owned>
-    for OwnedThrow<crate::panics::InvalidFieldAccess::Owned>
-{
-    fn from(err: crate::panics::InvalidFieldAccess::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::InvalidFieldAccess::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::InvalidFieldAccess::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::InvalidFieldAccess::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<
-        ::baml_native_rt::AsyncRoot<'s, crate::panics::InvalidFieldAccess::Instance>,
-    >
-    for AsyncGcThrow<
-        's,
-        ::baml_native_rt::AsyncRoot<'s, crate::panics::InvalidFieldAccess::Instance>,
-    >
-{
-    fn from(
-        err: ::baml_native_rt::AsyncRoot<'s, crate::panics::InvalidFieldAccess::Instance>,
-    ) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::MapKeyNotFound::Owned>
-    for OwnedThrow<crate::panics::MapKeyNotFound::Owned>
-{
-    fn from(err: crate::panics::MapKeyNotFound::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::MapKeyNotFound::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::MapKeyNotFound::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::MapKeyNotFound::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::MapKeyNotFound::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::MapKeyNotFound::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::MapKeyNotFound::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::NegativeBitShift::Owned>
-    for OwnedThrow<crate::panics::NegativeBitShift::Owned>
-{
-    fn from(err: crate::panics::NegativeBitShift::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::NegativeBitShift::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::NegativeBitShift::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::NegativeBitShift::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<
-        ::baml_native_rt::AsyncRoot<'s, crate::panics::NegativeBitShift::Instance>,
-    >
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::NegativeBitShift::Instance>>
-{
-    fn from(
-        err: ::baml_native_rt::AsyncRoot<'s, crate::panics::NegativeBitShift::Instance>,
-    ) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::SdkPanic::Owned>
-    for OwnedThrow<crate::panics::SdkPanic::Owned>
-{
-    fn from(err: crate::panics::SdkPanic::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::SdkPanic::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::SdkPanic::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::SdkPanic::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::SdkPanic::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::SdkPanic::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::SdkPanic::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::StackOverflow::Owned>
-    for OwnedThrow<crate::panics::StackOverflow::Owned>
-{
-    fn from(err: crate::panics::StackOverflow::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::StackOverflow::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::StackOverflow::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::StackOverflow::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::StackOverflow::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::StackOverflow::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::StackOverflow::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::Todo::Owned> for OwnedThrow<crate::panics::Todo::Owned> {
-    fn from(err: crate::panics::Todo::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::Todo::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::Todo::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::Todo::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::Unreachable::Owned>
-    for OwnedThrow<crate::panics::Unreachable::Owned>
-{
-    fn from(err: crate::panics::Unreachable::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::Unreachable::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::Unreachable::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::Unreachable::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::Unreachable::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::Unreachable::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::Unreachable::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::panics::UserPanic::Owned>
-    for OwnedThrow<crate::panics::UserPanic::Owned>
-{
-    fn from(err: crate::panics::UserPanic::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::UserPanic::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::UserPanic::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::panics::UserPanic::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::UserPanic::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::UserPanic::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::UserPanic::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::random::ChaCha20::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::random::ChaCha20::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::random::ChaCha20::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::random::ChaCha20::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::random::ChaCha20::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::random::ChaCha20::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::random::SystemRandom::Owned>
-    for OwnedThrow<crate::random::SystemRandom::Owned>
-{
-    fn from(err: crate::random::SystemRandom::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::random::SystemRandom::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::random::SystemRandom::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::random::SystemRandom::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::random::SystemRandom::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::random::SystemRandom::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::random::SystemRandom::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::Root<'s, crate::random::Xoshiro256PlusPlus::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::random::Xoshiro256PlusPlus::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::random::Xoshiro256PlusPlus::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<
-        ::baml_native_rt::AsyncRoot<'s, crate::random::Xoshiro256PlusPlus::Instance>,
-    >
-    for AsyncGcThrow<
-        's,
-        ::baml_native_rt::AsyncRoot<'s, crate::random::Xoshiro256PlusPlus::Instance>,
-    >
-{
-    fn from(
-        err: ::baml_native_rt::AsyncRoot<'s, crate::random::Xoshiro256PlusPlus::Instance>,
-    ) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::regex::Error::Owned> for OwnedThrow<crate::regex::Error::Owned> {
-    fn from(err: crate::regex::Error::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::regex::Error::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::regex::Error::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::regex::Error::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::regex::Error::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::regex::Error::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::regex::Error::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::regex::ErrorKind> for OwnedThrow<crate::regex::ErrorKind> {
-    fn from(err: crate::regex::ErrorKind) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::regex::ErrorKind> for GcThrow<'s, crate::regex::ErrorKind> {
-    fn from(err: crate::regex::ErrorKind) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::regex::ErrorKind>
-    for AsyncGcThrow<'s, crate::regex::ErrorKind>
-{
-    fn from(err: crate::regex::ErrorKind) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::regex::Group::Owned> for OwnedThrow<crate::regex::Group::Owned> {
-    fn from(err: crate::regex::Group::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::regex::Group::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::regex::Group::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::regex::Group::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::regex::Group::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::regex::Group::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::regex::Group::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::regex::Match::Owned> for OwnedThrow<crate::regex::Match::Owned> {
-    fn from(err: crate::regex::Match::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::regex::Match::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::regex::Match::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::regex::Match::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::regex::Match::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::regex::Match::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::regex::Match::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::regex::Regex::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::regex::Regex::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::regex::Regex::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::regex::Regex::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::regex::Regex::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::regex::Regex::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::sap::_JsonishKind> for OwnedThrow<crate::sap::_JsonishKind> {
-    fn from(err: crate::sap::_JsonishKind) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::sap::_JsonishKind> for GcThrow<'s, crate::sap::_JsonishKind> {
-    fn from(err: crate::sap::_JsonishKind) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::sap::_JsonishKind>
-    for AsyncGcThrow<'s, crate::sap::_JsonishKind>
-{
-    fn from(err: crate::sap::_JsonishKind) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::sap::_JsonishValue::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::sap::_JsonishValue::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::sap::_JsonishValue::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sap::_JsonishValue::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::sap::_JsonishValue::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::sap::_JsonishValue::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::sys::HostInfo::Owned>
-    for OwnedThrow<crate::sys::HostInfo::Owned>
-{
-    fn from(err: crate::sys::HostInfo::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::sys::HostInfo::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::sys::HostInfo::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::sys::HostInfo::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sys::HostInfo::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::sys::HostInfo::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::sys::HostInfo::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::sys::ProcessExit::Owned>
-    for OwnedThrow<crate::sys::ProcessExit::Owned>
-{
-    fn from(err: crate::sys::ProcessExit::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::sys::ProcessExit::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::sys::ProcessExit::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::sys::ProcessExit::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sys::ProcessExit::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::sys::ProcessExit::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::sys::ProcessExit::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::sys::ProcessOutput::Owned>
-    for OwnedThrow<crate::sys::ProcessOutput::Owned>
-{
-    fn from(err: crate::sys::ProcessOutput::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::sys::ProcessOutput::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::sys::ProcessOutput::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::sys::ProcessOutput::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sys::ProcessOutput::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::sys::ProcessOutput::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::sys::ProcessOutput::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::sys::ReadPipe::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::sys::ReadPipe::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::sys::ReadPipe::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sys::ReadPipe::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::sys::ReadPipe::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::sys::ReadPipe::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::sys::Stdin> for OwnedThrow<crate::sys::Stdin> {
-    fn from(err: crate::sys::Stdin) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::sys::Stdin> for GcThrow<'s, crate::sys::Stdin> {
-    fn from(err: crate::sys::Stdin) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::sys::Stdin> for AsyncGcThrow<'s, crate::sys::Stdin> {
-    fn from(err: crate::sys::Stdin) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::sys::Subprocess::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::sys::Subprocess::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::sys::Subprocess::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sys::Subprocess::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::sys::Subprocess::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::sys::Subprocess::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::sys::WritePipe::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::sys::WritePipe::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::sys::WritePipe::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sys::WritePipe::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::sys::WritePipe::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::sys::WritePipe::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::sys::_ProcessOptions::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::sys::_ProcessOptions::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::sys::_ProcessOptions::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sys::_ProcessOptions::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::sys::_ProcessOptions::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::sys::_ProcessOptions::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::sys::_SubprocessState::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::sys::_SubprocessState::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::sys::_SubprocessState::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sys::_SubprocessState::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::sys::_SubprocessState::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::sys::_SubprocessState::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::time::Duration::Owned>
-    for OwnedThrow<crate::time::Duration::Owned>
-{
-    fn from(err: crate::time::Duration::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::time::Duration::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::time::Duration::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::time::Duration::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::time::Duration::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::time::Duration::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::time::Duration::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::time::Instant::Owned>
-    for OwnedThrow<crate::time::Instant::Owned>
-{
-    fn from(err: crate::time::Instant::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::time::Instant::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::time::Instant::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::time::Instant::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::time::Instant::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::time::Instant::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::time::Instant::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::time::PlainDate::Owned>
-    for OwnedThrow<crate::time::PlainDate::Owned>
-{
-    fn from(err: crate::time::PlainDate::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::time::PlainDate::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::time::PlainDate::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::time::PlainDate::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::time::PlainDate::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::time::PlainDate::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::time::PlainDate::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::time::PlainDateTime::Owned>
-    for OwnedThrow<crate::time::PlainDateTime::Owned>
-{
-    fn from(err: crate::time::PlainDateTime::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::time::PlainDateTime::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::time::PlainDateTime::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::time::PlainDateTime::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::time::PlainDateTime::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::time::PlainDateTime::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::time::PlainDateTime::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::time::PlainTime::Owned>
-    for OwnedThrow<crate::time::PlainTime::Owned>
-{
-    fn from(err: crate::time::PlainTime::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::time::PlainTime::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::time::PlainTime::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::time::PlainTime::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::time::PlainTime::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::time::PlainTime::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::time::PlainTime::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::time::ZonedDateTime::Owned>
-    for OwnedThrow<crate::time::ZonedDateTime::Owned>
-{
-    fn from(err: crate::time::ZonedDateTime::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::time::ZonedDateTime::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::time::ZonedDateTime::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::time::ZonedDateTime::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s>
-    ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::time::ZonedDateTime::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::time::ZonedDateTime::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::time::ZonedDateTime::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::toml::ParseError::Owned>
-    for OwnedThrow<crate::toml::ParseError::Owned>
-{
-    fn from(err: crate::toml::ParseError::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::toml::ParseError::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::toml::ParseError::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::toml::ParseError::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::toml::ParseError::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::toml::ParseError::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::toml::ParseError::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::toml::Table::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::toml::Table::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::toml::Table::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::toml::Table::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::toml::Table::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::toml::Table::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::url::Domain::Owned> for OwnedThrow<crate::url::Domain::Owned> {
-    fn from(err: crate::url::Domain::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::url::Domain::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::url::Domain::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::url::Domain::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::url::Domain::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::url::Domain::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::url::Domain::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::url::Error::Owned> for OwnedThrow<crate::url::Error::Owned> {
-    fn from(err: crate::url::Error::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::url::Error::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::url::Error::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::url::Error::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::url::Error::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::url::Error::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::url::Error::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::url::ErrorKind> for OwnedThrow<crate::url::ErrorKind> {
-    fn from(err: crate::url::ErrorKind) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::url::ErrorKind> for GcThrow<'s, crate::url::ErrorKind> {
-    fn from(err: crate::url::ErrorKind) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<crate::url::ErrorKind> for AsyncGcThrow<'s, crate::url::ErrorKind> {
-    fn from(err: crate::url::ErrorKind) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::url::Ipv4::Owned> for OwnedThrow<crate::url::Ipv4::Owned> {
-    fn from(err: crate::url::Ipv4::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::url::Ipv4::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::url::Ipv4::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::url::Ipv4::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::url::Ipv4::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::url::Ipv4::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::url::Ipv4::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::url::Ipv6::Owned> for OwnedThrow<crate::url::Ipv6::Owned> {
-    fn from(err: crate::url::Ipv6::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::url::Ipv6::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::url::Ipv6::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::url::Ipv6::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::url::Ipv6::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::url::Ipv6::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::url::Ipv6::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::url::Origin::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::url::Origin::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::url::Origin::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::url::Origin::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::url::Origin::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::url::Origin::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::url::Url::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::url::Url::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::url::Url::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::url::Url::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::url::Url::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::url::Url::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::ws::CloseEvent::Owned>
-    for OwnedThrow<crate::ws::CloseEvent::Owned>
-{
-    fn from(err: crate::ws::CloseEvent::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::ws::CloseEvent::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::ws::CloseEvent::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::ws::CloseEvent::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::ws::CloseEvent::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::ws::CloseEvent::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::ws::CloseEvent::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::ws::WebSocket::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::ws::WebSocket::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::ws::WebSocket::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::ws::WebSocket::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::ws::WebSocket::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::ws::WebSocket::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl ::core::convert::From<crate::yaml::ParseError::Owned>
-    for OwnedThrow<crate::yaml::ParseError::Owned>
-{
-    fn from(err: crate::yaml::ParseError::Owned) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::yaml::ParseError::Instance>>
-    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::yaml::ParseError::Instance>>
-{
-    fn from(err: ::baml_native_rt::Root<'s, crate::yaml::ParseError::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
-impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::yaml::ParseError::Instance>>
-    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::yaml::ParseError::Instance>>
-{
-    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::yaml::ParseError::Instance>) -> Self {
-        Self::Error(err)
-    }
-}
+::baml_native_rt::__std_throw_enum!(
+    ['s] AsyncGcThrow, AsyncPanic < 's >, __AsyncIntoThrownRawVal::async_into_thrown_raw,
+    op_ptr
+);
 pub mod Bigint {
     pub struct Instance;
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-        #[inline]
-        unsafe fn marker_baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_6_Bigint: *const u8;
-            }
-            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_6_Bigint) }
-        }
-    }
+    ::baml_native_rt::__std_class!(__baml_class_4_baml_0_6_Bigint);
     #[derive(Debug, Clone)]
     pub struct Owned {}
-    impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-        type Marker = Instance;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-        type Marker = Instance;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-        unsafe fn from_raw(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            let _ = (ctx, raw);
-            Self {}
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_6_Bigint: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_instance_by_class(
-                    ctx,
-                    __baml_class_4_baml_0_6_Bigint,
-                    &[],
-                )
-            }
-        }
-        #[inline]
-        unsafe fn baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_6_Bigint: *const u8;
-            }
-            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_6_Bigint) }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    #[inline]
-    pub fn downcast<
-        'a,
-        __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-    >(
-        val: __R,
-    ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-        unsafe extern "C" {
-            static __baml_class_4_baml_0_6_Bigint: *const u8;
-        }
-        unsafe {
-            ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                val.into(),
-                __baml_class_4_baml_0_6_Bigint,
-            )
-        }
-    }
+    ::baml_native_rt::__std_owned!(__baml_class_4_baml_0_6_Bigint, []);
     #[inline]
     pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
         __gc: &mut __G,
     ) -> ::baml_native_rt::Root<'s, Instance> {
-        unsafe extern "C" {
-            static __baml_class_4_baml_0_6_Bigint: *const u8;
-        }
-        unsafe {
-            ::baml_native_rt::__glue::alloc_instance_rooted_by_class(
-                __gc.as_mut(),
-                __baml_class_4_baml_0_6_Bigint,
-                &[],
-            )
-        }
+        ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_0_6_Bigint, [])
     }
 }
 pub mod Float {
     pub struct Instance;
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-        #[inline]
-        unsafe fn marker_baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_5_Float: *const u8;
-            }
-            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_5_Float) }
-        }
-    }
+    ::baml_native_rt::__std_class!(__baml_class_4_baml_0_5_Float);
     #[derive(Debug, Clone)]
     pub struct Owned {}
-    impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-        type Marker = Instance;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-        type Marker = Instance;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-        unsafe fn from_raw(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            let _ = (ctx, raw);
-            Self {}
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_5_Float: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_instance_by_class(
-                    ctx,
-                    __baml_class_4_baml_0_5_Float,
-                    &[],
-                )
-            }
-        }
-        #[inline]
-        unsafe fn baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_5_Float: *const u8;
-            }
-            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_5_Float) }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    #[inline]
-    pub fn downcast<
-        'a,
-        __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-    >(
-        val: __R,
-    ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-        unsafe extern "C" {
-            static __baml_class_4_baml_0_5_Float: *const u8;
-        }
-        unsafe {
-            ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                val.into(),
-                __baml_class_4_baml_0_5_Float,
-            )
-        }
-    }
+    ::baml_native_rt::__std_owned!(__baml_class_4_baml_0_5_Float, []);
     #[inline]
     pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
         __gc: &mut __G,
     ) -> ::baml_native_rt::Root<'s, Instance> {
-        unsafe extern "C" {
-            static __baml_class_4_baml_0_5_Float: *const u8;
-        }
-        unsafe {
-            ::baml_native_rt::__glue::alloc_instance_rooted_by_class(
-                __gc.as_mut(),
-                __baml_class_4_baml_0_5_Float,
-                &[],
-            )
-        }
+        ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_0_5_Float, [])
     }
 }
 pub mod Int {
     pub struct Instance;
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-        #[inline]
-        unsafe fn marker_baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_3_Int: *const u8;
-            }
-            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_3_Int) }
-        }
-    }
+    ::baml_native_rt::__std_class!(__baml_class_4_baml_0_3_Int);
     #[derive(Debug, Clone)]
     pub struct Owned {}
-    impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-        type Marker = Instance;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-        type Marker = Instance;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-        unsafe fn from_raw(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            let _ = (ctx, raw);
-            Self {}
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_3_Int: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_instance_by_class(
-                    ctx,
-                    __baml_class_4_baml_0_3_Int,
-                    &[],
-                )
-            }
-        }
-        #[inline]
-        unsafe fn baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_3_Int: *const u8;
-            }
-            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_3_Int) }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    #[inline]
-    pub fn downcast<
-        'a,
-        __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-    >(
-        val: __R,
-    ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-        unsafe extern "C" {
-            static __baml_class_4_baml_0_3_Int: *const u8;
-        }
-        unsafe {
-            ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                val.into(),
-                __baml_class_4_baml_0_3_Int,
-            )
-        }
-    }
+    ::baml_native_rt::__std_owned!(__baml_class_4_baml_0_3_Int, []);
     #[inline]
     pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
         __gc: &mut __G,
     ) -> ::baml_native_rt::Root<'s, Instance> {
-        unsafe extern "C" {
-            static __baml_class_4_baml_0_3_Int: *const u8;
-        }
-        unsafe {
-            ::baml_native_rt::__glue::alloc_instance_rooted_by_class(
-                __gc.as_mut(),
-                __baml_class_4_baml_0_3_Int,
-                &[],
-            )
-        }
+        ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_0_3_Int, [])
     }
 }
 pub mod String {
     pub struct Instance;
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-        #[inline]
-        unsafe fn marker_baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_6_String: *const u8;
-            }
-            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_6_String) }
-        }
-    }
+    ::baml_native_rt::__std_class!(__baml_class_4_baml_0_6_String);
     #[derive(Debug, Clone)]
     pub struct Owned {}
-    impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-        type Marker = Instance;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-        type Marker = Instance;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-        unsafe fn from_raw(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            let _ = (ctx, raw);
-            Self {}
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_6_String: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_instance_by_class(
-                    ctx,
-                    __baml_class_4_baml_0_6_String,
-                    &[],
-                )
-            }
-        }
-        #[inline]
-        unsafe fn baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_6_String: *const u8;
-            }
-            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_6_String) }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    #[inline]
-    pub fn downcast<
-        'a,
-        __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-    >(
-        val: __R,
-    ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-        unsafe extern "C" {
-            static __baml_class_4_baml_0_6_String: *const u8;
-        }
-        unsafe {
-            ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                val.into(),
-                __baml_class_4_baml_0_6_String,
-            )
-        }
-    }
+    ::baml_native_rt::__std_owned!(__baml_class_4_baml_0_6_String, []);
     #[inline]
     pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
         __gc: &mut __G,
     ) -> ::baml_native_rt::Root<'s, Instance> {
-        unsafe extern "C" {
-            static __baml_class_4_baml_0_6_String: *const u8;
-        }
-        unsafe {
-            ::baml_native_rt::__glue::alloc_instance_rooted_by_class(
-                __gc.as_mut(),
-                __baml_class_4_baml_0_6_String,
-                &[],
-            )
-        }
+        ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_0_6_String, [])
     }
 }
 pub mod Uint8Array {
     pub struct Instance;
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-        #[inline]
-        unsafe fn marker_baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_10_Uint8Array: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_10_Uint8Array)
-            }
-        }
-    }
+    ::baml_native_rt::__std_class!(__baml_class_4_baml_0_10_Uint8Array);
     #[derive(Debug, Clone)]
     pub struct Owned {}
-    impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-        type Marker = Instance;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-        type Marker = Instance;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-        unsafe fn from_raw(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            let _ = (ctx, raw);
-            Self {}
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_10_Uint8Array: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_instance_by_class(
-                    ctx,
-                    __baml_class_4_baml_0_10_Uint8Array,
-                    &[],
-                )
-            }
-        }
-        #[inline]
-        unsafe fn baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_class_4_baml_0_10_Uint8Array: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_10_Uint8Array)
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    #[inline]
-    pub fn downcast<
-        'a,
-        __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-    >(
-        val: __R,
-    ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-        unsafe extern "C" {
-            static __baml_class_4_baml_0_10_Uint8Array: *const u8;
-        }
-        unsafe {
-            ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                val.into(),
-                __baml_class_4_baml_0_10_Uint8Array,
-            )
-        }
-    }
+    ::baml_native_rt::__std_owned!(__baml_class_4_baml_0_10_Uint8Array, []);
     #[inline]
     pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
         __gc: &mut __G,
     ) -> ::baml_native_rt::Root<'s, Instance> {
-        unsafe extern "C" {
-            static __baml_class_4_baml_0_10_Uint8Array: *const u8;
-        }
-        unsafe {
-            ::baml_native_rt::__glue::alloc_instance_rooted_by_class(
-                __gc.as_mut(),
-                __baml_class_4_baml_0_10_Uint8Array,
-                &[],
-            )
-        }
+        ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_0_10_Uint8Array, [])
     }
 }
 pub mod archive {
@@ -3174,1075 +228,88 @@ pub mod archive {
         TarGz,
         Zip,
     }
-    impl Format {
-        #[inline]
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::TarGz => "tar.gz",
-                Self::Zip => "zip",
-            }
-        }
-    }
-    impl ::baml_native_rt::__glue::__BamlOwned for Format {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Format {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Format {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "tar.gz" => Self::TarGz,
-                "zip" => Self::Zip,
-                other => {
-                    panic!("invalid literal value {other:?} for {}", "archive.Format")
-                }
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Format
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            let _ = ctx;
-            match self {
-                Self::TarGz => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("tar.gz", ctx)
-                },
-                Self::Zip => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("zip", ctx)
-                },
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Format {
-        #[inline]
-        unsafe fn marker_baml_type(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            ::baml_native_rt::__glue::RawVal::NULL
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Format
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for Format {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for Format {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_literals!(Format, "archive.Format", [TarGz = "tar.gz", Zip = "zip"]);
 }
 pub mod crypto {
     pub mod Aes128GcmSiv {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_6_crypto_12_Aes128GcmSiv);
     }
     pub mod Aes256GcmSiv {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_6_crypto_12_Aes256GcmSiv);
     }
     pub mod ChaCha20Poly1305 {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_6_crypto_16_ChaCha20Poly1305);
     }
     pub mod DecryptionFailure {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_17_DecryptionFailure: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_17_DecryptionFailure,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_crypto_17_DecryptionFailure);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub algorithm: ::std::string::String,
             pub reason: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    algorithm: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    reason: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_17_DecryptionFailure: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.algorithm, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.reason, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_17_DecryptionFailure,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_17_DecryptionFailure: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_17_DecryptionFailure,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_17_DecryptionFailure: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_crypto_17_DecryptionFailure,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_6_crypto_17_DecryptionFailure,
+            [algorithm, reason]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             algorithm: crate::__rt::Root<'s, crate::__rt::Str>,
             reason: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_17_DecryptionFailure: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(algorithm, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(reason, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_crypto_17_DecryptionFailure,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_crypto_17_DecryptionFailure,
+                [algorithm, reason]
+            )
         }
     }
     pub mod HmacSha256 {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_10_HmacSha256,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_crypto_10_HmacSha256,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_10_HmacSha256,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_10_HmacSha256,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_10_HmacSha256,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_crypto_10_HmacSha256);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_6_crypto_10_HmacSha256);
     }
     pub mod InvalidKey {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_10_InvalidKey,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_crypto_10_InvalidKey);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_10_InvalidKey,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_10_InvalidKey,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_crypto_10_InvalidKey,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_crypto_10_InvalidKey, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_crypto_10_InvalidKey,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_crypto_10_InvalidKey,
+                [message]
+            )
         }
     }
     pub mod RsaSha256 {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_9_RsaSha256,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_crypto_9_RsaSha256,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_9_RsaSha256,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_9_RsaSha256,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_9_RsaSha256,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_crypto_9_RsaSha256);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_6_crypto_9_RsaSha256);
     }
     pub mod Sha256 {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_6_Sha256: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_6_Sha256,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_6_Sha256: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_crypto_6_Sha256,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_6_Sha256: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_6_Sha256,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_6_Sha256: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_6_Sha256,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_6_Sha256: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_6_Sha256,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_crypto_6_Sha256);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_6_crypto_6_Sha256);
     }
     pub mod XChaCha20Poly1305 {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_6_crypto_17_XChaCha20Poly1305);
     }
 }
 pub mod csv {
@@ -4251,200 +318,20 @@ pub mod csv {
         Strip,
         Keep,
     }
-    impl Bom {
-        #[inline]
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::Strip => "strip",
-                Self::Keep => "keep",
-            }
-        }
-    }
-    impl ::baml_native_rt::__glue::__BamlOwned for Bom {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Bom {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Bom {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "strip" => Self::Strip,
-                "keep" => Self::Keep,
-                other => panic!("invalid literal value {other:?} for {}", "csv.Bom"),
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Bom
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            let _ = ctx;
-            match self {
-                Self::Strip => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("strip", ctx)
-                },
-                Self::Keep => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("keep", ctx)
-                },
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Bom {
-        #[inline]
-        unsafe fn marker_baml_type(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            ::baml_native_rt::__glue::RawVal::NULL
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Bom
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for Bom {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for Bom {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_literals!(Bom, "csv.Bom", [Strip = "strip", Keep = "keep"]);
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Encoding {
         Utf8,
         Utf8Lossy,
     }
-    impl Encoding {
-        #[inline]
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::Utf8 => "utf8",
-                Self::Utf8Lossy => "utf8-lossy",
-            }
-        }
-    }
-    impl ::baml_native_rt::__glue::__BamlOwned for Encoding {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Encoding {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Encoding {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "utf8" => Self::Utf8,
-                "utf8-lossy" => Self::Utf8Lossy,
-                other => panic!("invalid literal value {other:?} for {}", "csv.Encoding"),
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Encoding
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            let _ = ctx;
-            match self {
-                Self::Utf8 => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("utf8", ctx)
-                },
-                Self::Utf8Lossy => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("utf8-lossy", ctx)
-                },
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Encoding {
-        #[inline]
-        unsafe fn marker_baml_type(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            ::baml_native_rt::__glue::RawVal::NULL
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Encoding
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for Encoding {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for Encoding {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_literals!(
+        Encoding,
+        "csv.Encoding",
+        [Utf8 = "utf8", Utf8Lossy = "utf8-lossy"]
+    );
     pub mod Error {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_5_Error: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_5_Error)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_csv_5_Error);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub kind: crate::csv::ErrorKind,
@@ -4456,152 +343,10 @@ pub mod csv {
             pub expected: ::core::option::Option<i64>,
             pub found: ::core::option::Option<i64>,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    kind: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    line: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                    record: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 3usize)
-                        })
-                    },
-                    field: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 4usize)
-                        })
-                    },
-                    column: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 5usize)
-                        })
-                    },
-                    expected: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 6usize)
-                        })
-                    },
-                    found: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 7usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_5_Error: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.kind, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.line, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.record, ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.field, ctx) };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.column, ctx) };
-                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.expected, ctx) };
-                let __s6 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.found, ctx) };
-                let __s7 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s4) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s5) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s6) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s7) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_5_Error,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_5_Error: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_5_Error)
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_5_Error: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_csv_5_Error,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_3_csv_5_Error,
+            [kind, message, line, record, field, column, expected, found]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -4614,48 +359,11 @@ pub mod csv {
             expected: ::core::option::Option<i64>,
             found: ::core::option::Option<i64>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_5_Error: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(kind, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(line, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(record, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(field, __ctx) };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(column, __ctx) };
-                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(expected, __ctx) };
-                let __s6 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(found, __ctx) };
-                let __s7 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s5) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s6) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s7) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_csv_5_Error,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_csv_5_Error,
+                [kind, message, line, record, field, column, expected, found]
+            )
         }
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -4672,332 +380,42 @@ pub mod csv {
         TooManyRows,
         Closed,
     }
-    impl ::baml_native_rt::__glue::__BamlOwned for ErrorKind {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for ErrorKind {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for ErrorKind {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::enum_discriminant(raw) } {
-                0i64 => Self::Options,
-                1i64 => Self::Quote,
-                2i64 => Self::FieldCount,
-                3i64 => Self::Encoding,
-                4i64 => Self::Header,
-                5i64 => Self::Decode,
-                6i64 => Self::Encode,
-                7i64 => Self::NotFound,
-                8i64 => Self::TooManyRows,
-                9i64 => Self::Closed,
-                other => {
-                    panic!("invalid enum discriminant {other} for {}", "csv.ErrorKind")
-                }
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for ErrorKind
-    {
-        #[inline]
-        unsafe fn to_raw(self, _ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_enum_4_baml_1_3_csv_9_ErrorKind: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_enum_by_ptr(
-                    __baml_enum_4_baml_1_3_csv_9_ErrorKind,
-                    self as i64,
-                )
-            }
-        }
-        #[inline]
-        unsafe fn baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_enum_4_baml_1_3_csv_9_ErrorKind: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_3_csv_9_ErrorKind)
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for ErrorKind {
-        #[inline]
-        unsafe fn marker_baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_enum_4_baml_1_3_csv_9_ErrorKind: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_3_csv_9_ErrorKind)
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for ErrorKind
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for ErrorKind {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for ErrorKind {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_enum!(
+        ErrorKind,
+        "csv.ErrorKind",
+        __baml_enum_4_baml_1_3_csv_9_ErrorKind,
+        [
+            Options,
+            Quote,
+            FieldCount,
+            Encoding,
+            Header,
+            Decode,
+            Encode,
+            NotFound,
+            TooManyRows,
+            Closed
+        ]
+    );
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum OnError {
         Throw,
         Skip,
     }
-    impl OnError {
-        #[inline]
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::Throw => "throw",
-                Self::Skip => "skip",
-            }
-        }
-    }
-    impl ::baml_native_rt::__glue::__BamlOwned for OnError {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for OnError {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for OnError {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "throw" => Self::Throw,
-                "skip" => Self::Skip,
-                other => panic!("invalid literal value {other:?} for {}", "csv.OnError"),
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for OnError
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            let _ = ctx;
-            match self {
-                Self::Throw => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("throw", ctx)
-                },
-                Self::Skip => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("skip", ctx)
-                },
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for OnError {
-        #[inline]
-        unsafe fn marker_baml_type(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            ::baml_native_rt::__glue::RawVal::NULL
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for OnError
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for OnError {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for OnError {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_literals!(OnError, "csv.OnError", [Throw = "throw", Skip = "skip"]);
     pub mod Position {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_8_Position: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_8_Position,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_csv_8_Position);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub byte: i64,
             pub line: i64,
             pub record: i64,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    byte: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    line: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    record: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_8_Position: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.byte, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.line, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.record, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_8_Position,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_8_Position: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_8_Position,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_8_Position: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_csv_8_Position,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_3_csv_8_Position,
+            [byte, line, record]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -5005,33 +423,11 @@ pub mod csv {
             line: i64,
             record: i64,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_8_Position: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(byte, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(line, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(record, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_csv_8_Position,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_csv_8_Position,
+                [byte, line, record]
+            )
         }
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -5040,230 +436,25 @@ pub mod csv {
         All,
         Never,
     }
-    impl QuoteStyle {
-        #[inline]
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::Minimal => "minimal",
-                Self::All => "all",
-                Self::Never => "never",
-            }
-        }
-    }
-    impl ::baml_native_rt::__glue::__BamlOwned for QuoteStyle {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for QuoteStyle {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for QuoteStyle {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "minimal" => Self::Minimal,
-                "all" => Self::All,
-                "never" => Self::Never,
-                other => {
-                    panic!("invalid literal value {other:?} for {}", "csv.QuoteStyle")
-                }
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for QuoteStyle
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            let _ = ctx;
-            match self {
-                Self::Minimal => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("minimal", ctx)
-                },
-                Self::All => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("all", ctx)
-                },
-                Self::Never => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("never", ctx)
-                },
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for QuoteStyle {
-        #[inline]
-        unsafe fn marker_baml_type(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            ::baml_native_rt::__glue::RawVal::NULL
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for QuoteStyle
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for QuoteStyle {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for QuoteStyle {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_literals!(
+        QuoteStyle,
+        "csv.QuoteStyle",
+        [Minimal = "minimal", All = "all", Never = "never"]
+    );
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Ragged {
         Strict,
         Pad,
         Truncate,
     }
-    impl Ragged {
-        #[inline]
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::Strict => "strict",
-                Self::Pad => "pad",
-                Self::Truncate => "truncate",
-            }
-        }
-    }
-    impl ::baml_native_rt::__glue::__BamlOwned for Ragged {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Ragged {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Ragged {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "strict" => Self::Strict,
-                "pad" => Self::Pad,
-                "truncate" => Self::Truncate,
-                other => panic!("invalid literal value {other:?} for {}", "csv.Ragged"),
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Ragged
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            let _ = ctx;
-            match self {
-                Self::Strict => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("strict", ctx)
-                },
-                Self::Pad => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("pad", ctx)
-                },
-                Self::Truncate => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("truncate", ctx)
-                },
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Ragged {
-        #[inline]
-        unsafe fn marker_baml_type(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            ::baml_native_rt::__glue::RawVal::NULL
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Ragged
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for Ragged {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for Ragged {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_literals!(
+        Ragged,
+        "csv.Ragged",
+        [Strict = "strict", Pad = "pad", Truncate = "truncate"]
+    );
     pub mod Reader {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_6_Reader: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_6_Reader)
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_6_Reader: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_csv_6_Reader,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_csv_6_Reader);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -5274,74 +465,16 @@ pub mod csv {
             >,
             _owns_file: bool,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_6_Reader: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_state, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_file, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_on_skip, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_owns_file, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_csv_6_Reader,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_csv_6_Reader,
+                [_state, _file, _on_skip, _owns_file]
+            )
         }
     }
     pub mod ReaderOptions {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_13_ReaderOptions: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_13_ReaderOptions,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_13_ReaderOptions: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_csv_13_ReaderOptions,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_csv_13_ReaderOptions);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -5370,275 +503,43 @@ pub mod csv {
             max_skipped: ::core::option::Option<i64>,
             limit: ::core::option::Option<i64>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_13_ReaderOptions: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(delimiter, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(quote, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(quoting, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(escape, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(has_header, __ctx) };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(headers, __ctx) };
-                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(comment, __ctx) };
-                let __s6 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(trim, __ctx) };
-                let __s7 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(skip_lines, __ctx) };
-                let __s8 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::__ToRawVal::to_raw(skip_blank_records, __ctx)
-                };
-                let __s9 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(ragged, __ctx) };
-                let __s10 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(null_values, __ctx) };
-                let __s11 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(encoding, __ctx) };
-                let __s12 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(bom, __ctx) };
-                let __s13 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(on_error, __ctx) };
-                let __s14 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(on_skip, __ctx) };
-                let __s15 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(max_skipped, __ctx) };
-                let __s16 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(limit, __ctx) };
-                let __s17 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s5) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s6) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s7) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s8) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s9) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s10) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s11) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s12) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s13) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s14) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s15) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s16) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s17) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_csv_13_ReaderOptions,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_csv_13_ReaderOptions,
+                [
+                    delimiter,
+                    quote,
+                    quoting,
+                    escape,
+                    has_header,
+                    headers,
+                    comment,
+                    trim,
+                    skip_lines,
+                    skip_blank_records,
+                    ragged,
+                    null_values,
+                    encoding,
+                    bom,
+                    on_error,
+                    on_skip,
+                    max_skipped,
+                    limit
+                ]
+            )
         }
     }
     pub mod Record {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_6_Record: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_6_Record)
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_6_Record: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_csv_6_Record,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_6_Record: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_csv_6_Record,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_6_Record: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_csv_6_Record,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_6_Record: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_csv_6_Record,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_csv_6_Record);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_3_csv_6_Record);
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Terminator {
         Lf,
         Crlf,
     }
-    impl Terminator {
-        #[inline]
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::Lf => "lf",
-                Self::Crlf => "crlf",
-            }
-        }
-    }
-    impl ::baml_native_rt::__glue::__BamlOwned for Terminator {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Terminator {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Terminator {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "lf" => Self::Lf,
-                "crlf" => Self::Crlf,
-                other => {
-                    panic!("invalid literal value {other:?} for {}", "csv.Terminator")
-                }
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Terminator
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            let _ = ctx;
-            match self {
-                Self::Lf => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("lf", ctx)
-                },
-                Self::Crlf => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("crlf", ctx)
-                },
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Terminator {
-        #[inline]
-        unsafe fn marker_baml_type(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            ::baml_native_rt::__glue::RawVal::NULL
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Terminator
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for Terminator {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for Terminator {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_literals!(Terminator, "csv.Terminator", [Lf = "lf", Crlf = "crlf"]);
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Trim {
         None,
@@ -5646,135 +547,19 @@ pub mod csv {
         Fields,
         All,
     }
-    impl Trim {
-        #[inline]
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::None => "none",
-                Self::Headers => "headers",
-                Self::Fields => "fields",
-                Self::All => "all",
-            }
-        }
-    }
-    impl ::baml_native_rt::__glue::__BamlOwned for Trim {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Trim {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Trim {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "none" => Self::None,
-                "headers" => Self::Headers,
-                "fields" => Self::Fields,
-                "all" => Self::All,
-                other => panic!("invalid literal value {other:?} for {}", "csv.Trim"),
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Trim
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            let _ = ctx;
-            match self {
-                Self::None => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("none", ctx)
-                },
-                Self::Headers => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("headers", ctx)
-                },
-                Self::Fields => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("fields", ctx)
-                },
-                Self::All => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("all", ctx)
-                },
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Trim {
-        #[inline]
-        unsafe fn marker_baml_type(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            ::baml_native_rt::__glue::RawVal::NULL
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Trim
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for Trim {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for Trim {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_literals!(
+        Trim,
+        "csv.Trim",
+        [
+            None = "none",
+            Headers = "headers",
+            Fields = "fields",
+            All = "all"
+        ]
+    );
     pub mod Writer {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_6_Writer: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_6_Writer)
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_6_Writer: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_csv_6_Writer,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_csv_6_Writer);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -5782,54 +567,16 @@ pub mod csv {
             _file: ::core::option::Option<crate::__rt::Root<'s, crate::fs::File::Instance>>,
             _owns_file: bool,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_6_Writer: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_state, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_file, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_owns_file, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_csv_6_Writer,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_csv_6_Writer,
+                [_state, _file, _owns_file]
+            )
         }
     }
     pub mod WriterOptions {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_13_WriterOptions: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_13_WriterOptions,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_csv_13_WriterOptions);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub delimiter: ::core::option::Option<::std::string::String>,
@@ -5843,177 +590,21 @@ pub mod csv {
             pub bom: ::core::option::Option<bool>,
             pub sanitize_formulas: ::core::option::Option<bool>,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    delimiter: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    quote: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    quote_style: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                    escape: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 3usize)
-                        })
-                    },
-                    terminator: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 4usize)
-                        })
-                    },
-                    write_header: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 5usize)
-                        })
-                    },
-                    headers: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 6usize)
-                        })
-                    },
-                    null_value: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 7usize)
-                        })
-                    },
-                    bom: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 8usize)
-                        })
-                    },
-                    sanitize_formulas: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 9usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_13_WriterOptions: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.delimiter, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.quote, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.quote_style, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.escape, ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.terminator, ctx) };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.write_header, ctx) };
-                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.headers, ctx) };
-                let __s6 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.null_value, ctx) };
-                let __s7 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.bom, ctx) };
-                let __s8 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::__ToRawVal::to_raw(self.sanitize_formulas, ctx)
-                };
-                let __s9 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s4) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s5) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s6) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s7) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s8) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s9) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_13_WriterOptions,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_13_WriterOptions: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_13_WriterOptions,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_13_WriterOptions: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_csv_13_WriterOptions,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_3_csv_13_WriterOptions,
+            [
+                delimiter,
+                quote,
+                quote_style,
+                escape,
+                terminator,
+                write_header,
+                headers,
+                null_value,
+                bom,
+                sanitize_formulas
+            ]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -6030,173 +621,32 @@ pub mod csv {
             bom: ::core::option::Option<bool>,
             sanitize_formulas: ::core::option::Option<bool>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_13_WriterOptions: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(delimiter, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(quote, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(quote_style, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(escape, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(terminator, __ctx) };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(write_header, __ctx) };
-                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(headers, __ctx) };
-                let __s6 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(null_value, __ctx) };
-                let __s7 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(bom, __ctx) };
-                let __s8 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::__ToRawVal::to_raw(sanitize_formulas, __ctx)
-                };
-                let __s9 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s5) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s6) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s7) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s8) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s9) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_csv_13_WriterOptions,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_csv_13_WriterOptions,
+                [
+                    delimiter,
+                    quote,
+                    quote_style,
+                    escape,
+                    terminator,
+                    write_header,
+                    headers,
+                    null_value,
+                    bom,
+                    sanitize_formulas
+                ]
+            )
         }
     }
     pub mod _Headers {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_9__uHeaders: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_9__uHeaders,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_csv_9__uHeaders);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub names: ::core::option::Option<::std::vec::Vec<::std::string::String>>,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    names: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_9__uHeaders: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.names, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_9__uHeaders,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_9__uHeaders: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_9__uHeaders,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_9__uHeaders: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_csv_9__uHeaders,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_3_csv_9__uHeaders, [names]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -6204,1013 +654,122 @@ pub mod csv {
                 crate::__rt::Root<'s, crate::__rt::Array<crate::__rt::Str>>,
             >,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_9__uHeaders: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(names, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_csv_9__uHeaders,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_3_csv_9__uHeaders, [names])
         }
     }
     pub mod _NeedData {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_10__uNeedData: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_10__uNeedData,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_csv_10__uNeedData);
         #[derive(Debug, Clone)]
         pub struct Owned {}
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {}
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_10__uNeedData: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_10__uNeedData,
-                        &[],
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_10__uNeedData: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_10__uNeedData,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_10__uNeedData: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_csv_10__uNeedData,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_3_csv_10__uNeedData, []);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_10__uNeedData: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_instance_rooted_by_class(
-                    __gc.as_mut(),
-                    __baml_class_4_baml_1_3_csv_10__uNeedData,
-                    &[],
-                )
-            }
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_3_csv_10__uNeedData, [])
         }
     }
     pub mod _ReaderState {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_13__uReaderState: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_13__uReaderState,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_13__uReaderState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_csv_13__uReaderState,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_13__uReaderState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_csv_13__uReaderState,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_13__uReaderState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_csv_13__uReaderState,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_13__uReaderState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_csv_13__uReaderState,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_csv_13__uReaderState);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_3_csv_13__uReaderState);
     }
     pub mod _Skip {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_6__uSkip: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_6__uSkip)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_csv_6__uSkip);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub error: crate::csv::Error::Owned,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    error: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_6__uSkip: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.error, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_6__uSkip,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_6__uSkip: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_6__uSkip)
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_6__uSkip: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_csv_6__uSkip,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_3_csv_6__uSkip, [error]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             error: crate::__rt::Root<'s, crate::csv::Error::Instance>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_6__uSkip: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(error, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_csv_6__uSkip,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_3_csv_6__uSkip, [error])
         }
     }
     pub mod _WriterState {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_csv_13__uWriterState: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_csv_13__uWriterState,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_13__uWriterState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_csv_13__uWriterState,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_13__uWriterState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_csv_13__uWriterState,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_13__uWriterState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_csv_13__uWriterState,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_csv_13__uWriterState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_csv_13__uWriterState,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_csv_13__uWriterState);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_3_csv_13__uWriterState);
     }
 }
 pub mod errors {
     pub mod InvalidArgument {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_errors_15_InvalidArgument: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_errors_15_InvalidArgument,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_errors_15_InvalidArgument);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_errors_15_InvalidArgument: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_errors_15_InvalidArgument,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_errors_15_InvalidArgument: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_errors_15_InvalidArgument,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_errors_15_InvalidArgument: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_errors_15_InvalidArgument,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_6_errors_15_InvalidArgument,
+            [message]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_errors_15_InvalidArgument: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_errors_15_InvalidArgument,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_errors_15_InvalidArgument,
+                [message]
+            )
         }
     }
     pub mod Io {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_errors_2_Io: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_errors_2_Io)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_errors_2_Io);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_errors_2_Io: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_errors_2_Io,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_errors_2_Io: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_errors_2_Io)
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_errors_2_Io: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_errors_2_Io,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_errors_2_Io, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_errors_2_Io: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_errors_2_Io,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_6_errors_2_Io, [message])
         }
     }
     pub mod ParseError {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_errors_10_ParseError: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_errors_10_ParseError,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_errors_10_ParseError);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_errors_10_ParseError: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_errors_10_ParseError,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_errors_10_ParseError: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_errors_10_ParseError,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_errors_10_ParseError: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_errors_10_ParseError,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_errors_10_ParseError, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_errors_10_ParseError: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_errors_10_ParseError,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_errors_10_ParseError,
+                [message]
+            )
         }
     }
     pub mod Timeout {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_errors_7_Timeout: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_errors_7_Timeout,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_errors_7_Timeout);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
             pub duration: ::core::option::Option<crate::time::Duration::Owned>,
             pub timeout_type: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    duration: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    timeout_type: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_errors_7_Timeout: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.duration, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.timeout_type, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_errors_7_Timeout,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_errors_7_Timeout: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_errors_7_Timeout,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_errors_7_Timeout: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_errors_7_Timeout,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_6_errors_7_Timeout,
+            [message, duration, timeout_type]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -7220,53 +779,18 @@ pub mod errors {
             >,
             timeout_type: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_errors_7_Timeout: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(duration, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(timeout_type, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_errors_7_Timeout,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_errors_7_Timeout,
+                [message, duration, timeout_type]
+            )
         }
     }
 }
 pub mod fs {
     pub mod DirEntry {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_fs_8_DirEntry: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_2_fs_8_DirEntry)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_2_fs_8_DirEntry);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub name: ::std::string::String,
@@ -7274,120 +798,10 @@ pub mod fs {
             pub is_file: bool,
             pub is_symlink: bool,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    name: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    is_dir: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    is_file: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                    is_symlink: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 3usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_fs_8_DirEntry: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.name, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.is_dir, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.is_file, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.is_symlink, ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s3) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_2_fs_8_DirEntry,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_fs_8_DirEntry: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_2_fs_8_DirEntry)
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_8_DirEntry: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_2_fs_8_DirEntry,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_2_fs_8_DirEntry,
+            [name, is_dir, is_file, is_symlink]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -7396,244 +810,26 @@ pub mod fs {
             is_file: bool,
             is_symlink: bool,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_8_DirEntry: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(name, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(is_dir, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(is_file, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(is_symlink, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_2_fs_8_DirEntry,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_2_fs_8_DirEntry,
+                [name, is_dir, is_file, is_symlink]
+            )
         }
     }
     pub mod File {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_fs_4_File: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_2_fs_4_File)
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_4_File: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_2_fs_4_File,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_4_File: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_2_fs_4_File,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_4_File: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_2_fs_4_File,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_4_File: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_2_fs_4_File,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_2_fs_4_File);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_2_fs_4_File);
     }
     pub mod Lock {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_fs_4_Lock: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_2_fs_4_Lock)
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_4_Lock: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_2_fs_4_Lock,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_4_Lock: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_2_fs_4_Lock,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_4_Lock: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_2_fs_4_Lock,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_4_Lock: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_2_fs_4_Lock,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_2_fs_4_Lock);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_2_fs_4_Lock);
     }
     pub mod Metadata {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_fs_8_Metadata: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_2_fs_8_Metadata)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_2_fs_8_Metadata);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub is_file: bool,
@@ -7641,122 +837,10 @@ pub mod fs {
             pub is_executable: bool,
             pub modified_ms: ::core::option::Option<i64>,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    is_file: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    is_dir: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    is_executable: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                    modified_ms: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 3usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_fs_8_Metadata: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.is_file, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.is_dir, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::__ToRawVal::to_raw(self.is_executable, ctx)
-                };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.modified_ms, ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s3) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_2_fs_8_Metadata,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_fs_8_Metadata: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_2_fs_8_Metadata)
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_8_Metadata: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_2_fs_8_Metadata,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_2_fs_8_Metadata,
+            [is_file, is_dir, is_executable, modified_ms]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -7765,176 +849,31 @@ pub mod fs {
             is_executable: bool,
             modified_ms: ::core::option::Option<i64>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_8_Metadata: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(is_file, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(is_dir, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(is_executable, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(modified_ms, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_2_fs_8_Metadata,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_2_fs_8_Metadata,
+                [is_file, is_dir, is_executable, modified_ms]
+            )
         }
     }
     pub mod MkdirOptions {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_fs_12_MkdirOptions: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_2_fs_12_MkdirOptions,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_2_fs_12_MkdirOptions);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub recursive: bool,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    recursive: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_fs_12_MkdirOptions: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.recursive, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_2_fs_12_MkdirOptions,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_fs_12_MkdirOptions: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_2_fs_12_MkdirOptions,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_12_MkdirOptions: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_2_fs_12_MkdirOptions,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_2_fs_12_MkdirOptions, [recursive]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             recursive: bool,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_fs_12_MkdirOptions: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(recursive, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_2_fs_12_MkdirOptions,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_2_fs_12_MkdirOptions,
+                [recursive]
+            )
         }
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -7946,326 +885,39 @@ pub mod fs {
         A,
         APlus,
     }
-    impl Mode {
-        #[inline]
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::R => "r",
-                Self::RPlus => "r+",
-                Self::W => "w",
-                Self::WPlus => "w+",
-                Self::A => "a",
-                Self::APlus => "a+",
-            }
-        }
-    }
-    impl ::baml_native_rt::__glue::__BamlOwned for Mode {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Mode {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Mode {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "r" => Self::R,
-                "r+" => Self::RPlus,
-                "w" => Self::W,
-                "w+" => Self::WPlus,
-                "a" => Self::A,
-                "a+" => Self::APlus,
-                other => panic!("invalid literal value {other:?} for {}", "fs.Mode"),
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Mode
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            let _ = ctx;
-            match self {
-                Self::R => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("r", ctx)
-                },
-                Self::RPlus => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("r+", ctx)
-                },
-                Self::W => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("w", ctx)
-                },
-                Self::WPlus => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("w+", ctx)
-                },
-                Self::A => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("a", ctx)
-                },
-                Self::APlus => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("a+", ctx)
-                },
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Mode {
-        #[inline]
-        unsafe fn marker_baml_type(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            ::baml_native_rt::__glue::RawVal::NULL
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Mode
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for Mode {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for Mode {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_literals!(
+        Mode,
+        "fs.Mode",
+        [
+            R = "r",
+            RPlus = "r+",
+            W = "w",
+            WPlus = "w+",
+            A = "a",
+            APlus = "a+"
+        ]
+    );
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Whence {
         Start,
         Current,
         End,
     }
-    impl Whence {
-        #[inline]
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::Start => "start",
-                Self::Current => "current",
-                Self::End => "end",
-            }
-        }
-    }
-    impl ::baml_native_rt::__glue::__BamlOwned for Whence {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Whence {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Whence {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "start" => Self::Start,
-                "current" => Self::Current,
-                "end" => Self::End,
-                other => panic!("invalid literal value {other:?} for {}", "fs.Whence"),
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Whence
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            let _ = ctx;
-            match self {
-                Self::Start => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("start", ctx)
-                },
-                Self::Current => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("current", ctx)
-                },
-                Self::End => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("end", ctx)
-                },
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Whence {
-        #[inline]
-        unsafe fn marker_baml_type(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            ::baml_native_rt::__glue::RawVal::NULL
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Whence
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for Whence {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for Whence {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_literals!(
+        Whence,
+        "fs.Whence",
+        [Start = "start", Current = "current", End = "end"]
+    );
 }
 pub mod glob {
     pub mod Glob {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_glob_4_Glob: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_glob_4_Glob)
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_glob_4_Glob: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_glob_4_Glob,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_glob_4_Glob: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_glob_4_Glob,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_glob_4_Glob: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_glob_4_Glob,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_glob_4_Glob: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_glob_4_Glob,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_glob_4_Glob);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_4_glob_4_Glob);
     }
     pub mod ScanOptions {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_glob_11_ScanOptions: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_glob_11_ScanOptions,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_glob_11_ScanOptions);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub cwd: ::core::option::Option<::std::string::String>,
@@ -8275,146 +927,17 @@ pub mod glob {
             pub throw_error_on_broken_symlink: ::core::option::Option<bool>,
             pub only_files: ::core::option::Option<bool>,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    cwd: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    dot: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    absolute: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                    follow_symlinks: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 3usize)
-                        })
-                    },
-                    throw_error_on_broken_symlink: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 4usize)
-                        })
-                    },
-                    only_files: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 5usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_glob_11_ScanOptions: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.cwd, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.dot, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.absolute, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::__ToRawVal::to_raw(self.follow_symlinks, ctx)
-                };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::__ToRawVal::to_raw(
-                        self.throw_error_on_broken_symlink,
-                        ctx,
-                    )
-                };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.only_files, ctx) };
-                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s4) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s5) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_glob_11_ScanOptions,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_glob_11_ScanOptions: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_glob_11_ScanOptions,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_glob_11_ScanOptions: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_glob_11_ScanOptions,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_4_glob_11_ScanOptions,
+            [
+                cwd,
+                dot,
+                absolute,
+                follow_symlinks,
+                throw_error_on_broken_symlink,
+                only_files
+            ]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -8425,171 +948,32 @@ pub mod glob {
             throw_error_on_broken_symlink: ::core::option::Option<bool>,
             only_files: ::core::option::Option<bool>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_glob_11_ScanOptions: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(cwd, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(dot, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(absolute, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(follow_symlinks, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::__ToRawVal::to_raw(
-                        throw_error_on_broken_symlink,
-                        __ctx,
-                    )
-                };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(only_files, __ctx) };
-                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s5) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_glob_11_ScanOptions,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_glob_11_ScanOptions,
+                [
+                    cwd,
+                    dot,
+                    absolute,
+                    follow_symlinks,
+                    throw_error_on_broken_symlink,
+                    only_files
+                ]
+            )
         }
     }
 }
 pub mod hash {
     pub mod DefaultHasher {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_hash_13_DefaultHasher: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_hash_13_DefaultHasher,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_hash_13_DefaultHasher: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_hash_13_DefaultHasher,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_hash_13_DefaultHasher: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_hash_13_DefaultHasher,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_hash_13_DefaultHasher: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_hash_13_DefaultHasher,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_hash_13_DefaultHasher: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_hash_13_DefaultHasher,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_hash_13_DefaultHasher);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_4_hash_13_DefaultHasher);
     }
 }
 pub mod http {
     pub mod Request {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_7_Request: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_http_7_Request,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_http_7_Request);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub method: ::std::string::String,
@@ -8599,18 +983,12 @@ pub mod http {
             pub timeout: ::core::option::Option<crate::time::Duration::Owned>,
             pub connect_timeout: ::core::option::Option<crate::time::Duration::Owned>,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
+        ::baml_native_rt::__std_value!(Owned, Instance);
         unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
             unsafe fn from_raw(
                 ctx: *mut ::baml_native_rt::BamlCtx,
                 raw: ::baml_native_rt::__glue::RawVal,
             ) -> Self {
-                let _ = (ctx, raw);
                 Self {
                     method: unsafe {
                         ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
@@ -8658,9 +1036,6 @@ pub mod http {
             #[inline]
             unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
                 let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_7_Request: *const u8;
-                }
                 let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
                 let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.method, ctx) };
                 let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
@@ -8723,7 +1098,7 @@ pub mod http {
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(
                         ctx,
-                        __baml_class_4_baml_1_4_http_7_Request,
+                        ::baml_native_rt::__baml_symbol!(__baml_class_4_baml_1_4_http_7_Request),
                         &__fields,
                     )
                 }
@@ -8732,47 +1107,12 @@ pub mod http {
             unsafe fn baml_type(
                 ctx: *mut ::baml_native_rt::BamlCtx,
             ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_7_Request: *const u8;
-                }
                 unsafe {
                     ::baml_native_rt::__glue::type_class(
                         ctx,
-                        __baml_class_4_baml_1_4_http_7_Request,
+                        ::baml_native_rt::__baml_symbol!(__baml_class_4_baml_1_4_http_7_Request),
                     )
                 }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_7_Request: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_http_7_Request,
-                )
             }
         }
         #[inline]
@@ -8787,80 +1127,16 @@ pub mod http {
                 crate::__rt::Root<'s, crate::time::Duration::Instance>,
             >,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_7_Request: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(method, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(url, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(headers, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(body, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(timeout, __ctx) };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(connect_timeout, __ctx) };
-                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s5) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_http_7_Request,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_http_7_Request,
+                [method, url, headers, body, timeout, connect_timeout]
+            )
         }
     }
     pub mod Response {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_8_Response: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_http_8_Response,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_8_Response: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_http_8_Response,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_http_8_Response);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -8869,121 +1145,32 @@ pub mod http {
             url: crate::__rt::Root<'s, crate::__rt::Str>,
             _body: crate::__rt::Root<'s, crate::http::_ResponseBody::Instance>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_8_Response: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(status_code, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(headers, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(url, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_body, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_http_8_Response,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_http_8_Response,
+                [status_code, headers, url, _body]
+            )
         }
     }
     pub mod Server {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_6_Server: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_http_6_Server)
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_6_Server: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_http_6_Server,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_http_6_Server);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             _addr: crate::__rt::Root<'s, crate::__rt::Str>,
             _state: crate::__rt::Root<'s, crate::http::_ServerState::Instance>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_6_Server: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_addr, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_state, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_http_6_Server,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_http_6_Server,
+                [_addr, _state]
+            )
         }
     }
     pub mod ServerRequest {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_13_ServerRequest: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_http_13_ServerRequest,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_http_13_ServerRequest);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub method: ::std::string::String,
@@ -8991,18 +1178,12 @@ pub mod http {
             pub headers: ::std::vec::Vec<(::std::string::String, ::std::string::String)>,
             pub body: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
+        ::baml_native_rt::__std_value!(Owned, Instance);
         unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
             unsafe fn from_raw(
                 ctx: *mut ::baml_native_rt::BamlCtx,
                 raw: ::baml_native_rt::__glue::RawVal,
             ) -> Self {
-                let _ = (ctx, raw);
                 Self {
                     method: unsafe {
                         ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
@@ -9040,9 +1221,6 @@ pub mod http {
             #[inline]
             unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
                 let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_13_ServerRequest: *const u8;
-                }
                 let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
                 let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.method, ctx) };
                 let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
@@ -9096,7 +1274,9 @@ pub mod http {
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(
                         ctx,
-                        __baml_class_4_baml_1_4_http_13_ServerRequest,
+                        ::baml_native_rt::__baml_symbol!(
+                            __baml_class_4_baml_1_4_http_13_ServerRequest
+                        ),
                         &__fields,
                     )
                 }
@@ -9105,47 +1285,14 @@ pub mod http {
             unsafe fn baml_type(
                 ctx: *mut ::baml_native_rt::BamlCtx,
             ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_13_ServerRequest: *const u8;
-                }
                 unsafe {
                     ::baml_native_rt::__glue::type_class(
                         ctx,
-                        __baml_class_4_baml_1_4_http_13_ServerRequest,
+                        ::baml_native_rt::__baml_symbol!(
+                            __baml_class_4_baml_1_4_http_13_ServerRequest
+                        ),
                     )
                 }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_13_ServerRequest: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_http_13_ServerRequest,
-                )
             }
         }
         #[inline]
@@ -9156,73 +1303,16 @@ pub mod http {
             headers: crate::__rt::Root<'s, crate::__rt::Map<crate::__rt::Str, crate::__rt::Str>>,
             body: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_13_ServerRequest: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(method, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(url, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(headers, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(body, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_http_13_ServerRequest,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_http_13_ServerRequest,
+                [method, url, headers, body]
+            )
         }
     }
     pub mod SseStream {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_9_SseStream: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_http_9_SseStream,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_9_SseStream: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_http_9_SseStream,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_http_9_SseStream);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -9231,74 +1321,16 @@ pub mod http {
             headers: crate::__rt::Root<'s, crate::__rt::Map<crate::__rt::Str, crate::__rt::Str>>,
             _state: crate::__rt::Root<'s, crate::http::_SseState::Instance>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_9_SseStream: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(url, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(status_code, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(headers, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_state, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_http_9_SseStream,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_http_9_SseStream,
+                [url, status_code, headers, _state]
+            )
         }
     }
     pub mod TlsConfig {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_9_TlsConfig: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_http_9_TlsConfig,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_9_TlsConfig: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_http_9_TlsConfig,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_http_9_TlsConfig);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -9306,1971 +1338,223 @@ pub mod http {
             _keys: crate::__rt::Root<'s, crate::http::_TlsKeys::Instance>,
             _handshake_timeout_nanos: crate::__rt::Root<'s, crate::__rt::Bigint>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_9_TlsConfig: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(allow_tls1_2, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_keys, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::__ToRawVal::to_raw(_handshake_timeout_nanos, __ctx)
-                };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_http_9_TlsConfig,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_http_9_TlsConfig,
+                [allow_tls1_2, _keys, _handshake_timeout_nanos]
+            )
         }
     }
     pub mod _ResponseBody {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_14__uResponseBody: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_http_14__uResponseBody,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_14__uResponseBody: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_http_14__uResponseBody,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_14__uResponseBody: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_14__uResponseBody,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_14__uResponseBody: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_14__uResponseBody,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_14__uResponseBody: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_14__uResponseBody,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_http_14__uResponseBody);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_4_http_14__uResponseBody);
     }
     pub mod _ServerState {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_13__uServerState: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_http_13__uServerState,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_13__uServerState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_http_13__uServerState,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_13__uServerState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_13__uServerState,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_13__uServerState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_13__uServerState,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_13__uServerState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_13__uServerState,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_http_13__uServerState);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_4_http_13__uServerState);
     }
     pub mod _SseState {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_10__uSseState: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_http_10__uSseState,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_10__uSseState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_http_10__uSseState,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_10__uSseState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_10__uSseState,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_10__uSseState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_10__uSseState,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_10__uSseState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_10__uSseState,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_http_10__uSseState);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_4_http_10__uSseState);
     }
     pub mod _TlsKeys {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_9__uTlsKeys: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_http_9__uTlsKeys,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_9__uTlsKeys: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_http_9__uTlsKeys,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_9__uTlsKeys: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_9__uTlsKeys,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_9__uTlsKeys: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_9__uTlsKeys,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_9__uTlsKeys: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_9__uTlsKeys,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_http_9__uTlsKeys);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_4_http_9__uTlsKeys);
     }
     pub mod _Upgraded {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_http_10__uUpgraded: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_http_10__uUpgraded,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_10__uUpgraded: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_http_10__uUpgraded,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_10__uUpgraded: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_10__uUpgraded,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_10__uUpgraded: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_10__uUpgraded,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_http_10__uUpgraded: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_4_http_10__uUpgraded,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_http_10__uUpgraded);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_4_http_10__uUpgraded);
     }
 }
 pub mod iter {
     pub mod Done {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_iter_4_Done: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_4_Done)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_iter_4_Done);
         #[derive(Debug, Clone)]
         pub struct Owned {}
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {}
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_iter_4_Done: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_iter_4_Done,
-                        &[],
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_iter_4_Done: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_4_Done)
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_iter_4_Done: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_iter_4_Done,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_4_iter_4_Done, []);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_iter_4_Done: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_instance_rooted_by_class(
-                    __gc.as_mut(),
-                    __baml_class_4_baml_1_4_iter_4_Done,
-                    &[],
-                )
-            }
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_4_iter_4_Done, [])
         }
     }
 }
 pub mod json {
     pub mod ParseError {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_json_10_ParseError: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_json_10_ParseError,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_json_10_ParseError);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_json_10_ParseError: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_json_10_ParseError,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_json_10_ParseError: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_json_10_ParseError,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_json_10_ParseError: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_json_10_ParseError,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_4_json_10_ParseError, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_json_10_ParseError: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_json_10_ParseError,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_json_10_ParseError,
+                [message]
+            )
         }
     }
 }
 pub mod net {
     pub mod Datagram {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_net_8_Datagram: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_net_8_Datagram,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_net_8_Datagram);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub data: ::std::vec::Vec<u8>,
             pub addr: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    data: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    addr: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_net_8_Datagram: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.data, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.addr, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_net_8_Datagram,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_net_8_Datagram: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_net_8_Datagram,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_8_Datagram: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_net_8_Datagram,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_3_net_8_Datagram, [data, addr]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             data: crate::__rt::Root<'s, crate::__rt::Bytes>,
             addr: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_8_Datagram: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(data, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(addr, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_net_8_Datagram,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_net_8_Datagram,
+                [data, addr]
+            )
         }
     }
     pub mod TcpListener {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_net_11_TcpListener: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_net_11_TcpListener,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_11_TcpListener: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_net_11_TcpListener,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_11_TcpListener: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_net_11_TcpListener,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_11_TcpListener: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_net_11_TcpListener,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_11_TcpListener: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_net_11_TcpListener,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_net_11_TcpListener);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_3_net_11_TcpListener);
     }
     pub mod TcpStream {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_net_9_TcpStream: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_net_9_TcpStream,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_9_TcpStream: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_net_9_TcpStream,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_9_TcpStream: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_net_9_TcpStream,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_9_TcpStream: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_net_9_TcpStream,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_9_TcpStream: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_net_9_TcpStream,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_net_9_TcpStream);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_3_net_9_TcpStream);
     }
     pub mod UdpSocket {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_net_9_UdpSocket: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_net_9_UdpSocket,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_9_UdpSocket: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_net_9_UdpSocket,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_9_UdpSocket: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_net_9_UdpSocket,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_9_UdpSocket: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_net_9_UdpSocket,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_net_9_UdpSocket: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_net_9_UdpSocket,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_net_9_UdpSocket);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_3_net_9_UdpSocket);
     }
 }
 pub mod panics {
     pub mod AllocFailure {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_12_AllocFailure: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_12_AllocFailure,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_12_AllocFailure);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_12_AllocFailure: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_12_AllocFailure,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_12_AllocFailure: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_12_AllocFailure,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_12_AllocFailure: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_12_AllocFailure,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_panics_12_AllocFailure, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_12_AllocFailure: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_12_AllocFailure,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_12_AllocFailure,
+                [message]
+            )
         }
     }
     pub mod AssertionFailed {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_15_AssertionFailed: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_15_AssertionFailed,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_15_AssertionFailed);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_15_AssertionFailed: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_15_AssertionFailed,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_15_AssertionFailed: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_15_AssertionFailed,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_15_AssertionFailed: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_15_AssertionFailed,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_6_panics_15_AssertionFailed,
+            [message]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_15_AssertionFailed: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_15_AssertionFailed,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_15_AssertionFailed,
+                [message]
+            )
         }
     }
     pub mod Cancelled {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_9_Cancelled: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_9_Cancelled,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_9_Cancelled);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_9_Cancelled: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_9_Cancelled,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_9_Cancelled: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_9_Cancelled,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_9_Cancelled: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_9_Cancelled,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_panics_9_Cancelled, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_9_Cancelled: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_9_Cancelled,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_9_Cancelled,
+                [message]
+            )
         }
     }
     pub mod DivisionByZero {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_14_DivisionByZero: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_14_DivisionByZero,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_14_DivisionByZero: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_14_DivisionByZero,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_14_DivisionByZero);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             dividend: crate::__rt::Root<'s, crate::__rt::Any>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_14_DivisionByZero: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(dividend, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_14_DivisionByZero,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_14_DivisionByZero,
+                [dividend]
+            )
         }
     }
     pub mod Exit {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_4_Exit: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_panics_4_Exit)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_4_Exit);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub code: i64,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    code: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_4_Exit: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.code, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_4_Exit,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_4_Exit: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_panics_4_Exit)
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_4_Exit: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_4_Exit,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_panics_4_Exit, [code]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             code: i64,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_4_Exit: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(code, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_4_Exit,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_6_panics_4_Exit, [code])
         }
     }
     pub mod HostContractViolation {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_21_HostContractViolation: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_21_HostContractViolation,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_21_HostContractViolation);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
             pub class_name: ::core::option::Option<::std::string::String>,
             pub language: ::core::option::Option<::std::string::String>,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    class_name: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    language: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_21_HostContractViolation: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.class_name, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.language, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_21_HostContractViolation,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_21_HostContractViolation: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_21_HostContractViolation,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_21_HostContractViolation: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_21_HostContractViolation,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_6_panics_21_HostContractViolation,
+            [message, class_name, language]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -11278,1793 +1562,257 @@ pub mod panics {
             class_name: ::core::option::Option<crate::__rt::Root<'s, crate::__rt::Str>>,
             language: ::core::option::Option<crate::__rt::Root<'s, crate::__rt::Str>>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_21_HostContractViolation: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(class_name, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(language, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_21_HostContractViolation,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_21_HostContractViolation,
+                [message, class_name, language]
+            )
         }
     }
     pub mod HostUnavailable {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_15_HostUnavailable: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_15_HostUnavailable,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_15_HostUnavailable);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub resource: ::std::string::String,
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    resource: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_15_HostUnavailable: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.resource, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_15_HostUnavailable,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_15_HostUnavailable: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_15_HostUnavailable,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_15_HostUnavailable: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_15_HostUnavailable,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_6_panics_15_HostUnavailable,
+            [resource, message]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             resource: crate::__rt::Root<'s, crate::__rt::Str>,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_15_HostUnavailable: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(resource, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_15_HostUnavailable,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_15_HostUnavailable,
+                [resource, message]
+            )
         }
     }
     pub mod IndexOutOfBounds {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_16_IndexOutOfBounds);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub index: i64,
             pub length: i64,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    index: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    length: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.index, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.length, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds,
+            [index, length]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             index: i64,
             length: i64,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(index, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(length, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds,
+                [index, length]
+            )
         }
     }
     pub mod InvalidFieldAccess {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_18_InvalidFieldAccess);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub field_index: i64,
             pub field_count: i64,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    field_index: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    field_count: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.field_index, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.field_count, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess,
+            [field_index, field_count]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             field_index: i64,
             field_count: i64,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(field_index, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(field_count, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess,
+                [field_index, field_count]
+            )
         }
     }
     pub mod MapKeyNotFound {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_14_MapKeyNotFound: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_14_MapKeyNotFound,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_14_MapKeyNotFound);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub key: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    key: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_14_MapKeyNotFound: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.key, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_14_MapKeyNotFound,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_14_MapKeyNotFound: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_14_MapKeyNotFound,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_14_MapKeyNotFound: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_14_MapKeyNotFound,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_panics_14_MapKeyNotFound, [key]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             key: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_14_MapKeyNotFound: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(key, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_14_MapKeyNotFound,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_14_MapKeyNotFound,
+                [key]
+            )
         }
     }
     pub mod NegativeBitShift {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_16_NegativeBitShift: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_16_NegativeBitShift,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_16_NegativeBitShift);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_16_NegativeBitShift: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_16_NegativeBitShift,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_16_NegativeBitShift: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_16_NegativeBitShift,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_16_NegativeBitShift: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_16_NegativeBitShift,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_6_panics_16_NegativeBitShift,
+            [message]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_16_NegativeBitShift: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_16_NegativeBitShift,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_16_NegativeBitShift,
+                [message]
+            )
         }
     }
     pub mod SdkPanic {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_8_SdkPanic: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_8_SdkPanic,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_8_SdkPanic);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_8_SdkPanic: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_8_SdkPanic,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_8_SdkPanic: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_8_SdkPanic,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_8_SdkPanic: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_8_SdkPanic,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_panics_8_SdkPanic, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_8_SdkPanic: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_8_SdkPanic,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_8_SdkPanic,
+                [message]
+            )
         }
     }
     pub mod StackOverflow {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_13_StackOverflow: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_13_StackOverflow,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_13_StackOverflow);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_13_StackOverflow: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_13_StackOverflow,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_13_StackOverflow: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_13_StackOverflow,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_13_StackOverflow: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_13_StackOverflow,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_panics_13_StackOverflow, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_13_StackOverflow: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_13_StackOverflow,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_13_StackOverflow,
+                [message]
+            )
         }
     }
     pub mod Todo {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_panics_4_Todo)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_4_Todo);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_4_Todo,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_panics_4_Todo)
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_4_Todo,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_panics_4_Todo, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_4_Todo,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_6_panics_4_Todo, [message])
         }
     }
     pub mod Unreachable {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_11_Unreachable: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_11_Unreachable,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_11_Unreachable);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_11_Unreachable: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_11_Unreachable,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_11_Unreachable: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_11_Unreachable,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_11_Unreachable: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_11_Unreachable,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_panics_11_Unreachable, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_11_Unreachable: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_11_Unreachable,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_11_Unreachable,
+                [message]
+            )
         }
     }
     pub mod UserPanic {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_9_UserPanic: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_9_UserPanic,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_panics_9_UserPanic);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_9_UserPanic: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_9_UserPanic,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_panics_9_UserPanic: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_panics_9_UserPanic,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_9_UserPanic: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_panics_9_UserPanic,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_panics_9_UserPanic, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_panics_9_UserPanic: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_6_panics_9_UserPanic,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_6_panics_9_UserPanic,
+                [message]
+            )
         }
     }
 }
 pub mod random {
     pub mod ChaCha20 {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_random_8_ChaCha20: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_random_8_ChaCha20,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_random_8_ChaCha20: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_random_8_ChaCha20,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_random_8_ChaCha20: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_random_8_ChaCha20,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_random_8_ChaCha20: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_random_8_ChaCha20,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_random_8_ChaCha20: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_random_8_ChaCha20,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_random_8_ChaCha20);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_6_random_8_ChaCha20);
     }
     pub mod SystemRandom {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_random_12_SystemRandom: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_random_12_SystemRandom,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_random_12_SystemRandom);
         #[derive(Debug, Clone)]
         pub struct Owned {}
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {}
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_random_12_SystemRandom: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_random_12_SystemRandom,
-                        &[],
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_random_12_SystemRandom: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_random_12_SystemRandom,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_random_12_SystemRandom: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_random_12_SystemRandom,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_6_random_12_SystemRandom, []);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_random_12_SystemRandom: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_instance_rooted_by_class(
-                    __gc.as_mut(),
-                    __baml_class_4_baml_1_6_random_12_SystemRandom,
-                    &[],
-                )
-            }
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_6_random_12_SystemRandom, [])
         }
     }
     pub mod Xoshiro256PlusPlus {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_6_random_18_Xoshiro256PlusPlus);
     }
 }
 pub mod regex {
     pub mod Error {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_5_regex_5_Error: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Error)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_5_regex_5_Error);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub kind: crate::regex::ErrorKind,
@@ -13073,130 +1821,10 @@ pub mod regex {
             pub span_start: ::core::option::Option<i64>,
             pub span_end: ::core::option::Option<i64>,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    kind: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    pattern: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                    span_start: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 3usize)
-                        })
-                    },
-                    span_end: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 4usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_5_regex_5_Error: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.kind, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.pattern, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.span_start, ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.span_end, ctx) };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s4) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_5_regex_5_Error,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_5_regex_5_Error: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Error)
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_5_regex_5_Error: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_5_regex_5_Error,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_5_regex_5_Error,
+            [kind, message, pattern, span_start, span_end]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -13206,40 +1834,11 @@ pub mod regex {
             span_start: ::core::option::Option<i64>,
             span_end: ::core::option::Option<i64>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_5_regex_5_Error: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(kind, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(pattern, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(span_start, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(span_end, __ctx) };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_5_regex_5_Error,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_5_regex_5_Error,
+                [kind, message, pattern, span_start, span_end]
+            )
         }
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -13249,230 +1848,22 @@ pub mod regex {
         Unsupported,
         TooLarge,
     }
-    impl ::baml_native_rt::__glue::__BamlOwned for ErrorKind {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for ErrorKind {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for ErrorKind {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::enum_discriminant(raw) } {
-                0i64 => Self::Syntax,
-                1i64 => Self::Unsupported,
-                2i64 => Self::TooLarge,
-                other => {
-                    panic!(
-                        "invalid enum discriminant {other} for {}",
-                        "regex.ErrorKind"
-                    )
-                }
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for ErrorKind
-    {
-        #[inline]
-        unsafe fn to_raw(self, _ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_enum_4_baml_1_5_regex_9_ErrorKind: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_enum_by_ptr(
-                    __baml_enum_4_baml_1_5_regex_9_ErrorKind,
-                    self as i64,
-                )
-            }
-        }
-        #[inline]
-        unsafe fn baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_enum_4_baml_1_5_regex_9_ErrorKind: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_5_regex_9_ErrorKind)
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for ErrorKind {
-        #[inline]
-        unsafe fn marker_baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_enum_4_baml_1_5_regex_9_ErrorKind: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_5_regex_9_ErrorKind)
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for ErrorKind
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for ErrorKind {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for ErrorKind {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_enum!(
+        ErrorKind,
+        "regex.ErrorKind",
+        __baml_enum_4_baml_1_5_regex_9_ErrorKind,
+        [Syntax, Unsupported, TooLarge]
+    );
     pub mod Group {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_5_regex_5_Group: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Group)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_5_regex_5_Group);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub text: ::std::string::String,
             pub start: i64,
             pub end: i64,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    text: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    start: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    end: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_5_regex_5_Group: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.text, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.start, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.end, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_5_regex_5_Group,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_5_regex_5_Group: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Group)
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_5_regex_5_Group: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_5_regex_5_Group,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_5_regex_5_Group, [text, start, end]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -13480,50 +1871,16 @@ pub mod regex {
             start: i64,
             end: i64,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_5_regex_5_Group: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(text, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(start, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(end, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_5_regex_5_Group,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_5_regex_5_Group,
+                [text, start, end]
+            )
         }
     }
     pub mod Match {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_5_regex_5_Match: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Match)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_5_regex_5_Match);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub text: ::std::string::String,
@@ -13535,18 +1892,12 @@ pub mod regex {
                 ::core::option::Option<crate::regex::Group::Owned>,
             )>,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
+        ::baml_native_rt::__std_value!(Owned, Instance);
         unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
             unsafe fn from_raw(
                 ctx: *mut ::baml_native_rt::BamlCtx,
                 raw: ::baml_native_rt::__glue::RawVal,
             ) -> Self {
-                let _ = (ctx, raw);
                 Self {
                     text: unsafe {
                         ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
@@ -13589,9 +1940,6 @@ pub mod regex {
             #[inline]
             unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
                 let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_5_regex_5_Match: *const u8;
-                }
                 let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
                 let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.text, ctx) };
                 let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
@@ -13657,7 +2005,7 @@ pub mod regex {
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(
                         ctx,
-                        __baml_class_4_baml_1_5_regex_5_Match,
+                        ::baml_native_rt::__baml_symbol!(__baml_class_4_baml_1_5_regex_5_Match),
                         &__fields,
                     )
                 }
@@ -13666,44 +2014,12 @@ pub mod regex {
             unsafe fn baml_type(
                 ctx: *mut ::baml_native_rt::BamlCtx,
             ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_5_regex_5_Match: *const u8;
-                }
                 unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Match)
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        ::baml_native_rt::__baml_symbol!(__baml_class_4_baml_1_5_regex_5_Match),
+                    )
                 }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_5_regex_5_Match: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_5_regex_5_Match,
-                )
             }
         }
         #[inline]
@@ -13724,135 +2040,17 @@ pub mod regex {
                 >,
             >,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_5_regex_5_Match: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(text, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(start, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(end, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(groups, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(named, __ctx) };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_5_regex_5_Match,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_5_regex_5_Match,
+                [text, start, end, groups, named]
+            )
         }
     }
     pub mod Regex {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_5_regex_5_Regex: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Regex)
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_5_regex_5_Regex: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_5_regex_5_Regex,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_5_regex_5_Regex: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_5_regex_5_Regex,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_5_regex_5_Regex: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_5_regex_5_Regex,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_5_regex_5_Regex: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_5_regex_5_Regex,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_5_regex_5_Regex);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_5_regex_5_Regex);
     }
 }
 pub mod sap {
@@ -13870,147 +2068,17 @@ pub mod sap {
         AnyOf,
         Error,
     }
-    impl ::baml_native_rt::__glue::__BamlOwned for _JsonishKind {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for _JsonishKind {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for _JsonishKind {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::enum_discriminant(raw) } {
-                0i64 => Self::String,
-                1i64 => Self::Number,
-                2i64 => Self::Bool,
-                3i64 => Self::Null,
-                4i64 => Self::Object,
-                5i64 => Self::Array,
-                6i64 => Self::Markdown,
-                7i64 => Self::FixedJson,
-                8i64 => Self::AnyOf,
-                9i64 => Self::Error,
-                other => {
-                    panic!(
-                        "invalid enum discriminant {other} for {}",
-                        "sap._JsonishKind"
-                    )
-                }
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for _JsonishKind
-    {
-        #[inline]
-        unsafe fn to_raw(self, _ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_enum_3_sap_0_13__uJsonishKind: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_enum_by_ptr(
-                    __baml_enum_3_sap_0_13__uJsonishKind,
-                    self as i64,
-                )
-            }
-        }
-        #[inline]
-        unsafe fn baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_enum_3_sap_0_13__uJsonishKind: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_3_sap_0_13__uJsonishKind)
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for _JsonishKind {
-        #[inline]
-        unsafe fn marker_baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_enum_3_sap_0_13__uJsonishKind: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_3_sap_0_13__uJsonishKind)
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for _JsonishKind
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for _JsonishKind {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for _JsonishKind {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_enum!(
+        _JsonishKind,
+        "sap._JsonishKind",
+        __baml_enum_3_sap_0_13__uJsonishKind,
+        [
+            String, Number, Bool, Null, Object, Array, Markdown, FixedJson, AnyOf, Error
+        ]
+    );
     pub mod _JsonishValue {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_3_sap_0_14__uJsonishValue: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_3_sap_0_14__uJsonishValue,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_3_sap_0_14__uJsonishValue: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_3_sap_0_14__uJsonishValue,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_3_sap_0_14__uJsonishValue);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -14023,70 +2091,18 @@ pub mod sap {
             keys: crate::__rt::Root<'s, crate::__rt::Array<crate::__rt::Str>>,
             items: crate::__rt::Root<'s, crate::__rt::Array<crate::sap::_JsonishValue::Instance>>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_3_sap_0_14__uJsonishValue: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(id, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(kind, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(complete, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(text, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(bool_val, __ctx) };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(fix_count, __ctx) };
-                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(keys, __ctx) };
-                let __s6 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(items, __ctx) };
-                let __s7 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s5) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s6) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s7) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_3_sap_0_14__uJsonishValue,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_3_sap_0_14__uJsonishValue,
+                [id, kind, complete, text, bool_val, fix_count, keys, items]
+            )
         }
     }
 }
 pub mod sys {
     pub mod HostInfo {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_8_HostInfo: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_8_HostInfo,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_sys_8_HostInfo);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub platform: ::std::string::String,
@@ -14094,126 +2110,10 @@ pub mod sys {
             pub cpu_count: i64,
             pub stderr_is_terminal: bool,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    platform: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    architecture: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    cpu_count: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                    stderr_is_terminal: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 3usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_8_HostInfo: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.platform, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.architecture, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.cpu_count, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::__ToRawVal::to_raw(self.stderr_is_terminal, ctx)
-                };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s3) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_8_HostInfo,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_8_HostInfo: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_8_HostInfo,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_8_HostInfo: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_sys_8_HostInfo,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_3_sys_8_HostInfo,
+            [platform, architecture, cpu_count, stderr_is_terminal]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -14222,214 +2122,41 @@ pub mod sys {
             cpu_count: i64,
             stderr_is_terminal: bool,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_8_HostInfo: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(platform, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(architecture, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(cpu_count, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::__ToRawVal::to_raw(stderr_is_terminal, __ctx)
-                };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_sys_8_HostInfo,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_sys_8_HostInfo,
+                [platform, architecture, cpu_count, stderr_is_terminal]
+            )
         }
     }
     pub mod ProcessExit {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_11_ProcessExit: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_11_ProcessExit,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_sys_11_ProcessExit);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub exit_code: i64,
             pub signal: ::core::option::Option<i64>,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    exit_code: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    signal: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_11_ProcessExit: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.exit_code, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.signal, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_11_ProcessExit,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_11_ProcessExit: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_11_ProcessExit,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_11_ProcessExit: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_sys_11_ProcessExit,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_3_sys_11_ProcessExit,
+            [exit_code, signal]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             exit_code: i64,
             signal: ::core::option::Option<i64>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_11_ProcessExit: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(exit_code, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(signal, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_sys_11_ProcessExit,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_sys_11_ProcessExit,
+                [exit_code, signal]
+            )
         }
     }
     pub mod ProcessOutput {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_13_ProcessOutput: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_13_ProcessOutput,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_sys_13_ProcessOutput);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub stdout: ::std::vec::Vec<u8>,
@@ -14437,122 +2164,10 @@ pub mod sys {
             pub exit_code: i64,
             pub signal: ::core::option::Option<i64>,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    stdout: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    stderr: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    exit_code: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                    signal: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 3usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_13_ProcessOutput: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.stdout, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.stderr, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.exit_code, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.signal, ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s3) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_13_ProcessOutput,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_13_ProcessOutput: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_13_ProcessOutput,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_13_ProcessOutput: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_sys_13_ProcessOutput,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_3_sys_13_ProcessOutput,
+            [stdout, stderr, exit_code, signal]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -14561,135 +2176,17 @@ pub mod sys {
             exit_code: i64,
             signal: ::core::option::Option<i64>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_13_ProcessOutput: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(stdout, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(stderr, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(exit_code, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(signal, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_sys_13_ProcessOutput,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_sys_13_ProcessOutput,
+                [stdout, stderr, exit_code, signal]
+            )
         }
     }
     pub mod ReadPipe {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_8_ReadPipe: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_8_ReadPipe,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_8_ReadPipe: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_sys_8_ReadPipe,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_8_ReadPipe: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_sys_8_ReadPipe,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_8_ReadPipe: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_sys_8_ReadPipe,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_8_ReadPipe: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_sys_8_ReadPipe,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_sys_8_ReadPipe);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_3_sys_8_ReadPipe);
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Stdin {
@@ -14697,133 +2194,14 @@ pub mod sys {
         Pipe,
         Ignore,
     }
-    impl Stdin {
-        #[inline]
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::Inherit => "inherit",
-                Self::Pipe => "pipe",
-                Self::Ignore => "ignore",
-            }
-        }
-    }
-    impl ::baml_native_rt::__glue::__BamlOwned for Stdin {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for Stdin {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for Stdin {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "inherit" => Self::Inherit,
-                "pipe" => Self::Pipe,
-                "ignore" => Self::Ignore,
-                other => panic!("invalid literal value {other:?} for {}", "sys.Stdin"),
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for Stdin
-    {
-        #[inline]
-        unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            let _ = ctx;
-            match self {
-                Self::Inherit => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("inherit", ctx)
-                },
-                Self::Pipe => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("pipe", ctx)
-                },
-                Self::Ignore => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("ignore", ctx)
-                },
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Stdin {
-        #[inline]
-        unsafe fn marker_baml_type(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            ::baml_native_rt::__glue::RawVal::NULL
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Stdin
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for Stdin {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for Stdin {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_literals!(
+        Stdin,
+        "sys.Stdin",
+        [Inherit = "inherit", Pipe = "pipe", Ignore = "ignore"]
+    );
     pub mod Subprocess {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_10_Subprocess: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_10_Subprocess,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_10_Subprocess: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_sys_10_Subprocess,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_sys_10_Subprocess);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -14833,174 +2211,21 @@ pub mod sys {
             stdout: ::core::option::Option<crate::__rt::Root<'s, crate::sys::ReadPipe::Instance>>,
             stderr: ::core::option::Option<crate::__rt::Root<'s, crate::sys::ReadPipe::Instance>>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_10_Subprocess: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_state, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_pid, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(stdin, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(stdout, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(stderr, __ctx) };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_sys_10_Subprocess,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_sys_10_Subprocess,
+                [_state, _pid, stdin, stdout, stderr]
+            )
         }
     }
     pub mod WritePipe {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_9_WritePipe: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_9_WritePipe,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_9_WritePipe: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_sys_9_WritePipe,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_9_WritePipe: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_sys_9_WritePipe,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_9_WritePipe: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_sys_9_WritePipe,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_9_WritePipe: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_sys_9_WritePipe,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_sys_9_WritePipe);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_3_sys_9_WritePipe);
     }
     pub mod _ProcessOptions {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_16__uProcessOptions: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_16__uProcessOptions,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_16__uProcessOptions: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_sys_16__uProcessOptions,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_sys_16__uProcessOptions);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -15020,984 +2245,143 @@ pub mod sys {
             detached: bool,
             forward_signals: bool,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_16__uProcessOptions: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(cwd, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(env, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(inherit_env, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(timeout, __ctx) };
-                let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(input, __ctx) };
-                let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(stdin, __ctx) };
-                let __s5 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(stdout, __ctx) };
-                let __s6 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(stderr, __ctx) };
-                let __s7 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(detached, __ctx) };
-                let __s8 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(forward_signals, __ctx) };
-                let __s9 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s3) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s4) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s5) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s6) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s7) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s8) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s9) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_sys_16__uProcessOptions,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_sys_16__uProcessOptions,
+                [
+                    cwd,
+                    env,
+                    inherit_env,
+                    timeout,
+                    input,
+                    stdin,
+                    stdout,
+                    stderr,
+                    detached,
+                    forward_signals
+                ]
+            )
         }
     }
     pub mod _SubprocessState {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_sys_17__uSubprocessState: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_sys_17__uSubprocessState,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_17__uSubprocessState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_sys_17__uSubprocessState,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_17__uSubprocessState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_sys_17__uSubprocessState,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_17__uSubprocessState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_sys_17__uSubprocessState,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_sys_17__uSubprocessState: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_sys_17__uSubprocessState,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_sys_17__uSubprocessState);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_3_sys_17__uSubprocessState);
     }
 }
 pub mod time {
     pub mod Duration {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_8_Duration: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_8_Duration,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_time_8_Duration);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _nanoseconds: crate::__rt::BigInt,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    _nanoseconds: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_8_Duration: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self._nanoseconds, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_8_Duration,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_8_Duration: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_8_Duration,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_time_8_Duration: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_time_8_Duration,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_4_time_8_Duration, [_nanoseconds]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             _nanoseconds: crate::__rt::Root<'s, crate::__rt::Bigint>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_time_8_Duration: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_nanoseconds, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_time_8_Duration,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_time_8_Duration,
+                [_nanoseconds]
+            )
         }
     }
     pub mod Instant {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_7_Instant: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_7_Instant,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_time_7_Instant);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _nanoseconds: crate::__rt::BigInt,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    _nanoseconds: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_7_Instant: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self._nanoseconds, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_7_Instant,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_7_Instant: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_7_Instant,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_time_7_Instant: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_time_7_Instant,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_4_time_7_Instant, [_nanoseconds]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             _nanoseconds: crate::__rt::Root<'s, crate::__rt::Bigint>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_time_7_Instant: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_nanoseconds, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_time_7_Instant,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_time_7_Instant,
+                [_nanoseconds]
+            )
         }
     }
     pub mod PlainDate {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_9_PlainDate: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_9_PlainDate,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_time_9_PlainDate);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _days: i64,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    _days: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_9_PlainDate: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self._days, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_9_PlainDate,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_9_PlainDate: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_9_PlainDate,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_time_9_PlainDate: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_time_9_PlainDate,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_4_time_9_PlainDate, [_days]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             _days: i64,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_time_9_PlainDate: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_days, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_time_9_PlainDate,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_4_time_9_PlainDate, [_days])
         }
     }
     pub mod PlainDateTime {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_13_PlainDateTime: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_13_PlainDateTime,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_time_13_PlainDateTime);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _nanoseconds: crate::__rt::BigInt,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    _nanoseconds: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_13_PlainDateTime: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self._nanoseconds, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_13_PlainDateTime,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_13_PlainDateTime: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_13_PlainDateTime,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_time_13_PlainDateTime: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_time_13_PlainDateTime,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_4_time_13_PlainDateTime,
+            [_nanoseconds]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             _nanoseconds: crate::__rt::Root<'s, crate::__rt::Bigint>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_time_13_PlainDateTime: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_nanoseconds, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_time_13_PlainDateTime,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_time_13_PlainDateTime,
+                [_nanoseconds]
+            )
         }
     }
     pub mod PlainTime {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_9_PlainTime: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_9_PlainTime,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_time_9_PlainTime);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _nanoseconds: i64,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    _nanoseconds: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_9_PlainTime: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self._nanoseconds, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_9_PlainTime,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_9_PlainTime: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_9_PlainTime,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_time_9_PlainTime: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_time_9_PlainTime,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_4_time_9_PlainTime, [_nanoseconds]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             _nanoseconds: i64,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_time_9_PlainTime: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_nanoseconds, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_time_9_PlainTime,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_time_9_PlainTime,
+                [_nanoseconds]
+            )
         }
     }
     pub mod ZonedDateTime {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_13_ZonedDateTime: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_13_ZonedDateTime,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_time_13_ZonedDateTime);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub _nanoseconds: crate::__rt::BigInt,
             pub _offset_ns: ::core::option::Option<i64>,
             pub _iana: ::core::option::Option<::std::string::String>,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    _nanoseconds: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    _offset_ns: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    _iana: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_13_ZonedDateTime: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self._nanoseconds, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self._offset_ns, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self._iana, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_13_ZonedDateTime,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_time_13_ZonedDateTime: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_time_13_ZonedDateTime,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_time_13_ZonedDateTime: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_time_13_ZonedDateTime,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(
+            __baml_class_4_baml_1_4_time_13_ZonedDateTime,
+            [_nanoseconds, _offset_ns, _iana]
+        );
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -16005,209 +2389,38 @@ pub mod time {
             _offset_ns: ::core::option::Option<i64>,
             _iana: ::core::option::Option<crate::__rt::Root<'s, crate::__rt::Str>>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_time_13_ZonedDateTime: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_nanoseconds, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_offset_ns, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_iana, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_time_13_ZonedDateTime,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_time_13_ZonedDateTime,
+                [_nanoseconds, _offset_ns, _iana]
+            )
         }
     }
 }
 pub mod toml {
     pub mod ParseError {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_toml_10_ParseError: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_toml_10_ParseError,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_toml_10_ParseError);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_toml_10_ParseError: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_toml_10_ParseError,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_toml_10_ParseError: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_toml_10_ParseError,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_toml_10_ParseError: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_toml_10_ParseError,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_4_toml_10_ParseError, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_toml_10_ParseError: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_toml_10_ParseError,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_toml_10_ParseError,
+                [message]
+            )
         }
     }
     pub mod Table {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_toml_5_Table: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_toml_5_Table)
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_toml_5_Table: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_toml_5_Table,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_toml_5_Table);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -16220,294 +2433,41 @@ pub mod toml {
                 >,
             >,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_toml_5_Table: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(items, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_source, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(_renamed, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_toml_5_Table,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_toml_5_Table,
+                [items, _source, _renamed]
+            )
         }
     }
 }
 pub mod url {
     pub mod Domain {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_6_Domain: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_6_Domain)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_url_6_Domain);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub name: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    name: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_6_Domain: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.name, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_url_6_Domain,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_6_Domain: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_6_Domain)
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_6_Domain: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_url_6_Domain,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_3_url_6_Domain, [name]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             name: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_6_Domain: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(name, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_url_6_Domain,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_3_url_6_Domain, [name])
         }
     }
     pub mod Error {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_5_Error: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_5_Error)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_url_5_Error);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub kind: crate::url::ErrorKind,
             pub message: ::std::string::String,
             pub input: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    kind: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                    input: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 2usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_5_Error: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.kind, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.input, ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_3_url_5_Error,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_5_Error: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_5_Error)
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_5_Error: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_url_5_Error,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_3_url_5_Error, [kind, message, input]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
@@ -16515,33 +2475,11 @@ pub mod url {
             message: crate::__rt::Root<'s, crate::__rt::Str>,
             input: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_5_Error: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(kind, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(input, __ctx) };
-                let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s2) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_url_5_Error,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_3_url_5_Error,
+                [kind, message, input]
+            )
         }
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -16556,138 +2494,34 @@ pub mod url {
         InvalidFilePath,
         Unsupported,
     }
-    impl ::baml_native_rt::__glue::__BamlOwned for ErrorKind {
-        type Marker = Self;
-    }
-    impl ::baml_native_rt::__glue::__BamlFromOwned for ErrorKind {
-        type Marker = Self;
-    }
-    unsafe impl ::baml_native_rt::__glue::__FromRawVal for ErrorKind {
-        unsafe fn from_raw(
-            _ctx: *mut ::baml_native_rt::BamlCtx,
-            raw: ::baml_native_rt::__glue::RawVal,
-        ) -> Self {
-            match unsafe { ::baml_native_rt::__glue::enum_discriminant(raw) } {
-                0i64 => Self::RelativeWithoutBase,
-                1i64 => Self::CannotBeABase,
-                2i64 => Self::InvalidScheme,
-                3i64 => Self::InvalidHost,
-                4i64 => Self::InvalidPort,
-                5i64 => Self::InvalidSyntax,
-                6i64 => Self::InvalidFilePath,
-                7i64 => Self::Unsupported,
-                other => {
-                    panic!("invalid enum discriminant {other} for {}", "url.ErrorKind")
-                }
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__ToRawVal<__C> for ErrorKind
-    {
-        #[inline]
-        unsafe fn to_raw(self, _ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_enum_4_baml_1_3_url_9_ErrorKind: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_enum_by_ptr(
-                    __baml_enum_4_baml_1_3_url_9_ErrorKind,
-                    self as i64,
-                )
-            }
-        }
-        #[inline]
-        unsafe fn baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_enum_4_baml_1_3_url_9_ErrorKind: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_3_url_9_ErrorKind)
-            }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for ErrorKind {
-        #[inline]
-        unsafe fn marker_baml_type(
-            ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe extern "C" {
-                static __baml_enum_4_baml_1_3_url_9_ErrorKind: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_3_url_9_ErrorKind)
-            }
-        }
-    }
-    unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-        ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for ErrorKind
-    {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut __C) -> (::baml_native_rt::__glue::RawVal, bool) {
-            let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for ErrorKind {
-        #[inline]
-        unsafe fn async_to_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> ::baml_native_rt::__glue::RawVal {
-            unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }
-        }
-    }
-    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for ErrorKind {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut ::baml_native_rt::BamlCtx,
-            _op_ptr: *mut ::core::ffi::c_void,
-        ) -> (::baml_native_rt::__glue::RawVal, bool) {
-            (
-                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                false,
-            )
-        }
-    }
+    ::baml_native_rt::__std_enum!(
+        ErrorKind,
+        "url.ErrorKind",
+        __baml_enum_4_baml_1_3_url_9_ErrorKind,
+        [
+            RelativeWithoutBase,
+            CannotBeABase,
+            InvalidScheme,
+            InvalidHost,
+            InvalidPort,
+            InvalidSyntax,
+            InvalidFilePath,
+            Unsupported
+        ]
+    );
     pub mod Ipv4 {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_4_Ipv4: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_4_Ipv4)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_url_4_Ipv4);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub octets: (i64, i64, i64, i64),
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
+        ::baml_native_rt::__std_value!(Owned, Instance);
         unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
             unsafe fn from_raw(
                 ctx: *mut ::baml_native_rt::BamlCtx,
                 raw: ::baml_native_rt::__glue::RawVal,
             ) -> Self {
-                let _ = (ctx, raw);
                 Self {
                     octets: {
                         let __tup =
@@ -16732,9 +2566,6 @@ pub mod url {
             #[inline]
             unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
                 let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_4_Ipv4: *const u8;
-                }
                 let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
                 let __v = {
                     let __ctx = ctx;
@@ -16798,7 +2629,7 @@ pub mod url {
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(
                         ctx,
-                        __baml_class_4_baml_1_3_url_4_Ipv4,
+                        ::baml_native_rt::__baml_symbol!(__baml_class_4_baml_1_3_url_4_Ipv4),
                         &__fields,
                     )
                 }
@@ -16807,44 +2638,12 @@ pub mod url {
             unsafe fn baml_type(
                 ctx: *mut ::baml_native_rt::BamlCtx,
             ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_4_Ipv4: *const u8;
-                }
                 unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_4_Ipv4)
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        ::baml_native_rt::__baml_symbol!(__baml_class_4_baml_1_3_url_4_Ipv4),
+                    )
                 }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_4_Ipv4: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_url_4_Ipv4,
-                )
             }
         }
         #[inline]
@@ -16852,58 +2651,22 @@ pub mod url {
             __gc: &mut __G,
             octets: crate::__rt::Root<'s, (i64, i64, i64, i64)>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_4_Ipv4: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(octets, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_url_4_Ipv4,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_3_url_4_Ipv4, [octets])
         }
     }
     pub mod Ipv6 {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_4_Ipv6: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_4_Ipv6)
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_url_4_Ipv6);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub segments: (i64, i64, i64, i64, i64, i64, i64, i64),
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
+        ::baml_native_rt::__std_value!(Owned, Instance);
         unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
             unsafe fn from_raw(
                 ctx: *mut ::baml_native_rt::BamlCtx,
                 raw: ::baml_native_rt::__glue::RawVal,
             ) -> Self {
-                let _ = (ctx, raw);
                 Self {
                     segments: {
                         let __tup =
@@ -16976,9 +2739,6 @@ pub mod url {
             #[inline]
             unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
                 let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_4_Ipv6: *const u8;
-                }
                 let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
                 let __v = {
                     let __ctx = ctx;
@@ -17086,7 +2846,7 @@ pub mod url {
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(
                         ctx,
-                        __baml_class_4_baml_1_3_url_4_Ipv6,
+                        ::baml_native_rt::__baml_symbol!(__baml_class_4_baml_1_3_url_4_Ipv6),
                         &__fields,
                     )
                 }
@@ -17095,44 +2855,12 @@ pub mod url {
             unsafe fn baml_type(
                 ctx: *mut ::baml_native_rt::BamlCtx,
             ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_4_Ipv6: *const u8;
-                }
                 unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_4_Ipv6)
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        ::baml_native_rt::__baml_symbol!(__baml_class_4_baml_1_3_url_4_Ipv6),
+                    )
                 }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_4_Ipv6: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_url_4_Ipv6,
-                )
             }
         }
         #[inline]
@@ -17140,609 +2868,68 @@ pub mod url {
             __gc: &mut __G,
             segments: crate::__rt::Root<'s, (i64, i64, i64, i64, i64, i64, i64, i64)>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_4_Ipv6: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(segments, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_3_url_4_Ipv6,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(__gc, __baml_class_4_baml_1_3_url_4_Ipv6, [segments])
         }
     }
     pub mod Origin {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_6_Origin: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_6_Origin)
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_6_Origin: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_url_6_Origin,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_6_Origin: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_url_6_Origin,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_6_Origin: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_url_6_Origin,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_6_Origin: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_url_6_Origin,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_url_6_Origin);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_3_url_6_Origin);
     }
     pub mod Url {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_3_url_3_Url: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_url_3_Url)
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_3_Url: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_3_url_3_Url,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_3_Url: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_url_3_Url,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_3_Url: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_url_3_Url,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_3_url_3_Url: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_3_url_3_Url,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_3_url_3_Url);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_3_url_3_Url);
     }
 }
 pub mod ws {
     pub mod CloseEvent {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_ws_10_CloseEvent: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_2_ws_10_CloseEvent,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_2_ws_10_CloseEvent);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub code: i64,
             pub reason: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    code: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                    reason: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 1usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_ws_10_CloseEvent: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.code, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.reason, ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_2_ws_10_CloseEvent,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_ws_10_CloseEvent: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_2_ws_10_CloseEvent,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_ws_10_CloseEvent: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_2_ws_10_CloseEvent,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_2_ws_10_CloseEvent, [code, reason]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             code: i64,
             reason: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_ws_10_CloseEvent: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(code, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(reason, __ctx) };
-                let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
-                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
-                ];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_2_ws_10_CloseEvent,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_2_ws_10_CloseEvent,
+                [code, reason]
+            )
         }
     }
     pub mod WebSocket {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_2_ws_9_WebSocket: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_2_ws_9_WebSocket,
-                    )
-                }
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_ws_9_WebSocket: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_2_ws_9_WebSocket,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_ws_9_WebSocket: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_2_ws_9_WebSocket,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_cloneable<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance> + ::core::clone::Clone,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_ws_9_WebSocket: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_cloneable_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_2_ws_9_WebSocket,
-                    value,
-                )
-            }
-        }
-        #[inline]
-        pub fn instance_eq<
-            's,
-            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
-            T: ::baml_native_rt::RustClassBacking<Marker = Instance>
-                + ::core::cmp::PartialEq
-                + ::core::hash::Hash,
-        >(
-            gc: &mut __G,
-            value: T,
-        ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_2_ws_9_WebSocket: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::alloc_eq_rust_instance_by_class(
-                    gc.as_mut(),
-                    __baml_class_4_baml_1_2_ws_9_WebSocket,
-                    value,
-                )
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_2_ws_9_WebSocket);
+        ::baml_native_rt::__std_rust_class!(__baml_class_4_baml_1_2_ws_9_WebSocket);
     }
 }
 pub mod yaml {
     pub mod ParseError {
         pub struct Instance;
-        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
-            #[inline]
-            unsafe fn marker_baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_yaml_10_ParseError: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_yaml_10_ParseError,
-                    )
-                }
-            }
-        }
+        ::baml_native_rt::__std_class!(__baml_class_4_baml_1_4_yaml_10_ParseError);
         #[derive(Debug, Clone)]
         pub struct Owned {
             pub message: ::std::string::String,
         }
-        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-            type Marker = Instance;
-        }
-        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-            type Marker = Instance;
-        }
-        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-            unsafe fn from_raw(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-                raw: ::baml_native_rt::__glue::RawVal,
-            ) -> Self {
-                let _ = (ctx, raw);
-                Self {
-                    message: unsafe {
-                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
-                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
-                        })
-                    },
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_yaml_10_ParseError: *const u8;
-                }
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                let __v =
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_yaml_10_ParseError,
-                        &__fields,
-                    )
-                }
-            }
-            #[inline]
-            unsafe fn baml_type(
-                ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> ::baml_native_rt::__glue::RawVal {
-                unsafe extern "C" {
-                    static __baml_class_4_baml_1_4_yaml_10_ParseError: *const u8;
-                }
-                unsafe {
-                    ::baml_native_rt::__glue::type_class(
-                        ctx,
-                        __baml_class_4_baml_1_4_yaml_10_ParseError,
-                    )
-                }
-            }
-        }
-        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-        {
-            #[inline]
-            unsafe fn into_thrown_raw(
-                self,
-                ctx: *mut __C,
-            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                (
-                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
-                    false,
-                )
-            }
-        }
-        #[inline]
-        pub fn downcast<
-            'a,
-            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
-        >(
-            val: __R,
-        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_yaml_10_ParseError: *const u8;
-            }
-            unsafe {
-                ::baml_native_rt::__glue::downcast_instance::<Instance>(
-                    val.into(),
-                    __baml_class_4_baml_1_4_yaml_10_ParseError,
-                )
-            }
-        }
+        ::baml_native_rt::__std_owned!(__baml_class_4_baml_1_4_yaml_10_ParseError, [message]);
         #[inline]
         pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
             __gc: &mut __G,
             message: crate::__rt::Root<'s, crate::__rt::Str>,
         ) -> ::baml_native_rt::Root<'s, Instance> {
-            unsafe extern "C" {
-                static __baml_class_4_baml_1_4_yaml_10_ParseError: *const u8;
-            }
-            let __gc = __gc.as_mut();
-            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
-            let __out = {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
-                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
-                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_instance_by_class(
-                        __ctx,
-                        __baml_class_4_baml_1_4_yaml_10_ParseError,
-                        &__fields,
-                    )
-                }
-            };
-            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+            ::baml_native_rt::__std_alloc!(
+                __gc,
+                __baml_class_4_baml_1_4_yaml_10_ParseError,
+                [message]
+            )
         }
     }
 }

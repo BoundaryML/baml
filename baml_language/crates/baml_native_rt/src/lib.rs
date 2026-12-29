@@ -44,6 +44,7 @@ pub use serde;
 pub mod api;
 mod call;
 pub mod host;
+mod std_define;
 
 /// Unified host system-operation (`sysops`) policy enforcement helpers matching
 /// `bex2_abi::SysopKind` discriminants.
@@ -2489,6 +2490,14 @@ pub mod __glue {
     pub trait __BamlFromOwned {
         type Marker: ?Sized;
     }
+
+    /// What a standard library function can throw. It is separate from
+    /// `__IntoThrownRawVal`, which panics also have: `?` on an error and on a
+    /// panic give different variants of `OwnedThrow` and the like.
+    pub trait __BamlError {}
+    impl<T: __BamlFromOwned> __BamlError for T {}
+    impl<M: ?Sized> __BamlError for Root<'_, M> {}
+    impl<M: ?Sized> __BamlError for AsyncRoot<'_, M> {}
 
     pub unsafe trait __FromRawVal: Sized {
         unsafe fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self;
