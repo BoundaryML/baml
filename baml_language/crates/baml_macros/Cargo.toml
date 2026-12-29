@@ -20,3 +20,7 @@ serde = { workspace = true, features = [ "derive" ] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 text-size = { workspace = true }
+
+# It starts processes, and only the CLI uses it.
+[package.metadata.ci]
+wasm_support = false

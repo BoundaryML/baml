@@ -95,10 +95,12 @@ pub fn without_variable_marks(text: &str) -> String {
         let after = at + VARIABLE_MARK.len();
         let digits = rest[after..].bytes().take_while(u8::is_ascii_digit).count();
         out.push_str(&rest[..at]);
-        if digits == 0 {
+        // A mark is always at the end of a name.
+        let is_after_name = out.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        if digits == 0 || !is_after_name {
             out.push_str(VARIABLE_MARK);
         }
-        rest = &rest[after + digits..];
+        rest = &rest[after..][if is_after_name { digits } else { 0 }..];
     }
     out.push_str(rest);
     out
@@ -119,6 +121,7 @@ mod tests {
             without_variable_marks(&format!("`{marked}` is `a$m12`")),
             "`total` is `a$m12`"
         );
+        assert_eq!(without_variable_marks("\"$__macro12\""), "\"$__macro12\"");
     }
 
     #[test]

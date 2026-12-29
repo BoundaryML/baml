@@ -1776,14 +1776,9 @@ fn write_text_description(
             }
             let ref_abs = db.file_location(r.file);
             let ref_path = relative_path(ref_abs, project_root);
-            // Only the text with the results of macros has colors, and the line
-            // shown is the one that the user wrote.
-            let is_written = r
-                .file
-                .expansion(db)
-                .as_ref()
-                .is_none_or(|expansion| !expansion.is_made(r.range.start()));
-            let preview = if colors && is_written {
+            // Where macros were run, the colors are of the text that they made,
+            // and the line shown is the one that the user wrote.
+            let preview = if colors && r.file.expansion(db).is_none() {
                 let h = hl.enclosing_line(r.file, r.range);
                 if h.is_empty() {
                     r.line_text.trim().to_string()
@@ -2746,14 +2741,18 @@ fn description_to_json(
     json
 }
 
-/// Takes the marks out of the code in `json`: they are only for the compiler.
+/// Takes the marks out of the code in `json`, which is everything but the paths:
+/// they are only for the compiler.
 fn remove_variable_marks(json: &mut serde_json::Value) {
     match json {
         serde_json::Value::String(text) if text.contains(baml_db::VARIABLE_MARK) => {
             *text = baml_db::without_variable_marks(text);
         }
         serde_json::Value::Array(values) => values.iter_mut().for_each(remove_variable_marks),
-        serde_json::Value::Object(fields) => fields.values_mut().for_each(remove_variable_marks),
+        serde_json::Value::Object(fields) => fields
+            .iter_mut()
+            .filter(|(key, _)| *key != "file")
+            .for_each(|(_, value)| remove_variable_marks(value)),
         _ => {}
     }
 }

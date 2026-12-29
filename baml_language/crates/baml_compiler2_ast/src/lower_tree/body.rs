@@ -864,15 +864,6 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
     }
 }
 
-/// Whether `token` is the `x` of `f(x = 1)`.
-fn is_argument_label(tokens: &baml_syntax::token::Tokens, token: TokenIdx) -> bool {
-    let is_code = |idx: &TokenIdx| !tokens.kind(*idx).is_trivia();
-    let before = (0..token.0).rev().map(TokenIdx).find(is_code);
-    let after = tokens.iter().skip_while(|idx| *idx <= token).find(is_code);
-    before.is_some_and(|idx| matches!(tokens.kind(idx), TokenKind::LParen | TokenKind::Comma))
-        && after.is_some_and(|idx| tokens.kind(idx) == TokenKind::Equals)
-}
-
 /// `quote { a $b c }` as `ast._quote(__FILE__, ["a ", " c"], offsets, [b])`: the
 /// text around the splices, where each piece of it starts in the file, and the
 /// variables spliced in. The code itself is not lowered; it is compiled where
@@ -908,7 +899,7 @@ fn quote_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<QuoteExpr>) -> Expr
         let Some(name) = v.text(token).strip_prefix('$') else {
             continue;
         };
-        if name == "trace" && is_argument_label(tokens, token) {
+        if name == "trace" && tokens.is_argument_label(token) {
             continue;
         }
         let range = v.token_range(token);

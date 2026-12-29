@@ -366,7 +366,10 @@ fn splices(tree: &FileTree, id: Id<QuoteExpr>) -> Vec<(Name, TextRange)> {
         .filter(|token| quote.contains_range(tokens.range(*token)))
         .filter_map(|token| {
             let name = tree.token_text(token).strip_prefix('$')?;
-            (tokens.kind(token) == TokenKind::Word).then(|| (Name::new(name), tokens.range(token)))
+            // `f($trace = t)` has the label of an argument that every call takes.
+            let is_label = name == "trace" && tokens.is_argument_label(token);
+            (tokens.kind(token) == TokenKind::Word && !is_label)
+                .then(|| (Name::new(name), tokens.range(token)))
         })
         .collect()
 }

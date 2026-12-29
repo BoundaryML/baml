@@ -891,6 +891,15 @@ impl Tokens {
         })
     }
 
+    /// Whether `idx` is the `x` of `f(x = 1)`.
+    pub fn is_argument_label(&self, idx: TokenIdx) -> bool {
+        let is_code = |token: &TokenIdx| !self.kind(*token).is_trivia();
+        let before = (0..idx.0).rev().map(TokenIdx).find(is_code);
+        let after = self.iter().skip(idx.0 as usize + 1).find(is_code);
+        before.is_some_and(|token| matches!(self.kind(token), TokenKind::LParen | TokenKind::Comma))
+            && after.is_some_and(|token| self.kind(token) == TokenKind::Equals)
+    }
+
     /// Whether `idx` follows the previous token with no trivia between them.
     /// (Tokens cover the text contiguously, so "adjacent" can only mean
     /// "nothing but another significant token before it".)

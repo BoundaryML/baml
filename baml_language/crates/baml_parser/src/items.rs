@@ -155,6 +155,17 @@ fn at_inline_function(cur: Cursor<'_>) -> bool {
         || (cur.nth_is(1, TokenKind::Builtin) && cur.nth_is(2, TokenKind::Function))
 }
 
+/// At a field named `implements`: `implements: T`, or `implements T` with no body.
+fn at_implements_field(cur: Cursor<'_>) -> bool {
+    let mut ty = cur;
+    ty.set_pos(cur.pos() + 1);
+    cur.at(TokenKind::Implements)
+        && (ty.at(TokenKind::Colon)
+            || (is_at_type_start(ty)
+                && !cur.newline_between_sig(cur.pos(), ty.pos())
+                && !at_implements_head(cur)))
+}
+
 /// At `default implements` or `default implement`: `default` is a name anywhere else.
 fn at_default_implements(cur: Cursor<'_>) -> bool {
     cur.at(TokenKind::Default)
@@ -1465,8 +1476,7 @@ fn class_def(
                 )));
                 continue;
             }
-            // `implements:` is a field of that name.
-            if !p.cur.nth_is(1, TokenKind::Colon)
+            if !at_implements_field(p.cur)
                 && let Some(kw) = p.cur.eat_in::<ImplementsKw>()
             {
                 members.push(AnyClassMember::Implements(ImplementsBlock::parse(

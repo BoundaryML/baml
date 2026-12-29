@@ -996,6 +996,7 @@ fn throws_and_implements_are_names_where_they_open_nothing() {
         "class Class {\n  methods: Function[]\n  implements: Implements[]\n  tags: Tag[]\n}",
         "class C { throws: int, implements: int }",
         "class C {\n  throws int\n  x: int\n}",
+        "class C {\n  implements int\n  x: int\n}",
         "interface I {\n  throws: int\n  implements: int\n}",
         "enum E { throws implements }",
         "enum E { implements A }",
