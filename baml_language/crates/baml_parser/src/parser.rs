@@ -91,14 +91,14 @@ impl<'t, 'a> Parser<'t, 'a> {
     }
 
     /// The `Name` node of a consumed name token: exactly that token, however
-    /// much has been read since. A name starting with `$` is reported: those
-    /// belong to the compiler.
+    /// much has been read since. A name with a `$` is reported: those belong
+    /// to the compiler.
     pub(crate) fn name(&mut self, token: Token![NameToken]) -> Id<Name> {
         let text = self.cur.text_of(token.idx);
-        if text.starts_with('$') {
+        if text.contains('$') {
             let range = self.cur.token_range(token.idx);
             self.error(
-                format!("`{text}` is not a valid name: a name cannot start with `$`"),
+                format!("`{text}` is not a valid name: a name cannot contain `$`"),
                 range,
             );
         }

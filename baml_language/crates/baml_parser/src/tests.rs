@@ -891,7 +891,7 @@ function f(v: int | string, xs: (int | string)[], b: Box, pair: (int | string, s
 
 #[test]
 fn dollar_names_are_errors() {
-    for text in [
+    let texts = [
         "function f() -> int { let $x = 1; 2 }",
         "function f($x: int) -> int { 1 }",
         "function f() -> int { $x }",
@@ -903,15 +903,16 @@ fn dollar_names_are_errors() {
         "enum E { $x }",
         "type T = $x",
         "const $x = 1",
-    ] {
-        let errors = errors(text);
-        assert_eq!(
-            errors
-                .matches("`$x` is not a valid name: a name cannot start with `$`")
-                .count(),
-            1,
-            "{text}\n{errors}"
-        );
+        "function f(a: a.$x) -> int { 1 }",
+        "@$x\nclass C { }",
+    ];
+    for name in ["$x", "x$y", "x$y$z"] {
+        for text in texts {
+            let text = text.replace("$x", name);
+            let errors = errors(&text);
+            let expected = format!("`{name}` is not a valid name: a name cannot contain `$`");
+            assert_eq!(errors.matches(&expected).count(), 1, "{text}\n{errors}");
+        }
     }
     assert_eq!(errors("function f() -> int { g(1, $trace = t()) }"), "");
     assert!(errors("function f() -> int { let $trace = 1; 2 }").contains("not a valid name"));
