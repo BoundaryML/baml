@@ -64,7 +64,6 @@ export default function baml(hljs) {
       'testset|3',
       'retry_policy|10',
       'template_string|10',
-      'type_builder|10',
       'type',
       // control flow keywords
       'if',
@@ -90,7 +89,6 @@ export default function baml(hljs) {
       'watch|2',
       'instanceof',
       'is',
-      'dynamic',
       // contextual keywords (`x.upcast<T>()`, `field as class_field`,
       // `spawn ... with`, `test ... with`)
       'as',

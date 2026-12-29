@@ -66,7 +66,6 @@
   "template_string"
   "test"
   "testset"
-  "type_builder"
   "type"
   "let"
   "const"
@@ -74,7 +73,6 @@
   "as"
   "upcast"
   "with"
-  "dynamic"
 ] @keyword
 
 [
@@ -278,7 +276,6 @@
   "@" @attribute
   name: (attribute_name) @attribute)
 
-; note: `@dynamic` reuses the keyword token, aliased to identifier in the tree
 (attribute_name (identifier) @attribute)
 
 ; ---------------------------------------------------------------------------

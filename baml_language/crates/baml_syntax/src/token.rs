@@ -249,12 +249,6 @@ pub enum TokenKind {
     #[token("unreflect")]
     Unreflect,
     #[group(contextual)]
-    #[token("type_builder")]
-    TypeBuilder,
-    #[group(contextual)]
-    #[token("dynamic")]
-    Dynamic,
-    #[group(contextual)]
     #[token("rust")]
     Rust,
     #[group(contextual)]
@@ -667,7 +661,7 @@ pub mod sets {
         TestKw = Test | Testset;
         CatchKw = Catch | CatchAll | CatchAllPanics;
         /// The keyword of a removed item form, kept only for its diagnostic.
-        RemovedKw = RetryPolicy | TemplateString | Generator | TypeBuilder | Dynamic | Test;
+        RemovedKw = RetryPolicy | TemplateString | Generator | Test;
         LiteralExprToken = Integer | Float | Bigint | True | False | Null;
         /// Compile-time site tokens (`__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`).
         SiteToken = SiteFile | SiteLine | SiteColumn | SiteFunction | SitePackageName;

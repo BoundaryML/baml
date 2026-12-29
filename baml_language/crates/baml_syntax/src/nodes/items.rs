@@ -297,16 +297,13 @@ pub struct WithClause {
     pub items: Sep<AnyExpr, punct::Comma>,
 }
 
-/// A removed item form (`retry_policy`,
-/// `template_string`, `generator`, `type_builder`, `dynamic class`, a legacy
-/// `test X { functions … }`). Kept as token ranges so its diagnostic can point
-/// at it and name it; it lowers to nothing. `head` is what sits between the
-/// keyword and the name (the `class` of `dynamic class`), usually
-/// empty; `body` is everything after the name.
+/// A removed item form (`retry_policy`, `template_string`, `generator`, a
+/// legacy `test X { functions … }`). Kept as token ranges so its diagnostic can
+/// point at it and name it; it lowers to nothing. `body` is everything after
+/// the name.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RemovedItem {
     pub kw: Token![RemovedKw],
-    pub head: TokenRange,
     pub name: Option<Id<Name>>,
     pub body: TokenRange,
 }

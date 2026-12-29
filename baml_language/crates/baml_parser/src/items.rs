@@ -37,9 +37,6 @@ use crate::{
 const HASH_STRING_REMOVED: &str = "Hash string literals like `#\"...\"#` are no longer supported. Use quoted strings or backtick strings instead.";
 const AI_FUNCTION_REMOVED: &str = "`client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`";
 
-const TYPE_BUILDER_REMOVED: &str =
-    "`type_builder` blocks were removed; runtime type construction is `reflect` (BEP-066)";
-
 /// A keyword that always starts a fresh item at module scope; inside a body
 /// it means a closing brace is missing.
 pub(crate) const TOP_LEVEL_KEYWORD: KindSet = KindSet::new(&[
@@ -114,8 +111,6 @@ fn removed_body_ends(cur: Cursor<'_>, open_braces: u32) -> bool {
 fn at_item_start(cur: Cursor<'_>) -> bool {
     const ITEM_START: KindSet = TOP_LEVEL_KEYWORD.union(KindSet::new(&[
         TokenKind::Type,
-        TokenKind::TypeBuilder,
-        TokenKind::Dynamic,
         TokenKind::DocComment,
         TokenKind::DirectiveComment,
     ]));
@@ -1254,7 +1249,7 @@ fn interface_method(
 }
 
 /// After the body's `{`: an expression body, or a removed `client`/`prompt`
-/// body, skipped with one report, and one for each `type_builder` block in it.
+/// body, skipped with one report.
 fn function_body(
     p: &mut Parser<'_, '_>,
     l: Token!["{"],
@@ -1268,22 +1263,8 @@ fn function_body(
             message: AI_FUNCTION_REMOVED.to_string(),
             range: p.cur.error_range(),
         };
-        // A `type_builder` block nests item heads, so it is skipped apart.
-        while !p.cur.skip_open_braces(|cur, open_braces| {
-            removed_body_ends(cur, open_braces)
-                || (open_braces == 1 && at_removed_type_builder(cur))
-        }) {
-            if at_removed_type_builder(p.cur)
-                && let Some(kw) = p.cur.eat::<ctx::TypeBuilder>()
-            {
-                let error = type_builder_removed_error(p, kw.idx);
-                p.out.report(error);
-                p.cur.eat::<punct::Colon>();
-                skip_removed_body(p, |_| false);
-            } else {
-                p.unexpected("'}'");
-                break;
-            }
+        if !p.cur.skip_open_braces(removed_body_ends) {
+            p.unexpected("'}'");
         }
         AnyFunctionBody::Bogus(p.bogus_since(Mark::of(l), error))
     } else {
@@ -2020,11 +2001,9 @@ impl Parse for TypeAliasDef {
 
 /// The `{ … }` of a removed item, skipped without parsing. A body still open
 /// where an item head starts a line was never closed: the skip stops there
-/// and the missing `}` is reported, so the item after it is parsed. A
-/// `type_builder` body nests `class` and `enum` heads by design, so it passes
-/// no `resync` and is only ever skipped balanced.
-fn skip_removed_body(p: &mut Parser<'_, '_>, resync: fn(Cursor<'_>) -> bool) {
-    if !p.cur.skip_balanced_braces(resync) {
+/// and the missing `}` is reported, so the item after it is parsed.
+fn skip_removed_body(p: &mut Parser<'_, '_>) {
+    if !p.cur.skip_balanced_braces(at_item_head) {
         p.unexpected("'}'");
     }
 }
@@ -2032,55 +2011,36 @@ fn skip_removed_body(p: &mut Parser<'_, '_>, resync: fn(Cursor<'_>) -> bool) {
 /// `Name { … }` after `retry_policy`.
 fn removed_retry_policy(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<RemovedItem> {
     let mark = Mark::of(kw);
-    let head = p.cur.range_from(p.cur.mark());
     let name = p.eat_name(Ident::KINDS);
     if name.is_none() {
         p.unexpected("retry policy name");
     }
     let body_mark = p.cur.mark();
     if p.cur.at(TokenKind::LBrace) {
-        skip_removed_body(p, at_item_head);
+        skip_removed_body(p);
     } else {
         p.unexpected("retry policy body");
     }
     let body = p.cur.range_from(body_mark);
-    p.alloc(
-        mark,
-        RemovedItem {
-            kw,
-            head,
-            name,
-            body,
-        },
-    )
+    p.alloc(mark, RemovedItem { kw, name, body })
 }
 
 /// `generator name { … }`: swallowed opaquely so stale config never produces
 /// interior errors; lowering raises the migration warning.
 fn removed_generator(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<RemovedItem> {
     let mark = Mark::of(kw);
-    let head = p.cur.range_from(p.cur.mark());
     let name = p.eat_name(Ident::KINDS);
     let body_mark = p.cur.mark();
     if p.cur.at(TokenKind::LBrace) {
-        skip_removed_body(p, at_item_head);
+        skip_removed_body(p);
     }
     let body = p.cur.range_from(body_mark);
-    p.alloc(
-        mark,
-        RemovedItem {
-            kw,
-            head,
-            name,
-            body,
-        },
-    )
+    p.alloc(mark, RemovedItem { kw, name, body })
 }
 
 /// `Name(params) "body"` after `template_string`.
 fn removed_template_string(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<RemovedItem> {
     let mark = Mark::of(kw);
-    let head = p.cur.range_from(p.cur.mark());
     let name = p.eat_name(Ident::KINDS);
     if name.is_none() {
         p.unexpected("template string name");
@@ -2108,85 +2068,7 @@ fn removed_template_string(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<
         p.unexpected("template string body");
     }
     let body = p.cur.range_from(body_mark);
-    p.alloc(
-        mark,
-        RemovedItem {
-            kw,
-            head,
-            name,
-            body,
-        },
-    )
-}
-
-/// `type_builder {` / `type_builder: {` at a position where a declaration or
-/// config entry may start; a bare `type_builder` elsewhere is a name.
-fn at_removed_type_builder(cur: Cursor<'_>) -> bool {
-    cur.at(TokenKind::TypeBuilder)
-        && match cur.kind(1) {
-            Some(TokenKind::LBrace) => true,
-            Some(TokenKind::Colon) => cur.nth_is(2, TokenKind::LBrace),
-            _ => false,
-        }
-}
-
-fn type_builder_removed_error(p: &Parser<'_, '_>, kw: TokenIdx) -> ParseError {
-    ParseError::RemovedFeature {
-        message: TYPE_BUILDER_REMOVED.to_string(),
-        range: p.cur.token_range(kw),
-    }
-}
-
-fn removed_type_builder(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<RemovedItem> {
-    let error = type_builder_removed_error(p, kw.idx);
-    p.out.report(error);
-    let mark = Mark::of(kw);
-    let head = p.cur.range_from(p.cur.mark());
-    let body_mark = p.cur.mark();
-    p.cur.eat::<punct::Colon>();
-    skip_removed_body(p, |_| false);
-    let body = p.cur.range_from(body_mark);
-    p.alloc(
-        mark,
-        RemovedItem {
-            kw,
-            head,
-            name: None,
-            body,
-        },
-    )
-}
-
-/// `dynamic class Name { … }` / `dynamic enum Name { … }`.
-fn at_removed_dynamic_def(cur: Cursor<'_>) -> bool {
-    cur.at(TokenKind::Dynamic) && matches!(cur.kind(1), Some(TokenKind::Class | TokenKind::Enum))
-}
-
-/// `class Name { … }` after `dynamic`.
-fn removed_dynamic_def(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<RemovedItem> {
-    let mark = Mark::of(kw);
-    let keyword = p.cur.text_at(0).unwrap_or_default();
-    let message = format!(
-        "`dynamic {keyword}` definitions were removed; runtime type construction is `reflect` (BEP-066)"
-    );
-    let range = p.cur.token_range(kw.idx);
-    p.removed(message, range);
-    let head_mark = p.cur.mark();
-    p.cur.skip(); // class / enum
-    let head = p.cur.range_from(head_mark);
-    let name = p.eat_name(Ident::KINDS);
-    let body_mark = p.cur.mark();
-    skip_removed_body(p, at_item_head);
-    let body = p.cur.range_from(body_mark);
-    p.alloc(
-        mark,
-        RemovedItem {
-            kw,
-            head,
-            name,
-            body,
-        },
-    )
+    p.alloc(mark, RemovedItem { kw, name, body })
 }
 
 /// `test Name { functions [...] … }`: a legacy config-block test.
@@ -2199,9 +2081,6 @@ fn at_removed_legacy_test(cur: Cursor<'_>) -> bool {
                 matches!(cur.kind(4), Some(TokenKind::LBracket | TokenKind::Colon))
             }
             Some("args") => matches!(cur.kind(4), Some(TokenKind::LBrace | TokenKind::Colon)),
-            _ if cur.nth_is(3, TokenKind::TypeBuilder) => {
-                matches!(cur.kind(4), Some(TokenKind::LBrace | TokenKind::Colon))
-            }
             _ => false,
         }
 }
@@ -2215,20 +2094,11 @@ fn removed_legacy_test(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<Remo
         "Legacy test declarations were removed. Use an expression-body test with a quoted name, for example: `test \"Name\" { assert.equal(Foo(...), expected) }`.",
         start.cover(name_range),
     );
-    let head = p.cur.range_from(p.cur.mark());
     let name = p.eat_name(Ident::KINDS);
     let body_mark = p.cur.mark();
-    skip_removed_body(p, at_item_head);
+    skip_removed_body(p);
     let body = p.cur.range_from(body_mark);
-    p.alloc(
-        mark,
-        RemovedItem {
-            kw,
-            head,
-            name,
-            body,
-        },
-    )
+    p.alloc(mark, RemovedItem { kw, name, body })
 }
 
 // ----- recovery -------------------------------------------------------------------------------------
@@ -2451,14 +2321,6 @@ fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
     {
         // Only a body can bind a runtime type; lowering reports it here.
         AnyItem::TypeBinding(TypeBindingStmt::parse(p, (let_kw, type_kw)))
-    } else if at_removed_type_builder(p.cur)
-        && let Some(kw) = p.cur.eat::<ctx::TypeBuilder>()
-    {
-        AnyItem::Removed(removed_type_builder(p, kw.widen()))
-    } else if at_removed_dynamic_def(p.cur)
-        && let Some(kw) = p.cur.eat::<ctx::Dynamic>()
-    {
-        AnyItem::Removed(removed_dynamic_def(p, kw.widen()))
     } else if let Some(bogus) = try_recover_invalid_block(p) {
         AnyItem::Bogus(bogus)
     } else if let Some(bogus) = try_recover_invalid_assignment_item(p) {

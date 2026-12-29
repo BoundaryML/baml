@@ -440,7 +440,7 @@ pub(crate) fn can_summarize(
     // A hot swap can replace any user function with another body (one that
     // leaks its arguments, say), so with swapping on only the stdlib, which
     // cannot be swapped, is safe to look through.
-    if baml_env::hotswap_enabled() {
+    if db.compiler_flags().hot_swap {
         return root.kind(db) == SourceRootKind::Stdlib;
     }
     root == caller || root.kind(db) == SourceRootKind::Stdlib

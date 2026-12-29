@@ -698,22 +698,11 @@ type PatternCallback = (int) -> int;
         (identifier)))))
 
 ==================
-test with config body: functions, args, type_builder
+test with config body: functions and args
 ==================
 
-test ReturnDynamicClassTest {
+test ExtractResumeTest {
   functions [ExtractResume]
-  type_builder {
-    class Experience {
-      title string
-    }
-    dynamic class Resume {
-      experience Experience[]
-    }
-    dynamic enum Job {
-      ProductManager
-    }
-  }
   args {
     from_text #"
       John Doe
@@ -735,29 +724,6 @@ test ReturnDynamicClassTest {
         (config_array
           (config_value_path
             (identifier))))
-      (type_builder_block
-        (class_declaration
-          (identifier)
-          (class_body
-            (field_declaration
-              (identifier)
-              (type_path
-                (identifier)))))
-        (dynamic_type_declaration
-          (class_declaration
-            (identifier)
-            (class_body
-              (field_declaration
-                (identifier)
-                (array_type
-                  (type_path
-                    (identifier)))))))
-        (dynamic_type_declaration
-          (enum_declaration
-            (identifier)
-            (enum_body
-              (enum_variant
-                (identifier))))))
       (config_entry
         (identifier)
         (config_block

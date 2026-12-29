@@ -245,3 +245,6 @@ baml mir (hidden)
   -e, --expression <EXPRESSION>
   <path>
 baml __flush-telemetry (hidden)
+baml __compile-unit (hidden)
+  --out <DIR>
+  <input>

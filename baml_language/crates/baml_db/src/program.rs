@@ -440,7 +440,7 @@ fn compile_program_linked_mir(
     program.link(
         program.packages.iter().map(|package| package.artifacts),
         opt,
-        baml_env::hotswap_enabled(),
+        baml_compiler2_mir::Db::compiler_flags(db).hot_swap,
     )
 }
 

@@ -6,7 +6,7 @@
 //! - `_compile` walks the live `PackageObject` graph (stdlib language packages
 //!   and mounted/transitive packages) by pointer identity, collects each
 //!   package's precompiled `PackageInterface` bytes from `PackageObject::surface`,
-//!   and calls [`CompilerHooks::compile`] with a [`ScionCompileRequest`] to
+//!   and calls [`CompilerHooks::compile`] with a [`DynamicCompileRequest`] to
 //!   produce a relocatable [`Scion`] in a single pass.
 //! - `_finish` verifies mount pointer identity, calls
 //!   [`crate::graft::prepare_scion`] (allocating a [`bex2_heap_types::PackageArena`]
@@ -27,9 +27,9 @@ use std::{
 };
 
 use bex2_abi::{
-    OSWorker, ProgramDescriptor, ProgramInitFn, Scion, ScionCode, ScionCompileDiagnostic,
-    ScionCompileRequest, ScionCompileResponse, ScionDiagnosticSeverity, ScionMountedPackage,
-    rust_instance_to_value, value_as_raw_ptr, value_layout,
+    DiagnosticSeverity, DynamicCompileRequest, MountedPackageNode, OSWorker, ProgramDescriptor,
+    ProgramInitFn, Scion, ScionCode, ScionCompileResponse, UnitDiagnostic, rust_instance_to_value,
+    value_as_raw_ptr, value_layout,
 };
 use bex2_heap_types::{
     Object, ObjectLayout, PackageKind, PackageObject, RustInstanceData, RustInstanceObject,
@@ -470,9 +470,9 @@ impl CompileDiagnostic {
     }
 }
 
-impl From<ScionCompileDiagnostic> for CompileDiagnostic {
-    fn from(d: ScionCompileDiagnostic) -> Self {
-        let map_highlight = |h: bex2_abi::ScionDiagnosticHighlight| CompileDiagnosticHighlight {
+impl From<UnitDiagnostic> for CompileDiagnostic {
+    fn from(d: UnitDiagnostic) -> Self {
+        let map_highlight = |h: bex2_abi::DiagnosticHighlight| CompileDiagnosticHighlight {
             start: h.start,
             end: h.end,
             kind: h.kind,
@@ -486,9 +486,9 @@ impl From<ScionCompileDiagnostic> for CompileDiagnostic {
             _ => None,
         };
         let severity = match d.severity {
-            ScionDiagnosticSeverity::Error => "error",
-            ScionDiagnosticSeverity::Warning => "warning",
-            ScionDiagnosticSeverity::Info => "info",
+            DiagnosticSeverity::Error => "error",
+            DiagnosticSeverity::Warning => "warning",
+            DiagnosticSeverity::Info => "info",
         };
         Self {
             code: d.code,
@@ -547,7 +547,7 @@ impl From<ScionCompileDiagnostic> for CompileDiagnostic {
 /// WebAssembly, prebuilt `libbaml_native_compiler.a` on Native).
 #[derive(Clone, Copy)]
 pub struct CompilerHooks {
-    pub compile: fn(&ScionCompileRequest) -> ScionCompileResponse,
+    pub compile: fn(&DynamicCompileRequest) -> ScionCompileResponse,
 }
 
 static COMPILER: Mutex<Option<CompilerHooks>> = Mutex::new(None);
@@ -564,13 +564,13 @@ pub use native_compiler_bridge::{NativeCompileFn, NativeFreeFn, baml_rt_register
 mod native_compiler_bridge {
     use std::sync::Mutex;
 
-    use bex2_abi::{ScionCompileDiagnostic, ScionCompileRequest, ScionCompileResponse};
+    use bex2_abi::{DynamicCompileRequest, ScionCompileResponse, UnitDiagnostic};
 
     use super::{CompilerHooks, lock, set_compiler_hooks};
 
     /// C-ABI callback implemented by `libbaml_native_compiler.a`.
     ///
-    /// Receives a Borsh-encoded [`ScionCompileRequest`] at `(req_ptr, req_len)`
+    /// Receives a Borsh-encoded [`DynamicCompileRequest`] at `(req_ptr, req_len)`
     /// and writes an owned Borsh-encoded [`ScionCompileResponse`] buffer pointer
     /// and length into `(*out_ptr, *out_len)`. Returns `0` on success.
     pub type NativeCompileFn = unsafe extern "C" fn(
@@ -592,10 +592,10 @@ mod native_compiler_bridge {
     static NATIVE_FNS: Mutex<Option<NativeCompilerFns>> = Mutex::new(None);
 
     fn bridge_err(code: &str, message: impl Into<String>) -> ScionCompileResponse {
-        ScionCompileResponse::Err(vec![ScionCompileDiagnostic::error(code, message)])
+        ScionCompileResponse::Err(vec![UnitDiagnostic::error(code, message)])
     }
 
-    fn invoke_native_compiler(req: &ScionCompileRequest) -> ScionCompileResponse {
+    fn invoke_native_compiler(req: &DynamicCompileRequest) -> ScionCompileResponse {
         let Some(fns) = *lock(&NATIVE_FNS) else {
             return bridge_err(
                 "E_NO_COMPILER",
@@ -898,8 +898,8 @@ fn pkg_ptr_id(pkg: ThinPtr<PackageObject>) -> u64 {
 }
 
 struct CompileCall {
-    compile: fn(&ScionCompileRequest) -> ScionCompileResponse,
-    request: *const ScionCompileRequest,
+    compile: fn(&DynamicCompileRequest) -> ScionCompileResponse,
+    request: *const DynamicCompileRequest,
     response: Option<ScionCompileResponse>,
 }
 
@@ -915,7 +915,7 @@ unsafe extern "C" fn run_compile_on_thread_stack(data: *mut c_void) {
                 .map(|s| (*s).to_owned())
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "runtime compiler panicked".to_owned());
-            let mut diag = bex2_abi::ScionCompileDiagnostic::error("E_RUNTIME_COMPILER_PANIC", msg);
+            let mut diag = bex2_abi::UnitDiagnostic::error("E_RUNTIME_COMPILER_PANIC", msg);
             diag.phase = Some("compile".to_owned());
             ScionCompileResponse::Err(vec![diag])
         }
@@ -958,7 +958,7 @@ fn compile_job(
         enqueue(*pkg, &mut visited, &mut queue);
     }
 
-    let mut nodes: Vec<ScionMountedPackage> = Vec::new();
+    let mut nodes: Vec<MountedPackageNode> = Vec::new();
     while let Some(pkg_ptr) = queue.pop_front() {
         let pkg = unsafe { pkg_ptr.as_ref() };
         let id = pkg_ptr_id(pkg_ptr);
@@ -987,7 +987,7 @@ fn compile_job(
             }
         }
 
-        nodes.push(ScionMountedPackage {
+        nodes.push(MountedPackageNode {
             id,
             name,
             lang_name,
@@ -1001,7 +1001,7 @@ fn compile_job(
         .map(|(alias, pkg)| (alias.clone(), pkg_ptr_id(*pkg)))
         .collect();
 
-    let request = ScionCompileRequest {
+    let request = DynamicCompileRequest {
         package_name: "user".to_owned(),
         files,
         nodes,

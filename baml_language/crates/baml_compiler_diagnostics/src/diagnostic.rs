@@ -149,7 +149,7 @@ pub enum DiagnosticId {
     LoweringError,
 
     // Removed feature errors (E0098) — shared by all removed-syntax
-    // diagnostics (`instanceof`, legacy BEP-066 TypeBuilder syntax, ...).
+    // diagnostics (`instanceof`, `retry_policy`, ...).
     RemovedFeature,
 
     // Namespace diagnostics (E0099)

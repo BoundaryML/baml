@@ -24,6 +24,7 @@ pub mod program;
 pub use baml_project_root as project_resolution;
 pub mod stdlib_prefix;
 pub mod testing;
+pub mod unit;
 pub mod workspace;
 
 // Re-export all public APIs

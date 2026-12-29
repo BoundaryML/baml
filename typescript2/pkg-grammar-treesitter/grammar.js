@@ -546,7 +546,7 @@ module.exports = grammar({
       ),
 
     // ==========================================================================
-    // test / testset / type_builder
+    // test / testset
     // ==========================================================================
 
     test_declaration: ($) =>
@@ -574,11 +574,7 @@ module.exports = grammar({
       ),
 
     test_body: ($) =>
-      seq(
-        '{',
-        repeat(choice($.type_builder_block, $.config_entry, $._statement)),
-        '}',
-      ),
+      seq('{', repeat(choice($.config_entry, $._statement)), '}'),
 
     testset_declaration: ($) =>
       seq(
@@ -586,25 +582,6 @@ module.exports = grammar({
         optional(field('name', $._test_name)),
         field('body', $.test_body),
       ),
-
-    type_builder_block: ($) =>
-      seq(
-        'type_builder',
-        '{',
-        repeat(
-          choice(
-            $.class_declaration,
-            $.enum_declaration,
-            $.dynamic_type_declaration,
-            $.type_alias_declaration,
-          ),
-        ),
-        '}',
-      ),
-
-    // `dynamic class Resume { ... }` / `dynamic enum Job { ... }`
-    dynamic_type_declaration: ($) =>
-      seq('dynamic', choice($.class_declaration, $.enum_declaration)),
 
     // ==========================================================================
     // type alias
@@ -650,12 +627,8 @@ module.exports = grammar({
         optional(field('arguments', $.attribute_arguments)),
       ),
 
-    // `description`, `stream.done`, `dynamic` (keyword reused as a name).
-    attribute_name: ($) =>
-      seq(
-        choice($.identifier, alias('dynamic', $.identifier)),
-        repeat(seq('.', $.identifier)),
-      ),
+    // `description`, `stream.done`
+    attribute_name: ($) => seq($.identifier, repeat(seq('.', $.identifier))),
 
     attribute_arguments: ($) => seq('(', commaSep($._expression), ')'),
 
