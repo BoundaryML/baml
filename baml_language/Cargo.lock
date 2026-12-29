@@ -600,14 +600,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "baml_fmt_wasm"
-version = "0.0.0-beta"
-dependencies = [
- "baml_fmt",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "baml_ide"
 version = "0.0.0-beta"
 dependencies = [

@@ -30,11 +30,10 @@ use baml_syntax::{
 };
 
 /// Every tree of `.baml` sources this repo owns, relative to this crate.
-const ROOTS: [&str; 5] = [
+const ROOTS: [&str; 4] = [
     "../baml_tests/baml_src",
     "../baml_tests/projects",
     "../baml_builtins2/baml_std",
-    "../../tools/type_quiz",
     "../baml_fmt/tests/cases",
 ];
 
