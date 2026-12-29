@@ -5,13 +5,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use baml_base::{Name, SourceFile, SourceRoot};
-use baml_compiler2_hir::{
-    file_package::file_package,
-    package::package_items,
-    resolve::{ResolvedName, resolve_name_at},
+use baml_db::{
+    Name, ProjectDatabase, SourceFile, SourceRoot,
+    baml_compiler2_hir::{
+        file_package::file_package,
+        package::package_items,
+        resolve::{ResolvedName, resolve_name_at},
+    },
 };
-use baml_db::ProjectDatabase;
 use baml_syntax::{
     nodes::{AnyId, AnyItem, AnyType, FileTree, FunctionDef},
     tree::{Id, NodeUnion},

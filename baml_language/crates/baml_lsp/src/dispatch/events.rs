@@ -14,10 +14,17 @@ use crate::{
     discovery::{LayoutProblem, LoadedRoot},
     error::LspError,
     executor::{ReadOutcome, spawn_read},
+    macros::ProjectCopy,
     mutation::SourceMutation,
-    snapshot::{RequestCx, TaskFailure},
+    snapshot::{RequestCx, TaskFailure, guarded},
     state::{DiagnosticCandidate, Found, GlobalState, OwnerEvent},
 };
+
+/// What the half of a diagnostics pass that has a snapshot found.
+enum Pass {
+    Done(DiagnosticCandidate),
+    RunMacros(ProjectCopy),
+}
 
 impl GlobalState {
     /// React to one event from [`GlobalState::events`]. Exhaustive over
@@ -38,6 +45,7 @@ impl GlobalState {
                 );
             }
             OwnerEvent::DiagnosticsDue { root } => self.on_diagnostics_due(root),
+            OwnerEvent::MacrosDue { root, copy } => self.on_macros_due(root, copy),
             OwnerEvent::DiagnosticsResult { root, outcome } => {
                 self.on_diagnostics_result(root, outcome);
             }
@@ -71,12 +79,47 @@ impl GlobalState {
         root_state.diagnostics_in_flight = true;
         let snap = self.snapshot(RequestCx::default());
         let handle = self.handle();
+        let runs_macros = self.macro_expander().is_some();
         spawn_read(
             self.diagnostics_executor(),
             snap,
-            move |snap| diagnostics::collect_root_candidate(snap, root),
-            move |outcome| handle.post(OwnerEvent::DiagnosticsResult { root, outcome }),
+            move |snap| {
+                if runs_macros && let Some(copy) = ProjectCopy::of(snap, root) {
+                    return Ok(Pass::RunMacros(copy));
+                }
+                diagnostics::collect_root_candidate(snap, root).map(Pass::Done)
+            },
+            move |outcome| {
+                handle.post(match outcome {
+                    Ok(Ok(Pass::RunMacros(copy))) => OwnerEvent::MacrosDue { root, copy },
+                    Ok(Ok(Pass::Done(candidate))) => OwnerEvent::DiagnosticsResult {
+                        root,
+                        outcome: Ok(Ok(candidate)),
+                    },
+                    Ok(Err(error)) => OwnerEvent::DiagnosticsResult {
+                        root,
+                        outcome: Ok(Err(error)),
+                    },
+                    Err(failure) => OwnerEvent::DiagnosticsResult {
+                        root,
+                        outcome: Err(failure),
+                    },
+                });
+            },
         );
+    }
+
+    /// The second half of a pass over a root that uses macros. The first is
+    /// still in flight until this one reports.
+    fn on_macros_due(&mut self, root: SourceRoot, copy: ProjectCopy) {
+        let Some(expander) = self.macro_expander().cloned() else {
+            return;
+        };
+        let handle = self.handle();
+        self.diagnostics_executor().spawn_job(Box::new(move || {
+            let outcome = guarded(|| copy.check(&expander));
+            handle.post(OwnerEvent::DiagnosticsResult { root, outcome });
+        }));
     }
 
     fn on_diagnostics_result(

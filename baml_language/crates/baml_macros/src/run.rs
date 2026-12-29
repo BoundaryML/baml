@@ -10,8 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use baml_base::SourceRoot;
-use baml_db::ProjectDatabase;
+use baml_db::{ProjectDatabase, SourceRoot};
 use serde::{Deserialize, Serialize};
 
 /// How long the macros of one package may run.

@@ -4,11 +4,11 @@
 //! stand in its place. [`expand`] does that for every `#[...]` of the packages in
 //! a database, before anything is compiled: afterwards their files have the text
 //! that the macros made, and no phase of the compiler knows about macros.
-//! [`baml_base::Expansion`] leads from that text back to what the user wrote.
+//! [`baml_db::Expansion`] leads from that text back to what the user wrote.
 //!
 //! Macros are BAML code that runs while a program is compiled. They are compiled
 //! to an executable, which gets the declarations as JSON and returns the text of
-//! the new ones. See [`slice`] for what is in it, and [`hygiene`] for what the
+//! the new ones. See `slice` for what is in it, and `hygiene` for what the
 //! names in the new text mean.
 
 mod hygiene;
@@ -24,15 +24,15 @@ use std::{
     time::Duration,
 };
 
-use baml_base::{Name, SourceFile, SourceRoot, SourceRootKind};
-use baml_compiler_diagnostics::Severity;
-use baml_compiler2_hir::{file_package::file_package, package::world_files};
-use baml_db::ProjectDatabase;
+use baml_db::{
+    Name, ProjectDatabase, Setter as _, SourceFile, SourceRoot, SourceRootKind,
+    baml_compiler_diagnostics::Severity,
+    baml_compiler2_hir::{file_package::file_package, package::world_files},
+};
 use baml_syntax::{
     nodes::{FileTree, MacroAttribute},
     tree::{AnyNodeId, Id},
 };
-use salsa::Setter as _;
 use sha2::{Digest as _, Sha256};
 use text_size::TextRange;
 
@@ -330,14 +330,16 @@ impl Expander<'_> {
         let (package, path) = match segments {
             [name] => (here.root, (here.namespace_path, name.clone())),
             [first, namespace @ .., name] => {
-                let package = baml_compiler2_hir::package::path_package(db, here.root, first)
-                    .ok_or_else(|| {
-                        Some(format!(
-                            "there is no package `{first}` here. A macro in another namespace of \
+                let package = baml_db::baml_compiler2_hir::package::path_package(
+                    db, here.root, first,
+                )
+                .ok_or_else(|| {
+                    Some(format!(
+                        "there is no package `{first}` here. A macro in another namespace of \
                              this package is `root.{}`",
-                            spelling()
-                        ))
-                    })?;
+                        spelling()
+                    ))
+                })?;
                 (package, (namespace.to_vec(), name.clone()))
             }
             [] => unreachable!("a path has a name"),
@@ -349,7 +351,7 @@ impl Expander<'_> {
         if found {
             return Ok((package, path));
         }
-        let items = baml_compiler2_hir::package::package_items(db, package);
+        let items = baml_db::baml_compiler2_hir::package::package_items(db, package);
         let is_function = items.lookup_value(&path.0, &path.1).is_some();
         if self.broken.contains(&package) && is_function {
             return Err(None);

@@ -10,14 +10,16 @@
 
 use std::collections::HashSet;
 
-use baml_base::{Name, SourceFile, SourceRoot, marked_variable};
-use baml_compiler2_hir::{
-    file_package::file_package,
-    namespace::namespace_declares,
-    package::path_package,
-    resolve::{ResolvedName, resolve_name_at},
+use baml_db::{
+    Name, ProjectDatabase, SourceFile, SourceRoot,
+    baml_compiler2_hir::{
+        file_package::file_package,
+        namespace::namespace_declares,
+        package::path_package,
+        resolve::{ResolvedName, resolve_name_at},
+    },
+    marked_variable,
 };
-use baml_db::ProjectDatabase;
 use baml_syntax::nodes::{AnyId, FileTree};
 use text_size::TextRange;
 
@@ -298,10 +300,12 @@ pub(crate) fn quote_file(
 ) -> Option<SourceFile> {
     std::iter::once(package)
         .chain(
-            baml_compiler2_hir::package::package_dependency_closure(db, package)
+            baml_db::baml_compiler2_hir::package::package_dependency_closure(db, package)
                 .iter()
                 .copied(),
         )
         .flat_map(|root| root.files(db).iter().copied())
-        .find(|file| baml_compiler2_hir::file_package::artifact_source_path(db, *file) == path)
+        .find(|file| {
+            baml_db::baml_compiler2_hir::file_package::artifact_source_path(db, *file) == path
+        })
 }

@@ -10,8 +10,12 @@ mod native;
 
 use std::{
     fs,
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 use native::{baml_cli_cmd, ensure_native_built};
@@ -247,4 +251,155 @@ function f() -> int { 1 }
 "#,
         &["6: `forever` failed: it did not finish in 10 seconds"],
     );
+}
+
+/// `baml lsp`, which is stopped when this is dropped.
+struct Editor {
+    server: std::process::Child,
+    messages: mpsc::Receiver<serde_json::Value>,
+}
+
+impl Editor {
+    fn open(project: &Path) -> Self {
+        let mut server = baml_cli_cmd(&ensure_native_built().baml_cli, &["lsp"])
+            .current_dir(project)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("run baml lsp");
+        let mut output = BufReader::new(server.stdout.take().unwrap());
+        let (sender, messages) = mpsc::channel();
+        thread::spawn(move || {
+            loop {
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if output.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    if let Some(value) = line.strip_prefix("Content-Length: ") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                if output.read_exact(&mut body).is_err() {
+                    return;
+                }
+                let message = serde_json::from_slice(&body).unwrap();
+                if sender.send(message).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { server, messages }
+    }
+
+    #[expect(clippy::needless_pass_by_value, reason = "it is called with json!")]
+    fn send(&mut self, message: serde_json::Value) {
+        let body = message.to_string();
+        let input = self.server.stdin.as_mut().unwrap();
+        write!(input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        input.flush().unwrap();
+    }
+
+    /// Waits until the errors shown are `expected`, each as `line: message`.
+    #[track_caller]
+    fn shows(&self, expected: &[&str]) {
+        let mut last = Vec::new();
+        loop {
+            let message = self
+                .messages
+                .recv_timeout(Duration::from_mins(1))
+                .unwrap_or_else(|_| panic!("expected {expected:?}, and it shows {last:?}"));
+            if message["method"] != "textDocument/publishDiagnostics" {
+                continue;
+            }
+            last = message["params"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|diagnostic| diagnostic["severity"] == 1)
+                .map(|diagnostic| {
+                    let line = diagnostic["range"]["start"]["line"].as_u64().unwrap() + 1;
+                    let message = diagnostic["message"].as_str().unwrap();
+                    format!("{line}: {}", message.lines().next().unwrap_or_default())
+                })
+                .collect();
+            last.sort();
+            if last == expected {
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+#[test]
+fn the_editor_checks_what_macros_make() {
+    let wrong = r#"macro function patch(c: ast.Class) -> ast.Item[] {
+    let fields = c.fields.map((f) -> { f.with_type(ast.optional(f.type)) });
+    [c, ast.Class.new(`${c.name}Patch`, fields)]
+}
+
+#[patch]
+class Order {
+    id: int,
+}
+
+function empty() -> OrderPatch {
+    OrderPatch { id: "none" }
+}
+"#;
+    let folder = project(wrong);
+    let root = folder.path().canonicalize().unwrap();
+    let uri = |path: &Path| url::Url::from_file_path(path).unwrap().to_string();
+    let file = uri(&root.join("baml_src/main.baml"));
+    let mut editor = Editor::open(&root);
+    editor.send(serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "processId": null,
+            "capabilities": {},
+            "workspaceFolders": [{ "uri": uri(&root), "name": "macros" }],
+        },
+    }));
+    let reply = editor.messages.recv_timeout(Duration::from_mins(1));
+    assert_eq!(reply.unwrap()["id"], 1);
+    editor.send(serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+    editor.send(serde_json::json!({
+        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": { "textDocument": {
+            "uri": file, "languageId": "baml", "version": 1, "text": wrong,
+        } },
+    }));
+    editor.shows(&["12: mismatched types: expected `int | null`, found `\"none\"`"]);
+    editor.send(serde_json::json!({
+        "jsonrpc": "2.0", "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": file, "version": 2 },
+            "contentChanges": [{ "text": wrong.replace("\"none\"", "null") }],
+        },
+    }));
+    editor.shows(&[]);
+    editor.send(serde_json::json!({
+        "jsonrpc": "2.0", "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": file, "version": 3 },
+            "contentChanges": [{ "text": wrong.replace("#[patch]", "#[match_all]") }],
+        },
+    }));
+    editor.shows(&[
+        "6: there is no macro `match_all`",
+        "11: unresolved type: OrderPatch",
+    ]);
 }

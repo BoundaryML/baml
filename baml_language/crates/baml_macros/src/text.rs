@@ -1,7 +1,7 @@
 //! The text of a file while its macros are run, and where each part of it
 //! comes from.
 
-use baml_base::{Expansion, ExpansionPart, MacroFailure, PartOrigin, SourceFile};
+use baml_db::{Expansion, ExpansionPart, MacroFailure, PartOrigin, SourceFile};
 use text_size::{TextRange, TextSize};
 
 /// Which `quote` some text was written in.

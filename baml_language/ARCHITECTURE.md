@@ -12,7 +12,8 @@
 2. [The Cardinal Rule: Upstream Over Downstream](#the-cardinal-rule-upstream-over-downstream)
 3. [Layer-by-Layer Reference](#layer-by-layer-reference)
    - [Parser (Lexer + Syntax Tree)](#parser-lexer--syntax-tree)
-not   - [AST (Abstract Syntax Tree)](#ast-abstract-syntax-tree)
+   - [Macros](#macros)
+   - [AST (Abstract Syntax Tree)](#ast-abstract-syntax-tree)
    - [HIR (High-level Intermediate Representation)](#hir-high-level-intermediate-representation)
    - [TIR (Typed Intermediate Representation)](#tir-typed-intermediate-representation)
    - [MIR (Mid-level Intermediate Representation)](#mir-mid-level-intermediate-representation)
@@ -123,6 +124,18 @@ When deciding where to implement a feature, always ask: **what is the earliest l
 The parser produces a **typed syntax tree** (`baml_syntax::FileTree`): the canonical token array (trivia included, so the text is recoverable byte for byte) plus one arena per node type, indexed by `Id<T>`. Nodes hold token indices and child ids, never text; comments and whitespace are never node fields. `///` doc lines and `//baml:` directives *are* syntax, owned by the declaration they precede. In an error-free parse every token is owned by exactly one node and no `Missing`/`Bogus` exists. The formatter prints this tree directly.
 
 **Key Salsa queries:** `typed_tree(db, file) -> Arc<FileTree>`, `typed_parse_errors(db, file) -> Arc<[ParseError]>`; `tree_index(db, file)` adds parent and token-owner links for IDE navigation.
+
+---
+
+### Macros
+
+**Crate:** `baml_macros`
+
+Macros (`macro function` and `#[...]`, BEP-10010) run before every other layer, on the text of the files. For each package, dependencies first, `baml_macros::expand` compiles the macros and what they call to a native executable, runs it on the annotated declarations, and puts the declarations it returns in the text in place of the old ones. No later layer knows about macros.
+
+The input `SourceFile::text` is then not what the user wrote. `SourceFile::expansion` leads back: **whatever shows a place in a file to a person must use `SourceFile::written_text` and `SourceFile::written_range`.** `check_file` does that for diagnostics.
+
+A database whose macros were not run (`reflect.Package.compile`, the editor's queries other than diagnostics) reports each `#[...]` as an error in the AST layer.
 
 ---
 

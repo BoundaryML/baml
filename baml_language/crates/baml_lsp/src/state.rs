@@ -24,6 +24,7 @@ use crate::{
     discovery::{LayoutProblem, LoadedRoot, NoFs, ProjectFs},
     error::LspError,
     executor::{Executor, Executors, ReadOutcome},
+    macros::{MacroExpander, ProjectCopy},
     mutation::SourceMutation,
     paths,
     position_codec::PositionEncoding,
@@ -287,6 +288,11 @@ pub enum OwnerEvent {
     DiagnosticsDue {
         root: SourceRoot,
     },
+    /// The root uses macros, which are run without a snapshot.
+    MacrosDue {
+        root: SourceRoot,
+        copy: ProjectCopy,
+    },
     DiagnosticsResult {
         root: SourceRoot,
         outcome: ReadOutcome<DiagnosticCandidate>,
@@ -399,6 +405,8 @@ pub struct GlobalState {
     /// short instead of letting it burn to completion.
     in_flight_reads: HashMap<(SessionKey, lsp_server::RequestId), salsa::CancellationToken>,
     fs: Arc<dyn ProjectFs>,
+    /// Runs macros. Without it each `#[...]` is an error that says so.
+    macros: Option<MacroExpander>,
     handle: OwnerHandle,
     events: crossbeam_channel::Receiver<OwnerEvent>,
 }
@@ -434,6 +442,7 @@ impl GlobalState {
             executors,
             in_flight_reads: HashMap::new(),
             fs,
+            macros: None,
             handle: OwnerHandle { tx },
             events,
         };
@@ -446,6 +455,15 @@ impl GlobalState {
     pub fn set_stdlib_dir(&mut self, stdlib_dir: Option<PathBuf>) {
         self.stdlib_dir = stdlib_dir.map(|dir| paths::canonical_physical_path(&dir));
         self.rebuild_roots_view();
+    }
+
+    /// Run macros with `expander` before a package that uses them is checked.
+    pub fn set_macro_expander(&mut self, expander: MacroExpander) {
+        self.macros = Some(expander);
+    }
+
+    pub(crate) fn macro_expander(&self) -> Option<&MacroExpander> {
+        self.macros.as_ref()
     }
 
     pub fn fs(&self) -> &Arc<dyn ProjectFs> {
