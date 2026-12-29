@@ -6,7 +6,7 @@ use super::{
 use crate::{
     AnyNode, Node, Walk,
     token::punct,
-    tree::{Bogus, Id, List, Missing, Sep, Sep1, TokenRange},
+    tree::{Bogus, Id, List, Missing, Sep, Sep1},
 };
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,7 +27,6 @@ pub enum AnyItem {
     /// A top-level `let type` parses here and is rejected by lowering.
     TypeBinding(Id<TypeBindingStmt>),
     Test(Id<TestDef>),
-    Removed(Id<RemovedItem>),
     Bogus(Id<Bogus>),
 }
 
@@ -294,17 +293,6 @@ pub struct TestDef {
 pub struct WithClause {
     pub kw: Token!["with"],
     pub items: Sep<AnyExpr, punct::Comma>,
-}
-
-/// A removed item form (`retry_policy`, `template_string`, `generator`, a
-/// legacy `test X { functions … }`). Kept as token ranges so its diagnostic can
-/// point at it and name it; it lowers to nothing. `body` is everything after
-/// the name.
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RemovedItem {
-    pub kw: Token![RemovedKw],
-    pub name: Option<Id<Name>>,
-    pub body: TokenRange,
 }
 
 // ---------------------------------------------------------------------------

@@ -179,7 +179,7 @@ test "checkout charges and adds the fee" {
 
 ## LLM calls
 
-An LLM call is an ordinary function that builds an `ai.FunctionSpec<Out>` and runs it. There is no special syntax: a body of `client:` / `prompt:` fields and the `F@spec` / `F@stream` / `F@parse` companions were removed (E0098).
+An LLM call is an ordinary function that builds an `ai.FunctionSpec<Out>` and runs it. There is no special syntax: a body of `client:` / `prompt:` fields and the `F@spec` / `F@stream` / `F@parse` companions were removed.
 
 ```baml
 class Resume {

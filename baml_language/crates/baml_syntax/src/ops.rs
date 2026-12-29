@@ -172,7 +172,6 @@ define_operators! {
             Gt = [">"],
             Le = ["<="],
             Ge = [">", "="],
-            Instanceof = ["instanceof"],
         },
         (20, 21) => { Shl = ["<<"], Shr = [">", ">"] },
         (22, 23) => { Add = ["+"], Sub = ["-"] },

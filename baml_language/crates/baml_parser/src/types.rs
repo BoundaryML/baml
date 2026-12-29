@@ -19,7 +19,7 @@ use baml_syntax::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet as _, ctx, kw, lit, punct,
         sets::{LiteralTypeToken, NameToken, StringToken},
     },
-    tree::{AnyNode as _, AnyNodeId, Bogus, Id, Missing, NodeUnion as _, SepItem, TokenRange},
+    tree::{AnyNode as _, AnyNodeId, Id, Missing, NodeUnion as _, SepItem, TokenRange},
 };
 
 use crate::{
@@ -159,12 +159,6 @@ fn type_postfix(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
 }
 
 fn type_primary(p: &mut Parser<'_, '_>) -> Result<AnyType, Missing> {
-    // The removed `unreflect(expr)` still parses as a type atom so it recovers
-    // cleanly: E0098 points at it, and the position is `Bogus`.
-    if p.cur.at(TokenKind::Unreflect) && p.cur.nth_is(1, TokenKind::LParen) {
-        return Ok(AnyType::Bogus(removed_unreflect(p)));
-    }
-
     // Function values cannot declare their own generic parameters, so a
     // leading `<...>` on a function type is rejected; the list is skipped and
     // the `(...) -> R` parsed so the rest of the file still parses.
@@ -616,31 +610,6 @@ fn skip_angle_group(cur: &mut Cursor<'_>) {
         }
         cur.skip();
     }
-}
-
-/// The removed `unreflect(expr)` type atom: E0098, consumed as a `Bogus`.
-/// The operand is parsed for its own diagnostics and discarded.
-fn removed_unreflect(p: &mut Parser<'_, '_>) -> Id<Bogus> {
-    let mark = p.cur.mark();
-    let error = ParseError::RemovedFeature {
-        message: "`unreflect` was removed; bind the runtime type first with `let type T = <expr>;` and write `T` here".to_string(),
-        range: p.cur.error_range(),
-    };
-    p.cur.skip(); // unreflect
-    p.cur.skip(); // (
-    if p.cur.at(TokenKind::RParen) {
-        p.error_here("`unreflect` requires an operand");
-    } else if at_expression_start(p.cur) {
-        p.discard(|p| {
-            let _operand = expr(p, Restrictions::empty());
-        });
-    }
-    if p.cur.at(TokenKind::RParen) {
-        p.cur.skip();
-    } else {
-        p.unexpected("')'");
-    }
-    p.bogus_since(mark, error)
 }
 
 // ----- ambiguous function/union boundaries (E0175) ---------------------------------

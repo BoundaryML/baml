@@ -31,7 +31,7 @@ use baml_syntax::{
         BindingPattern, CatchClause, ClassDef, DottedName, EnumDef, EnumVariant, Field, FileTree,
         FunctionDef, GenericApplyExpr, GenericParam, ImplementsBlock, ImplementsFor, InterfaceDef,
         InterfaceFieldLink, LetItem, MethodSig, Name as NameNode, ObjectField, ObjectLiteral,
-        Param, PathExpr, PathType, QualifiedPath, RemovedItem, TypeAliasDef, TypeBindingStmt,
+        Param, PathExpr, PathType, QualifiedPath, TypeAliasDef, TypeBindingStmt,
     },
     ops::{AnyOperator, OpTok, Operator as _},
     token::{TokenIdx, TokenKind, TokenSet as _, sets::CommentToken},
@@ -557,9 +557,7 @@ impl Walk<'_> {
             // Raw strings process no escapes; a template's literal text,
             // delimiters included, is string too.
             TokenKind::RawString
-            | TokenKind::LegacyHashString
             | TokenKind::UnclosedRawString
-            | TokenKind::UnclosedHashString
             | TokenKind::TemplateChunk
             | TokenKind::BacktickStart
             | TokenKind::BacktickEnd => {
@@ -728,8 +726,6 @@ impl Walk<'_> {
             // A named argument `name = value` at a call site: the name
             // refers to the callee's parameter.
             Some(plain(SemanticTokenType::Parameter))
-        } else if parent.cast::<RemovedItem>().is_some() {
-            Some(decl(SemanticTokenType::Struct))
         } else if let Some(link) = parent.cast::<InterfaceFieldLink>() {
             self.interface_field_link(link, name, idx)
         } else if let Some(dotted) = parent.cast::<DottedName>() {

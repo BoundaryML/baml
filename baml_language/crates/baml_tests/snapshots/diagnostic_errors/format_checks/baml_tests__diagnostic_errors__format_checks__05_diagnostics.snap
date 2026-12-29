@@ -366,82 +366,20 @@ source: crates/baml_tests/src/generated_tests.rs
      ·      ─────────────────
      ╰────
 
-  [hir] E0010
+  [type] E0001
 
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`BasicRetry` has no effect)
-   ╭─[config_decls.baml:5:1]
- 5 │ ╭─▶ retry_policy BasicRetry {
- 6 │ │       max_retries 3
- 7 │ ├─▶ }
-   · ╰──── retry composes at the client boundary now
+  × mismatched types
+   ╭─[config_decls.baml:9:5]
+ 9 │     TestTarget()
+   ·     ──────┬─────
+   ·           ╰── expected `null`, found `string`; end this with `;` to discard the value
    ╰────
 
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`FullRetry` has no effect)
-    ╭─[config_decls.baml:10:1]
- 10 │ ╭─▶ retry_policy FullRetry {
- 11 │ │       max_retries 5
- 12 │ │       backoff_multiplier 2.0
- 13 │ │       initial_delay_ms 1000
- 14 │ ├─▶ }
-    · ╰──── retry composes at the client boundary now
-    ╰────
-
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);`
-  │ (`ThisIsAnExtremelyLongRetryPolicyNameThatDefinitelyExceedsTheDefaultLineLimitOfOneHundredCols` has no effect)
-    ╭─[config_decls.baml:17:1]
- 17 │ ╭─▶ retry_policy ThisIsAnExtremelyLongRetryPolicyNameThatDefinitelyExceedsTheDefaultLineLimitOfOneHundredCols {
- 18 │ │       max_retries 10
- 19 │ │       backoff_multiplier 3.0
- 20 │ │       initial_delay_ms 5000
- 21 │ ├─▶ }
-    · ╰──── retry composes at the client boundary now
-    ╰────
-
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`TriviaRetry` has no effect)
-    ╭─[config_decls.baml:25:1]
- 25 │ ╭─▶ retry_policy // 2 keyword trailing
- 26 │ │   // 3 name leading
- 27 │ │   TriviaRetry // 4 name trailing
- 28 │ │   // 5 open brace leading
- 29 │ │   { // 6 open brace trailing
- 30 │ │       // 7 first item leading
- 31 │ │       max_retries // 8 key trailing
- 32 │ │       // 9 value leading
- 33 │ │       3 // 10 value trailing
- 34 │ │   // 11 close brace leading
- 35 │ ├─▶ } // 12 close brace trailing
-    · ╰──── retry composes at the client boundary now
-    ╰────
-
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`TriviaRetryBlock` has no effect)
-    ╭─[config_decls.baml:39:1]
- 39 │ ╭─▶ retry_policy /* 2 keyword trailing */
- 40 │ │   /* 3 name leading */
- 41 │ │   TriviaRetryBlock /* 4 name trailing */
- 42 │ │   /* 5 open brace leading */
- 43 │ │   { /* 6 open brace trailing */
- 44 │ │       /* 7 first item leading */
- 45 │ │       max_retries /* 8 key trailing */
- 46 │ │       /* 9 value leading */
- 47 │ │       3 /* 10 value trailing */
- 48 │ │   /* 11 close brace leading */
- 49 │ ├─▶ } /* 12 close brace trailing */
-    · ╰──── retry composes at the client boundary now
-    ╰────
-
   [type] E0001
 
   × mismatched types
-    ╭─[config_decls.baml:57:5]
- 57 │     TestTarget()
+    ╭─[config_decls.baml:20:5]
+ 20 │     TestTarget() // 8 body trailing
     ·     ──────┬─────
     ·           ╰── expected `null`, found `string`; end this with `;` to discard the value
     ╰────
@@ -449,39 +387,10 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
-    ╭─[config_decls.baml:68:5]
- 68 │     TestTarget() // 8 body trailing
+    ╭─[config_decls.baml:32:5]
+ 32 │     TestTarget() /* 8 body trailing */
     ·     ──────┬─────
     ·           ╰── expected `null`, found `string`; end this with `;` to discard the value
-    ╰────
-
-  [type] E0001
-
-  × mismatched types
-    ╭─[config_decls.baml:80:5]
- 80 │     TestTarget() /* 8 body trailing */
-    ·     ──────┬─────
-    ·           ╰── expected `null`, found `string`; end this with `;` to discard the value
-    ╰────
-
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`R` has no effect)
-    ╭─[config_decls.baml:84:1]
- 84 │ ╭─▶ retry_policy R {
- 85 │ │       max_retries 1
- 86 │ ├─▶ }
-    · ╰──── retry composes at the client boundary now
-    ╰────
-
-  [hir] E0010
-
-  × `retry_policy` blocks are removed; wrap the client instead: `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` (`ExtraWhitespaceRetry` has no effect)
-    ╭─[config_decls.baml:88:1]
- 88 │ ╭─▶ retry_policy    ExtraWhitespaceRetry    {
- 89 │ │       max_retries    3
- 90 │ ├─▶ }
-    · ╰──── retry composes at the client boundary now
     ╰────
 
   [type] E0016

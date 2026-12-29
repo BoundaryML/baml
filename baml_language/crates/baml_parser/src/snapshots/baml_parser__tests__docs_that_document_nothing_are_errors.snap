@@ -1,8 +1,8 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"function f() -> int {\\n  /// not here\\n  1\\n}\\nclass C {\\n  /// orphan\\n  @@dynamic\\n  x: int\\n}\\n//baml:nope\\nfunction g() -> int { 1 }\\n/// baml:$trace=bad()\\nfunction h() -> int { 1 }\\n\")"
+expression: "tree(\"function f() -> int {\\n  /// not here\\n  1\\n}\\nclass C {\\n  x: int\\n  /// orphan\\n}\\n//baml:nope\\nfunction g() -> int { 1 }\\n/// baml:$trace=bad()\\nfunction h() -> int { 1 }\\n\")"
 ---
-SourceFile@0..174
+SourceFile@0..162
   items: FunctionDef@0..42
     kw: Function "function" @0..8
     name: Name@9..10
@@ -22,66 +22,61 @@ SourceFile@0..174
       tail: LiteralExpr@39..40
         token: Integer "1" @39..40
       r: RBrace "}" @41..42
-  items: ClassDef@43..88
+  items: ClassDef@43..76
     kw: Class "class" @43..48
     name: Name@49..50
       token: Word "C" @49..50
     l: LBrace "{" @51..52
-    members: Bogus@55..65
-      tokens: DocComment "/// orphan" @55..65
-    members: Bogus@68..77
-      tokens: At "@" @68..69
-      tokens: At "@" @69..70
-      tokens: Word "dynamic" @70..77
-    members: Field@80..86
-      name: Name@80..81
-        token: Word "x" @80..81
-      colon: Colon ":" @81..82
-      ty: PathType@83..86
-        head: Name@83..86
-          token: Word "int" @83..86
-    r: RBrace "}" @87..88
-  items: FunctionDef@89..126
-    docs: Bogus@89..100
-      tokens: DirectiveComment "//baml:nope" @89..100
-    kw: Function "function" @101..109
-    name: Name@110..111
-      token: Word "g" @110..111
-    params: ParamList@111..113
-      l: LParen "(" @111..112
-      r: RParen ")" @112..113
-    ret: ReturnType@114..120
-      arrow: Arrow "->" @114..116
-      ty: PathType@117..120
-        head: Name@117..120
-          token: Word "int" @117..120
-    body: Block@121..126
-      l: LBrace "{" @121..122
-      tail: LiteralExpr@123..124
-        token: Integer "1" @123..124
-      r: RBrace "}" @125..126
-  items: FunctionDef@127..174
-    docs: Bogus@127..148
-      tokens: DocComment "/// baml:$trace=bad()" @127..148
-    kw: Function "function" @149..157
-    name: Name@158..159
-      token: Word "h" @158..159
-    params: ParamList@159..161
-      l: LParen "(" @159..160
-      r: RParen ")" @160..161
-    ret: ReturnType@162..168
-      arrow: Arrow "->" @162..164
-      ty: PathType@165..168
-        head: Name@165..168
-          token: Word "int" @165..168
-    body: Block@169..174
-      l: LBrace "{" @169..170
-      tail: LiteralExpr@171..172
-        token: Integer "1" @171..172
-      r: RBrace "}" @173..174
+    members: Field@55..61
+      name: Name@55..56
+        token: Word "x" @55..56
+      colon: Colon ":" @56..57
+      ty: PathType@58..61
+        head: Name@58..61
+          token: Word "int" @58..61
+    members: Bogus@64..74
+      tokens: DocComment "/// orphan" @64..74
+    r: RBrace "}" @75..76
+  items: FunctionDef@77..114
+    docs: Bogus@77..88
+      tokens: DirectiveComment "//baml:nope" @77..88
+    kw: Function "function" @89..97
+    name: Name@98..99
+      token: Word "g" @98..99
+    params: ParamList@99..101
+      l: LParen "(" @99..100
+      r: RParen ")" @100..101
+    ret: ReturnType@102..108
+      arrow: Arrow "->" @102..104
+      ty: PathType@105..108
+        head: Name@105..108
+          token: Word "int" @105..108
+    body: Block@109..114
+      l: LBrace "{" @109..110
+      tail: LiteralExpr@111..112
+        token: Integer "1" @111..112
+      r: RBrace "}" @113..114
+  items: FunctionDef@115..162
+    docs: Bogus@115..136
+      tokens: DocComment "/// baml:$trace=bad()" @115..136
+    kw: Function "function" @137..145
+    name: Name@146..147
+      token: Word "h" @146..147
+    params: ParamList@147..149
+      l: LParen "(" @147..148
+      r: RParen ")" @148..149
+    ret: ReturnType@150..156
+      arrow: Arrow "->" @150..152
+      ty: PathType@153..156
+        head: Name@153..156
+          token: Word "int" @153..156
+    body: Block@157..162
+      l: LBrace "{" @157..158
+      tail: LiteralExpr@159..160
+        token: Integer "1" @159..160
+      r: RBrace "}" @161..162
 ---
 InvalidDirective { message: "`///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment", range: 24..36 }
-InvalidDirective { message: "`///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment", range: 55..65 }
-RemovedFeature { message: "`@@` attributes have been removed: write `@name` on the line before the class or enum it describes, not inside the body", range: 68..77 }
-InvalidDirective { message: "unknown directive `//baml:nope`", range: 89..100 }
-InvalidDirective { message: "Invalid trace hook directive on function `h`.\nExpected `/// baml:$trace=hook_name` with a function reference.\nhelp: Use a function name without call parentheses, for example `/// baml:$trace=trace.empty_span`.", range: 127..148 }
+InvalidDirective { message: "`///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment", range: 64..74 }
+InvalidDirective { message: "unknown directive `//baml:nope`", range: 77..88 }
+InvalidDirective { message: "Invalid trace hook directive on function `h`.\nExpected `/// baml:$trace=hook_name` with a function reference.\nhelp: Use a function name without call parentheses, for example `/// baml:$trace=trace.empty_span`.", range: 115..136 }

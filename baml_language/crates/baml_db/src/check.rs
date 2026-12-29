@@ -2263,7 +2263,6 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::InvalidUnaryOp { .. } => DiagnosticId::InvalidOperator,
         TirTypeError::UnresolvedType { .. } => DiagnosticId::UnknownType,
         TirTypeError::ItemShadowsPackage { .. } => DiagnosticId::UnknownVariable,
-        TirTypeError::RemovedReflectSpelling { .. } => DiagnosticId::RemovedFeature,
         TirTypeError::NonInterfaceProjectionQualifier => DiagnosticId::TypeMismatch,
         TirTypeError::TupleElementNotAssignable | TirTypeError::FunctionFieldNeedsParens => {
             DiagnosticId::TypeMismatch

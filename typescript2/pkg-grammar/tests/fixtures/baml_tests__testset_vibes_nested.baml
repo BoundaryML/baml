@@ -1,10 +1,4 @@
-client<llm> GPT4o {
-    provider openai
-    options {
-        model "gpt-4o"
-        api_key env.OPENAI_API_KEY
-    }
-}
+const GPT4o = openai.ResponsesClient.new(model = "gpt-4o", api_key = env.OPENAI_API_KEY);
 
 class Sentiment {
     feeling string
@@ -13,13 +7,13 @@ class Sentiment {
 }
 
 function ClassifySentiment(text: string) -> Sentiment {
-    client GPT4o
-    prompt #"classify {{ text }}"#
+    let client = GPT4o;
+    run(client, prompt`classify ${text}`)
 }
 
 function GenerateTests(count: int, topic: string) -> string[] {
-    client GPT4o
-    prompt #"generate {{ count }} tests about {{ topic }}"#
+    let client = GPT4o;
+    run(client, prompt`generate ${count} tests about ${topic}`)
 }
 
 testset "test" {
@@ -28,7 +22,7 @@ testset "test" {
         testset sentiments {
             let req = baml.http.fetch("http://localhost:8000/" + sentiments);
             let data = req.text();
-            let tests = GenerateTests$parse(data);
+            let tests = sap.parse<string[]>(data);
             for (let ex in tests) {
                 test ex {
                     let result = ClassifySentiment("hi");
@@ -64,6 +58,6 @@ function Foo() -> string | image {
 }
 
 function ClassifySentiment2(text: string) -> string {
-    client GPT4o
-    prompt #"classify {{ text }}"#
+    let client = GPT4o;
+    run(client, prompt`classify ${text}`)
 }

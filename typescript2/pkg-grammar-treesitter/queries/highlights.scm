@@ -37,9 +37,6 @@
   (raw_quoted_string)
 ] @string
 
-(raw_string) @string
-(raw_string_content) @string
-(quote) @string
 (string_content) @string
 (escape_sequence) @string.escape
 
@@ -59,16 +56,11 @@
   "extends"
   "requires"
   "function"
-  "client"
-  "generator"
-  "retry_policy"
-  "template_string"
   "test"
   "testset"
   "type"
   "let"
   "const"
-  "watch"
   "as"
   "upcast"
   "with"
@@ -95,7 +87,6 @@
 
 [
   "is"
-  "instanceof"
 ] @keyword.operator
 
 ; ---------------------------------------------------------------------------
@@ -170,7 +161,6 @@
 (destructure_pattern type: (identifier) @type)
 (generic_parameter name: (identifier) @type)
 (let_type_declaration name: (identifier) @type)
-(client_type kind: (identifier) @type.builtin)
 
 ((type_path
    (identifier) @type.builtin)
@@ -182,9 +172,6 @@
 ; ---------------------------------------------------------------------------
 
 (field_declaration name: (identifier) @property)
-(config_entry key: (identifier) @property)
-(config_entry key: (string) @property)
-(prompt_field (property_identifier) @property)
 (named_argument name: (identifier) @property)
 (field_link interface_field: (identifier) @property)
 (field_link class_field: (identifier) @property)
@@ -232,10 +219,6 @@
 (enum_declaration name: (identifier) @type)
 (interface_declaration name: (identifier) @type)
 (type_alias_declaration name: (identifier) @type)
-(client_declaration name: (identifier) @type)
-(generator_declaration name: (identifier) @constant)
-(retry_policy_declaration name: (identifier) @constant)
-(template_string_declaration name: (identifier) @function)
 (function_declaration name: (identifier) @function)
 (associated_type_declaration name: (identifier) @type)
 (enum_variant name: (identifier) @constant)
@@ -257,9 +240,6 @@
   object: (identifier) @constant.builtin
   (#eq? @constant.builtin "env")
   property: (property_identifier) @constant)
-
-; Unquoted config values (`openai`, `gpt-4o`, `openai/gpt-4o-mini`)
-(config_value_path (identifier) @string.special)
 
 ; ---------------------------------------------------------------------------
 ; Attributes: @description(...), @stream.done, @dynamic
@@ -295,6 +275,3 @@
 (template_for_open "for" @keyword.control)
 (template_if_open "if" @keyword.control)
 (template_else_if "else" @keyword.control "if" @keyword.control)
-
-; `Extract@spec(...)`: a function's companion.
-(companion_expression companion: (property_identifier) @function.method)

@@ -7,15 +7,14 @@ use baml_syntax::{
     nodes::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyFunctionBody, AnyImplMember, AnyInterfaceMember,
         AnyItem, ArgList, AssocBound, AssocDefault, AssocTypeDecl, AssocTypeDef, Attribute,
-        BacktickString, BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind, DocLine,
-        DottedName, EnumDef, EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds,
-        GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
-        LetItem, MethodSig, Name, Param, ParamList, PathSegment, RemovedItem, RequiresClause,
-        ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef, TypeAscription,
-        TypeBindingStmt,
+        BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind, DocLine, DottedName, EnumDef,
+        EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds, GenericParamList,
+        ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, MethodSig, Name,
+        Param, ParamList, PathSegment, RequiresClause, ReturnType, SourceFile, StringLit, TestDef,
+        ThrowsClause, TypeAliasDef, TypeAscription, TypeBindingStmt,
     },
     token::{
-        Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, lit, punct,
+        Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, punct,
         sets::{
             FunctionModifier, ImplementsKw, LetIntroducer, MemberSep, NameToken, StringToken,
             TestKw,
@@ -34,9 +33,6 @@ use crate::{
     types::{MEMBER_NAME, any_type, is_at_type_start, reject_unmatched_greater},
 };
 
-const HASH_STRING_REMOVED: &str = "Hash string literals like `#\"...\"#` are no longer supported. Use quoted strings or backtick strings instead.";
-const AI_FUNCTION_REMOVED: &str = "`client`/`prompt` functions were removed; build an `ai.FunctionSpec` in an ordinary function body and run it with `ai.Agent`";
-
 /// A keyword that always starts a fresh item at module scope; inside a body
 /// it means a closing brace is missing.
 pub(crate) const TOP_LEVEL_KEYWORD: KindSet = KindSet::new(&[
@@ -46,11 +42,8 @@ pub(crate) const TOP_LEVEL_KEYWORD: KindSet = KindSet::new(&[
     TokenKind::Function,
     TokenKind::Implements,
     TokenKind::Implement,
-    TokenKind::Generator,
     TokenKind::Test,
     TokenKind::Testset,
-    TokenKind::RetryPolicy,
-    TokenKind::TemplateString,
 ]);
 
 /// Reserved words of the interface syntax remain valid method and field-link
@@ -72,7 +65,6 @@ const _: () = assert!(FUNCTION_NAME.is_subset(NameToken::KINDS));
 pub(crate) fn at_item_head(cur: Cursor<'_>) -> bool {
     const TYPE_OPENER: KindSet = KindSet::new(&[TokenKind::LBrace, TokenKind::Less]);
     const FUNCTION_OPENER: KindSet = KindSet::new(&[TokenKind::LParen, TokenKind::Less]);
-    const CONFIG_OPENER: KindSet = KindSet::new(&[TokenKind::LBrace, TokenKind::LParen]);
     if cur.at(TokenKind::Inline) && cur.nth_is(1, TokenKind::Function) {
         return cur.kind(2).is_some_and(|kind| FUNCTION_NAME.contains(kind))
             && cur
@@ -84,22 +76,10 @@ pub(crate) fn at_item_head(cur: Cursor<'_>) -> bool {
             (Ident::KINDS, TYPE_OPENER)
         }
         Some(TokenKind::Function) => (FUNCTION_NAME, FUNCTION_OPENER),
-        Some(TokenKind::Generator | TokenKind::TemplateString) => (Ident::KINDS, CONFIG_OPENER),
         _ => return false,
     };
     cur.kind(1).is_some_and(|kind| name.contains(kind))
         && cur.kind(2).is_some_and(|kind| opener.contains(kind))
-}
-
-/// Where a removed AI-function body that lacks its `}` ends: [`at_item_head`],
-/// or a `test`/`testset` with only the body's own brace open. The body itself
-/// holds only fields, but a `${{ … }}` in its prompt can hold a test.
-fn removed_body_ends(cur: Cursor<'_>, open_braces: u32) -> bool {
-    at_item_head(cur)
-        || (open_braces == 1
-            && (at_removed_legacy_test(cur)
-                || (cur.at_in::<TestKw>()
-                    && (cur.nth_in::<StringToken>(1) || cur.nth_is(1, TokenKind::BacktickStart)))))
 }
 
 /// Whether an item can begin at the cursor: a token `item` dispatches on.
@@ -230,7 +210,6 @@ const INVALID_ALIAS_END: KindSet = KindSet::new(&[
     TokenKind::Class,
     TokenKind::Enum,
     TokenKind::Function,
-    TokenKind::Generator,
     TokenKind::Test,
 ]);
 
@@ -258,27 +237,14 @@ pub(crate) enum StringSite {
     /// A type, a pattern or an attribute argument, where a raw string does
     /// not parse: everything is reported, with no raw-string fix.
     Literal,
-    /// The body of a removed construct: only an unclosed literal is reported;
-    /// the removal diagnostic covers the rest.
-    Removed,
 }
 
 impl StringSite {
-    /// Whether a removed `#"…"#` string is reported where it is read.
-    fn reports_removed_hash(self) -> bool {
+    /// Whether an unknown escape's message offers `r"…"` as the fix.
+    fn raw_string_fix(self) -> RawStringFix {
         match self {
-            StringSite::Expr | StringSite::Literal => true,
-            StringSite::Removed => false,
-        }
-    }
-
-    /// Whether escape sequences are checked here, and if so whether an
-    /// unknown escape's message offers `r"…"` as the fix.
-    fn escape_check(self) -> Option<RawStringFix> {
-        match self {
-            StringSite::Expr => Some(RawStringFix::Offered),
-            StringSite::Literal => Some(RawStringFix::Unavailable),
-            StringSite::Removed => None,
+            StringSite::Expr => RawStringFix::Offered,
+            StringSite::Literal => RawStringFix::Unavailable,
         }
     }
 }
@@ -291,39 +257,15 @@ pub(crate) enum RawStringFix {
     Unavailable,
 }
 
-/// Report what the string token `idx` carries: an unclosed literal, the
-/// removed `#"…"#` form, or escape sequences that do not decode.
+/// Report what the string token `idx` carries: an unclosed literal, or
+/// escape sequences that do not decode.
 pub(crate) fn string_token_diagnostics(p: &mut Parser<'_, '_>, idx: TokenIdx, site: StringSite) {
-    let report_removed = site.reports_removed_hash();
-    let range = p.cur.token_range(idx);
     match p.cur.tokens().kind(idx) {
         TokenKind::UnclosedString => p.unexpected("Unclosed string literal"),
         TokenKind::UnclosedRawString => p.unexpected("Unclosed raw string literal"),
         TokenKind::UnclosedByteString => p.unexpected("Unclosed byte string literal"),
-        TokenKind::UnclosedHashString => {
-            let hashes = p
-                .cur
-                .text_of(idx)
-                .bytes()
-                .take_while(|&b| b == b'#')
-                .count();
-            p.unexpected(format!(
-                "Unclosed raw string (expected \"{}\")",
-                "#".repeat(hashes)
-            ));
-            if report_removed {
-                p.removed(HASH_STRING_REMOVED, range);
-            }
-        }
-        TokenKind::LegacyHashString => {
-            if report_removed {
-                p.removed(HASH_STRING_REMOVED, range);
-            }
-        }
         TokenKind::String | TokenKind::ByteString => {
-            if let Some(fix) = site.escape_check() {
-                report_escape_issues(p, idx, fix);
-            }
+            report_escape_issues(p, idx, site.raw_string_fix());
         }
         TokenKind::RawString => {}
         other => unreachable!("not a string token: {other:?}"),
@@ -424,33 +366,6 @@ fn attr_args(p: &mut Parser<'_, '_>, named: bool) -> Option<Id<ArgList>> {
     p.cur.eat::<punct::LParen>().map(|l| ArgList::parse(p, l))
 }
 
-/// At the removed `@@`: two adjacent `@`s. `@@name` once annotated the
-/// declaration whose body it was written in.
-fn at_block_attribute(cur: Cursor<'_>) -> bool {
-    cur.at(TokenKind::At)
-        && cur.nth_is(1, TokenKind::At)
-        && cur
-            .nth(0)
-            .zip(cur.nth(1))
-            .is_some_and(|(first, second)| second.0 == first.0 + 1)
-}
-
-/// A removed `@@name(args)`, at its `@@`: read for its extent and reported as
-/// one `Bogus`.
-fn removed_block_attribute(p: &mut Parser<'_, '_>) -> Id<Bogus> {
-    let mark = p.cur.mark();
-    p.cur.skip();
-    skip_attribute(p);
-    let range = p.cur.text_range(p.cur.range_from(mark));
-    p.bogus_since(
-        mark,
-        ParseError::RemovedFeature {
-            message: "`@@` attributes have been removed: write `@name` on the line before the class or enum it describes, not inside the body".to_string(),
-            range,
-        },
-    )
-}
-
 /// Skip the attribute at the cursor's `@`, its diagnostics included: one that
 /// covers all of it is the caller's to report.
 fn skip_attribute(p: &mut Parser<'_, '_>) {
@@ -471,7 +386,7 @@ fn reject_trailing_attributes(p: &mut Parser<'_, '_>) {
         return;
     }
     let mark = p.cur.mark();
-    while p.cur.at(TokenKind::At) && !at_block_attribute(p.cur) && !p.cur.has_newline_ahead() {
+    while p.cur.at(TokenKind::At) && !p.cur.has_newline_ahead() {
         skip_attribute(p);
     }
     let tokens = p.cur.range_from(mark);
@@ -540,8 +455,7 @@ impl DocPart {
 
 /// What precedes a declaration — `///` doc lines, `//baml:` directives and
 /// `@name(args)` attributes — in source order, read before anything decides
-/// what they belong to: the caller dispatches on the token after them. They
-/// stop at a removed `@@`.
+/// what they belong to: the caller dispatches on the token after them.
 fn leading_docs(p: &mut Parser<'_, '_>) -> Vec<DocPart> {
     let mut parts = Vec::new();
     loop {
@@ -549,7 +463,7 @@ fn leading_docs(p: &mut Parser<'_, '_>) -> Vec<DocPart> {
             parts.push(doc_line(p, token));
         } else if let Some(token) = p.cur.eat::<doc::DirectiveComment>() {
             parts.push(directive(p, token));
-        } else if p.cur.at(TokenKind::At) && !at_block_attribute(p.cur) {
+        } else if p.cur.at(TokenKind::At) {
             let mark = p.cur.mark();
             skip_attribute(p);
             parts.push(DocPart::Attribute(p.cur.range_from(mark)));
@@ -953,9 +867,6 @@ struct Signature {
     params: Result<Id<ParamList>, Missing>,
     ret: Result<Id<ReturnType>, Missing>,
     throws: Option<Id<ThrowsClause>>,
-    /// Whether a `{` body may be a removed `client`/`prompt` body: not after
-    /// `-> {` nor after a missing return type, whose own report covers it.
-    allow_removed_body: bool,
 }
 
 impl Signature {
@@ -988,40 +899,17 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
         .eat::<punct::Less>()
         .map(|l| GenericParamList::parse(p, l));
 
-    // Old-style `function Name {`: one diagnostic for the whole missing head.
-    if p.cur.at(TokenKind::LBrace) {
-        let range = p.cur.error_range();
-        let missing = p.missing_because(
-            "old-style function syntax; use `function Name(params...) -> ReturnType { ... }`",
-            range,
-        );
-        return Signature {
-            kw,
-            name,
-            generics,
-            params: Err(missing),
-            ret: Err(missing),
-            throws: None,
-            allow_removed_body: false,
-        };
-    }
-
     let params = match p.cur.eat::<punct::LParen>() {
         Some(l) => Ok(ParamList::parse(p, l)),
         None => Err(p.missing("'('")),
     };
 
     // `=>` is accepted in place of `->`; the formatter canonicalizes.
-    let mut allow_removed_body = true;
     let ret = if let Some(arrow) = p.cur.eat_in::<baml_syntax::token::sets::AnyArrow>() {
-        if p.cur.at(TokenKind::LBrace) {
-            allow_removed_body = false;
-        }
         let ty = any_type(p);
         reject_unmatched_greater(p);
         Ok(p.alloc(Mark::of(arrow), ReturnType { arrow, ty }))
     } else {
-        allow_removed_body = false;
         Err(p.missing("return type (->)"))
     };
 
@@ -1037,7 +925,6 @@ fn signature(p: &mut Parser<'_, '_>, kw: Token!["function"]) -> Signature {
         params,
         ret,
         throws,
-        allow_removed_body,
     }
 }
 
@@ -1057,7 +944,7 @@ fn function_def(
     let sig = signature(p, kw);
     let docs = sig.function_docs(p, docs);
     let body = match (p.cur.eat::<punct::LBrace>(), modifier) {
-        (Some(l), _) => Some(Ok(function_body(p, l, sig.allow_removed_body))),
+        (Some(l), _) => Some(Ok(AnyFunctionBody::Expr(block(p, l)))),
         (None, Some(_)) => {
             reject_trailing_attributes(p);
             None
@@ -1103,7 +990,7 @@ fn interface_method(
     let sig = signature(p, kw);
     if let Some(l) = p.cur.eat::<punct::LBrace>() {
         let docs = sig.function_docs(p, docs);
-        let body = Some(Ok(function_body(p, l, sig.allow_removed_body)));
+        let body = Some(Ok(AnyFunctionBody::Expr(block(p, l))));
         return AnyInterfaceMember::Method(p.alloc(
             mark,
             FunctionDef {
@@ -1142,30 +1029,6 @@ fn interface_method(
     ))
 }
 
-/// After the body's `{`: an expression body, or a removed `client`/`prompt`
-/// body, skipped with one report.
-fn function_body(
-    p: &mut Parser<'_, '_>,
-    l: Token!["{"],
-    allow_removed_body: bool,
-) -> AnyFunctionBody {
-    if allow_removed_body
-        && p.cur
-            .looks_like_removed_ai_function_body(p.cur.sig_index(l.idx))
-    {
-        let error = ParseError::RemovedFeature {
-            message: AI_FUNCTION_REMOVED.to_string(),
-            range: p.cur.error_range(),
-        };
-        if !p.cur.skip_open_braces(removed_body_ends) {
-            p.unexpected("'}'");
-        }
-        AnyFunctionBody::Bogus(p.bogus_since(Mark::of(l), error))
-    } else {
-        AnyFunctionBody::Expr(block(p, l))
-    }
-}
-
 // ----- enums ------------------------------------------------------------------------------
 
 /// After `enum`, with the docs already parsed; `mark` is where they began.
@@ -1201,16 +1064,7 @@ fn enum_def(
             if p.cur.at_set(TOP_LEVEL_KEYWORD) {
                 break;
             }
-            if at_block_attribute(p.cur) {
-                members.push(AnyEnumMember::Bogus(removed_block_attribute(p)));
-                continue;
-            }
             let docs = leading_docs(p);
-            if at_block_attribute(p.cur) {
-                // The docs documented nothing; the `@@` is the next member.
-                members.extend(reject_docs(p, &docs).map(AnyEnumMember::Bogus));
-                continue;
-            }
             if !p.cur.at_set(TOP_LEVEL_KEYWORD)
                 && let Some(name) = p.cur.eat_set::<NameToken>(Ident::KINDS)
             {
@@ -1330,17 +1184,8 @@ fn class_def(
             if class_body_ends(p.cur) {
                 break;
             }
-            if at_block_attribute(p.cur) {
-                members.push(AnyClassMember::Bogus(removed_block_attribute(p)));
-                continue;
-            }
             let member_mark = p.cur.mark();
             let docs = leading_docs(p);
-            if at_block_attribute(p.cur) {
-                // The docs documented nothing; the `@@` is the next member.
-                members.extend(reject_docs(p, &docs).map(AnyClassMember::Bogus));
-                continue;
-            }
             let FunctionPrefixes {
                 inline_kw,
                 modifier,
@@ -1483,17 +1328,8 @@ fn interface_def(
             if p.cur.at_set(TOP_LEVEL_KEYWORD) && !p.cur.at(TokenKind::Function) {
                 break;
             }
-            if at_block_attribute(p.cur) {
-                members.push(AnyInterfaceMember::Bogus(removed_block_attribute(p)));
-                continue;
-            }
             let member_mark = p.cur.mark();
             let docs = leading_docs(p);
-            if at_block_attribute(p.cur) {
-                // The docs documented nothing; the `@@` is the next member.
-                members.extend(reject_docs(p, &docs).map(AnyInterfaceMember::Bogus));
-                continue;
-            }
             let FunctionPrefixes {
                 inline_kw,
                 modifier,
@@ -1704,13 +1540,6 @@ fn impl_members(p: &mut Parser<'_, '_>) -> List<AnyImplMember> {
         let before = p.cur.pos();
         let member = p.attempt(|p| {
             let docs = leading_docs(p);
-            // The docs before a `@@` documented nothing.
-            if at_block_attribute(p.cur) {
-                if let Some(bogus) = reject_docs(p, &docs) {
-                    return Ok(AnyImplMember::Bogus(bogus));
-                }
-                return Ok(AnyImplMember::Bogus(removed_block_attribute(p)));
-            }
             let FunctionPrefixes {
                 inline_kw,
                 modifier,
@@ -1915,110 +1744,6 @@ impl Parse for TypeAliasDef {
     }
 }
 
-// ----- removed items -------------------------------------------------------------------------------
-
-/// The `{ … }` of a removed item, skipped without parsing. A body still open
-/// where an item head starts a line was never closed: the skip stops there
-/// and the missing `}` is reported, so the item after it is parsed.
-fn skip_removed_body(p: &mut Parser<'_, '_>) {
-    if !p.cur.skip_balanced_braces(at_item_head) {
-        p.unexpected("'}'");
-    }
-}
-
-/// `Name { … }` after `retry_policy`.
-fn removed_retry_policy(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<RemovedItem> {
-    let mark = Mark::of(kw);
-    let name = p.eat_name(Ident::KINDS);
-    if name.is_none() {
-        p.unexpected("retry policy name");
-    }
-    let body_mark = p.cur.mark();
-    if p.cur.at(TokenKind::LBrace) {
-        skip_removed_body(p);
-    } else {
-        p.unexpected("retry policy body");
-    }
-    let body = p.cur.range_from(body_mark);
-    p.alloc(mark, RemovedItem { kw, name, body })
-}
-
-/// `generator name { … }`: swallowed opaquely so stale config never produces
-/// interior errors; lowering raises the migration warning.
-fn removed_generator(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<RemovedItem> {
-    let mark = Mark::of(kw);
-    let name = p.eat_name(Ident::KINDS);
-    let body_mark = p.cur.mark();
-    if p.cur.at(TokenKind::LBrace) {
-        skip_removed_body(p);
-    }
-    let body = p.cur.range_from(body_mark);
-    p.alloc(mark, RemovedItem { kw, name, body })
-}
-
-/// `Name(params) "body"` after `template_string`.
-fn removed_template_string(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<RemovedItem> {
-    let mark = Mark::of(kw);
-    let name = p.eat_name(Ident::KINDS);
-    if name.is_none() {
-        p.unexpected("template string name");
-    }
-    let body_mark = p.cur.mark();
-    if p.cur.at(TokenKind::LParen) {
-        p.cur.skip();
-        p.cur.skip_until(KindSet::single(TokenKind::RParen));
-        if p.cur.at(TokenKind::RParen) {
-            p.cur.skip();
-        } else {
-            p.unexpected("')'");
-        }
-    }
-    // The declaration-level removal diagnostic is more actionable than also
-    // reporting the general hash-string error for its body.
-    if let Some(token) = p.cur.eat_in::<StringToken>() {
-        string_token_diagnostics(p, token.idx, StringSite::Removed);
-    } else if let Some(open) = p.cur.eat::<lit::BacktickStart>() {
-        // Read for its extent only: the removal diagnostic covers it.
-        p.probe(|p| {
-            let _body = BacktickString::parse(p, open);
-        });
-    } else {
-        p.unexpected("template string body");
-    }
-    let body = p.cur.range_from(body_mark);
-    p.alloc(mark, RemovedItem { kw, name, body })
-}
-
-/// `test Name { functions [...] … }`: a legacy config-block test.
-fn at_removed_legacy_test(cur: Cursor<'_>) -> bool {
-    cur.at(TokenKind::Test)
-        && cur.nth_is_ident(1)
-        && cur.nth_is(2, TokenKind::LBrace)
-        && match cur.text_at(3) {
-            Some("functions") => {
-                matches!(cur.kind(4), Some(TokenKind::LBracket | TokenKind::Colon))
-            }
-            Some("args") => matches!(cur.kind(4), Some(TokenKind::LBrace | TokenKind::Colon)),
-            _ => false,
-        }
-}
-
-/// `Name { functions … }` after a legacy `test`.
-fn removed_legacy_test(p: &mut Parser<'_, '_>, kw: Token![RemovedKw]) -> Id<RemovedItem> {
-    let mark = Mark::of(kw);
-    let start = p.cur.token_range(kw.idx);
-    let name_range = p.cur.error_range();
-    p.removed(
-        "Legacy test declarations were removed. Use an expression-body test with a quoted name, for example: `test \"Name\" { assert.equal(Foo(...), expected) }`.",
-        start.cover(name_range),
-    );
-    let name = p.eat_name(Ident::KINDS);
-    let body_mark = p.cur.mark();
-    skip_removed_body(p);
-    let body = p.cur.range_from(body_mark);
-    p.alloc(mark, RemovedItem { kw, name, body })
-}
-
 // ----- recovery -------------------------------------------------------------------------------------
 
 /// `classs Foo { … }`: a misspelled keyword before a braced block.
@@ -2155,14 +1880,6 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
     // with nothing to document become one `Bogus`.
     let item = p.attempt(|p| {
         let docs = leading_docs(p);
-        if at_block_attribute(p.cur) {
-            // The docs before a `@@` documented nothing and are their own
-            // `Bogus`; the attribute is the next item.
-            if let Some(bogus) = reject_docs(p, &docs) {
-                return Ok(AnyItem::Bogus(bogus));
-            }
-            return Ok(AnyItem::Bogus(removed_block_attribute(p)));
-        }
         let (rust, class_rust_crate) = eat_rust_class(p);
         let FunctionPrefixes {
             inline_kw,
@@ -2209,8 +1926,8 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
     }
 }
 
-/// An item at its first token, with the docs read before it. Docs before a form that cannot be documented (a removed
-/// item, a `let type`, a recovery) are one `Bogus` item of their own, and the
+/// An item at its first token, with the docs read before it. Docs before a form that cannot be documented (a `let type`,
+/// a recovery) are one `Bogus` item of their own, and the
 /// form is the next item.
 fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
     if at_default_implements(p.cur)
@@ -2220,9 +1937,7 @@ fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
         return AnyItem::ImplementsFor(ImplementsFor::parse(p, (docs, Some(default_kw), kw)));
     } else if let Some(kw) = p.cur.eat_in::<ImplementsKw>() {
         return AnyItem::ImplementsFor(ImplementsFor::parse(p, (docs, None, kw)));
-    } else if !at_removed_legacy_test(p.cur)
-        && let Some(kw) = p.cur.eat_in::<TestKw>()
-    {
+    } else if let Some(kw) = p.cur.eat_in::<TestKw>() {
         return AnyItem::Test(test_def(p, docs, kw, TestPosition::Item));
     } else if let Some(kw) = p.cur.eat::<ctx::Type>() {
         return AnyItem::TypeAlias(TypeAliasDef::parse(p, (docs, kw)));
@@ -2235,17 +1950,7 @@ fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
     if let Some(bogus) = reject_docs(p, &docs) {
         return AnyItem::Bogus(bogus);
     }
-    if let Some(kw) = p.cur.eat::<kw::Generator>() {
-        AnyItem::Removed(removed_generator(p, kw.widen()))
-    } else if at_removed_legacy_test(p.cur)
-        && let Some(kw) = p.cur.eat::<kw::Test>()
-    {
-        AnyItem::Removed(removed_legacy_test(p, kw.widen()))
-    } else if let Some(kw) = p.cur.eat::<kw::RetryPolicy>() {
-        AnyItem::Removed(removed_retry_policy(p, kw.widen()))
-    } else if let Some(kw) = p.cur.eat::<kw::TemplateString>() {
-        AnyItem::Removed(removed_template_string(p, kw.widen()))
-    } else if at_let_type(p.cur)
+    if at_let_type(p.cur)
         && let Some(let_kw) = p.cur.eat::<kw::Let>()
         && let Some(type_kw) = p.cur.eat::<ctx::Type>()
     {

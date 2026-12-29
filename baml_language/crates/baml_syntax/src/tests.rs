@@ -327,7 +327,6 @@ fn operator_token_counts_follow_the_token_table() {
     assert_eq!(AssignOp::Assign.token_len(), 1);
     assert_eq!(BinaryOp::Ge.token_len(), 2);
     assert_eq!(BinaryOp::Le.token_len(), 1);
-    assert_eq!(BinaryOp::Instanceof.token_len(), 1);
 }
 
 #[test]

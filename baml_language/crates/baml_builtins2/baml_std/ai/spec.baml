@@ -138,10 +138,6 @@ function prompt(
 }
 
 /// One unit of model work, bound and unrun. Immutable; getters only.
-///
-/// `MyFunc@spec(args)` calls the compiler-generated private `MyFunc@spec`
-/// companion. Streaming calls the separate private `MyFunc@stream` companion.
-/// Neither companion is public.
 class FunctionSpec<Out> {
     spec_name: string,
     /// Original callable, retained for definition identity without invoking it.

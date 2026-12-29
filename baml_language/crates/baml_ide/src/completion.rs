@@ -1463,19 +1463,7 @@ class ForEnum {
             "class C { x: int @sap.<[CURSOR] }\n",
             "class C { x: int @sap.stream.<[CURSOR] }\n",
             "enum E { A @sap.<[CURSOR] }\n",
-            // The removed `@@`.
-            "@@<[CURSOR]\n",
-            "@@sa<[CURSOR]\n",
-            "@@sap.<[CURSOR]\n",
-            "@@.<[CURSOR]\n",
             "@.<[CURSOR]\n",
-            "@@.<[CURSOR]\nclass C {}\n",
-            "class C {\n    x: int\n    @@.<[CURSOR]\n}\n",
-            "class C {\n    @@.<[CURSOR]\n    x: int\n}\n",
-            "@@<[CURSOR]\nclass C {}\n",
-            "class C {\n    x: int\n    @@<[CURSOR]\n}\n",
-            "class C {\n    @@sap.<[CURSOR]\n    x: int\n}\n",
-            "enum E {\n    A\n    @@<[CURSOR]\n}\n",
         ] {
             let items = complete(&CursorTest::new(source));
             assert!(items.is_empty(), "in {source:?}: {:?}", labels(&items));

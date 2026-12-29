@@ -11,13 +11,11 @@
 3:3-4        "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
 3:4-15       "description"      source.baml meta.class.baml meta.class.body.baml meta.attribute.baml storage.type.annotation.baml
 3:15-16      "("                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.begin.bracket.round.baml
-3:16-17      "#"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.raw.baml punctuation.definition.string.begin.baml
-3:17-18      "\""               source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.raw.baml
-4:1-35       "     This is a description for key" source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.raw.baml
-5:1-13       "     af asdf"     source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.raw.baml
-6:4-5        "\""               source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.raw.baml
-6:5-6        "#"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.quoted.raw.baml punctuation.definition.string.end.baml
-6:6-7        ")"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.end.bracket.round.baml
+3:16-17      "`"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.interpolated.baml punctuation.definition.string.begin.baml
+4:1-35       "     This is a description for key" source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.interpolated.baml
+5:1-13       "     af asdf"     source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.interpolated.baml
+6:4-5        "`"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml string.interpolated.baml punctuation.definition.string.end.baml
+6:5-6        ")"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml meta.attribute.arguments.baml punctuation.definition.annotation-arguments.end.bracket.round.baml
 7:3-6        "key"              source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
 7:7-13       "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 8:3-4        "@"                source.baml meta.class.baml meta.class.body.baml meta.attribute.baml punctuation.definition.annotation.baml storage.type.annotation.baml
@@ -102,21 +100,3 @@
 27:3-7       "name"             source.baml meta.class.baml meta.class.body.baml meta.field.baml variable.other.property.baml
 27:8-14      "string"           source.baml meta.class.baml meta.class.body.baml meta.field.baml support.type.primitive.baml
 28:1-2       "}"                source.baml meta.class.baml meta.class.body.baml punctuation.definition.block.end.baml
-30:1-61      "// error: Attribute \"@description\" can only be defined once." source.baml comment.line.double-slash.baml
-31:1-35      "//   -->  class/attributes.baml:20" source.baml comment.line.double-slash.baml
-32:1-8       "//    |"          source.baml comment.line.double-slash.baml
-33:1-22      "// 19 |   name string" source.baml comment.line.double-slash.baml
-34:1-34      "// 20 |   @@description(\"A test\")" source.baml comment.line.double-slash.baml
-35:1-8       "//    |"          source.baml comment.line.double-slash.baml
-36:1-61      "// error: Attribute \"@description\" can only be defined once." source.baml comment.line.double-slash.baml
-37:1-35      "//   -->  class/attributes.baml:22" source.baml comment.line.double-slash.baml
-38:1-8       "//    |"          source.baml comment.line.double-slash.baml
-39:1-31      "// 21 |   @@alias(\"AKAHasTwo\")" source.baml comment.line.double-slash.baml
-40:1-48      "// 22 |   @@description(\"A second description\")" source.baml comment.line.double-slash.baml
-41:1-8       "//    |"          source.baml comment.line.double-slash.baml
-42:1-61      "// error: Attribute \"@description\" can only be defined once." source.baml comment.line.double-slash.baml
-43:1-35      "//   -->  class/attributes.baml:20" source.baml comment.line.double-slash.baml
-44:1-8       "//    |"          source.baml comment.line.double-slash.baml
-45:1-22      "// 19 |   name string" source.baml comment.line.double-slash.baml
-46:1-34      "// 20 |   @@description(\"A test\")" source.baml comment.line.double-slash.baml
-47:1-8       "//    |"          source.baml comment.line.double-slash.baml

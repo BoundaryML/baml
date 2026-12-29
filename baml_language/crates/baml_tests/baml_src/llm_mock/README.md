@@ -182,11 +182,11 @@ exactly what a direct `Fn(args)` call desugars to
 // non-streaming
 let cl = openai.ResponsesClient.new(model = "gpt-4o-mini", api_key = "test-key",
                                     base_url = mock.base_url());
-let result = ai.Agent<string>.new(client = cl).run(MockEcho@spec("Say pong."));
+let result = ai.Agent<string>.new(client = cl).run(MockEcho_spec("Say pong."));
 result.value      // also: result.journal, result.usage
 
 // streaming (from_spec cannot infer its two type params — write them out)
-let stream = ai.stream.from_spec<string, string>(MockEcho@spec("hi"), client = cl);
+let stream = ai.stream.from_spec<string, string>(MockEcho_spec("hi"), client = cl);
 stream.final()
 ```
 

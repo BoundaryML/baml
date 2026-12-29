@@ -134,119 +134,71 @@ SourceFile@41..534
       r: RBrace "}" @533..534
 error @125..126: expected expression, found error
 === raw_strings.baml ===
-SourceFile@55..514
-  items: ClassDef@55..372
-    kw: Class "class" @55..60
-    name: Name@61..71
-      token: Word "RawStrings" @61..71
-    l: LBrace "{" @72..73
-    members: Field@76..120
-      docs: Attribute@76..104
-        at: At "@" @76..77
-        path: DottedName@77..88
-          head: Name@77..88
-            token: Word "description" @77..88
-        args: ArgList@88..104
-          l: LParen "(" @88..89
-          args: Arg@89..103
-            value: StringLit@89..103
-              token: LegacyHashString "#\"raw string\"#" @89..103
-          r: RParen ")" @103..104
-      name: Name@107..113
-        token: Word "simple" @107..113
-      ty: PathType@114..120
-        head: Name@114..120
-          token: Word "string" @114..120
-    members: Field@123..186
-      docs: Attribute@123..165
-        at: At "@" @123..124
-        path: DottedName@124..135
-          head: Name@124..135
-            token: Word "description" @124..135
-        args: ArgList@135..165
-          l: LParen "(" @135..136
-          args: Arg@136..164
-            value: StringLit@136..164
-              token: LegacyHashString "#\"contains \"quotes\" easily\"#" @136..164
-          r: RParen ")" @164..165
-      name: Name@168..179
-        token: Word "with_quotes" @168..179
-      ty: PathType@180..186
-        head: Name@180..186
-          token: Word "string" @180..186
-    members: Field@189..253
-      docs: Attribute@189..233
-        at: At "@" @189..190
-        path: DottedName@190..201
-          head: Name@190..201
-            token: Word "description" @190..201
-        args: ArgList@201..233
-          l: LParen "(" @201..202
-          args: Arg@202..232
-            value: StringLit@202..232
-              token: LegacyHashString "##\"contains #\"hash\"# inside\"##" @202..232
-          r: RParen ")" @232..233
-      name: Name@236..246
-        token: Word "multi_hash" @236..246
-      ty: PathType@247..253
-        head: Name@247..253
-          token: Word "string" @247..253
-    members: Field@256..370
-      docs: Attribute@256..351
-        at: At "@" @256..257
-        path: DottedName@257..268
-          head: Name@257..268
-            token: Word "description" @257..268
-        args: ArgList@268..351
-          l: LParen "(" @268..269
-          args: Arg@269..350
-            value: StringLit@269..350
-              token: LegacyHashString "###\"\n    This is a multiline\n    raw string with \"quotes\"\n    and #hashes#\n  \"###" @269..350
-          r: RParen ")" @350..351
-      name: Name@354..363
-        token: Word "multiline" @354..363
-      ty: PathType@364..370
-        head: Name@364..370
-          token: Word "string" @364..370
-    r: RBrace "}" @371..372
-  items: FunctionDef@374..514
-    kw: Function "function" @374..382
-    name: Name@383..394
-      token: Word "ProcessText" @383..394
-    params: ParamList@394..409
-      l: LParen "(" @394..395
-      params: Param@395..408
-        name: Name@395..400
-          token: Word "input" @395..400
-        ascription: TypeAscription@400..408
-          colon: Colon ":" @400..401
-          ty: PathType@402..408
-            head: Name@402..408
-              token: Word "string" @402..408
-      r: RParen ")" @408..409
-    ret: ReturnType@410..419
-      arrow: Arrow "->" @410..412
-      ty: PathType@413..419
-        head: Name@413..419
-          token: Word "string" @413..419
-    body: Block@420..514
-      l: LBrace "{" @420..421
-      tail: BacktickString@424..512
-        open: BacktickStart "`" @424..425
-        parts: TemplateChunk "\n    Process the following text:\n    " @425..462
-        parts: TemplateInterp@462..470
-          open: DollarLBrace "${" @462..464
-          tail: PathExpr@464..469
-            head: Name@464..469
-              token: Word "input" @464..469
-          close: RBrace "}" @469..470
-        parts: TemplateChunk "\n    \n    Return the processed result.\n  " @470..511
-        close: BacktickEnd "`" @511..512
-      r: RBrace "}" @513..514
-error @89..103: Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
-error @136..164: Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
-error @202..232: Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
-error @269..350: Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
+SourceFile@42..335
+  items: FunctionDef@42..193
+    kw: Function "function" @42..50
+    name: Name@51..61
+      token: Word "RawStrings" @51..61
+    params: ParamList@61..63
+      l: LParen "(" @61..62
+      r: RParen ")" @62..63
+    ret: ReturnType@64..75
+      arrow: Arrow "->" @64..66
+      ty: ArrayType@67..75
+        inner: PathType@67..73
+          head: Name@67..73
+            token: Word "string" @67..73
+        l: LBracket "[" @73..74
+        r: RBracket "]" @74..75
+    body: Block@76..193
+      l: LBrace "{" @76..77
+      tail: ArrayLiteral@80..191
+        l: LBracket "[" @80..81
+        value: StringLit@86..99
+          token: RawString "r\"raw string\"" @86..99
+        comma: Comma "," @99..100
+        value: StringLit@105..121
+          token: RawString "r\"no \\d escapes\"" @105..121
+        comma: Comma "," @121..122
+        value: StringLit@127..186
+          token: RawString "r\"\n    This is a multiline\n    raw string with #hashes#\n  \"" @127..186
+        comma: Comma "," @186..187
+        r: RBracket "]" @190..191
+      r: RBrace "}" @192..193
+  items: FunctionDef@195..335
+    kw: Function "function" @195..203
+    name: Name@204..215
+      token: Word "ProcessText" @204..215
+    params: ParamList@215..230
+      l: LParen "(" @215..216
+      params: Param@216..229
+        name: Name@216..221
+          token: Word "input" @216..221
+        ascription: TypeAscription@221..229
+          colon: Colon ":" @221..222
+          ty: PathType@223..229
+            head: Name@223..229
+              token: Word "string" @223..229
+      r: RParen ")" @229..230
+    ret: ReturnType@231..240
+      arrow: Arrow "->" @231..233
+      ty: PathType@234..240
+        head: Name@234..240
+          token: Word "string" @234..240
+    body: Block@241..335
+      l: LBrace "{" @241..242
+      tail: BacktickString@245..333
+        open: BacktickStart "`" @245..246
+        parts: TemplateChunk "\n    Process the following text:\n    " @246..283
+        parts: TemplateInterp@283..291
+          open: DollarLBrace "${" @283..285
+          tail: PathExpr@285..290
+            head: Name@285..290
+              token: Word "input" @285..290
+          close: RBrace "}" @290..291
+        parts: TemplateChunk "\n    \n    Return the processed result.\n  " @291..332
+        close: BacktickEnd "`" @332..333
+      r: RBrace "}" @334..335
 === simple_strings.baml ===
 SourceFile@53..397
   items: ClassDef@53..296

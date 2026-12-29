@@ -1,8 +1,8 @@
 // Interactive demo: uses baml.io.input — run from the playground, not headless CI.
 function generate_famous_person_name(previous_names: string[]) -> string {
-    client: CustomHaiku
-    prompt: #"
-        {{ _.role("user") }}
+    let client = CustomHaiku;
+    run(client, prompt`
+        ${_.role("user")}
         You are a famous person generator for a "Heads Up" guessing game.
 
         Generate the name of a well-known famous person who:
@@ -15,12 +15,12 @@ function generate_famous_person_name(previous_names: string[]) -> string {
         and NEVER repeat a person you've already suggested.
 
         Already suggested names:
-        {{ previous_names }}
+        ${previous_names}
 
         Examples: Albert Einstein, Beyoncé, Leonardo da Vinci, Oprah Winfrey, Michael Jordan
 
         Return only the person's name, nothing else.
-    "#
+    `)
 }
 
 class GuessResponse {
@@ -38,8 +38,8 @@ function take_guess(
     famous_person_name: string,
     history: Message[],
 ) -> GuessResponse {
-    client: CustomHaiku
-    prompt: #"
+    let client = CustomHaiku;
+    run(client, prompt`
         You are a helpful game assistant for a "Heads Up" guessing game.
 
         CRITICAL: You know the famous person's name but you must NEVER reveal it in any response.
@@ -60,32 +60,32 @@ function take_guess(
 
         Encourage players to make a guess when they seem to have enough information.
 
-        {{ ctx.output_format }}
+        ${ctx.output_format()}
 
         Conversation history:
 
-        {{ history }}
+        ${history}
 
         Famous person:
 
-        {{ famous_person_name }}
+        ${famous_person_name}
 
         Here's the user input:
 
-        {{ user_guess }}
-    "#
+        ${user_guess}
+    `)
 }
 
 function simulate_human_guess(history: Message[]) -> string {
-    client: CustomHaiku
-    prompt: #"
+    let client = CustomHaiku;
+    run(client, prompt`
         You are playing a "Heads Up" guessing game. Given the conversation history,
         you must take a guess at the famous person's name or ask a question about them.
 
         Conversation history:
 
-        {{ history }}
-    "#
+        ${history}
+    `)
 }
 
 class Memory {

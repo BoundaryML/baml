@@ -12,8 +12,6 @@ class Resume {
 }
 
 function ExtractResume(text: string) -> Resume {
-  client "openai/gpt-4o"
-  prompt #"
-    Extract from: {{ text }}
-  "#
+  let prompt = `Extract from: ${text}`;
+  sap.parse<Resume>(ask(prompt))
 }
