@@ -36,7 +36,7 @@ use baml_syntax::{
 use sha2::{Digest as _, Sha256};
 use text_size::TextRange;
 
-pub use crate::run::{BuildError, Builder, Entry};
+pub use crate::run::{BuildError, Builder, Built, Entry};
 use crate::{
     read::{Reader, Target},
     run::{Answer, Call, Output, Request},
@@ -561,7 +561,13 @@ impl Expander<'_> {
             item: one.item.clone(),
         };
         let requests: Vec<Request> = uses.iter().map(request).collect();
-        let results: Vec<Result<Answer, String>> = match run::run(program.path(), &requests) {
+        // A path in a macro starts at the package that uses it, wherever the
+        // command or the editor was started.
+        let folder = db
+            .root_directory(uses[0].file.source_root(db))
+            .to_path_buf();
+        let run = |requests: &[Request]| run::run(program.path(), &folder, requests);
+        let results: Vec<Result<Answer, String>> = match run(&requests) {
             Ok(answers) if answers.len() == uses.len() => answers.into_iter().map(Ok).collect(),
             Ok(_) => uses
                 .iter()
@@ -572,7 +578,7 @@ impl Expander<'_> {
             Err(_) => uses
                 .iter()
                 .map(|one| {
-                    run::run(program.path(), &[request(one)]).and_then(|answers| {
+                    run(&[request(one)]).and_then(|answers| {
                         answers
                             .into_iter()
                             .next()
@@ -689,7 +695,8 @@ impl Expander<'_> {
         let output = folder
             .path
             .join(format!("macros{}", std::env::consts::EXE_SUFFIX));
-        self.builder
+        let built = self
+            .builder
             .build(db, package, &run::entry(calls), &output)
             .map_err(|error| match error {
                 BuildError::Calls(calls) => BuildErrors {
@@ -699,7 +706,8 @@ impl Expander<'_> {
                 BuildError::Other(message) => BuildErrors::all(message),
             })?;
         // The move is one step, so no other process sees half a program.
-        if let Some(path) = cache
+        if built == Built::FromBaml
+            && let Some(path) = cache
             && std::fs::rename(&output, &path).is_ok()
         {
             if let Some(folder) = path.parent() {

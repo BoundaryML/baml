@@ -205,32 +205,58 @@ function prefix() -> string { "call" }
 }
 
 #[test]
-fn a_macro_only_sees_the_code() {
-    check_reports(
-        r#"function config() -> string { baml.fs.read("config.json") }
-macro function reads(f: ast.Function) -> ast.Item[] { log.info(config()); [f] }
-macro function fine(f: ast.Function) -> ast.Item[] { [f] }
+fn a_macro_can_use_files_and_the_environment() {
+    let folder = project(
+        r#"macro function reads(f: ast.Function) -> ast.Item[] {
+    let read = baml.fs.read("answer.txt") + (baml.env.get("MACRO_ANSWER") ?? "none");
+    let text = ast.Expr.new(baml.json.stringify(read));
+    [f.with_body(quote { $text })]
+}
 
 #[reads]
+function main() -> string { "" }
+"#,
+    );
+    let run_main = |answer: &str| {
+        fs::write(folder.path().join("answer.txt"), answer).unwrap();
+        // The path starts at the package, not where the command runs.
+        let output = baml_cli_cmd(&ensure_native_built().baml_cli, &["run", "main"])
+            .current_dir(folder.path().join("baml_src"))
+            .env("MACRO_ANSWER", " set")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run baml");
+        text(&output)
+    };
+    let printed = run_main("one");
+    assert!(printed.contains("one set"), "{printed}");
+    // The program is kept, but not what it answered.
+    let printed = run_main("two");
+    assert!(printed.contains("two set"), "{printed}");
+}
+
+#[test]
+fn a_macro_cannot_use_the_rust_of_its_own_package() {
+    let folder = project(
+        r#"rust function secret() -> int
+macro function calls(f: ast.Function) -> ast.Item[] { secret(); [f] }
+macro function fine(f: ast.Function) -> ast.Item[] { [f] }
+
+#[calls]
 function a() -> int { 1 }
 #[fine]
 function b() -> int { 1 }
 "#,
-        &["5: `reads` failed: a macro cannot use files: it can only look at the code it is given"],
     );
-    check_reports(
-        r#"macro function unpacks(f: ast.Function) -> ast.Item[] {
-    baml.archive.extract(baml.Uint8Array.from_hex(""), "zip", "folder");
-    [f]
-}
-
-#[unpacks]
-function a() -> int { 1 }
-"#,
-        &[
-            "6: `unpacks` failed: a macro cannot use files: it can only look at the code it is given",
-        ],
+    let printed = text(&run(folder.path(), &["check", "--output-preset", "agent"]));
+    assert!(
+        printed.contains("`calls` failed: a macro cannot use a `rust` function of its own package"),
+        "{printed}"
     );
+    assert!(!printed.contains("`fine` failed"), "{printed}");
+    // Rust files made from a part of the package would replace those of the user.
+    assert!(!folder.path().join("Cargo.toml").exists());
+    assert!(!folder.path().join(".baml/rust").exists());
 }
 
 #[test]

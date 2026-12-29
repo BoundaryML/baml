@@ -47,10 +47,19 @@ pub trait Builder {
         root: SourceRoot,
         entry: &Entry,
         output: &Path,
-    ) -> Result<(), BuildError>;
+    ) -> Result<Built, BuildError>;
 
     /// The folder that executables are kept in, or `None` to keep none.
     fn cache(&self) -> Option<PathBuf>;
+}
+
+/// What an executable was made from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Built {
+    /// Only the files of the database, so the same files make it again.
+    FromBaml,
+    /// Rust code too, which the database does not have.
+    WithRust,
 }
 
 /// The functions of a program that runs macros.
@@ -63,8 +72,8 @@ pub struct Entry {
 
 #[derive(Debug, Clone)]
 pub enum BuildError {
-    /// These calls, by their index, do what a macro may not do, and each has a
-    /// message that says what. Without them the program can be built.
+    /// These calls, by their index, use what a macro cannot be built with, and
+    /// each has a message that says what. Without them the program can be built.
     Calls(Vec<(usize, String)>),
     Other(String),
 }
@@ -164,13 +173,20 @@ function {DRIVER_ENTRY}() -> string {{
     (out, ranges)
 }
 
-/// Runs the program at `program` on `requests`.
-pub(crate) fn run(program: &Path, requests: &[Request]) -> Result<Vec<Answer>, String> {
+/// Runs the program at `program` on `requests`, in `folder`.
+pub(crate) fn run(
+    program: &Path,
+    folder: &Path,
+    requests: &[Request],
+) -> Result<Vec<Answer>, String> {
     let mut input = serde_json::to_string(requests).map_err(|error| error.to_string())?;
     input.push('\n');
-    // No variable of the environment is for the macro to read.
-    let mut child = Command::new(program)
-        .env_clear()
+    let mut command = Command::new(program);
+    // The files of a database do not have to be on disk.
+    if folder.is_dir() {
+        command.current_dir(folder);
+    }
+    let mut child = command
         .env("BAML_LOG_STREAM", "stderr")
         .env("BAML_TELEMETRY", "off")
         .stdin(Stdio::piped())

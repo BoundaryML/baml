@@ -133,6 +133,8 @@ The parser produces a **typed syntax tree** (`baml_syntax::FileTree`): the canon
 
 Macros (`macro function` and `#[...]`, BEP-10010) run before every other layer, on the text of the files. For each package, dependencies first, `baml_macros::expand` compiles the macros and what they call to a native executable, runs it on the annotated declarations, and puts the declarations it returns in the text in place of the old ones. No later layer knows about macros.
 
+A macro can do what any program can, files and the network included. It runs in the folder of the package that uses it, for at most 10 seconds. The executable is cached, but its answers are not, so a macro runs again on every check.
+
 The input `SourceFile::text` is then not what the user wrote. `SourceFile::expansion` leads back: **whatever shows a place in a file to a person must use `SourceFile::written_text` and `SourceFile::written_range`.** `check_file` does that for diagnostics.
 
 A database whose macros were not run (`reflect.Package.compile`, the editor's queries other than diagnostics) reports each `#[...]` as an error in the AST layer.
