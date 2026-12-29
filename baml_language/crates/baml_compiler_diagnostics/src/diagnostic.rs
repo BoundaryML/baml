@@ -436,6 +436,15 @@ pub enum DiagnosticId {
     /// (a warning). An uncaught throw in `$init` stops the engine from being
     /// created at all.
     InitThrowNotHandled,
+    /// Retired (E0184): a member of an AI function's return type could never
+    /// be a model's JSON answer. AI functions were removed. The variant stays
+    /// so later variants keep their cached discriminants.
+    LlmOutputMemberDropped,
+    /// Retired (E0185): an optional field of an AI function's output class
+    /// could never be filled by a model's JSON answer. AI functions were
+    /// removed. The variant stays so later variants keep their cached
+    /// discriminants.
+    LlmOutputFieldAlwaysNull,
     /// `@json` attributes that cannot hold: on a class with a `baml.ToJson` or
     /// `baml.FromJson` override, on the wrong field, or on a union whose
     /// `@json.fallback` member another member would shadow.
@@ -689,6 +698,8 @@ impl DiagnosticId {
             DiagnosticId::GlobalInitializationCycle => "E0181",
             DiagnosticId::InitSuspendNotAllowed => "E0182",
             DiagnosticId::InitThrowNotHandled => "E0183",
+            DiagnosticId::LlmOutputMemberDropped => "E0184",
+            DiagnosticId::LlmOutputFieldAlwaysNull => "E0185",
             DiagnosticId::InvalidJsonAttribute => "E0186",
             DiagnosticId::LoopControlOutsideLoop => "E0187",
             DiagnosticId::LoopControlInLoopHeader => "E0188",
@@ -1012,6 +1023,11 @@ mod tests {
         assert_eq!(
             borsh::to_vec(&DiagnosticId::ScopedTypeEscapesBlock).unwrap(),
             vec![123]
+        );
+        // After the retired E0184 and E0185.
+        assert_eq!(
+            borsh::to_vec(&DiagnosticId::InvalidJsonAttribute).unwrap(),
+            vec![138]
         );
         assert_eq!(borsh::to_vec(&Severity::Error).unwrap(), vec![0]);
         assert_eq!(borsh::to_vec(&Severity::Warning).unwrap(), vec![1]);
